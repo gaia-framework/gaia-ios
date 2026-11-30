@@ -1,0 +1,744 @@
+import GaiaSDK
+import SwiftUI
+
+struct CallView: View {
+    let services: ServiceBundle
+    @StateObject private var webSocketManager: VoiceSessionManager
+    private var isMuted: Bool { webSocketManager.isMuted }
+    @State private var showEndedBanner = false
+    @State private var endedCallDuration: TimeInterval = 0
+    @State private var hasTriggeredExit = false
+    @State private var hasStartedConnection = false
+    @State private var presenceOwner = UUID()
+    @State private var preparationGeneration = UUID()
+    @State private var showLiveDetails = false
+    @State private var showActivity = false
+    @State private var taskModel: Model?
+    @State private var allowSubagents = false
+    @State private var realtimeApprovalItem: MessageContentItem?
+    @State private var realtimeApprovalDecisionInFlight: RunApprovalDecisionInFlight?
+    @State private var realtimeApprovalErrorMessage: String?
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.presentationMode) var presentationMode
+    @EnvironmentObject private var appSession: AppSessionStore
+    @EnvironmentObject private var settingsManager: SettingsManager
+
+    init(services: ServiceBundle) {
+        self.services = services
+        _webSocketManager = StateObject(wrappedValue: VoiceSessionManager(services: services))
+    }
+
+    private var liveAudioLevel: CGFloat {
+        max(webSocketManager.smoothedAudioLevel, webSocketManager.audioLevel)
+    }
+
+    private var callSurfaceFill: Color {
+        Color.gaiaSurfacePrimary
+    }
+
+    private var callSurfaceStroke: Color {
+        colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.06)
+    }
+
+    private var callCanvasBase: Color {
+        Color(uiColor: .systemGroupedBackground)
+    }
+
+    var body: some View {
+        ZStack {
+            backgroundView
+
+            Group {
+                if hasTriggeredExit && webSocketManager.usesLive {
+                    endedLiveContent
+                } else if hasTriggeredExit || webSocketManager.isDisconnecting {
+                    endingContent
+                } else if webSocketManager.isSessionCreated {
+                    activeCallContent
+                } else if webSocketManager.connectionError && !webSocketManager.isDisconnecting {
+                    connectionErrorContent
+                } else if !hasStartedConnection {
+                    selectionContent
+                } else {
+                    connectingContent
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            .padding(.bottom, 12)
+
+
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if showEndedBanner {
+                callEndedBanner
+                    .padding(.horizontal, 18)
+                    .padding(.top, 6)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .toolbar(.hidden, for: .tabBar)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !hasStartedConnection && !webSocketManager.connectionError {
+                startConversationButton
+                    .frame(maxWidth: 560)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                    .background(.bar)
+            } else if webSocketManager.isSessionCreated || (webSocketManager.usesLive && webSocketManager.liveState.sessionId != nil) || hasTriggeredExit || webSocketManager.isDisconnecting {
+                VStack(spacing: 12) {
+                    if realtimeApprovalItem?.pendingApproval != nil {
+                        ScrollView { standaloneApprovalOverlay }
+                            .frame(maxHeight: 280)
+                    }
+                    if webSocketManager.usesLive, let session = webSocketManager.liveSession {
+                        LiveCallDetailsEntry(tasks: session.tasks) {
+                            showActivity = session.tasks.needsAttention
+                            showLiveDetails = true
+                        }
+                    }
+                    if !hasTriggeredExit { controlDock }
+                }
+                .frame(maxWidth: 560)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 12)
+            } else if webSocketManager.isConnected {
+                Button("Cancel connection", role: .destructive) {
+                    webSocketManager.dispose()
+                    presentationMode.wrappedValue.dismiss()
+                }
+                .buttonStyle(.bordered).padding()
+            }
+        }
+        .onAppear {
+            print("[CallView] View appeared. Keeping screen awake.")
+            UIApplication.shared.isIdleTimerDisabled = true
+        }
+        .onDisappear {
+            guard !showLiveDetails else { return }
+            print("[CallView] View is disappearing. Disconnecting call...")
+            appSession.setPresentedVoiceConversation(nil, owner: presenceOwner)
+            preparationGeneration = UUID()
+            if hasStartedConnection { webSocketManager.dispose() }
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
+        .onChange(of: webSocketManager.presentedConversationId, initial: true) { _, conversationId in
+            appSession.setPresentedVoiceConversation(conversationId, owner: presenceOwner)
+        }
+        .onChange(of: webSocketManager.liveState.connection) { _, connection in
+            if webSocketManager.usesLive, hasStartedConnection, !hasTriggeredExit,
+               connection == .closing || connection == .closed { endCall() }
+        }
+        .task { await loadModels() }
+        .sheet(isPresented: $showLiveDetails) {
+            if let session = webSocketManager.liveSession {
+                NavigationStack {
+                    LiveCallDetails(session: session, services: services, initialPage: showActivity ? .activity : .conversation)
+                        .navigationTitle("Call details")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { showLiveDetails = false }
+                            }
+                        }
+                }
+                .modifier(GoogleDownloadPresentation(service: services.integrationService))
+            }
+        }
+    }
+
+    private var selectionContent: some View {
+        ScrollView {
+            VStack(spacing: 24) {
+                Image(systemName: "waveform.circle.fill").font(.system(size: 48)).foregroundStyle(.primary)
+                    .accessibilityHidden(true)
+                VStack(spacing: 8) {
+                    Text("Voice with GAIA").font(.title2.weight(.semibold))
+                    Text("Choose a voice model, then start talking.").font(.subheadline).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                VoiceModelPicker(manager: webSocketManager).padding(20)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24))
+                if webSocketManager.model?.isLive == true {
+                    taskSettings
+                }
+            }.frame(maxWidth: 560).padding(.vertical, 24).frame(maxWidth: .infinity)
+        }.scrollIndicators(.hidden)
+    }
+
+    private var startConversationButton: some View {
+        Button { Task { await prepareAndConnect() } } label: {
+            Label(typeSize.isAccessibilitySize ? "Start call" : "Start conversation", systemImage: "mic.fill")
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .accessibilityLabel("Start conversation")
+        .disabled(webSocketManager.model == nil)
+    }
+
+    private var taskSettings: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            NavigationLink {
+                VoiceTaskModelSelection(services: services,
+                    selectedId: taskModel?.id ?? settingsManager.selectedModel) { taskModel = $0 }
+            } label: {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Task model").font(.headline)
+                        Text(taskModel?.name ?? settingsManager.selectedModel)
+                            .font(.subheadline).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("voice.call.taskModel")
+
+            Text("Handles tasks while you talk. Choose an image-capable model to share pictures.")
+                .font(.footnote).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if webSocketManager.model?.capabilities.delegatedWork == true {
+                Divider()
+                Toggle("Allow subagents", isOn: $allowSubagents)
+                    .font(.headline)
+                    .accessibilityIdentifier("voice.call.delegation")
+                Text("Let GAIA delegate work during this call. Review subagents in Call details or the saved conversation. Your approval settings still apply.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(20)
+        .background(Color(uiColor: .secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 24))
+    }
+
+    private var endedLiveContent: some View {
+        VStack(spacing: 20) {
+            Text("Voice call ended").font(.title2.weight(.semibold))
+            Text("Accepted tasks and approvals remain available.").foregroundStyle(.secondary)
+            Button("Review conversation") { showLiveDetails = true }
+            Button("Close") { presentationMode.wrappedValue.dismiss() }
+        }.padding(24)
+    }
+
+    private var backgroundView: some View {
+        callCanvasBase.ignoresSafeArea()
+    }
+
+    private var activeCallContent: some View {
+        VoiceCallActiveContent(
+            inputLevel: liveAudioLevel,
+            assistantLevel: webSocketManager.assistantAudioLevel,
+            isAssistantSpeaking: webSocketManager.isAssistantSpeaking,
+            isMuted: isMuted,
+            duration: formattedTime(webSocketManager.callDuration),
+            connectionLabel: webSocketManager.model?.displayName ?? "Voice",
+            showsConnectionDetails: !webSocketManager.usesLive
+        )
+    }
+
+    private var controlDock: some View {
+        VoiceCallControlDock(isMuted: isMuted, isEnding: hasTriggeredExit || webSocketManager.isDisconnecting,
+            onMute: toggleMute, onEnd: endCall,
+            isOutputMuted: webSocketManager.liveState.outputMuted,
+            onOutputMute: webSocketManager.usesLive ? {
+                webSocketManager.liveSession?.setOutputMuted(!webSocketManager.liveState.outputMuted)
+            } : nil)
+    }
+
+    private var standaloneApprovalOverlay: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "hand.raised.circle.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.orange)
+
+                Text("Approval needed")
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(.primary)
+
+                Spacer(minLength: 0)
+
+                Button {
+                    withAnimation(.snappy(duration: 0.2, extraBounce: 0)) {
+                        realtimeApprovalItem = nil
+                        realtimeApprovalErrorMessage = nil
+                        realtimeApprovalDecisionInFlight = nil
+                    }
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if let approval = realtimeApprovalItem?.pendingApproval {
+                ToolApprovalCard(
+                    approval: approval,
+                    decisionInFlight: realtimeApprovalDecisionInFlight,
+                    onApprove: realtimeApprovalItem?.status == "requires_approval" ? {
+                        submitStandaloneApprovalDecision(.approving, approvalRequestId: approval.approvalRequestId)
+                    } : nil,
+                    onReject: realtimeApprovalItem?.status == "requires_approval" ? {
+                        submitStandaloneApprovalDecision(.rejecting, approvalRequestId: approval.approvalRequestId)
+                    } : nil
+                )
+            }
+
+            if let realtimeApprovalErrorMessage {
+                Text(realtimeApprovalErrorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        }
+        .padding(14)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .stroke(Color.orange.opacity(0.18), lineWidth: 1)
+        }
+    }
+
+    private var endingContent: some View {
+        VStack(spacing: 22) {
+            Image(systemName: "phone.down.fill")
+                .font(.system(size: 28, weight: .semibold))
+                .foregroundStyle(.red)
+
+            Text("Ending call")
+                .font(.title3.weight(.bold))
+                .foregroundStyle(.primary)
+
+            Text("Wrapping up the live session.")
+                .font(.subheadline)
+                .foregroundStyle(Color.gaiaMutedText)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var connectionErrorContent: some View {
+        VStack(spacing: 18) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 34, weight: .semibold))
+                .foregroundStyle(.orange)
+
+            Text("Failed to connect")
+                .font(.title3.weight(.bold))
+                .foregroundStyle(.primary)
+
+            Text(webSocketManager.liveState.error ?? "Please try the voice call again. The live session could not be established.")
+                .font(.subheadline)
+                .foregroundStyle(Color.gaiaMutedText)
+                .multilineTextAlignment(.center)
+
+            Button(action: {
+                print("[CallView] Retrying connection...")
+                webSocketManager.connectionError = false
+                Task {
+                    await prepareAndConnect(forceRefresh: true)
+                }
+            }) {
+                Text("Retry")
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 54)
+                    .gaiaComposerGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }
+        }
+        .padding(28)
+        .background(
+            RoundedRectangle(cornerRadius: 34, style: .continuous)
+                .fill(callSurfaceFill)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 34, style: .continuous)
+                .stroke(callSurfaceStroke, lineWidth: 1)
+        }
+    }
+
+    private var connectingContent: some View {
+        VStack(spacing: 20) {
+            ProgressView()
+                .progressViewStyle(.circular)
+                .tint(Color.gaiaAccentBlue)
+                .scaleEffect(1.25)
+
+            Text("Connecting to voice call...")
+                .font(.headline)
+                .foregroundStyle(.primary)
+
+            Text(webSocketManager.liveState.error ?? "Getting ready to listen.")
+                .font(.subheadline)
+                .foregroundStyle(Color.gaiaMutedText)
+        }
+        .padding(28)
+        .background(
+            RoundedRectangle(cornerRadius: 34, style: .continuous)
+                .fill(callSurfaceFill)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 34, style: .continuous)
+                .stroke(callSurfaceStroke, lineWidth: 1)
+        }
+    }
+
+    private var callEndedBanner: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "phone.down.circle.fill")
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(.red)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Voice call ended")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+
+                Text("Duration \(formattedTime(endedCallDuration))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(Color.white.opacity(0.08), lineWidth: 1)
+        }
+    }
+
+    private func toggleMute() {
+        webSocketManager.isMuted.toggle()
+        print(isMuted ? "[CallView] Muted" : "[CallView] Unmuted")
+    }
+
+    private func endCall() {
+        guard !hasTriggeredExit else {
+            return
+        }
+
+        hasTriggeredExit = true
+        preparationGeneration = UUID()
+        endedCallDuration = webSocketManager.callDuration
+
+        withAnimation(.snappy(duration: 0.24, extraBounce: 0)) {
+            showEndedBanner = true
+        }
+
+        print("[CallView] Ending call and disconnecting")
+        webSocketManager.disconnect()
+        realtimeApprovalItem = nil
+        realtimeApprovalErrorMessage = nil
+        realtimeApprovalDecisionInFlight = nil
+
+        guard !webSocketManager.usesLive else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.25) {
+            presentationMode.wrappedValue.dismiss()
+            hasTriggeredExit = false
+            showEndedBanner = false
+            hasStartedConnection = false
+        }
+    }
+
+    private func prepareAndConnect(forceRefresh: Bool = false) async {
+        let expected = preparationGeneration
+        await loadModels(force: forceRefresh)
+        guard expected == preparationGeneration, !Task.isCancelled, !hasTriggeredExit,
+              webSocketManager.model != nil else { return }
+        hasStartedConnection = true
+        webSocketManager.start(conversationId: nil, reasoningModel: webSocketManager.model?.isLive == true ? (taskModel?.id ?? settingsManager.selectedModel) : settingsManager.selectedModel,
+            instructions: webSocketManager.model?.isLive == true ? settingsManager.instructions : settingsManager.resolvedRealtimeInstructions(),
+            toolNames: settingsManager.realtimeUseSelectedTools ? settingsManager.selectedToolNames : nil,
+            delegation: webSocketManager.model?.isLive == true && webSocketManager.model?.capabilities.delegatedWork == true
+                ? DelegationSettings(enabled: allowSubagents) : nil,
+            handlers: makeStandaloneRealtimeHandlers())
+    }
+
+    private func loadModels(force: Bool = false) async {
+        do {
+            try await webSocketManager.loadModels(provider: settingsManager.realtimeProvider,
+                legacyModel: nil, voice: settingsManager.realtimeVoice, force: force)
+        } catch {
+            if !Task.isCancelled { webSocketManager.connectionError = true }
+        }
+    }
+
+    private func makeStandaloneRealtimeHandlers() -> RealtimeChatEventHandlers {
+        RealtimeChatEventHandlers(
+            onRealtimeContentItemUpdated: { _, _, contentItem, _ in
+                guard let contentItem,
+                      contentItem.type == "tool_invocation",
+                      contentItem.functionName != "submit_tool_approval_decision" else {
+                    return
+                }
+
+                updateStandaloneApprovalItem(contentItem)
+            },
+            onRealtimeMessageCompleted: { _, _, _, contentItems, _ in
+                guard let contentItem = contentItems.first(where: {
+                    $0.type == "tool_invocation"
+                        && $0.functionName != "submit_tool_approval_decision"
+                        && ($0.pendingApproval != nil || isMatchingStandaloneApprovalItem($0))
+                }) else {
+                    return
+                }
+
+                updateStandaloneApprovalItem(contentItem)
+            }
+        )
+    }
+
+    private func updateStandaloneApprovalItem(_ item: MessageContentItem) {
+        guard item.pendingApproval != nil || isMatchingStandaloneApprovalItem(item) else {
+            return
+        }
+
+        withAnimation(.snappy(duration: 0.22, extraBounce: 0.04)) {
+            realtimeApprovalItem = item
+            realtimeApprovalErrorMessage = nil
+            if item.status != "requires_approval" {
+                realtimeApprovalDecisionInFlight = nil
+            }
+        }
+    }
+
+    private func isMatchingStandaloneApprovalItem(_ item: MessageContentItem) -> Bool {
+        guard let realtimeApprovalItem else {
+            return false
+        }
+
+        if let left = realtimeApprovalItem.toolInvocationId,
+           let right = item.toolInvocationId,
+           left == right {
+            return true
+        }
+
+        if let left = realtimeApprovalItem.contentItemId,
+           let right = item.contentItemId,
+           left == right {
+            return true
+        }
+
+        return false
+    }
+
+    private func submitStandaloneApprovalDecision(_ decision: RunApprovalDecisionInFlight, approvalRequestId: String) {
+        guard realtimeApprovalDecisionInFlight == nil else {
+            return
+        }
+
+        realtimeApprovalErrorMessage = nil
+        realtimeApprovalDecisionInFlight = decision
+        webSocketManager.sendRealtimeToolApprovalDecision(
+            approvalRequestId: approvalRequestId,
+            decision: decision
+        ) { error in
+            guard let error else {
+                return
+            }
+
+            realtimeApprovalDecisionInFlight = nil
+            realtimeApprovalErrorMessage = error.localizedDescription
+        }
+    }
+
+    func formattedTime(_ timeInterval: TimeInterval) -> String {
+        let minutes = Int(timeInterval) / 60
+        let seconds = Int(timeInterval) % 60
+        return String(format: "%02d:%02d", minutes, seconds)
+    }
+}
+
+/// Presentation only. The parent owns the realtime session and all call actions.
+struct VoiceCallActiveContent: View {
+    let inputLevel: CGFloat
+    let assistantLevel: CGFloat
+    let isAssistantSpeaking: Bool
+    let isMuted: Bool
+    let duration: String
+    var connectionLabel: String = "Realtime"
+    var showsConnectionDetails = true
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var detailsExpanded = false
+
+    private var status: String {
+        if isAssistantSpeaking { return "GAIA is speaking" }
+        if isMuted { return "Microphone muted" }
+        return inputLevel >= 0.12 ? "You're speaking" : "Listening to you"
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(spacing: 24) {
+                    VStack(spacing: 8) {
+                        Text("Voice with GAIA").font(.title2.weight(.semibold))
+                        Text(duration).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                            .accessibilityLabel("Call duration").accessibilityValue(duration)
+                    }.padding(.top, 16)
+                    Spacer(minLength: 0)
+                    if !typeSize.isAccessibilitySize {
+                        AudioVisualizerView(inputLevel: inputLevel, assistantLevel: assistantLevel,
+                            isAssistantSpeaking: isAssistantSpeaking, isMuted: isMuted,
+                            height: min(detailsExpanded ? 180 : 280, max(140, geometry.size.height * (detailsExpanded ? 0.28 : 0.45))))
+                    }
+                    VStack(spacing: 8) {
+                        Text(status).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
+                        if !typeSize.isAccessibilitySize {
+                            Text(isMuted ? "Unmute when you're ready to speak." : "Talk naturally. You can interrupt GAIA at any time.")
+                                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    if showsConnectionDetails {
+                        DisclosureGroup("Connection details", isExpanded: $detailsExpanded) {
+                            VStack(spacing: 12) {
+                                LabeledContent("Connection", value: connectionLabel)
+                                LabeledContent("Microphone", value: isMuted ? "Muted" : "Active")
+                                LabeledContent("Input level", value: "\(Int(min(max(inputLevel, 0), 1) * 100))%")
+                                LabeledContent("GAIA audio", value: isAssistantSpeaking ? "\(Int(min(max(assistantLevel, 0), 1) * 100))%" : "Idle")
+                            }.font(.subheadline).foregroundStyle(.secondary).padding(.top, 12)
+                        }.font(.subheadline).padding(16)
+                            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: typeSize.isAccessibilitySize ? nil : geometry.size.height)
+                .padding(.bottom, 8)
+            }.scrollIndicators(.hidden).clipped()
+        }
+    }
+}
+
+struct VoiceCallControlDock: View {
+    let isMuted: Bool
+    let isEnding: Bool
+    let onMute: () -> Void
+    let onEnd: () -> Void
+    var isOutputMuted = false
+    var onOutputMute: (() -> Void)? = nil
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+        layout {
+            Button(action: onMute) {
+                Label(isMuted ? "Unmute" : "Mute", systemImage: isMuted ? "mic.slash.fill" : "mic.fill")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: 36).padding(10)
+                    .foregroundStyle(isMuted ? Color.orange : Color.primary)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+            }.accessibilityLabel(isMuted ? "Unmute microphone" : "Mute microphone")
+            if let onOutputMute {
+                Button(action: onOutputMute) {
+                    Group {
+                        if typeSize.isAccessibilitySize {
+                            Label(isOutputMuted ? "Unmute output" : "Mute output", systemImage: isOutputMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Image(systemName: isOutputMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        }
+                    }.frame(width: typeSize.isAccessibilitySize ? nil : 56)
+                        .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, minHeight: 56)
+                        .foregroundStyle(isOutputMuted ? Color.orange : Color.primary)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+                }.accessibilityLabel(isOutputMuted ? "Unmute output" : "Mute output")
+                    .accessibilityIdentifier("voice.call.output")
+            }
+            Button(role: .destructive, action: onEnd) {
+                Label(isEnding ? "Ending…" : "End Call", systemImage: "phone.down.fill")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: 36).padding(10)
+                    .foregroundStyle(.white).background(Color.red, in: RoundedRectangle(cornerRadius: 20))
+            }
+        }.font(.headline).buttonStyle(.plain).disabled(isEnding)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 4)
+            .background { Color(uiColor: .systemGroupedBackground).ignoresSafeArea(edges: .bottom) }
+    }
+}
+
+
+/// An explicit choice for this call; global chat preferences remain owned by Settings.
+private struct VoiceTaskModelSelection: View {
+    let services: ServiceBundle
+    let selectedId: String
+    let select: (Model) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var models: [IdentifiableModel] = []
+    @State private var search = ""
+    @State private var loading = true
+    @State private var failed = false
+
+    private var filtered: [IdentifiableModel] {
+        models.filter { entry in
+            entry.model.inputModalities?.contains("text") != false &&
+            entry.model.outputModalities?.contains("text") != false &&
+            (search.isEmpty || "\(entry.model.name) \(entry.model.provider) \(entry.id)".localizedCaseInsensitiveContains(search))
+        }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                Text("This model handles tasks and image analysis during your call.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            if loading { ProgressView("Loading task models…") }
+            else if failed {
+                Text("Task models could not be loaded.").foregroundStyle(.secondary)
+                Button("Retry") { Task { await load() } }
+            } else {
+                ForEach(filtered) { entry in
+                    Button {
+                        select(entry.model)
+                        dismiss()
+                    } label: {
+                        HStack(alignment: .top, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(entry.model.name).foregroundStyle(.primary)
+                                Text(entry.model.provider).font(.caption).foregroundStyle(.secondary)
+                                if entry.model.inputModalities?.contains("image") == true {
+                                    Label("Accepts images", systemImage: "photo").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            if entry.id == selectedId { Image(systemName: "checkmark").accessibilityLabel("Selected") }
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityIdentifier("voice.call.taskModel.choice.\(entry.id)")
+                }
+                if filtered.isEmpty { Text("No matching models.").foregroundStyle(.secondary) }
+            }
+        }.navigationTitle("Task model").navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $search, prompt: "Find a task model")
+            .task { await load() }
+    }
+
+    private func load() async {
+        loading = true; failed = false
+        do {
+            let catalog = try await services.modelService.fetchModels()
+            guard !Task.isCancelled else { return }
+            models = catalog; loading = false
+        } catch {
+            guard !Task.isCancelled else { return }
+            failed = true; loading = false
+        }
+    }
+}

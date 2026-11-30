@@ -1,0 +1,4 @@
+// Copy to Signing.local.xcconfig for both Debug and Release.
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
+GAIA_APP_BUNDLE_ID = org.example.gaia
+CODE_SIGN_ENTITLEMENTS = Gaia/Configs/Fork.entitlements

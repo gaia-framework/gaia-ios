@@ -1,0 +1,1220 @@
+import GaiaSDK
+import SwiftUI
+import MarkdownUI
+import ImageIO
+
+/// A separate ephemeral session prevents GAIA credentials, cookies and disk cache reuse.
+enum SourceIconLoader {
+    private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
+    static func load(_ url: URL, configuration: URLSessionConfiguration = .ephemeral) async -> UIImage? {
+        guard let url = SourceIconPolicy.safeURL(url.absoluteString) else { return nil }
+
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--web-sources-acceptance") {
+            configuration.protocolClasses = [SourceIconFixtureProtocol.self]
+        }
+        #endif
+
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.httpAdditionalHeaders = [:]
+        configuration.timeoutIntervalForRequest = 8
+        configuration.timeoutIntervalForResource = 8
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+
+        do {
+            try Task.checkCancellation()
+            var request = URLRequest(url: url)
+            request.httpShouldHandleCookies = false
+            request.setValue("image/png,image/jpeg,image/gif,image/webp,image/x-icon", forHTTPHeaderField: "Accept")
+            let (bytes, response) = try await session.bytes(for: request, delegate: NoRedirects())
+            guard SourceIconPolicy.accepts(response) else { return nil }
+
+            var data = Data()
+
+            for try await byte in bytes {
+                try Task.checkCancellation()
+                guard data.count < SourceIconPolicy.maximumBytes else { return nil }
+
+                data.append(byte)
+            }
+
+            try Task.checkCancellation()
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let width = properties[kCGImagePropertyPixelWidth] as? Int,
+                  let height = properties[kCGImagePropertyPixelHeight] as? Int,
+                  width > 0, height > 0, width <= 1024, height <= 1024 else { return nil }
+
+            let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                          kCGImageSourceThumbnailMaxPixelSize: 40,
+                                          kCGImageSourceCreateThumbnailWithTransform: true]
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+
+            return UIImage(cgImage: image)
+        } catch {
+            return nil
+        }
+    }
+}
+
+private struct MessageSourceIcon: View {
+    let url: URL?
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .renderingMode(.original)
+                    .resizable()
+                    .scaledToFit()
+                    .padding(2)
+                    .frame(width: 20, height: 20)
+                    .background(Color(white: 118.0 / 255.0), in: RoundedRectangle(cornerRadius: 4))
+            } else {
+                Image(systemName: "globe")
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: 20, height: 20)
+        .accessibilityHidden(true)
+        .task(id: url) {
+            image = nil
+            guard let url else { return }
+
+            let loaded = await SourceIconLoader.load(url)
+            guard !Task.isCancelled else { return }
+
+            image = loaded
+        }
+    }
+}
+
+private struct MessageSourcesSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let sources: [MessageWebSource]
+
+    var body: some View {
+        NavigationStack {
+            List {
+                sourceSection(cited: true, title: "Cited in answer")
+                sourceSection(cited: false, title: sources.contains(where: \.citedInAnswer) ? "Other retrieved pages" : "Retrieved pages")
+            }
+            .overlay {
+                if sources.isEmpty {
+                    ContentUnavailableView("No sources available", systemImage: "link",
+                                           description: Text("This message has no saved web pages."))
+                }
+            }
+            .navigationTitle("Sources")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                }
+            }
+        }
+        .tint(.primary)
+        .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium, .large])
+        .presentationDragIndicator(.visible)
+        .accessibilityAction(.escape) { dismiss() }
+    }
+
+    @ViewBuilder
+    private func sourceSection(cited: Bool, title: String) -> some View {
+        let entries = sources.filter { $0.citedInAnswer == cited }
+
+        if !entries.isEmpty {
+            Section(title) {
+                ForEach(entries, id: \.url) { source in
+                    if let url = source.safeURL {
+                        MessageSourceLink(source: source, url: url)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct MessageSourceLink: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let source: MessageWebSource
+    let url: URL
+
+    var body: some View {
+        let host = url.host ?? ""
+        let kind = source.observedKind == .searchResult ? "Search result" : "Opened"
+        let title = source.displayTitle
+        // A grouped page without a headline already uses the domain as its title.
+        let path = url.path(percentEncoded: true)
+        let location = source.title == nil ? (path == "/" ? "" : path) : host
+        let metadata = location.isEmpty ? kind : "\(location) · \(kind)"
+        Link(destination: url) {
+            HStack(alignment: .top, spacing: 12) {
+                if !dynamicTypeSize.isAccessibilitySize {
+                    MessageSourceIcon(url: source.safeFaviconURL)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: title)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(verbatim: metadata)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Image(systemName: "arrow.up.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.vertical, 3)
+            .frame(minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .contextMenu {
+            Button("Copy link", systemImage: "link") {
+                UIPasteboard.general.url = url
+            }
+        }
+        .accessibilityLabel(Text(verbatim: [title, location, kind].filter { !$0.isEmpty }.joined(separator: ", ")))
+        .accessibilityHint("Opens this page in your browser.")
+        .accessibilityIdentifier("saved-source-link")
+    }
+}
+
+struct ChatRow: View {
+    @EnvironmentObject private var settingsManager: SettingsManager
+    @Environment(\.openURL) private var openURL
+
+    let message: ChatMessage
+    let voiceName: String
+    let platform: String
+    let readAloudAction: (String, String, String) -> Void
+    let approvalDecisionInFlight: RunApprovalDecisionInFlight?
+    let approveAction: (() -> Void)?
+    let rejectAction: (() -> Void)?
+    let realtimeToolApprovalDecisionAction: ((String, RunApprovalDecisionInFlight, @escaping (Error?) -> Void) -> Void)?
+    var imageService: MediaLibraryService? = nil
+    var onUseForEdit: ((SavedImageReference) -> Void)? = nil
+    var audioPlaybackAllowed = true
+    var readAloudIsPlaying = false
+    var readAloudIsPreparing = false
+    var stopReadAloud: (() -> Void)? = nil
+    var chooseReadAloudVoice: (() -> Void)? = nil
+    var onVoiceHistory: ((String) -> Void)? = nil
+    var voiceService: VoiceService? = nil
+    var collapseVoiceTaskResult = true
+    var parentActivity: AnyView? = nil
+    var highlightInstruction = false
+    
+    let gridSpacing: CGFloat = 2
+    let imagePadding: CGFloat = 1 // Padding between images
+    let imageSize: CGFloat = 125
+    
+    @State private var isShowingFullScreen = false
+    @State private var selectedImageIndex = 0
+    @State private var expandedReasoningKeys: Set<String> = []
+    @State private var isShowingSources = false
+    @State private var isTaskResultExpanded = false
+
+    private struct RenderableContentEntry: Identifiable {
+        let id: String
+        let item: MessageContentItem
+        let index: Int
+    }
+
+    private var userBubbleColor: Color {
+        Color(uiColor: .secondarySystemBackground)
+    }
+
+    private var hasVisibleAssistantText: Bool {
+        renderableContentItems.contains { $0.type == "text" && !($0.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }
+    }
+
+    private var transientReasoningText: String? {
+        guard settingsManager.showReasoningText else {
+            return nil
+        }
+
+        let trimmed = message.streamingReasoningText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private var renderableContentItems: [MessageContentItem] {
+        ChatContentVisibility.items(in: message, intermediate: settingsManager.showIntermediateMessages,
+                                    reasoning: settingsManager.showReasoningText, tools: settingsManager.showToolInvocations,
+                                    audio: imageService != nil)
+    }
+
+    private var renderableContentEntries: [RenderableContentEntry] {
+        Array(renderableContentItems.enumerated()).map { index, item in
+            RenderableContentEntry(
+                id: stableContentKey(for: item, fallbackIndex: index),
+                item: item,
+                index: index
+            )
+        }
+    }
+
+    private var downloadReferences: [GoogleDownloadLink.Reference] {
+        let text = renderableContentItems.filter { $0.type == "text" }.compactMap(\.text).joined(separator: "\n")
+        return GoogleDownloadLink.unlinkedReferences(in: text)
+    }
+
+    private var hasVisibleMessageContent: Bool {
+        !renderableContentItems.isEmpty || transientReasoningText != nil || hasSources
+    }
+
+    private var hasSources: Bool {
+        !message.isUser && !(message.webSources?.viewableEntries.isEmpty ?? true)
+    }
+
+    private var showsPendingActivityFooter: Bool {
+        message.isPending
+            && !message.isRunCancelled
+            && message.pendingApproval == nil
+            && !message.isRealtime
+            && hasVisibleMessageContent
+            && !hasVisibleAssistantText
+    }
+
+    private var reasoningBlockCount: Int {
+        renderableContentItems.filter { $0.type == "reasoning_text" }.count + (transientReasoningText == nil ? 0 : 1)
+    }
+
+    var body: some View {
+        if message.isRealtime && !hasVisibleMessageContent {
+            EmptyView()
+        } else {
+            HStack {
+            if message.isUser {
+                Spacer()
+                VStack(alignment: .trailing) {
+                    ForEach(message.content.compactMap(SavedImageReference.init), id: \.mediaId) { reference in
+                        SavedImageView(reference: reference, service: imageService, showActions: false, maximumHeight: 125)
+                    }
+                    if !message.images.isEmpty {
+                        GeometryReader { geometry in
+                            let totalWidth = geometry.size.width
+                            let numberOfColumns = min(2, message.images.count)
+                            let totalPadding = CGFloat(numberOfColumns - 1) * gridSpacing
+                            let totalImageWidth = CGFloat(numberOfColumns) * imageSize + totalPadding
+                            let leadingPadding = totalWidth - totalImageWidth
+
+                            LazyVGrid(columns: Array(repeating: .init(.flexible(), spacing: gridSpacing), count: numberOfColumns), spacing: gridSpacing) {
+                                ForEach(message.images.indices, id: \.self) { index in
+                                    Image(uiImage: message.images[index])
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: imageSize, height: imageSize)
+                                        .clipped()
+                                        .cornerRadius(10)
+                                        .padding(imagePadding) // Add padding to each image
+                                        .onTapGesture {
+                                            selectedImageIndex = index
+                                            isShowingFullScreen = true
+                                        }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .trailing) // Align grid to the right
+                            .padding(.leading, leadingPadding > 0 ? leadingPadding : 0) // Add leading padding if needed
+                        }
+                        .frame(height: imageSize * CGFloat((message.images.count + 1) / 2)) // Adjust height based on number of images
+                        .padding(.bottom, gridSpacing)
+                    }
+                    Markdown(message.message)
+                        .markdownImageProvider(CustomImageProvider { url in
+                        })
+                        .padding(10)
+                        .foregroundColor(.primary)
+                        .background(userBubbleColor)
+                        .cornerRadius(15)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 15).stroke(Color.accentColor.opacity(highlightInstruction ? 0.7 : 0), lineWidth: 1)
+                        }
+                        .frame(maxWidth: 560, alignment: .trailing)
+                        .textSelection(.enabled)
+                }
+            } else {
+                if shouldCollapseTaskResult {
+                    VStack(alignment: .leading, spacing: 12) {
+                        DisclosureGroup(isExpanded: $isTaskResultExpanded) {
+                            assistantContent.padding(.top, 8)
+                        } label: {
+                            Label("Task result", systemImage: "checklist")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(minHeight: 44, alignment: .leading)
+                                .accessibilityIdentifier("chat.voice.taskResult")
+                        }
+                        .tint(.secondary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 4)
+                        .frame(maxWidth: 680, alignment: .leading)
+                        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+                        if let parentActivity {
+                            parentActivity
+                        }
+                    }
+                    .frame(maxWidth: 680, alignment: .leading)
+                } else {
+                    assistantContent
+                }
+                Spacer()
+            }
+        }
+            .padding([.leading, .trailing], 10)
+            .fullScreenCover(isPresented: $isShowingFullScreen) {
+                FullScreenImageView(isPresented: $isShowingFullScreen, images: message.images, initialIndex: selectedImageIndex)
+            }
+            .sheet(isPresented: $isShowingSources) {
+                MessageSourcesSheet(sources: message.webSources?.viewableEntries ?? [])
+            }
+        }
+    }
+
+    private var shouldCollapseTaskResult: Bool {
+        ChatContentVisibility.collapsesVoiceTaskResult(message, enabled: collapseVoiceTaskResult)
+    }
+
+    private var assistantContent: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 12) {
+                if message.voice?.kind == "task_result" && !shouldCollapseTaskResult {
+                    Label("Task result", systemImage: "checklist").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                }
+                ForEach(renderableContentEntries) { entry in
+                    contentView(for: entry.item, index: entry.index)
+                        .frame(maxWidth: 680, alignment: .leading)
+                }
+
+                ForEach(downloadReferences) { reference in
+                    if let url = URL(string: reference.path) {
+                        Button { openURL(url) } label: {
+                            Label(reference.label, systemImage: "arrow.down.doc")
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(minHeight: 44)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityHint("Downloads this file using your signed-in account, then opens the export options.")
+                    }
+                }
+
+                if let transientReasoningText {
+                    reasoningView(
+                        text: transientReasoningText,
+                        key: "streaming-reasoning",
+                        labelSuffix: reasoningBlockCount > 1 ? " \(reasoningBlockCount)" : nil
+                    )
+                    .frame(maxWidth: 680, alignment: .leading)
+                }
+
+                if showsPendingActivityFooter {
+                    pendingActivityFooter
+                        .frame(maxWidth: 680, alignment: .leading)
+                }
+
+                if message.isRunCancelled {
+                    Label("Run cancelled", systemImage: "stop.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: 680, alignment: .leading)
+                } else if message.isIncomplete {
+                    incompleteResponseFooter
+                        .frame(maxWidth: 680, alignment: .leading)
+                }
+
+                if !message.isRunCancelled,
+                   let pendingApproval = message.pendingApproval,
+                   let approveAction,
+                   let rejectAction {
+                    ToolApprovalCard(
+                        approval: pendingApproval,
+                        decisionInFlight: approvalDecisionInFlight,
+                        onApprove: approveAction,
+                        onReject: rejectAction
+                    )
+                    .frame(maxWidth: 680, alignment: .leading)
+                } else if message.isPending && !message.isRunCancelled && !message.isRealtime && !hasVisibleMessageContent {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .scaleEffect(0.8)
+                        Text("Working...")
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                            .lineLimit(3)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: 680, alignment: .leading)
+                }
+            }
+            if !shouldCollapseTaskResult, let parentActivity {
+                parentActivity
+                    .padding(.leading, 10)
+                    .padding(.top, 8)
+                    .padding(.bottom, 4)
+            }
+            let sourceCount = message.webSources?.viewableEntries.count ?? 0
+            if hasVisibleAssistantText || message.voiceSessionId != nil || sourceCount > 0 {
+                ChatMessageActions(message: message, voice: voiceService, media: imageService,
+                    playbackAllowed: audioPlaybackAllowed && !message.isPending && !message.isIncomplete,
+                    readAloudIsPlaying: readAloudIsPlaying, readAloudIsPreparing: readAloudIsPreparing,
+                    onReadAloud: { readAloudAction(message.message, voiceName, platform) },
+                    onStopReadAloud: stopReadAloud,
+                    onChooseReadAloudVoice: chooseReadAloudVoice,
+                    onVoiceHistory: onVoiceHistory,
+                    sourceCount: sourceCount, onViewSources: sourceCount > 0 && !message.isPending ? { isShowingSources = true } : nil)
+                    .padding(.leading, 10)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func contentView(for item: MessageContentItem, index: Int) -> some View {
+        switch item.type {
+        case "intermediate_text":
+            intermediateMessageView(text: item.text ?? "")
+        case "reasoning_text":
+            reasoningView(
+                text: item.text ?? "",
+                key: item.contentItemId ?? "reasoning-\(index)",
+                labelSuffix: reasoningBlockCount > 1 ? " \(reasoningOrdinal(for: index))" : nil
+            )
+        case "tool_invocation":
+            VStack(alignment: .leading, spacing: 8) {
+                if settingsManager.showToolInvocations || item.hasPendingToolApproval {
+                    ToolInvocationContentView(item: item, onApprovalDecision: realtimeToolApprovalDecisionAction)
+                }
+                if let heading = ImageResultProjection.heading(item) {
+                    Text(heading).font(.subheadline.weight(.semibold))
+                    ForEach(ImageResultProjection.images(item)) { reference in
+                        SavedImageView(reference: reference, service: imageService, onUseForEdit: onUseForEdit)
+                    }
+                }
+            }
+        case "image":
+            if let reference = SavedImageReference(item) {
+                SavedImageView(reference: reference, service: imageService, onUseForEdit: onUseForEdit)
+            }
+        case "audio":
+            if message.voiceSessionId == nil || message.voice?.kind == "task_result", let mediaId = item.mediaId, let imageService {
+                SavedVoiceAudio(mediaId: mediaId, service: imageService, enabled: audioPlaybackAllowed)
+            }
+        default:
+            let text = Markdown(item.text ?? "")
+                .markdownImageProvider(CustomImageProvider { url in
+                })
+                .padding(.horizontal, 10)
+                .padding(.top, followsParentProgress(at: index) ? 0 : 10)
+                .foregroundColor(.primary)
+                .textSelection(.enabled)
+            if hasSources && !message.isPending {
+                text.contextMenu {
+                    Button("View sources", systemImage: "link") { isShowingSources = true }
+                    Button("Copy message", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.message }
+                }
+            } else {
+                text
+            }
+        }
+    }
+
+    private func followsParentProgress(at index: Int) -> Bool {
+        guard index > 0 else { return false }
+        let previous = renderableContentItems[index - 1]
+        return previous.type == "intermediate_text" && previous.contentItemId?.hasPrefix("subagent_update_") == true
+    }
+
+    private func reasoningOrdinal(for index: Int) -> Int {
+        renderableContentItems[0...index].filter { $0.type == "reasoning_text" }.count
+    }
+
+    private func stableContentKey(for item: MessageContentItem, fallbackIndex: Int) -> String {
+        if let toolInvocationId = item.toolInvocationId, !toolInvocationId.isEmpty { return "tool-\(toolInvocationId)" }
+        if item.type == "image", let mediaId = item.mediaId { return "image-\(mediaId)" }
+        if let contentItemId = item.contentItemId, !contentItemId.isEmpty {
+            return "content-\(contentItemId)"
+        }
+
+        if let toolInvocationId = item.toolInvocationId, !toolInvocationId.isEmpty {
+            return "tool-\(toolInvocationId)"
+        }
+
+        let previewText = String((item.text ?? "").prefix(32))
+        return "\(item.type)-\(fallbackIndex)-\(previewText)"
+    }
+
+    private func reasoningView(text: String, key: String, labelSuffix: String?) -> some View {
+        let isExpanded = expandedReasoningKeys.contains(key)
+        let reasoningLabel = labelSuffix.map { "Reasoning summary\($0)" }
+            ?? (message.isPending ? "Live reasoning summary" : "Reasoning summary")
+        let hintLabel = isExpanded ? "Hide summary" : "Tap to expand"
+
+        return VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    if isExpanded {
+                        expandedReasoningKeys.remove(key)
+                    } else {
+                        expandedReasoningKeys.insert(key)
+                    }
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .fill(Color(uiColor: .tertiarySystemFill))
+                            .frame(width: 32, height: 32)
+
+                        Image(systemName: "brain.head.profile")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Color.primary.opacity(isExpanded ? 0.95 : 0.82))
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(reasoningLabel)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+
+                        Text(hintLabel)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer(minLength: 0)
+
+                    Image(systemName: isExpanded ? "chevron.up.circle.fill" : "chevron.down.circle.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.secondary.opacity(0.9))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(Color(uiColor: .secondarySystemBackground))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .stroke(Color.white.opacity(isExpanded ? 0.08 : 0.04), lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+
+            if isExpanded {
+                Markdown(text)
+                    .markdownImageProvider(CustomImageProvider { url in
+                    })
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 16)
+                    .padding(.trailing, 14)
+                    .padding(.bottom, 14)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(Color(uiColor: .secondarySystemBackground).opacity(isExpanded ? 0.72 : 0.001))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(Color(uiColor: .separator).opacity(isExpanded ? 0.3 : 0), lineWidth: 1)
+        )
+        .padding(.vertical, 1)
+    }
+
+    @ViewBuilder
+    private func intermediateMessageView(text: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Markdown(text)
+                .markdownImageProvider(CustomImageProvider { url in
+                })
+                .font(.callout)
+                .foregroundStyle(.primary.opacity(0.88))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 12)
+        .padding(.vertical, 11)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color(uiColor: .secondarySystemBackground))
+        )
+        .overlay(
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(Color.white.opacity(0.05), lineWidth: 1)
+
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(Color.secondary.opacity(0.38))
+                    .frame(width: 3)
+                    .padding(.vertical, 10)
+                    .padding(.leading, 7)
+            }
+        )
+        .shadow(color: Color.black.opacity(0.08), radius: 8, x: 0, y: 2)
+    }
+
+    private var pendingActivityFooter: some View {
+        HStack(spacing: 8) {
+            ProgressView()
+                .scaleEffect(0.72)
+
+            Text("Continuing…")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            Capsule(style: .continuous)
+                .fill(Color(uiColor: .secondarySystemBackground))
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .stroke(Color.white.opacity(0.05), lineWidth: 1)
+        )
+    }
+
+    private var incompleteResponseFooter: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.orange)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Response not completed")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+
+                Text("GAIA kept the partial response above.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.orange.opacity(0.10))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Color.orange.opacity(0.22), lineWidth: 1)
+        )
+    }
+}
+
+private struct ToolInvocationContentView: View {
+    let item: MessageContentItem
+    let onApprovalDecision: ((String, RunApprovalDecisionInFlight, @escaping (Error?) -> Void) -> Void)?
+
+    @State private var isExpanded = false
+    @State private var isShowingArgumentPreview = false
+    @State private var isShowingResultPreview = false
+    @State private var approvalDecisionInFlight: RunApprovalDecisionInFlight?
+    @State private var approvalErrorMessage: String?
+    @State private var submittedApprovalId: String?
+
+    private var displayArguments: RunApprovalDisplayArguments? {
+        displayArguments(from: item.displayArguments)
+    }
+
+    private var displayResult: RunApprovalDisplayArguments? {
+        displayArguments(from: item.displayResult)
+    }
+
+    private var argumentPreviewValue: JSONValue? {
+        if displayArguments != nil {
+            return nil
+        }
+
+        return item.displayArguments
+    }
+
+    private var resultPreviewValue: JSONValue? {
+        if displayResult != nil {
+            return nil
+        }
+
+        return item.displayResult
+    }
+
+    private var invitationToolTitle: String? {
+        switch item.functionName {
+        case "microsoft_calendar_respond": "Outlook invitation response"
+        case "google_calendar_respond": "Google Calendar invitation response"
+        default: nil
+        }
+    }
+
+    private var outlookResponseNotice: String? {
+        guard item.functionName == "microsoft_calendar_respond", item.status == "completed",
+              let result = (displayResult?.value ?? resultPreviewValue)?.objectValue,
+              result["provider"] == .string("microsoft"),
+              result["status"] == .string("accepted") || result["status"] == .string("succeeded") else { return nil }
+        switch result["notifications"]?.stringValue {
+        case "response_requested": return "Outlook accepted the RSVP request. Delivery to the organizer is unconfirmed."
+        case "response_suppressed": return "Outlook accepted the RSVP request without notifying the organizer."
+        default: return nil
+        }
+    }
+
+    private var hasDetails: Bool {
+        displayArguments != nil || displayResult != nil || argumentPreviewValue != nil || resultPreviewValue != nil
+    }
+
+    private var canSubmitApprovalDecision: Bool {
+        item.hasPendingToolApproval && onApprovalDecision != nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: iconName)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(statusColor)
+
+                ToolInvocationHeading(title: invitationToolTitle ?? item.functionName ?? item.toolId ?? "Tool", isExpanded: isExpanded) {
+                    Text(statusLabel)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(statusColor)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(statusColor.opacity(0.12))
+                        )
+                }
+                .layoutPriority(1)
+
+                if hasDetails {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            isExpanded.toggle()
+                        }
+                    } label: {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if let outlookResponseNotice {
+                Text(outlookResponseNotice)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if hasDetails && isExpanded {
+                VStack(alignment: .leading, spacing: 12) {
+                    if invitationToolTitle != nil, let name = item.functionName {
+                        LabeledContent("Tool") { Text(verbatim: name) }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let displayArguments {
+                        ApprovalArgumentsView(
+                            displayArguments: displayArguments,
+                            title: "Arguments",
+                            copyAccessibilityLabel: "Copy sanitized tool arguments as JSON",
+                            maxVisibleRows: 5
+                        )
+                    }
+
+                    if let argumentPreviewValue {
+                        detailPreviewSection(
+                            title: "Arguments",
+                            value: argumentPreviewValue,
+                            isExpanded: $isShowingArgumentPreview,
+                            copyAccessibilityLabel: "Copy tool arguments as JSON"
+                        )
+                    }
+
+                    if let displayResult {
+                        ApprovalArgumentsView(
+                            displayArguments: displayResult,
+                            title: "Result",
+                            copyAccessibilityLabel: "Copy sanitized tool result as JSON",
+                            maxVisibleRows: 5
+                        )
+                    }
+
+                    if let resultPreviewValue {
+                        detailPreviewSection(
+                            title: "Result",
+                            value: resultPreviewValue,
+                            isExpanded: $isShowingResultPreview,
+                            copyAccessibilityLabel: "Copy tool result as JSON"
+                        )
+                    }
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
+            if canSubmitApprovalDecision, let pendingApproval = item.pendingApproval {
+                ToolApprovalCard(
+                    approval: pendingApproval,
+                    decisionInFlight: approvalDecisionInFlight,
+                    onApprove: {
+                        submitApprovalDecision(.approving, approvalRequestId: pendingApproval.approvalRequestId)
+                    },
+                    onReject: {
+                        submitApprovalDecision(.rejecting, approvalRequestId: pendingApproval.approvalRequestId)
+                    }
+                )
+
+                if let approvalErrorMessage {
+                    Text(approvalErrorMessage)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 4)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(uiColor: .secondarySystemBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(Color.white.opacity(0.05), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.08), radius: 8, x: 0, y: 2)
+        .onChange(of: item.pendingApproval?.approvalRequestId) { _, _ in
+            submittedApprovalId = nil
+            approvalDecisionInFlight = nil
+            approvalErrorMessage = nil
+        }
+    }
+
+    private func submitApprovalDecision(_ decision: RunApprovalDecisionInFlight, approvalRequestId: String) {
+        guard approvalDecisionInFlight == nil, let onApprovalDecision else {
+            return
+        }
+
+        approvalErrorMessage = nil
+        submittedApprovalId = approvalRequestId
+        approvalDecisionInFlight = decision
+        onApprovalDecision(approvalRequestId, decision) { error in
+            guard submittedApprovalId == approvalRequestId, let error else {
+                return
+            }
+
+            approvalDecisionInFlight = nil
+            approvalErrorMessage = error.localizedDescription
+        }
+    }
+
+    @ViewBuilder
+    private func detailPreviewSection(
+        title: String,
+        value: JSONValue,
+        isExpanded: Binding<Bool>,
+        copyAccessibilityLabel: String
+    ) -> some View {
+        ToolInvocationPreviewSection(
+            title: title,
+            value: value,
+            isExpanded: isExpanded,
+            copyAccessibilityLabel: copyAccessibilityLabel
+        )
+    }
+
+    private func displayArguments(from value: JSONValue?) -> RunApprovalDisplayArguments? {
+        guard let objectValue = value?.objectValue,
+              let payloadValue = objectValue["value"] else {
+            return nil
+        }
+
+        let redactions = objectValue["redactions"]?.arrayValue?.compactMap { entry -> RunApprovalArgumentRedaction? in
+            guard let object = entry.objectValue,
+                  let path = object["path"]?.stringValue,
+                  let reason = object["reason"]?.stringValue else {
+                return nil
+            }
+
+            return RunApprovalArgumentRedaction(path: path, reason: reason)
+        } ?? []
+
+        let collapsed = objectValue["collapsed"]?.arrayValue?.compactMap { entry -> RunApprovalCollapsedArgumentField? in
+            guard let object = entry.objectValue,
+                  let path = object["path"]?.stringValue,
+                  let reason = object["reason"]?.stringValue else {
+                return nil
+            }
+
+            return RunApprovalCollapsedArgumentField(
+                path: path,
+                label: object["label"]?.stringValue,
+                reason: reason
+            )
+        } ?? []
+
+        return RunApprovalDisplayArguments(
+            value: payloadValue,
+            redactions: redactions,
+            collapsed: collapsed
+        )
+    }
+
+    private var statusLabel: String {
+        item.toolStatusLabel
+    }
+
+    private var statusColor: Color {
+        switch item.status {
+        case "completed", "approved":
+            return .green
+        case "failed", "rejected", "denied":
+            return .red
+        case "requires_approval":
+            return .orange
+        default:
+            return .blue
+        }
+    }
+
+    private var iconName: String {
+        switch item.status {
+        case "completed", "approved":
+            return "checkmark.circle.fill"
+        case "failed", "rejected", "denied":
+            return "xmark.octagon.fill"
+        case "requires_approval":
+            return "hand.raised.fill"
+        default:
+            return "wrench.and.screwdriver.fill"
+        }
+    }
+}
+
+private struct ToolInvocationPreviewSection: View {
+    let title: String
+    let value: JSONValue
+    @Binding var isExpanded: Bool
+    let copyAccessibilityLabel: String
+
+    @State private var copyState: CopyState = .idle
+
+    private enum CopyState {
+        case idle
+        case copied
+    }
+
+    private var formattedValue: String {
+        value.prettyPrintedDescription ?? value.inlineDescription
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top) {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+
+                Spacer(minLength: 12)
+
+                Button {
+                    UIPasteboard.general.string = formattedValue
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        copyState = .copied
+                    }
+
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.6))
+                        await MainActor.run {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                copyState = .idle
+                            }
+                        }
+                    }
+                } label: {
+                    Label(copyState == .copied ? "Copied" : "Copy", systemImage: copyState == .copied ? "checkmark.circle.fill" : "doc.on.doc")
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .accessibilityLabel(copyState == .copied ? "Copied" : copyAccessibilityLabel)
+                .buttonStyle(.plain)
+                .foregroundStyle(copyState == .copied ? Color.green : Color.accentColor)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(
+                            copyState == .copied
+                                ? Color.green.opacity(0.14)
+                                : Color.accentColor.opacity(0.14)
+                        )
+                )
+            }
+
+            DisclosureGroup(isExpanded: $isExpanded) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(formattedValue)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                }
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color(uiColor: .tertiarySystemBackground).opacity(0.92))
+                )
+                .padding(.top, 10)
+            } label: {
+                Text("JSON details")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+#if DEBUG
+/// Only the explicitly launched offline acceptance surface installs this protocol.
+private final class SourceIconFixtureProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else { return }
+
+        let failed = url.lastPathComponent == "failed.png"
+        let data = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).pngData { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 7, y: 3, width: 6, height: 7))
+            UIColor.black.setFill()
+            context.fill(CGRect(x: 7, y: 10, width: 6, height: 7))
+        }
+        let response = HTTPURLResponse(url: url, statusCode: failed ? 404 : 200,
+                                       httpVersion: nil, headerFields: ["Content-Type": "image/png"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+/// Offline acceptance of the production ChatRow and Sources sheet. No auth or services.
+struct WebSourcesAcceptanceView: View {
+    @State private var scenario = "Saved answer"
+    @State private var readAloudCount = 0
+    @State private var showsEmptySources = false
+    private let scenarios = ["Saved answer", "Source only", "Icons", "Untitled pages", "Voice task result", "Empty sheet", "Legacy", "Unsafe only", "Explicit clear"]
+
+    private var message: ChatMessage {
+        let iconEntries = [
+            source("icon-search", "https://example.com/icon", "Recorded site icon", false, icon: "https://icons.example.com/fixture.png"),
+            source("icon-open", "https://example.com/icon#open", "Recorded site icon", true, icon: "https://icons.example.com/fixture.png"),
+            source("missing-icon", "https://example.com/missing", "Missing icon uses globe", false),
+            source("invalid-icon", "https://example.com/invalid", "Invalid icon uses globe", false, icon: "http://localhost/icon"),
+            source("failed-icon", "https://example.com/failed", "Failed icon uses globe", false, icon: "https://icons.example.com/failed.png")
+        ]
+        let entries: [MessageWebSource]
+        switch scenario {
+        case "Icons":
+            entries = iconEntries
+        case "Untitled pages":
+            entries = [
+                source("root", "https://example.com/", "", false),
+                source("guide", "https://example.com/guide/start?ref=fixture", "example.com", false)
+            ]
+        default:
+            entries = [
+                source("consulted", "https://example.org/consulted", "Other retrieved source", false),
+                source("cited", "https://example.com/", "[Literal title](javascript:bad) <b>saved evidence</b>", true),
+                source("duplicate", "https://EXAMPLE.com:443/#search-result", "Distinct capture of same URL", false),
+                source("unsafe-js", "javascript:alert(1)", "UNSAFE JAVASCRIPT", false),
+                source("unsafe-data", "data:text/html,bad", "UNSAFE DATA", false),
+                source("unsafe-file", "file:///tmp/bad", "UNSAFE FILE", false),
+                source("unsafe-user", "https://user:password@example.com/", "UNSAFE CREDENTIALS", false),
+                source("unsafe-control", "https://example.com/\nunsafe", "UNSAFE CONTROL", false)
+            ]
+        }
+        let sources: MessageWebSources? = scenario == "Legacy" ? nil : MessageWebSources(
+            version: 1,
+            entries: scenario == "Explicit clear" ? [] : scenario == "Unsafe only" ? entries.filter { $0.safeURL == nil } : entries
+        )
+        return ChatMessage(
+            id: "native-sources-\(scenario)",
+            message: scenario == "Source only" ? "" : "Saved **Markdown answer** remains unchanged.",
+            isUser: false,
+            voice: scenario == "Voice task result" ? MessageVoiceMetadata(sessionId: "fixture", kind: "task_result", taskId: nil, runId: nil) : nil,
+            webSources: sources
+        )
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Menu("Fixture: \(scenario)") {
+                        ForEach(scenarios, id: \.self) { value in
+                            Button(value) { scenario = value }
+                        }
+                    }
+                    .accessibilityIdentifier("sources-fixture-selector")
+                    Text("Offline Sources acceptance").font(.headline)
+                    if scenario == "Empty sheet" {
+                        Button("View empty Sources") { showsEmptySources = true }
+                            .sheet(isPresented: $showsEmptySources) {
+                                MessageSourcesSheet(sources: [])
+                            }
+                    }
+                    ChatRow(
+                        message: message, voiceName: "", platform: "",
+                        readAloudAction: { _, _, _ in readAloudCount += 1 },
+                        approvalDecisionInFlight: nil, approveAction: nil, rejectAction: nil,
+                        realtimeToolApprovalDecisionAction: nil, stopReadAloud: {}
+                    )
+                    .id(scenario)
+                    Text("Read Aloud requests: \(readAloudCount)")
+                }
+                .padding()
+            }
+            .navigationTitle("Sources fixture")
+        }
+        .preferredColorScheme(ProcessInfo.processInfo.arguments.contains("--sources-dark") ? .dark : nil)
+        .tint(.primary)
+    }
+
+    private func source(_ id: String, _ url: String, _ title: String, _ cited: Bool, icon: String? = nil) -> MessageWebSource {
+        MessageWebSource(sourceRef: id, toolInvocationId: "fixture-\(id)", url: url,
+                         title: title, faviconUrl: icon, observedKind: cited ? .extractedPage : .searchResult,
+                         observedAt: "2026-10-20T12:00:00Z", citedInAnswer: cited)
+    }
+}
+#endif

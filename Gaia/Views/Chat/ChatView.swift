@@ -1,0 +1,1828 @@
+import GaiaSDK
+import SwiftUI
+import PhotosUI
+
+struct ChatView: View {
+    private struct ConversationReadState: Equatable {
+        let hasUnread: Bool
+        let latestMessageSequence: Int?
+        let lastReadMessageSequence: Int?
+    }
+
+    @StateObject var viewModel: ChatViewModel
+    @StateObject private var subagentActivity: SubagentActivityModel
+    private struct ChatDesktop: Identifiable, Equatable {
+        let id, parent: String
+        var generation: Int?
+    }
+    @State private var selectedDesktop: ChatDesktop?
+    @State private var verifiedDesktops: [ChatDesktop] = []
+    private var desktopCandidates: [ChatDesktop] {
+        guard let run = viewModel.activeRunId else { return [] }
+        var seen = Set<String>()
+        return viewModel.messages.filter { !$0.isUser && $0.runId == run }.flatMap(\.content).compactMap { item in
+            guard item.type == "tool_invocation", item.status == "completed",
+                  ["workspace_run_start", "workspace_gui_run_start"].contains(item.functionName ?? ""),
+                  let result = item.displayResult?.objectValue?["value"]?.objectValue,
+                  result["status"] == .string("running"), let id = result["runId"]?.stringValue,
+                  UUID(uuidString: id) != nil, seen.insert(id).inserted else { return nil }
+            return ChatDesktop(id: id, parent: run)
+        }
+    }
+    @State private var selectedSubagentParent: SubagentInspectionSelection?
+    @State private var pendingSubagentSelection: SubagentInspectionSelection?
+    @State private var activityConversationId: String?
+    @StateObject private var conversationRuns: ConversationRunsViewModel
+    @State private var isChatVisible = false
+    @State private var isShowingChatSettings = false
+    @State private var showReadAloudVoiceSelection = false
+    @State private var pendingReadAloudMessage: ChatMessage?
+    @State private var isShowingPhotoPicker = false
+    @State private var isShowingCamera = false
+    @State private var didHandleCameraLaunch = false
+    @State private var selectedPhotoItems: [PhotosPickerItem] = []
+    @State private var capturedImage: UIImage?
+    @State private var showingError = false
+
+    @State private var scrollState = ChatScrollControllerState()
+    @State private var historyWindow = ChatHistoryWindow()
+    @State private var initialConversationScrollTask: Task<Void, Never>?
+    @State private var scrollToBottomTask: Task<Void, Never>?
+    @State private var messageInputHeight: CGFloat = 0
+    @StateObject private var inlineVoiceCallManager: VoiceSessionManager
+    @State private var inlineVoiceGeneration = UUID()
+    @State private var showLiveDetails = false
+    @State private var showActivity = false
+    @State private var voiceHistory: VoiceHistorySelection?
+    @State private var showCallHistory = false
+    @State private var isShowingInlineVoiceCall = false
+    @State private var isInlineVoiceCallExpanded = false
+    @State private var isShowingInlineVoiceOptions = false
+    @State private var isPreparingInlineVoiceCall = false
+    @State private var inlineVoiceCallError: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    
+    @EnvironmentObject var settingsManager: SettingsManager
+    @EnvironmentObject private var appSession: AppSessionStore
+    
+    let services: ServiceBundle
+    private let initialConversation: Chat?
+    let draftAssistant: Assistant?
+    let draftInstructions: String?
+    let opensCameraOnAppear: Bool
+
+    init(
+        viewModel: ChatViewModel,
+        services: ServiceBundle,
+        initialConversation: Chat? = nil,
+        draftAssistant: Assistant? = nil,
+        draftInstructions: String? = nil,
+        opensCameraOnAppear: Bool = false
+    ) {
+        _viewModel = StateObject(wrappedValue: viewModel)
+        _subagentActivity = StateObject(wrappedValue: SubagentActivityModel(service: services.subagentsService))
+        _inlineVoiceCallManager = StateObject(wrappedValue: VoiceSessionManager(services: services))
+        _conversationRuns = StateObject(wrappedValue: ConversationRunsViewModel(service: services.runsService))
+        self.services = services
+        self.initialConversation = initialConversation
+        self.draftAssistant = draftAssistant
+        self.draftInstructions = draftInstructions
+        self.opensCameraOnAppear = opensCameraOnAppear
+    }
+
+    @MainActor
+    func convertDataToImage() {
+        if !selectedPhotoItems.isEmpty {
+            for eachItem in selectedPhotoItems {
+                Task {
+                    if let imageData = try? await eachItem.loadTransferable(type: Data.self),
+                       let image = UIImage(data: imageData) {
+                        viewModel.selectedImages.append(image)
+                    }
+                }
+            }
+        }
+
+        selectedPhotoItems.removeAll()
+    }
+    
+    @MainActor
+    func handleCapturedImage() {
+        if let image = capturedImage {
+            viewModel.selectedImages.append(image)
+            capturedImage = nil
+        }
+    }
+    
+    private var navigationContent: some View {
+        chatContent
+            .navigationDestination(item: $selectedSubagentParent) { selection in
+                SubagentOverviewView(activity: subagentActivity, selection: selection, services: services,
+                    audioPlaybackAllowed: !inlineVoiceCallManager.isConnected, activeRunId: viewModel.activeRunId,
+                    activeDelegatedParent: { viewModel.delegationPolicyReady && viewModel.resolvedDelegationEnabled ? viewModel.activeRunId : nil },
+                    parentTaskTitle: { parent in viewModel.messages.first { $0.id == parent.triggerMessageId }?.message })
+            }
+            .sheet(item: $selectedDesktop) { desktop in
+                NavigationStack {
+                    WorkspaceDesktopView(service: services.computers, workspaceId: desktop.id, expectedParent: desktop.parent, expectedGeneration: desktop.generation)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { selectedDesktop = nil } } }
+                }
+            }
+            .navigationBarItems(trailing: chatToolbarButtons)
+            .navigationTitle(chatNavigationTitle)
+            .toolbarBackground(ProcessInfo.processInfo.isiOSAppOnMac ? .visible : .automatic, for: .navigationBar)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .tabBar)
+            .sheet(isPresented: $isShowingChatSettings, onDismiss: {
+                if let selection = pendingSubagentSelection {
+                    pendingSubagentSelection = nil
+                    if selection.conversationId == viewModel.currentChatId {
+                        selectedSubagentParent = selection
+                    }
+                }
+                Task { await viewModel.refreshDelegationPolicy() }
+            }) {
+                chatSettingsSheet
+            }
+            .sheet(isPresented: $showReadAloudVoiceSelection, onDismiss: {
+                defer { pendingReadAloudMessage = nil }
+                guard let message = pendingReadAloudMessage,
+                      settingsManager.selectedVoice != "Voice 1",
+                      settingsManager.selectedVoicePlatform != "All",
+                      !inlineVoiceCallManager.isConnected, !isPreparingInlineVoiceCall else { return }
+                viewModel.fetchSpeech(for: message.message, voiceName: settingsManager.selectedVoice,
+                    platform: settingsManager.selectedVoicePlatform, messageId: message.id)
+            }) {
+                NavigationStack {
+                    VoiceSelectionView(showingVoiceSelection: $showReadAloudVoiceSelection, services: services)
+                }
+            }
+            .photosPicker(
+                isPresented: $isShowingPhotoPicker,
+                selection: $selectedPhotoItems,
+                maxSelectionCount: 6,
+                matching: .any(of: [.images, .screenshots])
+            )
+    }
+
+    private var callPresentationContent: some View {
+        navigationContent
+            .sheet(isPresented: $isShowingCamera, onDismiss: handleCapturedImage) {
+                CameraPicker(image: $capturedImage)
+            }
+            .sheet(isPresented: $isShowingInlineVoiceOptions) {
+                inlineVoiceOptionsSheet
+                    .presentationDetents([.medium])
+                    .presentationDragIndicator(.visible)
+            }
+            .sheet(isPresented: $showLiveDetails) {
+                if let session = inlineVoiceCallManager.liveSession {
+                    NavigationStack {
+                        LiveCallDetails(session: session, services: services, initialPage: showActivity ? .activity : .conversation)
+                            .navigationTitle("Call details")
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar {
+                                ToolbarItem(placement: .confirmationAction) {
+                                    Button("Done") { showLiveDetails = false }
+                                }
+                            }
+                    }
+                    .modifier(GoogleDownloadPresentation(service: services.integrationService))
+                }
+            }
+            .onAppear(perform: handleChatAppear)
+            .sheet(item: $voiceHistory) { selection in VoiceSessionHistory(selection: selection, services: services) }
+            .sheet(isPresented: $showCallHistory) {
+                if let id = viewModel.currentChatId { VoiceConversationHistory(conversationId: id, services: services).id(id) }
+            }
+    }
+
+    private var lifecycleContent: some View {
+        callPresentationContent
+            .onChange(of: inlineVoiceCallManager.liveState.connection) { _, connection in
+                if inlineVoiceCallManager.usesLive && connection == .closed {
+                    inlineVoiceGeneration = UUID()
+                    isPreparingInlineVoiceCall = false
+                    inlineVoiceCallError = nil
+                    viewModel.resetRealtimeSessionState()
+                    withAnimation(.snappy(duration: 0.2, extraBounce: 0)) {
+                        isInlineVoiceCallExpanded = false
+                        isShowingInlineVoiceCall = false
+                    }
+                }
+                if connection == .closed || connection == .failed {
+                    viewModel.fetchMessages(showLoadingOverlay: false)
+                }
+            }
+            .task(id: desktopCandidates) { await refreshChatDesktops(desktopCandidates) }
+            .task(id: viewModel.currentChatId) { await viewModel.refreshComputerSelection() }
+            .onChange(of: viewModel.currentChatId) { _, conversationId in
+                handleConversationIdChange(conversationId)
+            }
+            .onChange(of: currentConversationAssistantId) { _, assistantId in
+                Task {
+                    await viewModel.syncAssistantContext(conversationAssistantId: assistantId)
+                }
+            }
+            .onChange(of: currentConversationModel) { _, model in
+                if let model {
+                    viewModel.setModel(model: model)
+                }
+            }
+            .onChange(of: settingsManager.showIntermediateMessages) { _, isEnabled in
+                viewModel.setShowIntermediateMessages(isEnabled)
+            }
+            .onChange(of: settingsManager.showReasoningText) { _, isEnabled in
+                viewModel.setShowReasoningText(isEnabled)
+            }
+            .onChange(of: settingsManager.showToolInvocations) { _, isEnabled in
+                viewModel.setShowToolInvocations(isEnabled)
+            }
+            .onChange(of: settingsManager.showRunStatusAndDuration) { _, _ in
+                updateRunStatusObservation()
+            }
+            .onChange(of: viewModel.activeRunId) { _, run in
+                if selectedDesktop?.parent != run { selectedDesktop = nil }
+                updateRunStatusObservation()
+            }
+            .onChange(of: viewModel.settledRunStatuses) { _, _ in
+                updateRunStatusObservation()
+            }
+            .onDisappear(perform: handleChatDisappear)
+            .task(id: SubagentDiscoveryScope(conversationId: viewModel.currentChatId, activeRunId: viewModel.activeRunId)) {
+                if activityConversationId != viewModel.currentChatId {
+                    subagentActivity.reset()
+                    activityConversationId = viewModel.currentChatId
+                    selectedSubagentParent = nil
+                }
+                await subagentActivity.observe(scope: SubagentDiscoveryScope(
+                    conversationId: viewModel.currentChatId, activeRunId: viewModel.activeRunId))
+            }
+    }
+
+    var body: some View {
+        lifecycleContent
+            .onChange(of: viewModel.latestLoadedPersistedSequence) { _, _ in
+                markConversationReadIfNeeded()
+                updateRunStatusObservation()
+            }
+            .onChange(of: currentConversationReadState) { _, _ in
+                markConversationReadIfNeeded()
+            }
+            .onChange(of: currentConversationLatestSequence) { _, latestSequence in
+                handleConversationLatestSequenceChange(latestSequence)
+            }
+            .onChange(of: viewModel.errorMessage) { _, newValue in
+                showingError = (newValue?.isEmpty == false)
+            }
+            .onChange(of: selectedPhotoItems) { _, _ in
+                convertDataToImage()
+            }
+            .onChange(of: scenePhase) { _, newPhase in
+                updateRunStatusObservation()
+                guard newPhase == .active else {
+                    return
+                }
+
+                viewModel.refreshPendingRunStateIfNeeded()
+            }
+            .simultaneousGesture(chatDismissKeyboardGesture)
+            .alert("Chat Error", isPresented: $showingError, actions: {
+                Button("OK", role: .cancel) {
+                    viewModel.errorMessage = nil
+                }
+            }, message: {
+                Text(viewModel.errorMessage ?? "An unknown chat error occurred.")
+            })
+    }
+
+    private var chatContent: some View {
+        ZStack {
+            Color(uiColor: .systemBackground)
+                .ignoresSafeArea()
+            
+            VStack {
+                if viewModel.isPlayingAudio || AudioService.shared.isPaused {
+                    AudioPlayerView(audioService: AudioService.shared, isPlaying: $viewModel.isPlayingAudio)
+                        .gaiaReadableContent()
+                        .transition(.move(edge: .top))
+                }
+
+                ScrollViewReader { proxy in
+                    messageScrollView(proxy: proxy)
+                        .safeAreaInset(edge: .bottom, spacing: 0) {
+                            messageInputInset
+                        }
+                        .overlay(alignment: .bottom) {
+                            scrollToBottomButtonOverlay(proxy: proxy)
+                        }
+                        .onPreferenceChange(MessageInputHeightPreferenceKey.self) { height in
+                            guard height > 0,
+                                  abs(messageInputHeight - height) > 0.5 else {
+                                return
+                            }
+
+                            messageInputHeight = height
+
+                            guard !viewModel.messages.isEmpty else {
+                                return
+                            }
+
+                            if !scrollState.hasPerformedInitialConversationScroll {
+                                scheduleInitialConversationScrollToBottom(proxy: proxy)
+                            } else if scrollState.shouldAutoFollowStreaming || scrollState.isNearBottom {
+                                scrollToBottom(proxy: proxy, animated: false)
+                            }
+                        }
+                }
+            }
+            
+            // History can finish loading before its initial scroll position is ready.
+            // Keep feedback visible until the hidden message list can be revealed.
+            if viewModel.isLoading || shouldHideScrollContentForInitialPositioning {
+                LoadingOverlay()
+            }
+
+            if isShowingInlineVoiceCall {
+                VStack(spacing: 6) {
+                    if inlineVoiceCallManager.usesLive, let session = inlineVoiceCallManager.liveSession {
+                        LiveCallDetailsEntry(tasks: session.tasks) {
+                            showActivity = session.tasks.needsAttention
+                            showLiveDetails = true
+                        }.frame(maxWidth: 560)
+                    }
+                    inlineVoiceCallPanel
+                }
+                    .padding(.horizontal, 16)
+                    .padding(.top, inlineVoiceCallOverlayTopPadding)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .zIndex(20)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var chatSettingsSheet: some View {
+        if viewModel.currentChatId == nil {
+            NavigationStack {
+                Form {
+                    Section {
+                        if viewModel.draftAssistant == nil {
+                            Toggle("Allow subagents", isOn: $viewModel.draftDelegationEnabled)
+                        } else {
+                            Text("New assistant chats start with their assistant’s saved subagent setting.")
+                        }
+                    } header: {
+                        Text("Subagents")
+                    } footer: {
+                        Text("Let GAIA delegate parts of a task to workers you can inspect and manage.")
+                    }
+                }
+                .gaiaReadableListContent()
+                .navigationTitle("New chat settings")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { isShowingChatSettings = false }
+                    }
+                }
+            }
+        } else {
+            ChatSettingsView(
+                viewModel: ChatSettingsViewModel(
+                    services: services,
+                    chatId: viewModel.currentChatId,
+                    initialChat: currentConversation,
+                    initialAssistant: viewModel.activeAssistant
+                ),
+                services: services,
+                openSubagents: {
+                    guard let conversationId = viewModel.currentChatId else { return }
+                    pendingSubagentSelection = SubagentInspectionSelection(conversationId: conversationId)
+                    isShowingChatSettings = false
+                }
+            )
+        }
+    }
+
+    private var chatDesktops: [ChatDesktop] {
+        verifiedDesktops.filter { $0.parent == viewModel.activeRunId }
+    }
+
+    private func refreshChatDesktops(_ candidates: [ChatDesktop]) async {
+        verifiedDesktops = []
+        guard !candidates.isEmpty else { return }
+        let service = services.computers
+        while !Task.isCancelled {
+            var available = [ChatDesktop]()
+            for candidate in candidates {
+                guard !Task.isCancelled, !service.authorizationLost else { return }
+                if let binding = try? await service.desktopBinding(workspace: candidate.id, viewId: UUID().uuidString,
+                                                                    parent: candidate.parent, generation: nil) {
+                    available.append(ChatDesktop(id: candidate.id, parent: candidate.parent, generation: binding.generation))
+                }
+            }
+            guard !Task.isCancelled, !service.authorizationLost, desktopCandidates == candidates else { return }
+            verifiedDesktops = available
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+        }
+    }
+
+    private var chatToolbarButtons: some View {
+        HStack(spacing: 8) {
+            Button { showCallHistory = true } label: { Image(systemName: "clock.arrow.circlepath") }
+                .accessibilityLabel("Call history")
+                .disabled(viewModel.currentChatId == nil || isShowingInlineVoiceCall)
+            Button(action: {
+                presentVoiceOptions()
+            }) {
+                Image(systemName: "headphones")
+            }
+            .accessibilityLabel("Voice options")
+
+            Menu {
+                ForEach(Array(chatDesktops.enumerated()), id: \.element.id) { index, desktop in
+                    Button(chatDesktops.count == 1 ? "Open desktop" : "Open desktop \(index + 1)", systemImage: "desktopcomputer") { selectedDesktop = desktop }
+                }
+                if let conversationId = viewModel.currentChatId {
+                    Button {
+                        selectedSubagentParent = SubagentInspectionSelection(conversationId: conversationId)
+                    } label: {
+                        Label("Subagents", systemImage: "person.2")
+                    }
+                    .accessibilityIdentifier("subagents.open.conversation")
+                }
+                Button {
+                    isShowingChatSettings = true
+                } label: {
+                    Label("Chat settings", systemImage: "info.circle")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .accessibilityLabel("Conversation options")
+        }
+    }
+
+    private var chatNavigationTitle: String {
+        if let title = currentConversation?.title.trimmingCharacters(in: .whitespacesAndNewlines),
+           !title.isEmpty {
+            return title
+        }
+        return viewModel.activeAssistant?.name ?? (viewModel.currentChatId == nil ? "New chat" : "Conversation")
+    }
+
+    private var emptyChatGuidance: some View {
+        VStack(spacing: 12) {
+            if !typeSize.isAccessibilitySize {
+                Image(systemName: "bubble.left.and.text.bubble.right")
+                    .font(.title)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            Text("Ask GAIA anything")
+                .font(.title2.weight(.semibold))
+            Text("Start with a question, add a photo, or talk with GAIA.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(24)
+        .frame(maxWidth: 420)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, typeSize.isAccessibilitySize ? 0 : 32)
+    }
+
+    private var chatDismissKeyboardGesture: some Gesture {
+        DragGesture(minimumDistance: 12)
+            .onEnded { value in
+                let isDownwardSwipe = value.translation.height > 28
+                let isMostlyVertical = abs(value.translation.height) > abs(value.translation.width)
+
+                if isDownwardSwipe && isMostlyVertical {
+                    dismissKeyboard()
+                }
+            }
+    }
+
+    private func handleChatAppear() {
+        isChatVisible = true
+        updateRunStatusObservation()
+        historyWindow.synchronize(with: displayMessages.map(\.id))
+        viewModel.resumeChatObservation()
+        viewModel.setShowIntermediateMessages(settingsManager.showIntermediateMessages)
+        viewModel.setShowReasoningText(settingsManager.showReasoningText)
+        viewModel.setShowToolInvocations(settingsManager.showToolInvocations)
+        viewModel.setDraftAssistant(draftAssistant)
+        viewModel.loadIfNeeded()
+        viewModel.refreshPendingRunStateIfNeeded()
+        viewModel.setModel(model: currentConversationModel ?? draftAssistant?.model ?? settingsManager.selectedModel)
+        appSession.setActiveConversation(viewModel.currentChatId)
+
+        Task {
+            await viewModel.loadAssistantCatalogIfNeeded()
+            await viewModel.syncAssistantContext(conversationAssistantId: currentConversationAssistantId)
+            await viewModel.refreshDelegationPolicy()
+        }
+
+        if let chatId = viewModel.currentChatId {
+            Task {
+                await appSession.markNotificationsReadForConversation(chatId)
+            }
+        }
+
+        if opensCameraOnAppear && !didHandleCameraLaunch {
+            didHandleCameraLaunch = true
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                isShowingCamera = true
+            }
+        }
+    }
+
+    private func handleConversationIdChange(_ conversationId: String?) {
+        updateRunStatusObservation()
+        resetScrollStateForConversationChange()
+
+        appSession.setActiveConversation(conversationId)
+
+        Task {
+            await viewModel.syncAssistantContext(conversationAssistantId: currentConversationAssistantId)
+        }
+
+        if let conversationId {
+            Task {
+                await appSession.markNotificationsReadForConversation(conversationId)
+            }
+        }
+    }
+
+    private func handleChatDisappear() {
+        isChatVisible = false
+        conversationRuns.suspend()
+        // Hidden Run metadata stops even when same-chat inspection preserves the call owner.
+        guard !ChatInspectionNavigation.preservesCall(liveDetails: showLiveDetails, subagentParent: selectedSubagentParent?.conversationId) else { return }
+        viewModel.stopReadAloud()
+        viewModel.suspendChatObservation()
+        viewModel.resetRealtimeSessionState()
+        inlineVoiceGeneration = UUID()
+        inlineVoiceCallManager.dispose()
+
+        initialConversationScrollTask?.cancel()
+        initialConversationScrollTask = nil
+
+        scrollToBottomTask?.cancel()
+        scrollToBottomTask = nil
+
+        if appSession.activeConversationId == viewModel.currentChatId {
+            appSession.setActiveConversation(nil)
+        }
+    }
+
+    private func handleConversationLatestSequenceChange(_ latestSequence: Int?) {
+        guard let latestSequence,
+              let loadedSequence = viewModel.latestLoadedPersistedSequence,
+              !(isShowingInlineVoiceCall || inlineVoiceCallManager.isConnected || inlineVoiceCallManager.isSessionCreated || isPreparingInlineVoiceCall),
+              !viewModel.hasLivePendingAssistantMessage,
+              latestSequence > loadedSequence else {
+            return
+        }
+
+        viewModel.fetchMessages(showLoadingOverlay: false)
+    }
+
+    private var currentConversationLatestSequence: Int? {
+        currentConversation?.latestMessageSequence
+    }
+
+    private var bottomScrollAnchorId: String {
+        "chat-bottom-anchor"
+    }
+
+    private var hideScrollToBottomButtonDistance: CGFloat {
+        28
+    }
+
+    private var showScrollToBottomButtonDistance: CGFloat {
+        96
+    }
+
+    private var scrollToBottomAnimationDuration: Double {
+        0.38
+    }
+
+    private var scrollToBottomButtonBottomPadding: CGFloat {
+        max(messageInputHeight, 56) + 10
+    }
+
+    private var messageListBottomPadding: CGFloat {
+        viewModel.pendingApproval != nil ? 136 : 8
+    }
+
+    private var inlineVoiceCallOverlayTopPadding: CGFloat {
+        viewModel.isPlayingAudio || AudioService.shared.isPaused ? 70 : 6
+    }
+
+    private var isInitialConversationContentReady: Bool {
+        !viewModel.isLoading && !viewModel.isRestoringInitialRun
+    }
+
+    private var shouldHideScrollContentForInitialPositioning: Bool {
+        !scrollState.hasPerformedInitialConversationScroll &&
+            (!isInitialConversationContentReady || !viewModel.messages.isEmpty)
+    }
+
+    private var initialBottomCorrectionTrigger: String {
+        let conversationId = viewModel.currentChatId ?? "draft"
+        let approvalId = viewModel.pendingApproval?.approvalRequestId ?? "none"
+        let inputHeight = Int(messageInputHeight.rounded())
+        return "\(conversationId)|\(viewModel.messages.count)|\(approvalId)|\(inputHeight)"
+    }
+
+    private var displayMessages: [ChatMessage] {
+        viewModel.messages.filter { !$0.isEmptySettledRunRow }
+    }
+
+    private func updateRunStatusObservation() {
+        guard isChatVisible, scenePhase == .active, settingsManager.showRunStatusAndDuration else {
+            conversationRuns.suspend()
+            return
+        }
+        conversationRuns.observe(conversationId: viewModel.currentChatId, activeRunId: viewModel.activeRunId,
+                                 settledRunStatuses: viewModel.settledRunStatuses,
+                                 latestMessageSequence: viewModel.latestLoadedPersistedSequence)
+    }
+
+    private var runStatusContext: RunStatusContext {
+        RunStatusContext(cancellingRunId: viewModel.cancellingRunId,
+                         approvalRunId: viewModel.pendingApproval != nil ? viewModel.activeRunId : nil,
+                         reconnectingRunId: viewModel.recoveryRunId ?? (viewModel.isRecoveringRun ? viewModel.activeRunId : nil),
+                         settledRunStatuses: viewModel.settledRunStatuses)
+    }
+
+    private func messageList(proxy: ScrollViewProxy) -> some View {
+        let messages = displayMessages
+        let startIndex = historyWindow.startIndex(in: messages.map(\.id))
+        let visibleIds = Set(messages.dropFirst(startIndex).map(\.id))
+        let anchors = RunStatusAnchors(messages: viewModel.messages, runs: conversationRuns.runs) { message in
+            visibleIds.contains(message.id) && ChatContentVisibility.isVisible(message,
+                intermediate: settingsManager.showIntermediateMessages, reasoning: settingsManager.showReasoningText,
+                tools: settingsManager.showToolInvocations)
+        }
+        // Eager layout avoids a LazyVStack remeasurement loop as saved images resolve.
+        // Reveal older history in batches so opening a long chat does not render every row.
+        return VStack(spacing: 10) {
+            if startIndex > 0 {
+                Button("Show earlier messages") {
+                    let anchor = messages[startIndex].id
+                    scrollToBottomTask?.cancel()
+                    applyScrollToBottomButtonVisibility(
+                        scrollState.cancelProgrammaticScrollToBottom(keepButtonVisible: true)
+                    )
+                    historyWindow.revealEarlier(in: messages.map(\.id))
+                    Task { @MainActor in
+                        await Task.yield()
+                        proxy.scrollTo(anchor, anchor: .top)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .padding(.vertical, 8)
+            }
+
+            ForEach(Array(messages.enumerated().dropFirst(startIndex)), id: \.element.id) { index, message in
+                VStack(alignment: .leading, spacing: 4) {
+                    if settingsManager.showRunStatusAndDuration, let run = anchors.rows[message.id] {
+                        RunStatusRow(run: run, context: runStatusContext)
+                            .padding(.horizontal, 10)
+                    }
+                    chatRowView(for: message)
+                }
+                    .frame(maxWidth: .infinity)
+                    // Keep row heights intrinsic when approval cards and Dynamic Type reflow.
+                    .fixedSize(horizontal: false, vertical: true)
+                    // Separate the reply from the user bubble without changing spacing inside a reply.
+                    .padding(.top, index > startIndex && messages[index - 1].isUser && !message.isUser ? 14 : 0)
+            }
+            ForEach(subagentActivity.activities.filter { $0.parent.resultMessageId == nil || !messages.map(\.id).contains($0.parent.resultMessageId!) }) { activity in
+                SubagentActivityLink(activity: subagentActivity, parentRunId: activity.id,
+                    open: { selectedSubagentParent = SubagentInspectionSelection(conversationId: activity.parent.conversationId, parentRunId: activity.id) })
+            }
+
+            if settingsManager.showRunStatusAndDuration {
+                ForEach(anchors.unanchored) { run in
+                    RunStatusRow(run: run, context: runStatusContext)
+                        .padding(.horizontal, 10)
+                }
+            }
+
+            if let pause = viewModel.executionPause {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(pause.title, systemImage: "pause.circle").font(.subheadline.weight(.semibold))
+                    Text(pause.message).font(.subheadline).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .accessibilityIdentifier("run.execution.pause")
+            }
+
+            if let runId = viewModel.recoveryRunId {
+                HStack(spacing: 12) {
+                    Text(viewModel.runRecoveryLabel)
+                        .font(.subheadline.weight(.semibold))
+                    Spacer(minLength: 8)
+                    Button {
+                        viewModel.retryRunRecovery(runId: runId)
+                    } label: {
+                        Label("Recover run", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(viewModel.isRecoveringRun)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+            }
+
+            Color.clear
+                .frame(height: 1)
+                .id(bottomScrollAnchorId)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, messageListBottomPadding)
+    }
+
+    private var messageInputInset: some View {
+        VStack(spacing: 8) {
+            if let error = viewModel.delegationPolicyError {
+                Text(error).font(.footnote).foregroundStyle(.red)
+                Button("Refresh setting") { Task { await viewModel.refreshDelegationPolicy() } }
+            }
+            MessageInput(
+                viewModel: viewModel,
+                isShowingPhotoPicker: $isShowingPhotoPicker,
+                isShowingCamera: $isShowingCamera,
+                services: services,
+                instructions: resolvedInstructions,
+                onVoiceCall: {
+                    presentVoiceOptions()
+                },
+                voiceInput: liveComposerInput
+            )
+            .disabled(!viewModel.delegationPolicyReady)
+        }
+        .gaiaReadableContent()
+        .padding(.top, 8)
+        .background(Color.clear)
+        .background {
+            GeometryReader { geometry in
+                Color.clear
+                    .preference(
+                        key: MessageInputHeightPreferenceKey.self,
+                        value: geometry.size.height
+                    )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func messageScrollView(proxy: ScrollViewProxy) -> some View {
+        let rawScrollView = ScrollView {
+            VStack(spacing: 0) {
+                if displayMessages.isEmpty && !viewModel.isLoading &&
+                    viewModel.recoveryRunId == nil && !isShowingInlineVoiceCall {
+                    emptyChatGuidance
+                }
+                messageList(proxy: proxy)
+                    .padding(.horizontal)
+                    .padding(.top, 8)
+                    .gaiaReadableContent()
+
+                InitialBottomScrollCorrector(
+                    isActive: isInitialConversationContentReady && shouldHideScrollContentForInitialPositioning && messageInputHeight > 0,
+                    trigger: initialBottomCorrectionTrigger,
+                    onSettledAtBottom: {
+                        completeInitialConversationScroll()
+                    }
+                )
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .opacity(shouldHideScrollContentForInitialPositioning ? 0 : 1)
+        .contentShape(Rectangle())
+        .simultaneousGesture(
+            TapGesture().onEnded {
+                dismissKeyboard()
+            }
+        )
+        .task {
+            guard !scrollState.hasPerformedInitialConversationScroll,
+                  !viewModel.messages.isEmpty else {
+                return
+            }
+
+            scheduleInitialConversationScrollToBottom(proxy: proxy)
+        }
+        .onChange(of: isInitialConversationContentReady) { _, isReady in
+            if isReady {
+                scheduleInitialConversationScrollToBottom(proxy: proxy)
+            }
+        }
+        .onChange(of: viewModel.latestLoadedPersistedSequence) { _, loadedSequence in
+            guard loadedSequence != nil,
+                                    !scrollState.hasPerformedInitialConversationScroll,
+                  !viewModel.messages.isEmpty else {
+                return
+            }
+
+            scheduleInitialConversationScrollToBottom(proxy: proxy)
+        }
+        .onChange(of: viewModel.messages) { _, _ in
+            historyWindow.synchronize(with: displayMessages.map(\.id))
+            if !scrollState.hasPerformedInitialConversationScroll {
+                scheduleInitialConversationScrollToBottom(proxy: proxy)
+                return
+            }
+
+            if scrollState.shouldAutoFollowStreaming || scrollState.isNearBottom {
+                scrollToBottom(proxy: proxy, animated: false)
+            } else {
+                setScrollToBottomButtonVisible(true)
+            }
+        }
+        .onChange(of: viewModel.pendingApproval?.approvalRequestId) { _, approvalRequestId in
+            guard approvalRequestId != nil else {
+                return
+            }
+
+            if !scrollState.hasPerformedInitialConversationScroll {
+                scheduleInitialConversationScrollToBottom(proxy: proxy)
+                return
+            }
+
+            if scrollState.shouldAutoFollowStreaming || scrollState.isNearBottom {
+                scrollToBottom(proxy: proxy, animated: true)
+            } else {
+                setScrollToBottomButtonVisible(true)
+            }
+        }
+
+        if #available(iOS 18.0, *) {
+            bottomAnchoredScrollView(rawScrollView)
+                .onScrollGeometryChange(for: ChatScrollViewportState.self) { geometry in
+                    let visibleMaxY = geometry.visibleRect.maxY
+                    let rawDistanceFromBottom = geometry.contentSize.height - visibleMaxY
+                    let distanceFromBottom = max(0, rawDistanceFromBottom)
+                    let nearBottom = rawDistanceFromBottom <= hideScrollToBottomButtonDistance
+
+                    return ChatScrollViewportState(
+                        offsetY: geometry.contentOffset.y,
+                        distanceFromBottom: distanceFromBottom,
+                        isNearBottom: nearBottom
+                    )
+                } action: { oldState, newState in
+                    updateScrollState(oldState: oldState, newState: newState)
+                }
+                .onScrollPhaseChange { _, newPhase in
+                    handleScrollPhaseChange(newPhase)
+                }
+        } else {
+            bottomAnchoredScrollView(rawScrollView)
+        }
+    }
+
+    @ViewBuilder
+    private func bottomAnchoredScrollView<Content: View>(_ content: Content) -> some View {
+        content
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+    }
+
+    private func updateScrollState(oldState: ChatScrollViewportState, newState: ChatScrollViewportState) {
+        let controllerStateChange = scrollState.updateViewport(
+            oldState: oldState,
+            newState: newState,
+            hideScrollToBottomButtonDistance: hideScrollToBottomButtonDistance,
+            showScrollToBottomButtonDistance: showScrollToBottomButtonDistance
+        )
+        deferScrollControllerStateChange(controllerStateChange)
+    }
+
+    @available(iOS 18.0, *)
+    private func handleScrollPhaseChange(_ newPhase: ScrollPhase) {
+        let controllerStateChange = scrollState.handleScrollPhaseChange(
+            newPhase,
+            hideScrollToBottomButtonDistance: hideScrollToBottomButtonDistance
+        )
+        deferScrollControllerStateChange(controllerStateChange)
+    }
+
+    @ViewBuilder
+    private func scrollToBottomButtonOverlay(proxy: ScrollViewProxy) -> some View {
+        if #available(iOS 18.0, *),
+           scrollState.hasPerformedInitialConversationScroll,
+           !scrollState.isInitialConversationPositioning,
+           scrollState.shouldShowScrollToBottomButton,
+           !scrollState.isNearBottom {
+            ChatScrollToBottomButton {
+                scrollToBottom(proxy: proxy, animated: true)
+            }
+            .padding(.bottom, scrollToBottomButtonBottomPadding)
+            .zIndex(10)
+            .transition(.opacity.combined(with: .scale(scale: 0.94)))
+        }
+    }
+
+    @ViewBuilder
+    private func chatRowView(for message: ChatMessage) -> some View {
+        let voiceName = settingsManager.selectedVoice
+        let platform = settingsManager.selectedVoicePlatform
+
+        ChatRow(
+            message: message,
+            voiceName: voiceName,
+            platform: platform,
+            readAloudAction: { text, voiceName, platform in
+                if voiceName == "Voice 1" || voiceName.isEmpty || platform.isEmpty || platform == "All" {
+                    pendingReadAloudMessage = message
+                    showReadAloudVoiceSelection = true
+                } else {
+                    viewModel.fetchSpeech(for: text, voiceName: voiceName, platform: platform, messageId: message.id)
+                }
+            },
+            approvalDecisionInFlight: viewModel.decisionInFlight(for: message.pendingApproval?.approvalRequestId),
+            approveAction: message.pendingApproval != nil ? {
+                guard let approvalId = message.pendingApproval?.approvalRequestId else { return }
+                viewModel.decidePendingApproval(.approving, approvalRequestId: approvalId)
+            } : nil,
+            rejectAction: message.pendingApproval != nil ? {
+                guard let approvalId = message.pendingApproval?.approvalRequestId else { return }
+                viewModel.decidePendingApproval(.rejecting, approvalRequestId: approvalId)
+            } : nil,
+            realtimeToolApprovalDecisionAction: message.isRealtime && message.voice == nil ? { approvalRequestId, decision, completion in
+                inlineVoiceCallManager.sendRealtimeToolApprovalDecision(
+                    approvalRequestId: approvalRequestId,
+                    decision: decision,
+                    completion: completion
+                )
+            } : nil,
+            imageService: services.mediaLibraryService,
+            onUseForEdit: viewModel.useImageForEdit,
+            audioPlaybackAllowed: !inlineVoiceCallManager.isConnected && !isPreparingInlineVoiceCall,
+            readAloudIsPlaying: viewModel.readAloudMessageId == message.id && (viewModel.isPlayingAudio || AudioService.shared.isPaused),
+            readAloudIsPreparing: viewModel.readAloudMessageId == message.id && viewModel.isPreparingReadAloud,
+            stopReadAloud: viewModel.stopReadAloud,
+            chooseReadAloudVoice: {
+                pendingReadAloudMessage = nil
+                showReadAloudVoiceSelection = true
+            },
+            onVoiceHistory: { sessionId in
+                if let conversationId = viewModel.currentChatId {
+                    voiceHistory = VoiceHistorySelection(id: sessionId, conversationId: conversationId)
+                }
+            },
+            voiceService: services.voiceService,
+            parentActivity: subagentActivityView(for: message)
+        )
+        .id(message.id)
+    }
+
+    private func subagentActivityView(for message: ChatMessage) -> AnyView? {
+        let activities = subagentActivity.activities.filter {
+            $0.parent.resultMessageId == message.id && !$0.workers.isEmpty
+        }
+        guard !activities.isEmpty else { return nil }
+        return AnyView(VStack(alignment: .leading, spacing: 8) {
+            ForEach(activities) { activity in
+                SubagentActivityLink(activity: subagentActivity, parentRunId: activity.id) {
+                    selectedSubagentParent = SubagentInspectionSelection(
+                        conversationId: activity.parent.conversationId, parentRunId: activity.id)
+                }
+            }
+        })
+    }
+
+    private var inlineVoiceCallPanel: some View {
+        InlineVoiceCallPanel(
+            state: inlineVoiceCallPanelState,
+            onExpand: expandInlineVoiceCallPanel,
+            onCollapse: collapseInlineVoiceCallPanel,
+            onClose: closeInlineVoiceCallPanel,
+            onToggleMute: toggleInlineVoiceMute,
+            onToggleConnection: toggleInlineVoiceCallConnection,
+            onShowOptions: { isShowingInlineVoiceOptions = true }
+        )
+    }
+
+    private var inlineVoiceCallPanelState: InlineVoiceCallPanel.State {
+        InlineVoiceCallPanel.State(
+            isExpanded: isInlineVoiceCallExpanded,
+            title: inlineVoiceCallTitle,
+            subtitle: inlineVoiceCallSubtitle,
+            errorMessage: inlineVoiceCallPanelErrorMessage,
+            levelTitle: inlineVoiceCallManager.isAssistantSpeaking ? "Assistant" : "Mic",
+            level: inlineVoiceCallLevel,
+            orbTint: inlineVoiceCallOrbTint,
+            orbSecondaryTint: inlineVoiceCallOrbSecondaryTint,
+            orbIcon: inlineVoiceCallOrbIcon,
+            isActive: inlineVoiceCallManager.isSessionCreated,
+            isUserSpeaking: inlineVoiceUserIsSpeaking,
+            isAssistantSpeaking: inlineVoiceCallManager.isAssistantSpeaking,
+            isConnecting: isPreparingInlineVoiceCall || (inlineVoiceCallManager.isConnected && !inlineVoiceCallManager.isSessionCreated),
+            isReconnecting: inlineVoiceCallManager.isReconnecting,
+            isMuted: inlineVoiceCallManager.isMuted,
+            hasError: inlineVoiceCallShowsConnectionError,
+            callDuration: inlineVoiceCallManager.callDuration,
+            isConnected: inlineVoiceCallManager.isConnected,
+            isPreparing: isPreparingInlineVoiceCall,
+            optionsSummary: "\(inlineVoiceCallManager.model?.displayName ?? "Voice") · \(inlineVoiceCallManager.selectedVoice)",
+            reduceMotion: accessibilityReduceMotion
+        )
+    }
+
+    private var inlineVoiceOptionsSheet: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    VoiceModelPicker(manager: inlineVoiceCallManager).disabled(inlineVoiceOptionsAreLocked)
+                    if !inlineVoiceOptionsAreLocked {
+                        Button("Start conversation") {
+                            isShowingInlineVoiceOptions = false
+                            Task { await startInlineVoiceCall() }
+                        }.disabled(inlineVoiceCallManager.model == nil)
+                    }
+                } header: {
+                    Text("VOICE")
+                } footer: {
+                    Text(inlineVoiceOptionsAreLocked ? "End the current voice call to change model or voice." : "These settings apply to the next voice call in this chat.")
+                }
+            }
+            .navigationTitle("Voice Options")
+            .task { await loadInlineVoiceModels() }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") {
+                        isShowingInlineVoiceOptions = false
+                    }
+                }
+            }
+        }
+    }
+
+    private var inlineVoiceCallLevel: CGFloat {
+        if inlineVoiceCallManager.isAssistantSpeaking {
+            return inlineVoiceCallManager.assistantAudioLevel
+        }
+
+        return max(inlineVoiceCallManager.audioLevel, inlineVoiceCallManager.smoothedAudioLevel)
+    }
+
+    private var inlineVoiceUserIsSpeaking: Bool {
+        inlineVoiceCallManager.isSessionCreated
+            && (inlineVoiceCallManager.usesLive || !inlineVoiceCallManager.isAssistantSpeaking)
+            && !inlineVoiceCallManager.isMuted
+            && max(inlineVoiceCallManager.audioLevel, inlineVoiceCallManager.smoothedAudioLevel) > 0.06
+    }
+
+    private var inlineVoiceCallShowsConnectionError: Bool {
+        inlineVoiceCallManager.connectionError && !inlineVoiceCallManager.isSessionCreated
+    }
+
+    private var inlineVoiceCallPanelErrorMessage: String? {
+        guard inlineVoiceCallShowsConnectionError else {
+            return nil
+        }
+
+        return inlineVoiceCallError ?? "Connection failed."
+    }
+
+    private var inlineVoiceCallTitle: String {
+        if inlineVoiceCallManager.isReconnecting {
+            return "Reconnecting Voice"
+        }
+
+        if inlineVoiceCallManager.isAssistantSpeaking {
+            return "GAIA Speaking"
+        }
+
+        if inlineVoiceUserIsSpeaking {
+            return "You're Speaking"
+        }
+
+        if inlineVoiceCallManager.isMuted {
+            return "Voice Muted"
+        }
+
+        if inlineVoiceCallManager.isSessionCreated {
+            return "Voice Live"
+        }
+
+        if inlineVoiceCallShowsConnectionError {
+            return "Voice Needs Attention"
+        }
+
+        if isPreparingInlineVoiceCall || inlineVoiceCallManager.isConnected {
+            return "Connecting Voice"
+        }
+
+        return "Voice Call"
+    }
+
+    private var inlineVoiceCallOrbTint: Color {
+        if inlineVoiceCallManager.isReconnecting {
+            return .orange
+        }
+
+        if inlineVoiceCallManager.isMuted {
+            return .orange
+        }
+
+        if inlineVoiceCallManager.isAssistantSpeaking {
+            return Color.gaiaAccentIndigo
+        }
+
+        if inlineVoiceCallShowsConnectionError {
+            return .red
+        }
+
+        if inlineVoiceCallManager.isConnected || isPreparingInlineVoiceCall {
+            return Color.gaiaAccentCyan
+        }
+
+        return Color.gaiaAccentBlue
+    }
+
+    private var inlineVoiceCallOrbSecondaryTint: Color {
+        inlineVoiceCallManager.isAssistantSpeaking ? Color.gaiaAccentBlue : Color.gaiaAccentIndigo
+    }
+
+    private var inlineVoiceCallOrbIcon: String {
+        if inlineVoiceCallManager.isReconnecting {
+            return "antenna.radiowaves.left.and.right"
+        }
+
+        if inlineVoiceCallManager.isMuted {
+            return "mic.slash.fill"
+        }
+
+        if inlineVoiceCallManager.isAssistantSpeaking {
+            return "speaker.wave.2.fill"
+        }
+
+        if inlineVoiceCallManager.isSessionCreated {
+            return "waveform"
+        }
+
+        if inlineVoiceCallShowsConnectionError {
+            return "exclamationmark"
+        }
+
+        return "headphones"
+    }
+
+    private var inlineVoiceCallSubtitle: String {
+        if isPreparingInlineVoiceCall {
+            return "Preparing voice audio"
+        }
+
+        if inlineVoiceCallManager.isReconnecting {
+            return inlineVoiceCallManager.usesLive ? "Restoring context from GAIA" : "Reconnecting without ending the call"
+        }
+
+        if inlineVoiceUserIsSpeaking {
+            return "You're speaking"
+        }
+
+        if inlineVoiceCallManager.isSessionCreated {
+            return inlineVoiceCallManager.isAssistantSpeaking ? "Assistant speaking" : "Listening in this chat"
+        }
+
+        if inlineVoiceCallShowsConnectionError {
+            return "Connection failed"
+        }
+
+        if inlineVoiceCallManager.isConnected {
+            return "Configuring voice session"
+        }
+
+        return "Ready for a voice conversation"
+    }
+
+    private var inlineVoiceOptionsAreLocked: Bool {
+        inlineVoiceCallManager.isConnected
+            || inlineVoiceCallManager.isSessionCreated
+            || isPreparingInlineVoiceCall
+    }
+
+    private func startInlineVoiceCall() async {
+        isShowingInlineVoiceCall = true
+        isInlineVoiceCallExpanded = false
+        inlineVoiceCallError = nil
+
+        guard !inlineVoiceCallManager.isConnected, !isPreparingInlineVoiceCall else {
+            return
+        }
+
+        viewModel.stopReadAloud()
+        isPreparingInlineVoiceCall = true
+        let expected = UUID()
+        inlineVoiceGeneration = expected
+        defer { if inlineVoiceGeneration == expected { isPreparingInlineVoiceCall = false } }
+
+        do {
+            try await inlineVoiceCallManager.loadModels(provider: settingsManager.realtimeProvider,
+                legacyModel: nil, voice: settingsManager.realtimeVoice)
+            guard expected == inlineVoiceGeneration, !Task.isCancelled else { return }
+
+            let conversationId = try await viewModel.ensureConversationForRealtimeVoiceCall(
+                instructions: resolvedInstructions,
+                onLocalUserActivity: { activity in
+                    appSession.recordLocalUserMessage(activity)
+                }
+            )
+            guard expected == inlineVoiceGeneration, !Task.isCancelled,
+                  viewModel.currentChatId == conversationId else { return }
+            appSession.setActiveConversation(conversationId)
+
+            viewModel.resetRealtimeSessionState()
+            inlineVoiceCallManager.start(conversationId: conversationId,
+                reasoningModel: currentConversationModel ?? settingsManager.selectedModel,
+                instructions: inlineVoiceCallManager.model?.isLive == true ? resolvedInstructions : settingsManager.resolvedRealtimeInstructions(),
+                toolNames: settingsManager.realtimeUseSelectedTools ? settingsManager.selectedToolNames : nil,
+                handlers: makeRealtimeChatEventHandlers())
+        } catch {
+            guard expected == inlineVoiceGeneration, !Task.isCancelled else { return }
+            inlineVoiceCallError = error.localizedDescription
+            inlineVoiceCallManager.connectionError = true
+            expandInlineVoiceCallPanel()
+        }
+    }
+
+    private func presentVoiceOptions() {
+        if inlineVoiceCallManager.isConnected { isShowingInlineVoiceCall = true; expandInlineVoiceCallPanel() }
+        else { isShowingInlineVoiceOptions = true }
+    }
+
+    private var liveComposerInput: ((String, [String], [String]) async throws -> Void)? {
+        guard inlineVoiceCallManager.usesLive, inlineVoiceCallManager.isConnected,
+              let session = inlineVoiceCallManager.liveSession else { return nil }
+        return { text, images, mediaIds in try await session.sendText(text, imageDataUrls: images, imageMediaIds: mediaIds) }
+    }
+
+    private func loadInlineVoiceModels() async {
+        do {
+            try await inlineVoiceCallManager.loadModels(provider: settingsManager.realtimeProvider,
+                legacyModel: nil, voice: settingsManager.realtimeVoice)
+        } catch { if !Task.isCancelled { inlineVoiceCallError = "Voice models could not be loaded." } }
+    }
+
+    private func makeRealtimeChatEventHandlers() -> RealtimeChatEventHandlers {
+        RealtimeChatEventHandlers(
+            onSpeechStarted: {
+                inlineVoiceCallError = nil
+                viewModel.handleRealtimeSpeechStarted()
+            },
+            onUserTranscriptCompleted: { transcript, itemId in
+                inlineVoiceCallError = nil
+                viewModel.handleRealtimeUserTranscriptCompleted(transcript, itemId: itemId)
+            },
+            onMessageTextDelta: { delta, contentItemId in
+                inlineVoiceCallError = nil
+                viewModel.handleRealtimeAssistantTextDelta(delta, contentItemId: contentItemId)
+            },
+            onIntermediateTextDelta: { delta, contentItemId in
+                inlineVoiceCallError = nil
+                viewModel.handleRealtimeIntermediateTextDelta(delta, contentItemId: contentItemId)
+            },
+            onIntermediateCompleted: { contentItems in
+                inlineVoiceCallError = nil
+                viewModel.handleRealtimeIntermediateCompleted(contentItems)
+            },
+            onToolInvocationUpdated: { contentItem in
+                inlineVoiceCallError = nil
+                viewModel.handleRealtimeToolInvocationUpdated(contentItem)
+            },
+            onMessageCompleted: { messageId, contentItems in
+                inlineVoiceCallError = nil
+                viewModel.handleRealtimeMessageCompleted(messageId: messageId, contentItems: contentItems)
+            },
+            onRealtimeItemAdded: { role, metadata in
+                inlineVoiceCallError = nil
+                viewModel.registerRealtimeMessageItem(role: role, metadata: metadata)
+            },
+            onRealtimeMessageDelta: { text, role, contentType, metadata in
+                inlineVoiceCallError = nil
+                viewModel.handleCanonicalRealtimeMessageDelta(
+                    text: text,
+                    role: role,
+                    contentType: contentType,
+                    metadata: metadata
+                )
+            },
+            onRealtimeContentItemUpdated: { role, text, contentItem, metadata in
+                inlineVoiceCallError = nil
+                viewModel.handleCanonicalRealtimeContentItemUpdated(
+                    role: role,
+                    text: text,
+                    contentItem: contentItem,
+                    metadata: metadata
+                )
+            },
+            onRealtimeMessageCompleted: { role, messageId, sequence, contentItems, metadata in
+                inlineVoiceCallError = nil
+                viewModel.handleCanonicalRealtimeMessageCompleted(
+                    role: role,
+                    messageId: messageId,
+                    sequence: sequence,
+                    contentItems: contentItems,
+                    metadata: metadata
+                )
+            },
+            onRealtimeItemInterrupted: { metadata in
+                inlineVoiceCallError = nil
+                viewModel.handleRealtimeItemInterrupted(metadata: metadata)
+            },
+            onRealtimeItemRemoved: { metadata in
+                inlineVoiceCallError = nil
+                viewModel.removeRealtimeMessageItem(metadata: metadata)
+            },
+            onSavedMessageSources: { messageId, sources in
+                viewModel.handleSavedMessageSources(messageId: messageId, webSources: sources)
+            }
+        )
+    }
+
+    private func toggleInlineVoiceMute() {
+        inlineVoiceCallManager.isMuted.toggle()
+    }
+
+    private func toggleInlineVoiceCallConnection() {
+        if inlineVoiceCallManager.isConnected || inlineVoiceCallManager.isSessionCreated {
+            endInlineVoiceCall()
+        } else {
+            Task { await startInlineVoiceCall() }
+        }
+    }
+
+    private func expandInlineVoiceCallPanel() {
+        withAnimation(.snappy(duration: 0.24, extraBounce: 0.08)) {
+            isInlineVoiceCallExpanded = true
+        }
+    }
+
+    private func collapseInlineVoiceCallPanel() {
+        withAnimation(.snappy(duration: 0.22, extraBounce: 0.04)) {
+            isInlineVoiceCallExpanded = false
+        }
+    }
+
+    private func endInlineVoiceCall() {
+        inlineVoiceGeneration = UUID()
+        isPreparingInlineVoiceCall = false
+        inlineVoiceCallError = nil
+        viewModel.resetRealtimeSessionState()
+        inlineVoiceCallManager.disconnect()
+        collapseInlineVoiceCallPanel()
+    }
+
+    private func closeInlineVoiceCallPanel() {
+        inlineVoiceGeneration = UUID()
+        isPreparingInlineVoiceCall = false
+        inlineVoiceCallError = nil
+        viewModel.resetRealtimeSessionState()
+        inlineVoiceCallManager.disconnect()
+        withAnimation(.snappy(duration: 0.2, extraBounce: 0)) {
+            isInlineVoiceCallExpanded = false
+            isShowingInlineVoiceCall = false
+        }
+    }
+
+    private var currentConversationAssistantId: String? {
+        currentConversation?.assistantId
+    }
+
+    private var currentConversationModel: String? {
+        currentConversation?.model
+    }
+
+    private var currentConversation: Chat? {
+        guard let chatId = viewModel.currentChatId else {
+            return nil
+        }
+
+        return appSession.conversations.first(where: { $0.id == chatId })
+            ?? (initialConversation?.id == chatId ? initialConversation : nil)
+    }
+
+    private var currentConversationReadState: ConversationReadState? {
+        guard let conversation = currentConversation else {
+            return nil
+        }
+
+        return ConversationReadState(
+            hasUnread: conversation.hasUnread == true,
+            latestMessageSequence: conversation.latestMessageSequence,
+            lastReadMessageSequence: conversation.lastReadMessageSequence
+        )
+    }
+
+    private func markConversationReadIfNeeded() {
+        guard let chatId = viewModel.currentChatId,
+              let readThroughSequence = resolvedReadThroughSequence(),
+              let conversation = currentConversation,
+              conversation.hasUnread == true else {
+            return
+        }
+
+        Task {
+            await appSession.markConversationRead(chatId, readThroughSequence: readThroughSequence)
+        }
+    }
+
+    private func resolvedReadThroughSequence() -> Int? {
+        let latestConversationSequence = currentConversationLatestSequence
+        let latestLoadedSequence = viewModel.latestLoadedPersistedSequence
+
+        if let latestLoadedSequence, let latestConversationSequence {
+            return max(latestLoadedSequence, latestConversationSequence)
+        }
+
+        return latestLoadedSequence ?? latestConversationSequence
+    }
+
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    private func resetScrollStateForConversationChange() {
+        historyWindow = ChatHistoryWindow()
+        initialConversationScrollTask?.cancel()
+        initialConversationScrollTask = nil
+
+        scrollToBottomTask?.cancel()
+        scrollToBottomTask = nil
+
+        let buttonVisibilityChange = scrollState.resetForConversationChange()
+        applyScrollToBottomButtonVisibility(buttonVisibilityChange)
+    }
+
+    private func scheduleInitialConversationScrollToBottom(proxy: ScrollViewProxy) {
+        guard isInitialConversationContentReady,
+              !scrollState.hasPerformedInitialConversationScroll,
+              !viewModel.messages.isEmpty else {
+            return
+        }
+
+        initialConversationScrollTask?.cancel()
+
+        initialConversationScrollTask = Task { @MainActor in
+            applyScrollToBottomButtonVisibility(scrollState.prepareForInitialConversationScroll())
+
+            while messageInputHeight <= 0 {
+                try? await Task.sleep(nanoseconds: 16_000_000)
+
+                guard !Task.isCancelled,
+                      !scrollState.hasPerformedInitialConversationScroll else {
+                    return
+                }
+            }
+
+            await Task.yield()
+
+            guard !Task.isCancelled,
+            !scrollState.hasPerformedInitialConversationScroll else {
+                return
+            }
+
+            scrollToBottomImmediately(proxy: proxy)
+
+            /*
+             Fallback only. The UIKit bottom corrector normally completes first
+             once the underlying UIScrollView has reached its true bottom.
+             */
+            try? await Task.sleep(nanoseconds: 1_250_000_000)
+
+            guard !Task.isCancelled,
+            !scrollState.hasPerformedInitialConversationScroll else {
+                return
+            }
+
+            scrollToBottomImmediately(proxy: proxy)
+            completeInitialConversationScroll()
+        }
+    }
+
+    private func completeInitialConversationScroll() {
+        guard isInitialConversationContentReady,
+              !scrollState.hasPerformedInitialConversationScroll else {
+            return
+        }
+
+        initialConversationScrollTask?.cancel()
+        initialConversationScrollTask = nil
+
+        let buttonVisibilityChange = scrollState.completeInitialConversationScroll()
+        applyScrollToBottomButtonVisibility(buttonVisibilityChange)
+    }
+
+    private func scrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
+        if animated {
+            requestAnimatedScrollToBottom(proxy: proxy)
+            return
+        }
+
+        scrollToBottomTask?.cancel()
+        scrollToBottomTask = nil
+
+        let buttonVisibilityChange = scrollState.prepareForImmediateScrollToBottom()
+        applyScrollToBottomButtonVisibility(buttonVisibilityChange)
+
+        Task { @MainActor in
+            await Task.yield()
+            scrollToBottomImmediately(proxy: proxy)
+        }
+    }
+
+    private func requestAnimatedScrollToBottom(proxy: ScrollViewProxy) {
+                guard scrollState.hasPerformedInitialConversationScroll,
+                            !scrollState.isInitialConversationPositioning else {
+            return
+        }
+
+        initialConversationScrollTask?.cancel()
+        initialConversationScrollTask = nil
+
+        scrollToBottomTask?.cancel()
+                let buttonVisibilityChange = scrollState.prepareForAnimatedScrollToBottomRequest()
+                let requestGeneration = scrollState.scrollToBottomRequestGeneration
+                applyScrollToBottomButtonVisibility(buttonVisibilityChange)
+
+        scrollToBottomTask = Task { @MainActor in
+            await Task.yield()
+
+            guard !Task.isCancelled,
+                                    requestGeneration == scrollState.scrollToBottomRequestGeneration else {
+                return
+            }
+
+            animateScrollToBottom(proxy: proxy)
+
+            try? await Task.sleep(nanoseconds: 120_000_000)
+
+            guard !Task.isCancelled,
+                  requestGeneration == scrollState.scrollToBottomRequestGeneration else {
+                return
+            }
+
+            if scrollState.isAwayFromBottomForSettleChecks {
+                animateScrollToBottom(proxy: proxy)
+            }
+
+            try? await Task.sleep(nanoseconds: 180_000_000)
+
+            guard !Task.isCancelled,
+                  requestGeneration == scrollState.scrollToBottomRequestGeneration else {
+                return
+            }
+
+            if scrollState.isAwayFromBottomForSettleChecks {
+                animateScrollToBottom(proxy: proxy)
+            }
+
+            let settleDelay = UInt64((scrollToBottomAnimationDuration + 0.12) * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: settleDelay)
+
+            guard !Task.isCancelled,
+                  requestGeneration == scrollState.scrollToBottomRequestGeneration else {
+                return
+            }
+
+            let completionVisibilityChange = scrollState.resolveAnimatedScrollToBottomRequest(
+                hideScrollToBottomButtonDistance: hideScrollToBottomButtonDistance
+            )
+            applyScrollToBottomButtonVisibility(completionVisibilityChange)
+        }
+    }
+
+    private func animateScrollToBottom(proxy: ScrollViewProxy) {
+        withAnimation(.easeInOut(duration: scrollToBottomAnimationDuration)) {
+            proxy.scrollTo(bottomScrollAnchorId, anchor: .bottom)
+        }
+    }
+
+    private func scrollToBottomImmediately(proxy: ScrollViewProxy) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+
+        withTransaction(transaction) {
+            proxy.scrollTo(bottomScrollAnchorId, anchor: .bottom)
+        }
+    }
+
+    private func cancelProgrammaticScrollToBottom(keepButtonVisible: Bool) {
+        scrollToBottomTask?.cancel()
+        scrollToBottomTask = nil
+
+        let buttonVisibilityChange = scrollState.cancelProgrammaticScrollToBottom(
+            keepButtonVisible: keepButtonVisible
+        )
+        applyScrollToBottomButtonVisibility(buttonVisibilityChange)
+    }
+
+    private func finishScrollToBottomState() {
+        scrollToBottomTask?.cancel()
+        scrollToBottomTask = nil
+
+        let buttonVisibilityChange = scrollState.finishScrollToBottomState()
+        applyScrollToBottomButtonVisibility(buttonVisibilityChange)
+    }
+
+    private func setScrollToBottomButtonVisible(_ isVisible: Bool, animated: Bool = true) {
+        guard scrollState.shouldShowScrollToBottomButton != isVisible else {
+            return
+        }
+
+        if animated {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                scrollState.shouldShowScrollToBottomButton = isVisible
+            }
+        } else {
+            scrollState.shouldShowScrollToBottomButton = isVisible
+        }
+    }
+
+    private func applyScrollToBottomButtonVisibility(
+        _ change: ChatScrollToBottomButtonVisibilityChange
+    ) {
+        switch change {
+        case .none:
+            break
+        case let .set(isVisible, animated):
+            setScrollToBottomButtonVisible(isVisible, animated: animated)
+        }
+    }
+
+    private func applyScrollControllerStateChange(_ change: ChatScrollControllerStateChange) {
+        if let nextState = change.nextState {
+            scrollState = nextState
+        }
+
+        applyScrollToBottomButtonVisibility(change.buttonVisibilityChange)
+    }
+
+    private func deferScrollControllerStateChange(_ change: ChatScrollControllerStateChange) {
+        guard change.nextState != nil || change.buttonVisibilityChange != .none else {
+            return
+        }
+
+        Task { @MainActor in
+            applyScrollControllerStateChange(change)
+        }
+    }
+
+    private var resolvedInstructions: String? {
+        if let draftInstructions, viewModel.currentChatId == nil {
+            return draftInstructions
+        }
+
+        if let draftAssistant, viewModel.currentChatId == nil {
+            return draftAssistant.instructions
+        }
+
+        if currentConversationAssistantId != nil {
+            return nil
+        }
+
+        if let conversationInstructions = currentConversation?.instructions?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !conversationInstructions.isEmpty {
+            return conversationInstructions
+        }
+
+        return settingsManager.instructions
+    }
+}
+
+//struct ChatView_Previews: PreviewProvider {
+//    static var previews: some View {
+//        ChatView(viewModel: ChatViewModel(id: UUID().uuidString))
+//            .environmentObject(SettingsManager())
+//    }
+//}
+
+struct GoogleDownloadPresentation: ViewModifier {
+    let service: IntegrationService
+    @State private var task: Task<Void, Never>?
+    @State private var requestID = UUID()
+    @State private var busy = false
+    @State private var export: GoogleDownloadExport?
+    @State private var error: String?
+
+    func body(content: Content) -> some View {
+        content
+            .environment(
+                \.openURL,
+                OpenURLAction { url in
+                    guard let id = GoogleDownloadLink.id(url.absoluteString) else { return .systemAction }
+                    start(id, provider: GoogleDownloadLink.provider(url.absoluteString) ?? "google")
+                    return .handled
+                }
+            )
+            .overlay(alignment: .bottom) {
+                if busy {
+                    HStack {
+                        ProgressView()
+                        Text("Downloading file…")
+                        Button("Cancel") { cancel() }
+                    }
+                    .padding()
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .padding()
+                }
+            }
+            .sheet(
+                item: Binding(
+                    get: { export },
+                    set: { value in
+                        if value == nil { clearExport() } else { export = value }
+                    })
+            ) { item in
+                GoogleDownloadShareSheet(export: item) {
+                    item.remove()
+                    if export?.id == item.id { export = nil }
+                }
+            }
+            .alert(
+                "Integration download",
+                isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })
+            ) {
+                Button("OK", role: .cancel) { error = nil }
+            } message: {
+                Text(error ?? "")
+            }
+            .onDisappear { cancel() }
+            .onChange(of: service.googleAuthorizationGeneration) { _, _ in cancel() }
+    }
+
+    private func start(_ id: String, provider: String) {
+        guard !busy else { return }
+        task?.cancel()
+        clearExport()
+        error = nil
+        busy = true
+        let request = UUID()
+        let authority = service.googleAuthorizationGeneration
+        requestID = request
+        task = Task { @MainActor in
+            do {
+                let file = try await service.downloadProviderFile(id, provider: provider)
+                guard !Task.isCancelled, requestID == request, service.googleAuthorizationGeneration == authority else {
+                    file.remove()
+                    return
+                }
+                export = file
+                busy = false
+                try? await Task.sleep(for: .seconds(600))
+                if requestID == request { clearExport() }
+            } catch is CancellationError {
+                if requestID == request { busy = false }
+            } catch {
+                if requestID == request {
+                    busy = false
+                    self.error =
+                        "This integration download is unavailable, expired, or larger than 10 MiB. Request the file again and retry."
+                }
+            }
+        }
+    }
+
+    private func cancel() {
+        task?.cancel()
+        requestID = UUID()
+        busy = false
+        error = nil
+        clearExport()
+    }
+
+    private func clearExport() {
+        export?.remove()
+        export = nil
+    }
+}
+
+private struct GoogleDownloadShareSheet: UIViewControllerRepresentable {
+    let export: GoogleDownloadExport
+    let completion: () -> Void
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let controller = UIActivityViewController(activityItems: [export.url], applicationActivities: nil)
+        controller.completionWithItemsHandler = { _, _, _, _ in completion() }
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}

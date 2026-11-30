@@ -1,0 +1,120 @@
+name: Apple versions and release
+
+on:
+  push:
+    branches: [develop, 'release/**', 'hotfix/**']
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apple-release-${{ github.event.pull_request.number || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: >-
+      !github.event.repository.fork &&
+      ((github.event_name == 'push' && !github.event.deleted) ||
+       (github.event.pull_request.merged &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        (startsWith(github.head_ref, 'release/') || startsWith(github.head_ref, 'hotfix/'))))
+    runs-on: ubuntu-24.04
+    outputs:
+      platform: ${{ steps.plan.outputs.platform_version }}
+      sdk: ${{ steps.plan.outputs.sdk_version }}
+      app: ${{ steps.plan.outputs.app_version }}
+      sdk_change: ${{ steps.plan.outputs.sdk_change }}
+      app_change: ${{ steps.plan.outputs.app_change }}
+      sdk_tag: ${{ steps.plan.outputs.sdk_tag }}
+
+    steps:
+      - name: Check out the exact revision with full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install GitVersion
+        run: dotnet tool install GitVersion.Tool --version 6.8.0 --tool-path "$RUNNER_TEMP/gitversion"
+
+      - name: Rehearse release and hotfix planning
+        run: GITVERSION_EXE="$RUNNER_TEMP/gitversion/dotnet-gitversion" python3 eng/test-apple-release.py
+
+      - name: Calculate and verify release versions
+        id: plan
+        env:
+          BRANCH: ${{ github.base_ref || github.ref_name }}
+          SOURCE_BRANCH: ${{ github.head_ref }}
+          REVIEWED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          export GITVERSION_EXE="$RUNNER_TEMP/gitversion/dotnet-gitversion"
+          python3 eng/apple-release.py --branch "$BRANCH" --source "$SOURCE_BRANCH" --head "$REVIEWED_HEAD" --run-number "$GITHUB_RUN_NUMBER"
+
+  sdk:
+    needs: plan
+    if: github.event_name == 'pull_request' || needs.plan.outputs.sdk_tag != ''
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+          persist-credentials: false
+      - run: swift test
+      - run: bash scripts/test-swift-sdk-consumer.sh
+
+  release:
+    needs: [plan, sdk]
+    if: github.event_name == 'pull_request' || needs.plan.outputs.sdk_tag != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      REVISION: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+      SDK_TAG: ${{ needs.plan.outputs.sdk_tag }}
+      PLATFORM_TAG: ${{ github.event_name == 'pull_request' && format('apple-v{0}', needs.plan.outputs.platform) || '' }}
+
+    steps:
+      - name: Check out the planned revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REVISION }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Claim the planned tags together
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: credential.helper
+          GIT_CONFIG_VALUE_0: '!gh auth git-credential'
+        run: |
+          refs=()
+          for tag in "$PLATFORM_TAG" "$SDK_TAG"; do
+            [[ -n "$tag" ]] || continue
+            if git show-ref --verify --quiet "refs/tags/$tag"; then
+              test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$REVISION"
+            else
+              refs+=("$REVISION:refs/tags/$tag")
+            fi
+          done
+          if (( ${#refs[@]} )); then git push --atomic origin "${refs[@]}"; fi
+
+      - name: Create the overall GitHub Release
+        if: env.PLATFORM_TAG != ''
+        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1.21.0
+        with:
+          tag: ${{ env.PLATFORM_TAG }}
+          commit: ${{ env.REVISION }}
+          name: GAIA Apple ${{ env.PLATFORM_TAG }}
+          body: |
+            | Component | Version in this release | Change since previous Apple release |
+            | --- | --- | --- |
+            | GAIA Apple app (build) | `${{ needs.plan.outputs.app }}` | ${{ needs.plan.outputs.app_change }} |
+            | GaiaSDK (Swift) | `${{ needs.plan.outputs.sdk }}` | ${{ needs.plan.outputs.sdk_change }} |
+          generateReleaseNotes: true
+          skipIfReleaseExists: true

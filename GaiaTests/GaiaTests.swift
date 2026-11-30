@@ -1,0 +1,2492 @@
+import GaiaSDK
+import XCTest
+import AVFoundation
+import Combine
+@testable import Gaia
+
+final class DirectPushConfigurationTests: XCTestCase {
+    func testDirectPushRequiresCompleteMatchingServerConfiguration() throws {
+        typealias Config = NotificationPushConfig.APNSConfig
+        let legacy = try JSONDecoder().decode(Config.self, from: Data(#"{"enabled":true}"#.utf8))
+        XCTAssertFalse(legacy.supports(team: "QA", topic: "org.example.fork", deviceEnvironment: "sandbox"))
+        for environment in ["production", "sandbox"] {
+            let config = Config(enabled: true, teamId: "QA", bundleId: "org.example.fork", environment: environment)
+            XCTAssertTrue(config.supports(team: "QA", topic: "org.example.fork", deviceEnvironment: environment))
+            XCTAssertFalse(config.supports(team: "Other", topic: "org.example.fork", deviceEnvironment: environment))
+            XCTAssertFalse(config.supports(team: "QA", topic: "org.example.official", deviceEnvironment: environment))
+            XCTAssertFalse(config.supports(team: "QA", topic: "org.example.fork", deviceEnvironment: nil))
+            XCTAssertFalse(config.supports(team: "QA", topic: "org.example.fork",
+                                           deviceEnvironment: environment == "sandbox" ? "production" : "sandbox"))
+        }
+    }
+
+    @MainActor
+    func testChangingServerDiscardsOldPushConfigAndIgnoresLateResponses() throws {
+        func service(_ address: String) -> NotificationService {
+            NotificationService(apiClient: APIClient(configuration: .init(baseURL: address, apiVersion: "", apiKey: "")))
+        }
+        let first = service("https://first.example")
+        let second = service("https://second.example")
+        let manager = PushNotificationManager()
+        let team = Bundle.main.object(forInfoDictionaryKey: "GAIA_SIGNING_TEAM") as? String ?? ""
+        let matching = NotificationPushConfig.APNSConfig(enabled: true, teamId: team,
+            bundleId: Bundle.main.bundleIdentifier, environment: PushNotificationManager.deviceEnvironment)
+        manager.bind(first)
+        manager.apply(matching, for: first)
+        XCTAssertEqual(manager.availability, team.isEmpty ? .unavailable : .available)
+        manager.bind(second)
+        manager.apply(matching, for: first)
+        XCTAssertEqual(manager.availability, .loading)
+        manager.apply(.init(enabled: false, teamId: nil, bundleId: nil, environment: nil), for: second)
+        XCTAssertEqual(manager.availability, .unavailable)
+        manager.apply(nil, for: second)
+        XCTAssertEqual(manager.availability, .failed)
+        manager.bind(nil)
+        manager.apply(matching, for: second)
+        XCTAssertEqual(manager.availability, .loading)
+    }
+
+    @MainActor
+    func testSignedProvisioningEnvironment() throws {
+        for (value, expected) in [("development", "sandbox"), ("production", "production"), ("unknown", nil)] {
+            let xml = try PropertyListSerialization.data(fromPropertyList: ["Entitlements": ["aps-environment": value]],
+                                                        format: .xml, options: 0)
+            XCTAssertEqual(PushNotificationManager.environment(inProvisioningProfile: Data([0xff]) + xml + Data([0xfe])), expected)
+        }
+        XCTAssertNil(PushNotificationManager.environment(inProvisioningProfile: Data()))
+    }
+}
+
+final class VoiceConversationPresenceTests: XCTestCase {
+    @MainActor
+    func testStandaloneCallTakesPrecedenceOverChatUntilItEnds() {
+        let session = AppSessionStore()
+        let defaults = UserDefaults.standard
+        let key = PushNotificationManager.activeConversationIdDefaultsKey
+        let previous = defaults.string(forKey: key)
+        defer { defaults.set(previous, forKey: key) }
+
+        let firstCall = UUID()
+        let secondCall = UUID()
+        session.setActiveConversation("chat")
+        XCTAssertEqual(defaults.string(forKey: key), "chat")
+
+        session.setPresentedVoiceConversation("voice-1", owner: firstCall)
+        XCTAssertEqual(defaults.string(forKey: key), "voice-1")
+        session.setActiveConversation("other-chat")
+        XCTAssertEqual(defaults.string(forKey: key), "voice-1")
+
+        session.setPresentedVoiceConversation("voice-2", owner: secondCall)
+        session.setPresentedVoiceConversation(nil, owner: firstCall)
+        XCTAssertEqual(defaults.string(forKey: key), "voice-2")
+
+        session.setPresentedVoiceConversation(nil, owner: secondCall)
+        XCTAssertEqual(defaults.string(forKey: key), "other-chat")
+        session.setActiveConversation(nil)
+        XCTAssertNil(defaults.string(forKey: key))
+    }
+}
+
+final class SignedOutShortcutTests: XCTestCase {
+    @MainActor
+    func testShortcutWaitsForHomeWithoutHidingSignInOrRecovery() throws {
+        let key = AppRouter.pendingShortcutActionKey
+        let previous = UserDefaults.standard.string(forKey: key)
+        defer { UserDefaults.standard.set(previous, forKey: key) }
+        UserDefaults.standard.set("cameraChat", forKey: key)
+        let router = AppRouter()
+        XCTAssertFalse(router.consumePendingShortcutAction())
+        router.handleDeepLink(url: try XCTUnwrap(URL(string: "gaiaai://voice-call")))
+        XCTAssertEqual(router.currentScreen, .launching)
+        XCTAssertNotNil(router.voiceCallRequestId)
+        router.navigateToLogin()
+        router.openConversation(.init(id: "pending", runId: nil, approvalRequestId: nil))
+        XCTAssertEqual(router.currentScreen, .login)
+        XCTAssertFalse(router.consumePendingShortcutAction())
+        XCTAssertNil(router.newChatRequest)
+        router.navigateToHome()
+        XCTAssertTrue(router.consumePendingShortcutAction())
+        XCTAssertEqual(router.newChatRequest?.opensCamera, true)
+        XCTAssertEqual(router.consumeActiveConversationDestination()?.id, "pending")
+        XCTAssertFalse(router.consumePendingShortcutAction())
+    }
+}
+
+final class CurrentUserPasskeyTests: XCTestCase {
+    func testSameTypePasskeysUseNamesAndStableRegistrationDetails() throws {
+        func key(_ id: String, _ day: Int = 10, nickname: String = "Work") throws -> UserAuthenticatorSummary {
+            let fields = ["id": id, "type": "webauthn", "nickname": nickname, "authenticatorName": "Password Manager",
+                          "createdAt": "2026-11-\(day)T15:30:00.123Z"]
+            return try JSONDecoder().decode(UserAuthenticatorSummary.self, from: JSONEncoder().encode(fields))
+        }
+        let first = try key("a-000001")
+        let second = try key("b-000002")
+        let third = try key("c-000001")
+        let later = try key("d-000003", 12)
+        let other = try key("e-000004", nickname: "Home")
+        XCTAssertNil(passkeyDistinction(first, among: [first, other]))
+        XCTAssertEqual(passkeyDistinction(first, among: [later, first]), "Added " + formatLinkedDate(first.createdAt))
+        let keys = [first, second, third, later]
+        let labels = try keys.map { try XCTUnwrap(passkeyDistinction($0, among: keys)) }
+        XCTAssertEqual(Set(labels).count, keys.count)
+        XCTAssertTrue(labels[0].hasSuffix(first.id))
+        XCTAssertEqual(passkeyDistinction(second, among: keys.reversed()), labels[1])
+        XCTAssertNotNil(accountTimestamp(first.createdAt))
+        XCTAssertNotNil(accountTimestamp("2026-11-10T15:30:00Z"))
+        XCTAssertNil(accountTimestamp("unavailable"))
+    }
+
+    func testUnlinkConfirmationDistinguishesMatchingAccountsWithinAProvider() {
+        func identity(_ id: String, provider: String) -> UserIdentitySummary {
+            .init(id: id, userId: "user", provider: provider, providerUserId: "provider-" + id,
+                  providerUsername: nil, providerDisplayName: "Work", email: nil,
+                  verifiedAt: nil, createdAt: "", updatedAt: "")
+        }
+        let first = identity("first", provider: "msentra")
+        let second = identity("second", provider: "msentra")
+        let google = identity("third", provider: "google")
+        XCTAssertFalse(first.needsAccountID(among: [first, google]))
+        let message = unlinkConfirmationMessage(for: second, among: [first, second, google])
+        XCTAssertTrue(message.contains("Work (provider-second)"))
+        XCTAssertFalse(message.contains(first.providerUserId))
+    }
+
+    func testAccountReturnRequiresAnExplicitLinkOutcome() throws {
+        func validate(_ query: String) throws {
+            let url = try XCTUnwrap(URL(string: "https://example.test/account-access/native/ios/callback" + query))
+            try AccountLinkCallback(url).validate(for: .msentra)
+        }
+        XCTAssertThrowsError(try validate(""))
+        XCTAssertThrowsError(try validate("?linkProvider=msentra&linkStatus=pending"))
+        XCTAssertNoThrow(try validate("?linkProvider=msentra&linkStatus=success"))
+        XCTAssertThrowsError(try validate("?linkProvider=apple&linkStatus=success"))
+    }
+
+    func testEquivalentHTTPSOriginsForDiscoveryAndHostedLinks() throws {
+        let site = try XCTUnwrap(URL(string: "https://example.test"))
+        func sameOrigin(_ value: String) throws -> Bool {
+            ServerProfile.sharesHTTPSOrigin(site, try XCTUnwrap(URL(string: value)))
+        }
+        XCTAssertTrue(try sameOrigin("https://EXAMPLE.test:443/path"))
+        XCTAssertFalse(try sameOrigin("https://example.test:8443"))
+        XCTAssertFalse(try sameOrigin("https://other.test/path"))
+        XCTAssertFalse(try sameOrigin("http://example.test"))
+    }
+
+    func testBackupFlagSupportsBooleanAndSQLiteResponses() throws {
+        func decode(_ flag: Any?) throws -> UserAuthenticatorSummary {
+            var authenticator: [String: Any] = ["id": "key", "type": "webauthn", "createdAt": "2026-01-01T00:00:00Z"]
+            authenticator["backedUp"] = flag
+            let account: [String: Any] = [
+                "id": "user", "type": "user", "role": "user", "status": "active",
+                "identities": [], "authenticators": [authenticator]
+            ]
+            let data = try JSONSerialization.data(withJSONObject: account)
+            let user = try JSONDecoder().decode(CurrentUser.self, from: data)
+            return try XCTUnwrap(user.authenticators.first)
+        }
+
+        for (flag, expected): (Any, Bool) in [(0, false), (1, true), (false, false), (true, true)] {
+            XCTAssertEqual(try decode(flag).isBackedUp, expected)
+        }
+        XCTAssertNil(try decode(nil).isBackedUp)
+        XCTAssertNil(try decode(NSNull()).isBackedUp)
+        XCTAssertThrowsError(try decode(2))
+        XCTAssertThrowsError(try decode("1"))
+    }
+}
+
+/// Installs a synthetic server and account only for tests that exercise scoped APIs or storage.
+class ConfiguredServerTestCase: XCTestCase {
+    var fixtureHost: String { "example.invalid" }
+    private var previousProfile: Data?
+    private var previousFixtureToken: String?
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        guard ServerProfile.isSelectable else { return }
+        previousProfile = UserDefaults.standard.data(forKey: ServerProfile.storageKey)
+        let origin = try XCTUnwrap(URL(string: "https://" + fixtureHost))
+        try ServerProfile(issuer: origin, frontend: origin, api: origin.appending(path: "api/v1")).save()
+        previousFixtureToken = KeychainHelper.getFromKeychain(key: "BEARER_TOKEN")
+        let claims = Data(#"{"sub":"fixture-account"}"#.utf8).base64EncodedString()
+        KeychainHelper.storeInKeychain(key: "BEARER_TOKEN", value: "e30." + claims + ".fixture")
+    }
+
+    override func tearDownWithError() throws {
+        if ServerProfile.isSelectable {
+            if let previousFixtureToken {
+                KeychainHelper.storeInKeychain(key: "BEARER_TOKEN", value: previousFixtureToken)
+            } else {
+                KeychainHelper.deleteFromKeychain(key: "BEARER_TOKEN")
+            }
+            UserDefaults.standard.set(previousProfile, forKey: ServerProfile.storageKey)
+        }
+        try super.tearDownWithError()
+    }
+}
+
+final class SelfHostedRecoveryTests: ConfiguredServerTestCase {
+    override var fixtureHost: String { "127.0.0.1:1" }
+
+    @MainActor
+    func testVerifiedIdentityLinkCannotContinueAfterTheSessionChanges() async throws {
+        try XCTSkipUnless(ServerProfile.isSelectable)
+        let services = try ServiceHelper.setupServices()
+        let model = AccountAccessViewModel(userService: services.userService, authService: services.authService)
+        model.pendingIdentityAction = .verifiedLink(.google, token: "test-proof", authority: UUID())
+        model.successMessage = "Earlier action"
+        let result = await model.continuePendingIdentityAction()
+        XCTAssertNil(result)
+        XCTAssertNil(model.pendingIdentityAction)
+        XCTAssertNil(model.successMessage)
+        XCTAssertEqual(model.errorMessage, "Your sign-in session changed. Start linking again to continue.")
+    }
+
+    @MainActor
+    func testBrowserFlowsHaveOneOwnerAcrossWindowsAndReleaseAfterFailure() async throws {
+        let first = AuthService(baseURL: "https://example.invalid", apiVersion: "v1", apiKey: "")
+        let second = AuthService(baseURL: "https://example.invalid", apiVersion: "v1", apiKey: "")
+        do {
+            try await first.withExclusiveBrowserFlow {
+                for contender in [first, second] {
+                    do {
+                        try await contender.withExclusiveBrowserFlow { XCTFail("A browser is already in use") }
+                    } catch NetworkError.browserAuthenticationInProgress {
+                        // The first window still owns the flow after another window tries to start.
+                    }
+                }
+                second.cancelBrowserSignIn()
+                throw CancellationError()
+            }
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+        let result = try await second.withExclusiveBrowserFlow { "available" }
+        XCTAssertEqual(result, "available")
+    }
+
+    @MainActor
+    func testDisconnectInAnotherWindowReleasesOnlyTheDepartingBrowserFlow() async throws {
+        try XCTSkipUnless(ServerProfile.isSelectable)
+        let original = try XCTUnwrap(ServerProfile.current)
+        defer { try? original.save() }
+        let login = LoginViewModel(appRouter: AppRouter())
+        let accountAccess = AuthService(baseURL: original.baseURL, apiVersion: "v1", apiKey: "")
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let started = expectation(description: "Account Access owns the browser")
+        let oldWindow = Task {
+            try await accountAccess.withExclusiveBrowserFlow {
+                started.fulfill()
+                for await _ in gate { break }
+            }
+        }
+        await fulfillment(of: [started], timeout: 3)
+        login.disconnectForServerChange()
+        let origin = try XCTUnwrap(URL(string: "https://another.example.invalid"))
+        try login.selectServer(ServerProfile(issuer: origin, frontend: origin, api: origin.appending(path: "api/v1")))
+        try await login.authService.withExclusiveBrowserFlow {
+            release.finish()
+            do {
+                try await oldWindow.value
+                XCTFail("The first window's result is obsolete after disconnect")
+            } catch OAuthCredentialState.Failure.obsolete {}
+            do {
+                try await login.authService.withExclusiveBrowserFlow { XCTFail("The new window still owns the browser") }
+            } catch NetworkError.browserAuthenticationInProgress {}
+        }
+        try await login.authService.withExclusiveBrowserFlow {}
+    }
+
+    func testSavedWebsiteFollowsMovedAPIMountOnlyWhenBothOriginsAgree() async throws {
+        let issuer = try XCTUnwrap(URL(string: "https://api.example.test"))
+        let website = try XCTUnwrap(URL(string: "https://chat.example.test"))
+        let frontend = website.appending(path: "workspace")
+        let saved = ServerProfile(issuer: issuer, frontend: frontend, api: issuer.appending(path: "api/v1"))
+        let moved = ServerProfile(issuer: issuer, frontend: frontend, api: issuer.appending(path: "v1"))
+        var requests: [URL] = []
+        let refreshed = try await saved.refreshedAPIMount { origin in
+            requests.append(origin)
+            return moved
+        }
+        XCTAssertEqual(requests, [issuer, website])
+        XCTAssertEqual(refreshed, moved)
+        do {
+            _ = try await saved.refreshedAPIMount { $0 == issuer ? moved : saved }
+            XCTFail("Conflicting discovery must leave the saved address in place")
+        } catch ServerProfile.DiscoveryError.mismatch {}
+        let unchanged = try await saved.refreshedAPIMount { origin in
+            XCTAssertEqual(origin, issuer)
+            return saved
+        }
+        XCTAssertEqual(unchanged, saved)
+    }
+
+    func testSavedSessionCanFollowOnlyANewAPIMountOnTheSameDeployment() throws {
+        let issuer = try XCTUnwrap(URL(string: "https://api.example.test"))
+        let website = try XCTUnwrap(URL(string: "https://chat.example.test"))
+        let saved = ServerProfile(issuer: issuer, frontend: website, api: issuer.appending(path: "api/v1"))
+        let newAPI = issuer.appending(path: "v1")
+        XCTAssertTrue(ServerProfile(issuer: issuer, frontend: website, api: newAPI).isNewAPIMount(for: saved))
+        XCTAssertFalse(saved.isNewAPIMount(for: saved))
+        XCTAssertFalse(ServerProfile(issuer: website, frontend: website, api: newAPI).isNewAPIMount(for: saved))
+        XCTAssertFalse(ServerProfile(issuer: issuer, frontend: issuer, api: newAPI).isNewAPIMount(for: saved))
+        XCTAssertFalse(ServerProfile(issuer: issuer, frontend: website, api: website.appending(path: "v1")).isNewAPIMount(for: saved))
+    }
+
+    @MainActor
+    func testServiceSetupCanRecoverWhenTheSelectedServerHasNoBearer() throws {
+        try XCTSkipUnless(ServerProfile.isSelectable)
+        KeychainHelper.deleteFromKeychain(key: "BEARER_TOKEN")
+        XCTAssertThrowsError(try ServiceHelper.setupServices()) { error in
+            guard case NetworkError.missingBearerToken = error else {
+                return XCTFail("Expected a missing bearer credential")
+            }
+        }
+    }
+
+    @MainActor
+    func testDiscoveredAPIRoutesAtTheOriginAndUnderVersionedPrefixes() async throws {
+        let origin = "https://" + fixtureHost
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubDeviceURLProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel(); StubDeviceURLProtocol.handler = nil }
+
+        func metadata(api: String, endpointRoot: String, schemeVersion: String = "app_scheme_v1") throws -> Data {
+            try JSONSerialization.data(withJSONObject: [
+                "issuer": origin,
+                "gaia_mobile": ["version": 1, "apple_login": schemeVersion, "frontend_url": origin, "api_base_url": api],
+                "authorization_endpoint": endpointRoot + "/oauth/authorize",
+                "token_endpoint": endpointRoot + "/oauth/token",
+                "revocation_endpoint": endpointRoot + "/oauth/revoke",
+                "code_challenge_methods_supported": ["S256"]
+            ])
+        }
+
+        XCTAssertThrowsError(try ServerProfile.decodeMetadata(metadata(api: origin, endpointRoot: origin, schemeVersion: "")))
+        XCTAssertEqual(ServerProfile.loginReturn, "com.gaiaframework.gaia:/oauth/callback")
+        XCTAssertEqual(ServerProfile.accountReturn, "com.gaiaframework.gaia:/account-access/callback")
+        let types = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]])
+        XCTAssertTrue(types.contains { ($0["CFBundleURLSchemes"] as? [String])?.contains(ServerProfile.callbackScheme) == true })
+
+        for mount in ["", "/", "/api/v1", "/service/v2"] {
+            let root = mount == "/" ? origin : origin + mount
+            let profile = try ServerProfile.decodeMetadata(metadata(api: origin + mount, endpointRoot: root))
+            if ServerProfile.isSelectable { try profile.save() }
+            let api = APIClient(session: session, configuration: .init(
+                baseURL: profile.baseURL, apiVersion: profile.api.lastPathComponent, apiKey: ""
+            ))
+            XCTAssertEqual(api.apiRoot, root)
+            StubDeviceURLProtocol.handler = { request in
+                XCTAssertEqual(request.url?.absoluteString, root + "/auth/capabilities")
+                return (200, Data())
+            }
+            _ = try await api.request("/auth/capabilities", requiresAuth: false)
+        }
+
+        for invalid in [origin + "//api", origin + "/api/../v1", "https://different.invalid"] {
+            XCTAssertThrowsError(try ServerProfile.decodeMetadata(metadata(api: invalid, endpointRoot: origin)))
+        }
+        XCTAssertThrowsError(try ServerProfile.decodeMetadata(metadata(api: origin, endpointRoot: origin + "/other")))
+    }
+
+    func testWebSocketRoutesUseIssuerRootWithCustomRESTPrefix() throws {
+        try XCTSkipUnless(ServerProfile.isSelectable)
+        let fixture = try XCTUnwrap(ServerProfile.current)
+        defer { try? fixture.save() }
+        let profile = ServerProfile(issuer: fixture.issuer, frontend: fixture.frontend, api: fixture.issuer.appending(path: "service/v2"))
+        try profile.save()
+        let client = APIClient(configuration: .init(baseURL: profile.baseURL, apiVersion: "v2", apiKey: ""))
+        for route in ["session", "realtime/transcriptions"] {
+            let request = try client.makeWebSocketRequest(route: route, queryItems: [URLQueryItem(name: "platform", value: "ios")])
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(url.scheme, "wss")
+            XCTAssertEqual(url.host, profile.issuer.host)
+            XCTAssertEqual(url.port, profile.issuer.port)
+            XCTAssertEqual(url.path, "/" + route)
+            XCTAssertEqual(url.query, "platform=ios")
+            XCTAssertNotNil(request.value(forHTTPHeaderField: "Authorization"))
+        }
+    }
+
+    func testAuthenticatedTransportUsesOnlySelectedServerAndNoAmbientCredentials() async throws {
+        try XCTSkipUnless(ServerProfile.isSelectable)
+        let configuration = GaiaNetworkSession.current.configuration
+        XCTAssertNil(configuration.httpCookieStorage)
+        XCTAssertNil(configuration.urlCredentialStorage)
+        XCTAssertNil(configuration.urlCache)
+        XCTAssertFalse(configuration.httpShouldSetCookies)
+        let other = APIClient(configuration: .init(baseURL: "https://other.invalid", apiVersion: "api/v1", apiKey: ""))
+        XCTAssertThrowsError(try other.buildRequest("/models", method: .GET, queryItems: [],
+                                                    body: nil, headers: [:], requiresAuth: true)) {
+            guard case NetworkError.invalidURL = $0 else { return XCTFail("Unexpected error: \($0)") }
+        }
+    }
+
+    @MainActor
+    func testExpiredSessionReleasesServicesAndAllowsServerSelection() async throws {
+        try XCTSkipUnless(ServerProfile.isSelectable)
+        let fixture = try XCTUnwrap(ServerProfile.current)
+        let keys = ["REFRESH_TOKEN", "BEARER_TOKEN_EXPIRY"]
+        let previous = keys.map { KeychainHelper.getFromKeychain(key: $0) }
+        defer {
+            try? fixture.save()
+            for (key, value) in zip(keys, previous) {
+                if let value { KeychainHelper.storeInKeychain(key: key, value: value) }
+                else { KeychainHelper.deleteFromKeychain(key: key) }
+            }
+        }
+        KeychainHelper.storeInKeychain(key: "REFRESH_TOKEN", value: "fixture-refresh")
+        KeychainHelper.storeInKeychain(key: "BEARER_TOKEN_EXPIRY", value: Date().addingTimeInterval(3600).ISO8601Format())
+        let router = AppRouter()
+        let model = LoginViewModel(appRouter: router)
+        let restored = expectation(description: "Restored session")
+        let restoreObserver = router.$currentScreen.filter { $0 == .home }.prefix(1).sink { _ in restored.fulfill() }
+        model.bootstrapSessionIfNeeded()
+        await fulfillment(of: [restored], timeout: 5)
+        XCTAssertNotNil(model.services)
+
+        KeychainHelper.deleteFromKeychain(key: "REFRESH_TOKEN")
+        let loggedOut = expectation(description: "Expired session returned to sign-in")
+        let endObserver = router.$currentScreen.filter { $0 == .login }.prefix(1).sink { _ in loggedOut.fulfill() }
+        model.checkAndRefreshToken()
+        await fulfillment(of: [loggedOut], timeout: 5)
+        XCTAssertNil(model.services)
+        let next = try XCTUnwrap(URL(string: "https://replacement.invalid"))
+        try model.selectServer(ServerProfile(issuer: next, frontend: next, api: next.appending(path: "api/v1")))
+        XCTAssertEqual(model.selectedServer?.issuer, next)
+        withExtendedLifetime((restoreObserver, endObserver)) {}
+    }
+
+    @MainActor
+    func testUnavailableServerCanBeDisconnectedAndReplaced() async throws {
+        try XCTSkipUnless(ServerProfile.isSelectable)
+        let fixture = try XCTUnwrap(ServerProfile.current)
+        let keys = ["REFRESH_TOKEN", "BEARER_TOKEN_EXPIRY"]
+        let previous = keys.map { KeychainHelper.getFromKeychain(key: $0) }
+        defer {
+            try? fixture.save()
+            for (key, value) in zip(keys, previous) {
+                if let value { KeychainHelper.storeInKeychain(key: key, value: value) }
+                else { KeychainHelper.deleteFromKeychain(key: key) }
+            }
+        }
+        XCTAssertTrue(KeychainHelper.storeInKeychain(key: "REFRESH_TOKEN", value: "fixture-refresh"))
+        KeychainHelper.deleteFromKeychain(key: "BEARER_TOKEN_EXPIRY")
+        let model = LoginViewModel(appRouter: AppRouter())
+        let failed = expectation(description: "Restoring the offline server offers recovery")
+        let observer = model.$sessionRestoreFailed.filter { $0 }.prefix(1).sink { _ in failed.fulfill() }
+        defer { observer.cancel() }
+        model.bootstrapSessionIfNeeded()
+        await fulfillment(of: [failed], timeout: 12)
+        model.disconnectForServerChange()
+        XCTAssertNil(model.services)
+        XCTAssertNil(KeychainHelper.getFromKeychain(key: "REFRESH_TOKEN"))
+        XCTAssertEqual(model.appRouter.currentScreen, .login)
+        let origin = try XCTUnwrap(URL(string: "https://replacement.invalid"))
+        let replacement = ServerProfile(issuer: origin, frontend: origin, api: origin.appending(path: "api/v1"))
+        try model.selectServer(replacement)
+        XCTAssertEqual(model.selectedServer, replacement)
+    }
+}
+
+final class ConnectedDeviceContractTests: XCTestCase {
+    func testOrderedEffectsReplaceLegacyActionAndPreserveFields() throws {
+        let rule = try decode(ConnectedDeviceEventRule.self, ruleJSON)
+        XCTAssertEqual(rule.effects.map(\.type), DeviceRuleEffect.types)
+        var effect = rule.effects[4]
+        effect.fields["label"] = .string("New label")
+        let wire = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(effect))
+        XCTAssertEqual(wire.objectValue?["futureField"], .string("preserved"))
+        XCTAssertEqual(wire.objectValue?["id"], .string("effect-camera"))
+        let request = UpdateConnectedDeviceEventRuleRequest(name: "Changed", enabled: true, deviceId: nil,
+            eventType: "sensor.motion.detected", condition: rule.condition, cooldownSeconds: 300,
+            failureBackoffSeconds: 60, hourlyAttemptLimit: 12, effects: rule.effects, originConversationId: nil)
+        let body = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(request)).objectValue!
+        XCTAssertNil(body["action"])
+        XCTAssertEqual(body["effects"]?.arrayValue?.count, 5)
+        XCTAssertEqual(body["deviceId"], .null)
+    }
+
+    func testUnknownConditionRoundTrips() throws {
+        let wire = #"{"operator":"future_condition","config":{"keep":true}}"#
+        let condition = try decode(ConnectedDeviceEventRuleCondition.self, wire)
+        XCTAssertEqual(try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(condition)), try decode(JSONValue.self, wire))
+    }
+
+    func testTypedActionParameterValidation() throws {
+        let parameter = try decode(DeviceActionParameterDescriptor.self, #"{"name":"angle","label":"Angle","type":"integer","required":true,"min":0,"max":180}"#)
+        XCTAssertNoThrow(try parameter.validate(.number(90)))
+        XCTAssertThrowsError(try parameter.validate(.number(180.1)))
+        XCTAssertThrowsError(try parameter.validate(.string("90")))
+        XCTAssertThrowsError(try parameter.validate(nil))
+    }
+
+    func testCameraLimitsAndProfiles() throws {
+        let device = try decode(ConnectedDevice.self, deviceJSON)
+        var effect = DeviceRuleEffect(type: "realtime_media")
+        effect.fields["sourceId"] = .string("camera"); effect.fields["profileId"] = .string("720p15")
+        XCTAssertEqual(effect.number("maximumSeconds"), 300)
+        XCTAssertEqual(effect.number("frameCount"), 1)
+        XCTAssertFalse(effect.flag("retainEvidence"))
+        XCTAssertNoThrow(try effect.validate(devices: [device], eventDeviceId: "pi"))
+        for seconds in [29.0, 1801.0] {
+            effect.fields["maximumSeconds"] = .number(seconds)
+            XCTAssertThrowsError(try effect.validate(devices: [device], eventDeviceId: "pi"))
+        }
+        effect.fields["maximumSeconds"] = .number(300)
+        effect.fields["profileId"] = .string("bad")
+        XCTAssertThrowsError(try effect.validate(devices: [device], eventDeviceId: "pi"))
+        effect.fields["profileId"] = .string("720p15"); effect.fields["operation"] = .string("analyze_stream")
+        effect.fields["prompt"] = .string(String(repeating: "x", count: 8001))
+        XCTAssertThrowsError(try effect.validate(devices: [device], eventDeviceId: "pi"))
+        effect.fields["prompt"] = .string("Describe"); effect.fields["frameCount"] = .number(6)
+        XCTAssertThrowsError(try effect.validate(devices: [device], eventDeviceId: "pi"))
+    }
+
+    func testCustomEnrollmentAndTransport() throws {
+        var form = DeviceEnrollmentForm()
+        form.runtimeName = "pi"; form.transport = "mqtt"; form.label = "Trixie"
+        XCTAssertEqual(try form.request(catalog: []).label, "Trixie")
+        XCTAssertTrue(form.command(code: "ABCD", backend: "https://example.invalid/api/v1").contains("--transport 'mqtt'"))
+        form.runtimeName = "pi; shell"
+        XCTAssertThrowsError(try form.request(catalog: []))
+        form.runtimeName = "pi"; form.expiresInMinutes = 61
+        XCTAssertThrowsError(try form.request(catalog: []))
+        form.expiresInMinutes = 10; form.transport = "unknown"
+        XCTAssertThrowsError(try form.request(catalog: []))
+    }
+
+    func testDisabledCameraEffectsStillValidateAndPreserveFields() throws {
+        let device = try decode(ConnectedDevice.self, deviceJSON)
+        var effect = DeviceRuleEffect(type: "realtime_media")
+        effect.fields.merge(["enabled": .bool(false), "sourceId": .string("camera"),
+            "profileId": .string("720p15"), "operation": .string("analyze_stream"),
+            "prompt": .string("Describe"), "id": .string("stable"), "future": .bool(true)]) { _, new in new }
+        XCTAssertNoThrow(try effect.validate(devices: [device], eventDeviceId: "pi"))
+        let roundTrip = try JSONDecoder().decode(DeviceRuleEffect.self, from: JSONEncoder().encode(effect))
+        XCTAssertEqual(roundTrip.fields, effect.fields)
+        for (key, value) in [("maximumSeconds", JSONValue.number(0)), ("frameCount", .number(6)), ("prompt", .string(" "))] {
+            var invalid = effect
+            invalid.fields[key] = value
+            XCTAssertThrowsError(try invalid.validate(devices: [device], eventDeviceId: "pi"))
+        }
+    }
+
+    func testEventDeviceTargetsUseAdvertisedEventAndKeepExplicitTargets() throws {
+        let pi = try decode(ConnectedDevice.self, deviceJSON.replacingOccurrences(of: "\"supportedActions\":", with: "\"supportedEvents\":[\"sensor.motion.detected\"],\"supportedActions\":"))
+        let unrelated = try decode(ConnectedDevice.self, deviceJSON.replacingOccurrences(of: "\"id\":\"pi\"", with: "\"id\":\"other\""))
+        var effect = DeviceRuleEffect(type: "realtime_media")
+        effect.fields["sourceId"] = .string("camera"); effect.fields["profileId"] = .string("720p15")
+        XCTAssertEqual(effect.targetCandidates(devices: [pi, unrelated], eventDeviceId: "", eventType: "sensor.motion.detected").map(\.id), ["pi"])
+        XCTAssertNoThrow(try effect.validate(devices: [pi, unrelated], eventDeviceId: "", eventType: "sensor.motion.detected"))
+        effect.targetDeviceId = "other"
+        XCTAssertEqual(effect.targetCandidates(devices: [pi, unrelated], eventDeviceId: "", eventType: "sensor.motion.detected").map(\.id), ["other"])
+    }
+
+    func testHealthSourcesAndAnalysisDecode() throws {
+        let device = try decode(ConnectedDevice.self, deviceJSON)
+        XCTAssertEqual(device.deviceKind, "raspberry_pi")
+        XCTAssertEqual(device.mediaSources.first?.profiles.first?.title, "1280x720 - 15 FPS")
+        XCTAssertEqual(device.health?.artifactPendingCount, 2)
+        let analysis = try decode(RealtimeMediaAnalysis.self, analysisJSON)
+        XCTAssertEqual(analysis.conversationId, "conversation")
+        XCTAssertNil(analysis.runId)
+        XCTAssertTrue(analysis.active)
+        for state in ["stopped", "failed", "expired"] {
+            XCTAssertFalse(try decode(RealtimeMediaSession.self, sessionJSON.replacingOccurrences(of: "\"live\"", with: "\"\(state)\"")).active)
+        }
+    }
+}
+
+@MainActor
+final class RealtimeMediaStateTests: XCTestCase {
+    func testHistoryLoadsOnlyWhenRequested() async throws {
+        let fake = FakeRealtimeMediaService()
+        let current = try decode(RealtimeMediaSession.self, sessionJSON)
+        let earlier = try decode(RealtimeMediaSession.self, sessionJSON.replacingOccurrences(of: "\"id\":\"session\"", with: "\"id\":\"earlier\"").replacingOccurrences(of: "\"state\":\"live\"", with: "\"state\":\"stopped\"").replacingOccurrences(of: "2026-09-06", with: "2026-09-05"))
+        fake.sessionList = [current, earlier]
+        let model = RealtimeMediaFleetViewModel(service: fake)
+        await model.refresh()
+        XCTAssertTrue(model.restored)
+        XCTAssertNil(model.recordings["earlier"], "Old sessions must not delay camera readiness")
+        await model.loadHistory("earlier")
+        XCTAssertNotNil(model.recordings["earlier"])
+        XCTAssertNotNil(model.analyses["earlier"])
+    }
+
+    func testStopRemainsAvailableDuringSnapshot() async throws {
+        let fake = FakeRealtimeMediaService()
+        fake.delaySnapshot = true
+        let model = RealtimeMediaFleetViewModel(service: fake)
+        await model.refresh()
+        let session = try decode(RealtimeMediaSession.self, sessionJSON)
+        model.snapshot(session)
+        await Task.yield()
+        model.stop(session)
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(fake.stops, 1, "A pending capture must not block Stop")
+        model.suspend()
+    }
+
+    func testFinishRemainsAvailableDuringSnapshot() async throws {
+        let fake = FakeRealtimeMediaService()
+        fake.delaySnapshot = true
+        let model = RealtimeMediaFleetViewModel(service: fake)
+        await model.refresh()
+        let session = try decode(RealtimeMediaSession.self, sessionJSON)
+        let recording = try decode(RealtimeMediaRecording.self, recordingJSON)
+        model.snapshot(session)
+        await Task.yield()
+        model.finish(recording, session: session)
+        model.finish(recording, session: session)
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(fake.finishes, 1, "Finish stays available but prevents duplicate requests")
+        model.suspend()
+    }
+
+    func testRecoveredRefreshClearsOnlyRefreshError() async throws {
+        let fake = FakeRealtimeMediaService()
+        let model = RealtimeMediaFleetViewModel(service: fake)
+        fake.failRecordings = true
+        await model.refresh()
+        XCTAssertNotNil(model.error)
+        fake.failRecordings = false
+        await model.refresh()
+        XCTAssertNil(model.error)
+        XCTAssertTrue(model.restored)
+        XCTAssertEqual(fake.starts, 0)
+    }
+
+    func testRefreshCannotHideUncertainMutationError() async throws {
+        let fake = FakeRealtimeMediaService(), device = try decode(ConnectedDevice.self, deviceJSON)
+        fake.emptySessions = true; fake.failStart = true
+        let model = RealtimeMediaFleetViewModel(service: fake)
+        await model.refresh()
+        model.start(device: device, source: device.mediaSources[0], profileId: "720p15")
+        try await waitUntilIdle(model)
+        let uncertain = try XCTUnwrap(model.error)
+        fake.emptySessions = false; fake.failRecordings = true
+        await model.refresh()
+        XCTAssertEqual(model.error, uncertain)
+        fake.failRecordings = false
+        await model.refresh()
+        XCTAssertEqual(model.error, uncertain)
+        XCTAssertEqual(fake.starts, 1)
+    }
+
+    func testLogoutClearsCameraPreferencesAndErrors() async throws {
+        let model = RealtimeMediaFleetViewModel(service: FakeRealtimeMediaService())
+        model.prompt = "Private prompt"; model.frameCount = 5; model.retainEvidence = true
+        model.selectedProfiles = ["pi:camera": "720p15"]
+        await model.refresh()
+        model.suspend(clear: true)
+        XCTAssertTrue(model.sessions.isEmpty)
+        XCTAssertTrue(model.selectedProfiles.isEmpty)
+        XCTAssertEqual(model.frameCount, 3)
+        XCTAssertFalse(model.retainEvidence)
+        XCTAssertNil(model.error)
+    }
+
+    func testAcquisitionWaitsForRecordingRestoration() async throws {
+        let fake = FakeRealtimeMediaService()
+        fake.delayRecordings = true
+        let model = RealtimeMediaFleetViewModel(service: fake)
+        let session = try decode(RealtimeMediaSession.self, sessionJSON)
+        let refresh = Task { await model.refresh() }
+        for _ in 0..<100 where !fake.loadingRecordings { await Task.yield() }
+        XCTAssertTrue(fake.loadingRecordings)
+        XCTAssertFalse(model.canAcquire(session))
+        model.record(session)
+        XCTAssertEqual(fake.recordingsStarted, 0)
+        await refresh.value
+        XCTAssertTrue(model.restored)
+        model.record(session)
+        await Task.yield()
+        XCTAssertEqual(fake.recordingsStarted, 0, "Restored active recording prevents duplicate acquisition")
+    }
+
+    func testRestorationDoesNotStartAgain() async throws {
+        let fake = FakeRealtimeMediaService(), device = try decode(ConnectedDevice.self, deviceJSON)
+        let model = RealtimeMediaFleetViewModel(service: fake)
+        await model.refresh()
+        model.start(device: device, source: device.mediaSources[0], profileId: "720p15")
+        await Task.yield()
+        XCTAssertEqual(fake.starts, 0)
+        XCTAssertEqual(model.pollingSeconds, 5)
+        XCTAssertEqual(model.recordings["session"]?.first?.id, "recording")
+        XCTAssertEqual(model.analyses["session"]?.first?.conversationId, "conversation")
+    }
+
+    func testFinishSingleFlightAndSuspendNeverStopsPublisher() async throws {
+        let fake = FakeRealtimeMediaService(), model = RealtimeMediaFleetViewModel(service: FakeRealtimeMediaService())
+        let tested = RealtimeMediaFleetViewModel(service: fake)
+        await tested.refresh()
+        let session = try decode(RealtimeMediaSession.self, sessionJSON), recording = try decode(RealtimeMediaRecording.self, recordingJSON)
+        tested.finish(recording, session: session); tested.finish(recording, session: session)
+        for _ in 0..<100 where !tested.busy.isEmpty { try await Task.sleep(nanoseconds: 1_000_000) }
+        XCTAssertEqual(fake.finishes, 1)
+        tested.suspend(clear: true)
+        XCTAssertEqual(fake.stops, 0); XCTAssertTrue(tested.sessions.isEmpty)
+        XCTAssertFalse(tested.restored); XCTAssertEqual(model.pollingSeconds, 30)
+    }
+
+    func testLateMutationAndUnsupportedProfile() async throws {
+        let fake = FakeRealtimeMediaService()
+        fake.emptySessions = true; fake.delayStart = true
+        let model = RealtimeMediaFleetViewModel(service: fake), device = try decode(ConnectedDevice.self, deviceJSON)
+        await model.refresh()
+        model.start(device: device, source: device.mediaSources[0], profileId: "bad")
+        await Task.yield(); XCTAssertEqual(fake.starts, 0)
+        model.start(device: device, source: device.mediaSources[0], profileId: "720p15")
+        await Task.yield(); model.suspend(clear: true)
+        try await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertTrue(model.sessions.isEmpty); XCTAssertTrue(model.busy.isEmpty)
+    }
+
+    func testUncertainStartReusesKeyAndCannotChangeProfileAcrossSuspend() async throws {
+        let fake = FakeRealtimeMediaService(), device = try decode(ConnectedDevice.self, deviceJSON)
+        fake.emptySessions = true; fake.failStart = true
+        let model = RealtimeMediaFleetViewModel(service: fake), source = try sourceWithAlternativeProfile(device)
+        await model.refresh()
+        model.start(device: device, source: source, profileId: "720p15")
+        try await waitUntilIdle(model)
+        let first = try XCTUnwrap(fake.startInputs.first)
+        model.start(device: device, source: source, profileId: "480p15")
+        try await waitUntilIdle(model)
+        XCTAssertEqual(fake.starts, 1, "A supported profile change cannot bypass an uncertain start")
+        XCTAssertNotNil(model.error)
+        model.suspend()
+        await model.refresh()
+        model.start(device: device, source: source, profileId: "480p15")
+        try await waitUntilIdle(model)
+        XCTAssertEqual(fake.starts, 1, "Background/foreground does not discard the pending intent")
+        model.start(device: device, source: source, profileId: "720p15")
+        try await waitUntilIdle(model)
+        XCTAssertEqual(fake.startInputs.count, 2)
+        XCTAssertEqual(fake.startInputs.last?.idempotencyKey, first.idempotencyKey)
+        XCTAssertEqual(fake.startInputs.last?.profileId, first.profileId)
+    }
+
+    func testRecoveredActiveStartClearsKeyEvenWhenRecordingRefreshFails() async throws {
+        let fake = FakeRealtimeMediaService(), device = try decode(ConnectedDevice.self, deviceJSON)
+        fake.emptySessions = true; fake.failStart = true
+        let model = RealtimeMediaFleetViewModel(service: fake)
+        await model.refresh()
+        model.start(device: device, source: device.mediaSources[0], profileId: "720p15")
+        try await waitUntilIdle(model)
+        let firstKey = try XCTUnwrap(fake.startInputs.first?.idempotencyKey)
+        fake.emptySessions = false; fake.failRecordings = true
+        await model.refresh()
+        XCTAssertTrue(model.sessions.first?.active == true)
+        model.start(device: device, source: device.mediaSources[0], profileId: "720p15")
+        try await waitUntilIdle(model)
+        XCTAssertEqual(fake.starts, 1, "Recovered active sessions must not be started again")
+        fake.failRecordings = false
+        fake.sessionList = [try decode(RealtimeMediaSession.self, sessionJSON.replacingOccurrences(of: "\"live\"", with: "\"stopped\""))]
+        await model.refresh()
+        model.start(device: device, source: device.mediaSources[0], profileId: "720p15")
+        try await waitUntilIdle(model)
+        XCTAssertEqual(fake.starts, 2)
+        XCTAssertNotEqual(fake.startInputs.last?.idempotencyKey, firstKey, "A new stream must not replay the recovered start")
+    }
+
+    func testUnmatchedOrTerminalSessionDoesNotClearUncertainStart() async throws {
+        let fake = FakeRealtimeMediaService(), device = try decode(ConnectedDevice.self, deviceJSON)
+        fake.emptySessions = true; fake.failStart = true
+        let model = RealtimeMediaFleetViewModel(service: fake)
+        await model.refresh()
+        model.start(device: device, source: device.mediaSources[0], profileId: "720p15")
+        try await waitUntilIdle(model)
+        let firstKey = try XCTUnwrap(fake.startInputs.first?.idempotencyKey)
+        for (original, replacement) in [("\"deviceId\":\"pi\"", "\"deviceId\":\"other\""),
+                                        ("\"sourceId\":\"camera\"", "\"sourceId\":\"other\""),
+                                        ("\"profileId\":\"720p15\"", "\"profileId\":\"480p15\""),
+                                        ("\"live\"", "\"stopped\"")] {
+            fake.sessionList = [try decode(RealtimeMediaSession.self, sessionJSON.replacingOccurrences(of: original, with: replacement))]
+            await model.refresh()
+            fake.sessionList = []
+            await model.refresh()
+            model.start(device: device, source: device.mediaSources[0], profileId: "720p15")
+            try await waitUntilIdle(model)
+            XCTAssertEqual(fake.startInputs.last?.idempotencyKey, firstKey)
+        }
+        XCTAssertEqual(fake.starts, 5)
+    }
+
+    func testInFlightProfileTapDoesNotCreatePendingIntent() async throws {
+        let fake = FakeRealtimeMediaService(), device = try decode(ConnectedDevice.self, deviceJSON)
+        fake.emptySessions = true; fake.delayStart = true
+        let model = RealtimeMediaFleetViewModel(service: fake), source = try sourceWithAlternativeProfile(device)
+        await model.refresh()
+        model.start(device: device, source: source, profileId: "720p15")
+        model.start(device: device, source: source, profileId: "480p15")
+        try await waitUntilIdle(model)
+        XCTAssertEqual(fake.starts, 1)
+        model.start(device: device, source: source, profileId: "480p15")
+        try await waitUntilIdle(model)
+        XCTAssertEqual(fake.startInputs.map(\.profileId), ["720p15", "480p15"])
+        XCTAssertNotEqual(fake.startInputs.first?.idempotencyKey, fake.startInputs.last?.idempotencyKey)
+    }
+
+    func testViewerSubscribesBeforeConnectResolvesAndCancelsPolling() async throws {
+        var subscribed = false, calls = 0
+        try await RealtimeMediaViewerConnection.connect(timeoutNanoseconds: 500_000_000) {
+            while !subscribed { try await Task.sleep(nanoseconds: 1_000_000) }
+        } subscribe: {
+            calls += 1; subscribed = true
+        }
+        XCTAssertTrue(subscribed)
+        let completedCalls = calls
+        try await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertEqual(calls, completedCalls, "Connection completion must drain its subscription task")
+    }
+
+    func testViewerConnectionTimeoutCancelsEstablishment() async throws {
+        var cancelled = false
+        do {
+            try await RealtimeMediaViewerConnection.connect(timeoutNanoseconds: 20_000_000) {
+                defer { cancelled = Task.isCancelled }
+                try await Task.sleep(nanoseconds: 5_000_000_000)
+            } subscribe: { }
+            XCTFail("Expected bounded connection timeout")
+        } catch { XCTAssertTrue(error is DeviceFormError) }
+        XCTAssertTrue(cancelled)
+    }
+
+    func testViewerSubscriptionFailureCancelsEstablishment() async throws {
+        var cancelled = false
+        do {
+            try await RealtimeMediaViewerConnection.connect {
+                defer { cancelled = Task.isCancelled }
+                try await Task.sleep(nanoseconds: 5_000_000_000)
+            } subscribe: { throw DeviceFormError("Subscription failed") }
+            XCTFail("Expected subscription failure")
+        } catch { XCTAssertTrue(error is DeviceFormError) }
+        XCTAssertTrue(cancelled)
+    }
+
+    func testViewerCancellationDrainsConnectionChildren() async throws {
+        var subscribed = false, cancelled = false
+        let task = Task {
+            try await RealtimeMediaViewerConnection.connect {
+                defer { cancelled = Task.isCancelled }
+                try await Task.sleep(nanoseconds: 5_000_000_000)
+            } subscribe: { subscribed = true }
+        }
+        for _ in 0..<100 where !subscribed { try await Task.sleep(nanoseconds: 1_000_000) }
+        XCTAssertTrue(subscribed)
+        task.cancel()
+        do { try await task.value; XCTFail("Expected cancellation") }
+        catch { XCTAssertTrue(error is CancellationError) }
+        XCTAssertTrue(cancelled)
+    }
+
+    func testViewerMissingVideoHasBoundedRetries() async throws {
+        var recovery = RealtimeMediaViewerRecovery()
+        for attempt in 0..<4 {
+            let now = Double(attempt * 100)
+            recovery.beginAttempt(now: now)
+            XCTAssertNoThrow(try recovery.observe(rendering: false, now: now + 29))
+            XCTAssertThrowsError(try recovery.observe(rendering: false, now: now + 30))
+            XCTAssertEqual(recovery.retryAfterFailure(), attempt < 3)
+            if attempt < 3 { XCTAssertEqual(recovery.retryDelayNanoseconds, UInt64(1 << (attempt + 1)) * 1_000_000_000) }
+        }
+    }
+
+    func testViewerFrozenFramesRequireSustainedRenderingToResetRetries() async throws {
+        var recovery = RealtimeMediaViewerRecovery()
+        XCTAssertTrue(recovery.retryAfterFailure())
+        recovery.beginAttempt(now: 100)
+        try recovery.observe(rendering: true, now: 101)
+        try recovery.observe(rendering: false, now: 129)
+        try recovery.observe(rendering: true, now: 130)
+        try recovery.observe(rendering: true, now: 159)
+        XCTAssertEqual(recovery.failures, 1, "Intermittent frames do not reset the retry budget")
+        try recovery.observe(rendering: true, now: 160)
+        XCTAssertEqual(recovery.failures, 0)
+        XCTAssertNoThrow(try recovery.observe(rendering: false, now: 189))
+        XCTAssertThrowsError(try recovery.observe(rendering: false, now: 190))
+    }
+
+    private func waitUntilIdle(_ model: RealtimeMediaFleetViewModel) async throws {
+        for _ in 0..<200 where !model.busy.isEmpty { try await Task.sleep(nanoseconds: 1_000_000) }
+        XCTAssertTrue(model.busy.isEmpty, "Media mutation did not settle")
+    }
+
+    private func sourceWithAlternativeProfile(_ device: ConnectedDevice) throws -> RealtimeMediaSource {
+        let source = device.mediaSources[0]
+        let alternate = try decode(RealtimeMediaProfile.self, #"{"id":"480p15","kind":"video","codec":"h264"}"#)
+        return RealtimeMediaSource(sourceId: source.sourceId, label: source.label, kinds: source.kinds,
+            profiles: source.profiles + [alternate], publisherModes: source.publisherModes, interactive: source.interactive)
+    }
+}
+
+final class AccountDeleteHTTPTests: ConfiguredServerTestCase {
+    private var oldToken: String?
+
+    override func setUp() {
+        super.setUp()
+        oldToken = KeychainHelper.getFromKeychain(key: "BEARER_TOKEN")
+        KeychainHelper.storeInKeychain(key: "BEARER_TOKEN", value: "isolated-test-token")
+    }
+
+    override func tearDown() {
+        StubDeviceURLProtocol.handler = nil
+        if let oldToken {
+            KeychainHelper.storeInKeychain(key: "BEARER_TOKEN", value: oldToken)
+        } else {
+            KeychainHelper.deleteFromKeychain(key: "BEARER_TOKEN")
+        }
+        super.tearDown()
+    }
+
+    @MainActor
+    func testTotpUsesTheSelectedServerAndClearsStaleStatusOnFailure() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubDeviceURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let client = APIClient(session: session, configuration: APIClientConfiguration(
+            baseURL: "https://example.invalid/api", apiVersion: "v1", apiKey: ""
+        ))
+        let auth = AuthService(baseURL: "https://example.invalid/api", apiVersion: "v1", apiKey: "", apiClient: client)
+        let model = AccountAccessViewModel(userService: UserService(apiClient: client), authService: auth)
+
+        for (status, enabled, enrolled) in [(200, true, true), (503, false, false), (200, false, false), (200, true, false)] {
+            StubDeviceURLProtocol.handler = { request in
+                XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertEqual(request.url?.path, "/api/v1/auth/totp/status")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer isolated-test-token")
+                let body = #"{"enabled":\#(enabled),"enrolled":\#(enrolled),"backupCodesEnabled":true,"backupCodesRemaining":0}"#
+                return (status, Data(body.utf8))
+            }
+            await model.refreshTotpStatus()
+            XCTAssertEqual(model.totpStatus == nil, status != 200)
+            XCTAssertEqual(model.isTotpEnabledOnServer, enabled)
+            XCTAssertEqual(model.isTotpEnabledForUser, enrolled)
+        }
+    }
+
+    func testDeletesSendVerificationInHeadersWithoutBodies() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubDeviceURLProtocol.self]
+        let client = APIClient(
+            session: URLSession(configuration: configuration),
+            configuration: APIClientConfiguration(baseURL: "https://example.invalid/api", apiVersion: "v1", apiKey: "")
+        )
+        let users = UserService(apiClient: client)
+        let auth = AuthService(baseURL: "https://example.invalid/api", apiVersion: "v1", apiKey: "", apiClient: client)
+
+        for proof in ["verification-proof", nil] as [String?] {
+            StubDeviceURLProtocol.handler = { request in
+                XCTAssertEqual(request.httpMethod, "DELETE")
+                XCTAssertEqual(request.url?.path, "/api/v1/users/me/identities/identity")
+                XCTAssertTrue(requestBody(request).isEmpty)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "X-Passkey-Verification-Token"), proof)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer isolated-test-token")
+                return (204, Data())
+            }
+            try await users.unlinkIdentity("identity", passkeyVerificationToken: proof)
+
+            StubDeviceURLProtocol.handler = { request in
+                XCTAssertEqual(request.httpMethod, "DELETE")
+                XCTAssertEqual(request.url?.path, "/api/v1/auth/totp")
+                XCTAssertTrue(requestBody(request).isEmpty)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "X-Passkey-Verification-Token"), proof)
+                return (204, Data())
+            }
+            try await auth.accountAccess.disableTotp(passkeyVerificationToken: proof)
+        }
+    }
+}
+
+final class ConnectedDeviceHTTPTests: ConfiguredServerTestCase {
+    private var oldToken: String?
+    override func setUp() {
+        super.setUp(); oldToken = KeychainHelper.getFromKeychain(key: "BEARER_TOKEN")
+        KeychainHelper.storeInKeychain(key: "BEARER_TOKEN", value: "isolated-test-token")
+    }
+    override func tearDown() {
+        StubDeviceURLProtocol.handler = nil
+        if let oldToken { KeychainHelper.storeInKeychain(key: "BEARER_TOKEN", value: oldToken) }
+        else { KeychainHelper.deleteFromKeychain(key: "BEARER_TOKEN") }
+        super.tearDown()
+    }
+    func testCurrentMediaContractAndPagination() async throws {
+        StubDeviceURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/v1/media")
+            let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems
+            XCTAssertEqual(query?.first { $0.name == "cursor" }?.value, "next-page")
+            return (200, Data(#"{"items":[{"id":"capture","type":"image","mimeType":"image/jpeg","fileName":"snapshot.jpg","signedUrl":"https://example.invalid/capture","signedUrlExpiresAt":"2026-09-07T02:00:00Z","fileSize":100,"origin":"connected_device","status":"ready","createdAt":"2026-09-07T01:00:00Z","updatedAt":"2026-09-07T01:00:00Z"}],"nextCursor":"older"}"#.utf8))
+        }
+        let page = try await MediaLibraryService(apiClient: client()).listMedia(cursor: "next-page")
+        XCTAssertEqual(page.nextCursor, "older")
+        let item = try XCTUnwrap(page.items.first)
+        XCTAssertEqual(item.origin, .connectedDevice)
+        XCTAssertEqual(item.temporaryURLValue?.host, "example.invalid")
+        XCTAssertNotNil(item.timestampDate)
+        XCTAssertEqual(item.format, "jpeg")
+    }
+
+    func testCurrentRecordingMetadataDecodesWithoutRetiredFields() throws {
+        let item = try decode(MediaItem.self, #"{"id":"clip","type":"video","mimeType":"video/mp4","signedUrl":"https://example.invalid/clip","fileSize":2048,"origin":"connected_device","createdAt":"2026-09-07T01:00:00Z","duration":15.5,"resolution":{"width":1280,"height":720}}"#)
+        XCTAssertEqual(item.type, .video)
+        XCTAssertEqual(item.format, "mp4")
+        XCTAssertEqual(item.duration, 15.5)
+        XCTAssertEqual(item.resolution?.width, 1280)
+    }
+
+    func testRecordingUsesCurrentAuthenticatedRouteAndDuration() async throws {
+        StubDeviceURLProtocol.handler = { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer isolated-test-token")
+            XCTAssertEqual(request.url?.path, "/api/v1/realtime-media/sessions/session/recordings")
+            XCTAssertEqual(request.httpMethod, "POST")
+            let wire = try JSONSerialization.jsonObject(with: requestBody(request)) as! [String: Any]
+            XCTAssertEqual(wire["durationSeconds"] as? Int, 15)
+            return (200, Data(recordingJSON.utf8))
+        }
+        let result = try await RealtimeMediaService(apiClient: client()).record("session", durationSeconds: 15)
+        XCTAssertEqual(result.id, "recording")
+    }
+    func testCatalogRoute() async throws {
+        StubDeviceURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/v1/connected-devices/runtimes")
+            return (200, Data(#"{"runtimes":[]}"#.utf8))
+        }
+        let catalog = try await ConnectedDeviceService(apiClient: client()).listRuntimeCatalog()
+        XCTAssertTrue(catalog.isEmpty)
+    }
+    func testForbiddenMediaIsNotDecoded() async throws {
+        StubDeviceURLProtocol.handler = { _ in (403, Data(#"{"error":"forbidden"}"#.utf8)) }
+        do { _ = try await RealtimeMediaService(apiClient: client()).snapshot("other-user"); XCTFail("Expected forbidden") }
+        catch { XCTAssertFalse(String(describing: error).contains("deviceKey")) }
+    }
+    @MainActor
+    func testRevokeSingleFlightFailureKeepsDevice() async throws {
+        let counter = RequestCounter()
+        let started = expectation(description: "Revoke request received")
+        let release = DispatchSemaphore(value: 0)
+        StubDeviceURLProtocol.handler = { request in
+            if request.url?.path.hasSuffix("/revoke") == true {
+                counter.increment()
+                started.fulfill()
+                _ = release.wait(timeout: .now() + 3)
+                return (500, Data(#"{"error":"unavailable"}"#.utf8))
+            }
+            if request.url?.path.hasSuffix("/enrollments") == true { return (200, Data(#"{"enrollments":[]}"#.utf8)) }
+            if request.url?.path.hasSuffix("/event-rules") == true { return (200, Data(#"{"rules":[]}"#.utf8)) }
+            if request.url?.path.hasSuffix("/events") == true { return (200, Data(#"{"events":[]}"#.utf8)) }
+            if request.url?.path.hasSuffix("/commands") == true { return (200, Data(#"{"commands":[]}"#.utf8)) }
+            return (200, Data("{\"devices\":[\(deviceJSON)]}".utf8))
+        }
+        let model = ConnectedDevicesViewModel(connectedDeviceService: ConnectedDeviceService(apiClient: client()))
+        await model.refresh()
+        let device = try decode(ConnectedDevice.self, deviceJSON)
+        let first = Task { await model.revokeDevice(device) }
+        await fulfillment(of: [started], timeout: 2)
+        await model.revokeDevice(device)
+        release.signal()
+        await first.value
+        XCTAssertEqual(counter.value, 1)
+        XCTAssertEqual(model.devices.first?.id, "pi")
+        XCTAssertNil(model.deviceActionId)
+        XCTAssertNotNil(model.errorMessage)
+    }
+    private func client() -> APIClient {
+        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [StubDeviceURLProtocol.self]
+        return APIClient(session: URLSession(configuration: config), configuration: APIClientConfiguration(baseURL: "https://example.invalid/api", apiVersion: "v1", apiKey: ""))
+    }
+}
+
+@MainActor
+final class MediaPlaybackTests: XCTestCase {
+    func testPlaybackUsesLocalDownloadAndReleasesItemOnClose() async throws {
+        let model = MediaPlaybackModel()
+        await model.load { URL(fileURLWithPath: "/tmp/gaia-player-test.mp4") }
+        XCTAssertNotNil(model.player.currentItem)
+        model.pause()
+        XCTAssertEqual(model.player.rate, 0)
+        model.close()
+        XCTAssertNil(model.player.currentItem)
+        XCTAssertFalse(model.isLoading)
+    }
+
+    func testPlaybackDoesNotAcceptRemoteCredentialBearingURL() async throws {
+        let model = MediaPlaybackModel()
+        await model.load { URL(string: "https://example.invalid/video?token=private-test-value")! }
+        XCTAssertNil(model.player.currentItem)
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertFalse(model.errorMessage?.contains("private-test-value") == true)
+    }
+
+    func testLateDownloadCannotRestoreClosedPlayback() async throws {
+        let model = MediaPlaybackModel()
+        let task = Task {
+            await model.load {
+                try? await Task.sleep(nanoseconds: 30_000_000)
+                return URL(fileURLWithPath: "/tmp/gaia-player-test.mp4")
+            }
+        }
+        for _ in 0..<100 where !model.isLoading { await Task.yield() }
+        XCTAssertTrue(model.isLoading)
+        model.close()
+        await task.value
+        XCTAssertNil(model.player.currentItem)
+        XCTAssertFalse(model.isLoading)
+    }
+
+    func testDownloadFinishingInBackgroundDoesNotStartPlayback() async throws {
+        let model = MediaPlaybackModel()
+        await model.load {
+            model.setActive(false)
+            return URL(fileURLWithPath: "/tmp/gaia-player-test.mp4")
+        }
+        XCTAssertNotNil(model.player.currentItem)
+        XCTAssertEqual(model.player.timeControlStatus, .paused)
+        model.setActive(true)
+        XCTAssertEqual(model.player.timeControlStatus, .paused)
+        model.close()
+    }
+}
+
+private final class StubDeviceURLProtocol: URLProtocol, @unchecked Sendable {
+    static var handler: ((URLRequest) throws -> (Int, Data))?
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        do {
+            guard let handler = Self.handler else { throw DeviceFormError("No test handler") }
+            let (status, data) = try handler(request)
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data); client?.urlProtocolDidFinishLoading(self)
+        } catch { client?.urlProtocol(self, didFailWithError: error) }
+    }
+    override func stopLoading() { }
+}
+
+private final class RequestCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+    func increment() { lock.lock(); defer { lock.unlock() }; count += 1 }
+}
+
+private func requestBody(_ request: URLRequest) -> Data {
+    if let body = request.httpBody { return body }
+    guard let stream = request.httpBodyStream else { return Data() }
+    stream.open(); defer { stream.close() }
+    var data = Data(), buffer = [UInt8](repeating: 0, count: 1024)
+    while stream.hasBytesAvailable {
+        let count = stream.read(&buffer, maxLength: buffer.count)
+        if count <= 0 { break }; data.append(buffer, count: count)
+    }
+    return data
+}
+
+private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T { try JSONDecoder().decode(type, from: Data(json.utf8)) }
+
+@MainActor
+private final class FakeRealtimeMediaService: RealtimeMediaServing {
+    var starts = 0, stops = 0, finishes = 0, recordingsStarted = 0
+    var emptySessions = false, delayStart = false, delayRecordings = false, loadingRecordings = false
+    var failStart = false, failRecordings = false, delaySnapshot = false
+    var startInputs: [StartRealtimeMediaSession] = []
+    var sessionList: [RealtimeMediaSession]?
+    func capabilities() async throws -> RealtimeMediaCapabilities { RealtimeMediaCapabilities(enabled: true, ready: true, provider: "livekit", visionEnabled: true, reason: nil) }
+    func listSessions() async throws -> [RealtimeMediaSession] { try sessionList ?? (emptySessions ? [] : [decode(RealtimeMediaSession.self, sessionJSON)]) }
+    func getSession(_ id: String) async throws -> RealtimeMediaSession { try decode(RealtimeMediaSession.self, sessionJSON) }
+    func start(_ input: StartRealtimeMediaSession) async throws -> RealtimeMediaSession {
+        starts += 1
+        startInputs.append(input)
+        if delayStart { try? await Task.sleep(nanoseconds: 20_000_000) }
+        if failStart { throw DeviceFormError("Start response lost") }
+        return try decode(RealtimeMediaSession.self, sessionJSON)
+    }
+    func stop(_ id: String) async throws -> RealtimeMediaSession { stops += 1; return try await getSession(id) }
+    func viewerGrant(_ id: String) async throws -> RealtimeMediaViewerGrant { throw DeviceFormError("Not used") }
+    func snapshot(_ id: String) async throws -> RealtimeMediaSnapshot {
+        if delaySnapshot { try await Task.sleep(nanoseconds: 200_000_000) }
+        return RealtimeMediaSnapshot(mediaId: "media", mimeType: "image/jpeg", fileSize: 10, width: 1280, height: 720) }
+    func record(_ id: String, durationSeconds: Int?) async throws -> RealtimeMediaRecording {
+        recordingsStarted += 1
+        return try decode(RealtimeMediaRecording.self, recordingJSON)
+    }
+    func finishRecording(_ id: String) async throws -> RealtimeMediaRecording { finishes += 1; return try await getRecording(id) }
+    func getRecording(_ id: String) async throws -> RealtimeMediaRecording { try decode(RealtimeMediaRecording.self, recordingJSON) }
+    func listRecordings(_ id: String) async throws -> [RealtimeMediaRecording] {
+        loadingRecordings = true
+        if failRecordings { throw DeviceFormError("Recording refresh failed") }
+        if delayRecordings { try await Task.sleep(nanoseconds: 50_000_000) }
+        return [try await getRecording(id)]
+    }
+    func analyze(_ id: String, input: AnalyzeRealtimeMedia) async throws -> RealtimeMediaAnalysis { try await getAnalysis(id) }
+    func getAnalysis(_ id: String) async throws -> RealtimeMediaAnalysis { try decode(RealtimeMediaAnalysis.self, analysisJSON) }
+    func listAnalyses(_ id: String) async throws -> [RealtimeMediaAnalysis] { [try await getAnalysis(id)] }
+}
+
+private let deviceJSON = #"{"id":"pi","label":"Trixie","deviceKind":"raspberry_pi","runtimeKind":"local_agent","status":"online","trusted":true,"defaultPermissions":{},"firstSeenAt":"2026-09-06T12:00:00Z","createdAt":"2026-09-06T12:00:00Z","updatedAt":"2026-09-06T12:00:00Z","supportedActions":["servo_set_angle"],"realtimeMediaSources":[{"sourceId":"camera","kinds":["video"],"profiles":[{"id":"720p15","kind":"video","codec":"h264","width":1280,"height":720,"framesPerSecond":15}],"publisherModes":["whip"]}],"health":{"status":"online","activeConnectionCount":1,"recentReconnectCount":0,"artifactPendingCount":2,"artifactPendingBytes":128}}"#
+private let sessionJSON = #"{"id":"session","userId":"user","deviceId":"pi","sourceId":"camera","profileId":"720p15","transport":"local_agent_websocket","state":"live","revision":1,"provider":"livekit","leaseExpiresAt":"2026-09-06T13:00:00Z","maximumEndsAt":"2026-09-06T14:00:00Z","createdAt":"2026-09-06T12:00:00Z","updatedAt":"2026-09-06T12:00:00Z"}"#
+private let recordingJSON = #"{"id":"recording","userId":"user","sessionId":"session","state":"recording","revision":1,"interrupted":false,"expiresAt":"2026-09-06T13:00:00Z","createdAt":"2026-09-06T12:00:00Z","updatedAt":"2026-09-06T12:00:00Z"}"#
+private let analysisJSON = #"{"id":"analysis","userId":"user","sessionId":"session","state":"queued","prompt":"Describe","frameCount":3,"retainEvidence":false,"conversationId":"conversation","runId":null,"createdAt":"2026-09-06T12:00:00Z","updatedAt":"2026-09-06T12:00:00Z"}"#
+private let ruleJSON = #"{"id":"rule","name":"Motion","enabled":true,"eventType":"sensor.motion.detected","cooldownSeconds":300,"failureBackoffSeconds":60,"hourlyAttemptLimit":12,"effects":[{"type":"notify"},{"type":"post_message"},{"type":"run_ai","instructions":"Describe"},{"type":"invoke_device_action","action":"servo_set_angle"},{"id":"effect-camera","type":"realtime_media","sourceId":"camera","profileId":"720p15","operation":"start_recording","futureField":"preserved"}],"attemptCount":0,"triggerCount":0,"createdAt":"2026-09-06T12:00:00Z","updatedAt":"2026-09-06T12:00:00Z"}"#
+
+final class SpeechTranscriptionContractTests: XCTestCase {
+    func testLiveTurnsOrderAndLatePartialsPreserveFinalText() throws {
+        var items: [TranscriptionItem] = []
+        for json in [
+            #"{"type":"transcription.final","itemId":"b","previousItemId":"a","text":"Second"}"#,
+            #"{"type":"transcription.final","itemId":"a","text":"First"}"#,
+            #"{"type":"transcription.partial","itemId":"a","text":"stale"}"#,
+            #"{"type":"transcription.committed","itemId":"a"}"#
+        ] { items = TranscriptionItem.reconcile(items, event: try decode(TranscriptionLiveEvent.self, json)) }
+        XCTAssertEqual(items.map(\.id), ["a", "b"])
+        XCTAssertEqual(items.map(\.text), ["First", "Second"])
+        XCTAssertTrue(items.allSatisfy(\.final))
+    }
+    func testMultipartPreservesArraysBooleansAndAudio() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("wav")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data([1, 2, 3, 4]).write(to: file)
+        var options = TranscriptionOptions(model: "google/gemini-test")
+        options.languages = ["en-US", "fr-FR"]; options.diarization = false; options.timestamps = true
+        let data = try TranscriptionService.multipart(file: file, options: options, stream: true, boundary: "BOUNDARY")
+        let body = String(decoding: data, as: UTF8.self)
+        XCTAssertTrue(body.contains("name=\"languages\"\r\n\r\n[\"en-US\",\"fr-FR\"]"))
+        XCTAssertTrue(body.contains("name=\"diarization\"\r\n\r\nfalse"))
+        XCTAssertTrue(body.contains("name=\"timestamps\"\r\n\r\ntrue"))
+        XCTAssertTrue(body.contains("name=\"platform\"\r\n\r\ngoogle"))
+        XCTAssertTrue(body.contains("name=\"stream\"\r\n\r\ntrue"))
+        XCTAssertTrue(body.hasSuffix("\r\n--BOUNDARY--\r\n"))
+        XCTAssertNotNil(data.range(of: Data([1, 2, 3, 4])))
+    }
+    func testCapabilitiesOnlyOfferConfiguredMatchingModes() throws {
+        let json = #"{"providers":[{"id":"openai","configured":true,"models":[{"id":"openai/file","displayName":"File","modes":["file","file-stream"],"settings":["prompt"],"formats":["wav"]},{"id":"openai/live","displayName":"Live","modes":["live"],"settings":[],"formats":[]}]},{"id":"google","configured":false,"models":[{"id":"google/file","displayName":"Unavailable","modes":["file"],"settings":[],"formats":["wav"]}]}],"defaults":{"file":"openai/file","live":"openai/live"},"limits":{"sessionMs":60000,"idleMs":15000,"finalizationMs":15000,"maxFrameBytes":4800}}"#
+        let capabilities = try decode(TranscriptionCapabilities.self, json)
+        XCTAssertEqual(capabilities.models(for: "file").map(\.id), ["openai/file"])
+        XCTAssertEqual(capabilities.models(for: "live").map(\.id), ["openai/live"])
+    }
+}
+
+final class SpeechTranscriptionHTTPTests: ConfiguredServerTestCase {
+    private var oldToken: String?
+    override func setUp() {
+        super.setUp(); oldToken = KeychainHelper.getFromKeychain(key: "BEARER_TOKEN")
+        KeychainHelper.storeInKeychain(key: "BEARER_TOKEN", value: "isolated-test-token")
+    }
+    override func tearDown() {
+        StubDeviceURLProtocol.handler = nil
+        if let oldToken { KeychainHelper.storeInKeychain(key: "BEARER_TOKEN", value: oldToken) }
+        else { KeychainHelper.deleteFromKeychain(key: "BEARER_TOKEN") }
+        super.tearDown()
+    }
+    @MainActor
+    func testStreamingFileUsesPostAndRequiresCompletedEvent() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("wav")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data([1, 2]).write(to: file)
+        StubDeviceURLProtocol.handler = { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/api/v1/audio/speech/stt/recognize")
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("multipart/form-data") == true)
+            return (200, Data("data: {\"type\":\"transcript.delta\",\"delta\":\"Hello\"}\n\ndata: {\"type\":\"transcript.completed\",\"result\":{\"text\":\"Hello world\"}}\n\n".utf8))
+        }
+        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [StubDeviceURLProtocol.self]
+        let service = TranscriptionService(apiClient: APIClient(session: URLSession(configuration: config), configuration: APIClientConfiguration(baseURL: "https://example.invalid/api", apiVersion: "v1", apiKey: "")))
+        var updates: [String] = []
+        try await service.transcribe(file: file, options: TranscriptionOptions(model: "openai/test"), stream: true) { updates.append($0.text) }
+        XCTAssertEqual(updates, ["Hello", "Hello world"])
+        StubDeviceURLProtocol.handler = { _ in (200, Data("data: {\"type\":\"transcript.delta\",\"delta\":\"Partial\"}\n\n".utf8)) }
+        do {
+            try await service.transcribe(file: file, options: TranscriptionOptions(model: "openai/test"), stream: true) { _ in }
+            XCTFail("An incomplete stream must not be reported as completed")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("before the transcript was complete")) }
+    }
+}
+
+private final class PendingSpeechProtocol: URLProtocol, @unchecked Sendable {
+    static var started: XCTestExpectation?
+    static var stopped: XCTestExpectation?
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "audio/wav"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data("RIFF".utf8))
+        Self.started?.fulfill()
+    }
+    override func stopLoading() { Self.stopped?.fulfill() }
+}
+
+final class SpeechSynthesisHTTPTests: ConfiguredServerTestCase {
+    private var oldToken: String?
+
+    override func setUp() {
+        super.setUp()
+        oldToken = KeychainHelper.getFromKeychain(key: "BEARER_TOKEN")
+        KeychainHelper.storeInKeychain(key: "BEARER_TOKEN", value: "isolated-test-token")
+    }
+
+    override func tearDown() {
+        if let oldToken { KeychainHelper.storeInKeychain(key: "BEARER_TOKEN", value: oldToken) }
+        else { KeychainHelper.deleteFromKeychain(key: "BEARER_TOKEN") }
+        super.tearDown()
+    }
+
+    func testCancelStopsAnUnfinishedSpeechResponse() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PendingSpeechProtocol.self]
+        let session = URLSession(configuration: config)
+        defer {
+            session.invalidateAndCancel()
+            PendingSpeechProtocol.started = nil
+            PendingSpeechProtocol.stopped = nil
+        }
+        let began = expectation(description: "Response started")
+        let stopped = expectation(description: "Underlying transfer stopped")
+        let finished = expectation(description: "Caller returned without audio")
+        PendingSpeechProtocol.started = began
+        PendingSpeechProtocol.stopped = stopped
+        let base = "https://example.invalid/api"
+        let api = APIClient(session: session, configuration: .init(baseURL: base, apiVersion: "v1", apiKey: ""))
+        let service = SpeechService(baseURL: base, apiVersion: "v1", bearerToken: "isolated-test-token", apiClient: api)
+        let task = Task {
+            defer { finished.fulfill() }
+            do {
+                _ = try await service.fetchSpeechResult(from: "Test", voiceName: "test", platform: "google", model: "")
+                XCTFail("Cancelled speech returned audio")
+            } catch {
+                XCTAssertTrue(Task.isCancelled)
+            }
+        }
+        await fulfillment(of: [began], timeout: 5)
+        task.cancel()
+        await fulfillment(of: [stopped, finished], timeout: 5)
+    }
+
+    func testAuthenticatedSpeechPreservesPlayableWAVAndMP3AtTheConfiguredMount() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubDeviceURLProtocol.self]
+        let session = URLSession(configuration: config)
+        defer {
+            StubDeviceURLProtocol.handler = nil
+            session.invalidateAndCancel()
+        }
+
+        let origin = try XCTUnwrap(URL(string: "https://example.invalid"))
+        let waveHeader = try XCTUnwrap(Data(base64Encoded: "UklGRuQSAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YcASAAA="))
+        let wav = waveHeader + Data(repeating: 0, count: 4800)
+        // Five silent MPEG-1 Layer III frames at 128 kbps, mono, 44.1 kHz.
+        let frame = Data([0xff, 0xfb, 0x90, 0xc4]) + Data(repeating: 0, count: 413)
+        let mp3 = (0..<5).reduce(into: Data()) { output, _ in output.append(frame) }
+
+        for (version, model, audio, ext) in [("", "", wav, "wav"), ("v1", "openai/tts-1", mp3, "mp3")] {
+            let base = version.isEmpty ? origin : origin.appending(path: "api")
+            let api = APIClient(session: session, configuration: .init(baseURL: base.absoluteString, apiVersion: version, apiKey: ""))
+            let root = try XCTUnwrap(URL(string: api.apiRoot))
+            if ServerProfile.isSelectable { try ServerProfile(issuer: origin, frontend: origin, api: root).save() }
+            let service = SpeechService(baseURL: base.absoluteString, apiVersion: version, bearerToken: "isolated-test-token", apiClient: api)
+            let provider = ext == "wav" ? "google" : "openai"
+            StubDeviceURLProtocol.handler = { request in
+                XCTAssertEqual(request.url, root.appending(path: "speech/tts/synthesize"))
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer isolated-test-token")
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: requestBody(request)) as? [String: String])
+                XCTAssertEqual(body["model"], model.isEmpty ? nil : model)
+                XCTAssertEqual(body["platform"], provider)
+                return (200, audio)
+            }
+            let result = try await service.fetchSpeechResult(from: "Test", voiceName: "test", platform: provider, model: model)
+            XCTAssertEqual(result.fileExtension, ext)
+            XCTAssertEqual(result.data, audio)
+            let player = try AVAudioPlayer(data: result.data)
+            XCTAssertGreaterThan(player.duration, 0)
+            StubDeviceURLProtocol.handler = { _ in (200, Data("No audio returned".utf8)) }
+            do {
+                _ = try await service.fetchSpeechResult(from: "Test", voiceName: "test", platform: provider, model: model)
+                XCTFail("A successful HTTP response with no audio must not become a clip")
+            } catch SpeechAudioError.invalidAudio { }
+        }
+    }
+}
+
+final class SpeechAudioAndEventTests: XCTestCase {
+    func testSSEPreservesUTF8AndCRLFBoundaries() throws {
+        var parser = TranscriptionEventParser()
+        let payload = "{\"type\":\"transcript.delta\",\"delta\":\"Bonjour 世界\"}"
+        let stream = ": heartbeat\r\n\r\ndata: \(payload)\r\n\r\n"
+        var events: [Data] = []
+        for byte in stream.utf8 { if let event = try parser.append(byte) { events.append(event) } }
+        XCTAssertEqual(events, [Data(payload.utf8)])
+    }
+    @MainActor
+    func testReplayConvertsStereoToPacedMonoPCM24k() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("caf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let source = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 2, interleaved: false)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: 9600)!
+        buffer.frameLength = 9600
+        for channel in 0..<2 {
+            for frame in 0..<9600 { buffer.floatChannelData![channel][frame] = Float(sin(Double(frame) * 2 * .pi * 440 / 48000) * 0.3) }
+        }
+        do { let file = try AVAudioFile(forWriting: url, settings: source.settings); try file.write(from: buffer) }
+        var chunks: [Data] = []
+        let start = ContinuousClock.now
+        try await TranscriptionAudioInput.replay(url) { chunks.append($0) }
+        let count = chunks.reduce(0) { $0 + $1.count }
+        XCTAssertEqual(Double(count), 9600, accuracy: 80)
+        XCTAssertTrue(chunks.allSatisfy { !$0.isEmpty && $0.count <= 4800 && $0.count % 2 == 0 })
+        XCTAssertTrue(chunks.joined().contains { $0 != 0 })
+        XCTAssertGreaterThanOrEqual(start.duration(to: .now), .milliseconds(180))
+    }
+}
+
+final class SpeechClipPersistenceTests: XCTestCase {
+    func testLegacyClipPathResolvesInCurrentSandbox() {
+        let current = URL(fileURLWithPath: "/new-container/Library/Application Support", isDirectory: true)
+        let resolved = SpeechClipHistoryItem.resolveFileURL("/old-container/Library/Application Support/GaiaAI/SpeechClips/clip.mp3", applicationSupport: current)
+        XCTAssertEqual(resolved.path, "/new-container/Library/Application Support/Gaia/SpeechClips/clip.mp3")
+    }
+    func testLegacyClipRemainsAccessibleAndNewLocationTakesPrecedence() throws {
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let legacy = support.appendingPathComponent("GaiaAI/SpeechClips/clip.mp3")
+        let current = support.appendingPathComponent("Gaia/SpeechClips/clip.mp3")
+        try FileManager.default.createDirectory(at: legacy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([1]).write(to: legacy)
+        XCTAssertEqual(SpeechClipHistoryItem.resolveFileURL("clip.mp3", applicationSupport: support), legacy)
+        try FileManager.default.createDirectory(at: current.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([2]).write(to: current)
+        XCTAssertEqual(SpeechClipHistoryItem.resolveFileURL(legacy.path, applicationSupport: support), current)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: legacy.path))
+    }
+
+    func testRelativeClipReferenceResolvesInCurrentSandbox() {
+        let current = URL(fileURLWithPath: "/new-container/Library/Application Support", isDirectory: true)
+        XCTAssertEqual(SpeechClipHistoryItem.resolveFileURL("clip.mp3", applicationSupport: current).lastPathComponent, "clip.mp3")
+    }
+}
+
+@MainActor
+final class SpeechFinalizationTests: ConfiguredServerTestCase {
+    private func makeModel(_ transport: FinalizationTransport) -> TranscriptionViewModel {
+        let service = TranscriptionService(apiClient: APIClient(configuration: APIClientConfiguration(baseURL: "https://example.invalid/api", apiVersion: "v1", apiKey: "")))
+        return TranscriptionViewModel(service: service, makeConnection: { transport.connection },
+                                      microphone: { transport.microphoneStarted = true; return transport.audio.stream },
+                                      stopMicrophone: { if transport.microphoneStarted { transport.audio.continuation.finish() } })
+    }
+    private func start(_ model: TranscriptionViewModel, _ transport: FinalizationTransport) async throws {
+        let choice = try JSONDecoder().decode(TranscriptionModel.self, from: Data(#"{"id":"openai/test","displayName":"Test","modes":["live"],"settings":[],"formats":[]}"#.utf8))
+        model.startLive(options: TranscriptionOptions(model: choice.id), replay: false, model: choice)
+        transport.emit(#"{"type":"transcription.configured","sequence":1,"sessionId":"test"}"#)
+        try await waitUntil { model.status == "Listening" }
+    }
+    private func waitUntil(file: StaticString = #filePath, line: UInt = #line, _ predicate: () -> Bool) async throws {
+        for _ in 0..<1000 {
+            if predicate() { return }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        XCTFail("Timed out waiting for lifecycle transition", file: file, line: line)
+        throw CancellationError()
+    }
+    func testStopDrainsAudioBeforeSendingExactlyOneStop() async throws {
+        let transport = FinalizationTransport(); transport.pauseAudio = true
+        let model = makeModel(transport)
+        defer { model.leave() }
+        try await start(model, transport)
+        transport.audio.continuation.yield(Data(repeating: 1, count: 9600))
+        try await waitUntil { transport.suspendedSend != nil }
+        model.finishLive(); model.finishLive(); model.commit()
+        XCTAssertEqual(model.status, "Finalizing")
+        XCTAssertFalse(transport.sent.contains("stop"))
+        transport.releaseSend()
+        try await waitUntil { transport.sent.contains("stop") }
+        XCTAssertEqual(transport.sent, ["configure", "audio", "audio", "stop"])
+        XCTAssertFalse(transport.audioSendWasCancelled)
+        transport.emit(#"{"type":"transcription.final","sequence":2,"sessionId":"test","itemId":"a","text":"Final words"}"#)
+        transport.emit(#"{"type":"transcription.stopped","sequence":3,"sessionId":"test","complete":true}"#)
+        try await waitUntil { model.status == "Completed" }
+        XCTAssertEqual(model.finalText, "Final words")
+        XCTAssertNil(model.error)
+    }
+    func testSmallMicrophoneBuffersAreBatchedAndFinalTailIsFlushed() async throws {
+        let transport = FinalizationTransport()
+        let model = makeModel(transport)
+        defer { model.leave() }
+        try await start(model, transport)
+        let pieces = [Data(repeating: 1, count: 700), Data(repeating: 2, count: 3100), Data(repeating: 3, count: 2200)]
+        for piece in pieces { transport.audio.continuation.yield(piece) }
+        model.finishLive()
+        try await waitUntil { transport.sent.contains("stop") }
+        XCTAssertEqual(transport.audioFrames.map(\.count), [4800, 1200])
+        XCTAssertEqual(transport.audioFrames.reduce(into: Data()) { $0.append($1) }, pieces.reduce(into: Data()) { $0.append($1) })
+        XCTAssertEqual(transport.sent.last, "stop")
+    }
+    func testLateStopSendErrorCannotOverwriteServerCompletion() async throws {
+        let transport = FinalizationTransport(); transport.pauseStop = true
+        let model = makeModel(transport)
+        defer { model.leave(); transport.releaseSend() }
+        try await start(model, transport)
+        model.finishLive()
+        try await waitUntil { transport.suspendedSend != nil }
+        transport.emit(#"{"type":"transcription.stopped","sequence":2,"sessionId":"test","complete":true}"#)
+        try await waitUntil { model.status == "Completed" }
+        transport.releaseSend()
+        try await waitUntil { transport.stopSendReturned }
+        // Allow the resumed sender's catch to run.
+        await Task.yield()
+        XCTAssertEqual(model.status, "Completed")
+        XCTAssertNil(model.error)
+    }
+    func testDisconnectBeforeAcknowledgementStaysInterruptedAndPreservesText() async throws {
+        let transport = FinalizationTransport()
+        let model = makeModel(transport)
+        defer { model.leave() }
+        try await start(model, transport)
+        transport.emit(#"{"type":"transcription.final","sequence":2,"sessionId":"test","itemId":"a","text":"Keep these words"}"#)
+        try await waitUntil { model.finalText == "Keep these words" }
+        model.finishLive()
+        try await waitUntil { transport.sent.contains("stop") }
+        transport.disconnect()
+        try await waitUntil { model.status == "Interrupted" }
+        XCTAssertNotNil(model.error)
+        XCTAssertEqual(model.finalText, "Keep these words")
+    }
+}
+
+@MainActor
+private final class FinalizationTransport {
+    let audio = AsyncThrowingStream<Data, Error>.makeStream()
+    var microphoneStarted = false
+    var pauseAudio = false
+    var pauseStop = false
+    var sent: [String] = []
+    var audioFrames: [Data] = []
+    var audioSendWasCancelled = false
+    var stopSendReturned = false
+    var suspendedSend: CheckedContinuation<Void, Never>?
+    private var receiver: CheckedContinuation<URLSessionWebSocketTask.Message, Error>?
+    private var messages: [URLSessionWebSocketTask.Message] = []
+    var connection: TranscriptionLiveConnection {
+        TranscriptionLiveConnection(send: { [self] message in
+            switch message {
+            case .data(let data):
+                audioFrames.append(data)
+                sent.append("audio")
+                if pauseAudio { pauseAudio = false; await withCheckedContinuation { suspendedSend = $0 } }
+                audioSendWasCancelled = audioSendWasCancelled || Task.isCancelled
+            case .string(let text):
+                if text.contains("transcription.stop") {
+                    sent.append("stop")
+                    if pauseStop {
+                        await withCheckedContinuation { suspendedSend = $0 }
+                        stopSendReturned = true
+                        throw NSError(domain: NSPOSIXErrorDomain, code: 57)
+                    }
+                } else { sent.append(text.contains("transcription.commit") ? "commit" : "configure") }
+            @unknown default: break
+            }
+        }, receive: { [self] in
+            if !messages.isEmpty { return messages.removeFirst() }
+            return try await withCheckedThrowingContinuation { receiver = $0 }
+        }, close: { [self] in disconnect() })
+    }
+    func emit(_ json: String) {
+        if let receiver { self.receiver = nil; receiver.resume(returning: .string(json)) }
+        else { messages.append(.string(json)) }
+    }
+    func releaseSend() { let pending = suspendedSend; suspendedSend = nil; pending?.resume() }
+    func disconnect() {
+        let pending = receiver; receiver = nil
+        pending?.resume(throwing: NSError(domain: NSPOSIXErrorDomain, code: 57))
+    }
+}
+
+#if canImport(UIKit)
+@MainActor
+final class NativeImageReadSchedulingTests: XCTestCase {
+    func testGalleryQueuesBeyondEightReadsWithoutFalseUnavailableErrors() async throws {
+        let loader = SuspendedNativeImageLoader()
+        let service = makeService(loader)
+        let reads = (0..<12).map { id in Task { try await service.originalImage(id: "image-\(id)") } }
+        await waitForStarts(8, loader: loader)
+        let initial = await loader.startedCount
+        XCTAssertEqual(initial, 8)
+        await loader.releaseOne()
+        await waitForStarts(9, loader: loader)
+        await loader.releaseAll()
+        for read in reads { _ = try await read.value }
+        let total = await loader.startedCount
+        let peak = await loader.peak
+        XCTAssertEqual(total, 12)
+        XCTAssertLessThanOrEqual(peak, 8)
+    }
+
+    func testCancellingOneSharedImageWaiterPreservesTheOther() async throws {
+        let loader = SuspendedNativeImageLoader()
+        let service = makeService(loader)
+        let first = Task { try await service.originalImage(id: "shared") }
+        let second = Task { try await service.originalImage(id: "shared") }
+        await waitForStarts(1, loader: loader)
+        for _ in 0..<10 { await Task.yield() }
+        first.cancel()
+        do { _ = try await first.value; XCTFail("Cancelled waiter must not receive an image") }
+        catch { XCTAssertTrue(error is CancellationError) }
+        await loader.releaseAll()
+        _ = try await second.value
+        let total = await loader.startedCount
+        XCTAssertEqual(total, 1)
+    }
+
+    func testCancellingGalleryDrainsQueuedAndActiveWaiters() async throws {
+        let loader = SuspendedNativeImageLoader()
+        let service = makeService(loader)
+        let reads = (0..<12).map { id in Task { try await service.originalImage(id: "image-\(id)") } }
+        await waitForStarts(8, loader: loader)
+        for _ in 0..<10 { await Task.yield() }
+        service.cancelImageReads()
+        for read in reads {
+            do { _ = try await read.value; XCTFail("Cancelled gallery must not return an image") }
+            catch { XCTAssertTrue(error is CancellationError) }
+        }
+        let total = await loader.startedCount
+        XCTAssertEqual(total, 8, "Queued reads must not start after gallery cancellation")
+        await loader.releaseAll()
+        _ = try await service.originalImage(id: "fresh")
+        let restarted = await loader.startedCount
+        XCTAssertEqual(restarted, 9, "A later gallery can load normally")
+    }
+
+    private func makeService(_ loader: SuspendedNativeImageLoader) -> MediaLibraryService {
+        MediaLibraryService(apiClient: APIClient(configuration: APIClientConfiguration(
+            baseURL: "https://example.invalid/api", apiVersion: "v1", apiKey: "")),
+            imageLoader: { id in try await loader.load(id) })
+    }
+
+    private func waitForStarts(_ count: Int, loader: SuspendedNativeImageLoader) async {
+        for _ in 0..<200 {
+            if await loader.startedCount >= count { return }
+            try? await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTFail("Image reads did not reach the expected scheduling checkpoint")
+    }
+}
+
+private actor SuspendedNativeImageLoader {
+    private var pending: [String: CheckedContinuation<OriginalNativeImage, Error>] = [:]
+    private var released = false
+    private(set) var startedCount = 0
+    private(set) var peak = 0
+    private let image = OriginalNativeImage(data: Data([1]), mimeType: "image/png", fileName: "fixture.png")
+
+    func load(_ id: String) async throws -> OriginalNativeImage {
+        startedCount += 1
+        if released { return image }
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                pending[id] = continuation
+                peak = max(peak, pending.count)
+            }
+        } onCancel: {
+            Task { await self.cancel(id) }
+        }
+    }
+
+    func releaseOne() {
+        guard let id = pending.keys.sorted().first else { return }
+        pending.removeValue(forKey: id)?.resume(returning: image)
+    }
+
+    func releaseAll() {
+        released = true
+        let waiters = pending.values
+        pending.removeAll()
+        for waiter in waiters { waiter.resume(returning: image) }
+    }
+
+    private func cancel(_ id: String) {
+        pending.removeValue(forKey: id)?.resume(throwing: CancellationError())
+    }
+}
+#endif
+
+#if canImport(UIKit)
+final class ChatHistoryWindowTests: XCTestCase {
+    func testInitialWindowAndEarlierBatchesReachEntireHistory() {
+        let ids = (0..<95).map(String.init)
+        var window = ChatHistoryWindow()
+        window.synchronize(with: ids)
+        XCTAssertEqual(window.startIndex(in: ids), 55)
+        window.revealEarlier(in: ids)
+        XCTAssertEqual(window.startIndex(in: ids), 15)
+        window.revealEarlier(in: ids)
+        XCTAssertEqual(window.startIndex(in: ids), 0)
+        window.revealEarlier(in: ids)
+        XCTAssertEqual(window.startIndex(in: ids), 0)
+    }
+
+    func testIncomingMessagesAndHistoryPrependPreserveVisibleIdentity() {
+        var ids = (10..<100).map(String.init)
+        var window = ChatHistoryWindow()
+        window.synchronize(with: ids)
+        window.revealEarlier(in: ids)
+        let anchor = window.firstVisibleID
+        ids = (0..<110).map(String.init)
+        window.synchronize(with: ids)
+        XCTAssertEqual(window.firstVisibleID, anchor)
+        XCTAssertEqual(ids[window.startIndex(in: ids)], "20")
+    }
+
+    func testEmptyHydrationMissingAnchorAndNewConversation() {
+        var window = ChatHistoryWindow()
+        window.synchronize(with: [])
+        XCTAssertNil(window.firstVisibleID)
+        let ids = (0..<60).map(String.init)
+        window.synchronize(with: ids)
+        XCTAssertEqual(window.firstVisibleID, "20")
+        window.synchronize(with: ["replacement"])
+        XCTAssertEqual(window.firstVisibleID, "replacement")
+        window = ChatHistoryWindow()
+        window.synchronize(with: ids)
+        XCTAssertEqual(window.startIndex(in: ids), 20)
+    }
+}
+#endif
+
+
+final class NetworkErrorPresentationTests: ConfiguredServerTestCase {
+    override func tearDown() {
+        StubDeviceURLProtocol.handler = nil
+        super.tearDown()
+    }
+
+    func testUnauthorizedResponseHasRecoveryCopyAndPreservesErrorCode() async throws {
+        StubDeviceURLProtocol.handler = { _ in
+            (401, Data(#"{"error":"Unauthorized: Invalid token","code":"invalid_token"}"#.utf8))
+        }
+        let error = try await requestError()
+        guard case .apiError(let status, let message, let code) = error else { return XCTFail() }
+        XCTAssertEqual(status, 401)
+        XCTAssertEqual(message, "Unauthorized: Invalid token")
+        XCTAssertEqual(code, "invalid_token")
+        XCTAssertEqual(error.localizedDescription,
+                       "Your session couldn’t be verified. Please sign in again.")
+    }
+
+    func testGatewayHTMLIsReplacedAtTheAPIClientBoundary() async throws {
+        StubDeviceURLProtocol.handler = { _ in
+            (502, Data("<html><head><title>502 Bad Gateway</title></head><body>nginx/1.27.3</body></html>".utf8))
+        }
+        let error = try await requestError()
+        guard case .httpError(let status, let message) = error else {
+            return XCTFail("Unstructured gateway failures should remain HTTP errors")
+        }
+        XCTAssertEqual(status, 502)
+        XCTAssertNil(message)
+        XCTAssertEqual(error.localizedDescription, "GAIA is temporarily unavailable. Please try again shortly.")
+    }
+
+    func testStructuredAPIErrorKeepsItsMessageAndCode() async throws {
+        StubDeviceURLProtocol.handler = { _ in
+            (409, Data(#"{"error":"The task has already finished.","code":"run_not_active"}"#.utf8))
+        }
+        let error = try await requestError()
+        guard case .apiError(let status, let message, let code) = error else {
+            return XCTFail("Keep structured API errors for callers that handle their codes")
+        }
+        XCTAssertEqual(status, 409)
+        XCTAssertEqual(message, "The task has already finished.")
+        XCTAssertEqual(code, "run_not_active")
+        XCTAssertEqual(error.localizedDescription, message)
+    }
+
+    func testHTMLInsideJSONIsHiddenWithoutLosingTheCode() async throws {
+        StubDeviceURLProtocol.handler = { _ in
+            (503, Data(#"{"message":"<!DOCTYPE HTML><HTML><BODY>Unavailable</BODY></HTML>","code":"upstream_unavailable"}"#.utf8))
+        }
+        let error = try await requestError()
+        guard case .apiError(let status, let message, let code) = error else { return XCTFail() }
+        XCTAssertEqual(status, 503)
+        XCTAssertNil(message)
+        XCTAssertEqual(code, "upstream_unavailable")
+        XCTAssertEqual(error.localizedDescription, "GAIA is temporarily unavailable. Please try again shortly.")
+    }
+
+    func testEmptyGatewayResponsesHaveUsefulFallbacks() async throws {
+        for status in [502, 503, 504] {
+            StubDeviceURLProtocol.handler = { _ in (status, Data()) }
+            let error = try await requestError()
+            let expected = status == 504
+                ? "GAIA took too long to respond. Please try again."
+                : "GAIA is temporarily unavailable. Please try again shortly."
+            XCTAssertEqual(error.localizedDescription, expected)
+        }
+    }
+
+    func testPlainTextAndStructuredServiceMessagesRemainUseful() async throws {
+        for body in ["Please retry after maintenance.", #"{"message":"Please retry after maintenance."}"#] {
+            StubDeviceURLProtocol.handler = { _ in (503, Data(body.utf8)) }
+            let error = try await requestError()
+            XCTAssertEqual(error.localizedDescription, "Please retry after maintenance.")
+        }
+    }
+
+    func testDirectErrorsAlsoRejectHTMLButPreserveOrdinaryText() {
+        for body in ["  <html>Bad Gateway</html>", "<!-- proxy -->\n<!doctype html><title>Unavailable</title>", "<h1>Bad Gateway</h1>"] {
+            XCTAssertEqual(NetworkError.httpError(statusCode: 502, message: body).localizedDescription,
+                           "GAIA is temporarily unavailable. Please try again shortly.")
+        }
+        XCTAssertEqual(NetworkError.apiError(statusCode: 400, message: "Use a value < 10.", code: "invalid_value").localizedDescription,
+                       "Use a value < 10.")
+        XCTAssertEqual(NetworkError.httpError(statusCode: 503, message: "  \n").localizedDescription,
+                       "GAIA is temporarily unavailable. Please try again shortly.")
+    }
+
+    private func requestError() async throws -> NetworkError {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubDeviceURLProtocol.self]
+        let client = APIClient(session: URLSession(configuration: config), configuration: .init(
+            baseURL: "https://example.invalid/api", apiVersion: "v1", apiKey: ""))
+        do {
+            _ = try await client.request("/outage-test", requiresAuth: false)
+            XCTFail("The unsuccessful HTTP response must throw")
+            return .invalidResponse
+        } catch let error as NetworkError {
+            return error
+        }
+    }
+}
+
+final class ComputerAvailabilityTests: ConfiguredServerTestCase {
+    private func record(_ status: String, flag: String? = nil, reason: String? = nil, hosted: Bool = false) -> [String: Any] {
+        var row: [String: Any] = [
+            "id": "qa-computer", "userId": "fixture-account", "name": "QA Computer", "status": status,
+            "placement": ["profileId": "qa", "provider": "fixture"],
+            "createdAt": "2026-11-29T10:00:00Z", "updatedAt": "2026-11-30T10:00:00Z"
+        ]
+        row["executionAvailability"] = flag
+        row["executionUnavailableReason"] = reason
+        if hosted { row["hosted"] = ["provider": "azure-vm", "location": "QA"] }
+        return row
+    }
+
+    func testLifecyclePrecedenceAndHostedWake() throws {
+        let fence = "recovery_required"
+        for (row, status, selectable) in [
+            (record("ready", flag: fence, reason: "revoked"), "Machine access revoked", false),
+            (record("stopped", reason: "revoked", hosted: true), "Machine access revoked", false),
+            (record("ready", reason: "offline"), "Computer offline", false),
+            (record(fence, reason: "offline"), "Recovery required", false),
+            (record("ready", flag: fence), "Recovery required", false),
+            (record("ready", flag: fence, reason: "future_reason"), "Recovery required", false),
+            (record("ready", reason: "future_reason"), "Ready", true),
+            (record("stopped", flag: fence, reason: "offline", hosted: true), "Stopped", true)
+        ] {
+            let computer = try JSONDecoder().decode(ExecutionComputer.self, from: JSONSerialization.data(withJSONObject: row))
+            XCTAssertEqual(computer.displayStatus, status)
+            XCTAssertEqual(computer.selectable, selectable)
+            XCTAssertEqual(computer.executionUnavailableReason, row["executionUnavailableReason"] as? String)
+        }
+    }
+
+    @MainActor func testComposerRespectsInventoryForBothExplicitAndDefaultSelection() throws {
+        let chat = ChatViewModel(services: try ServiceHelper.setupServices(), id: nil)
+        let id = "qa-computer"
+        for choice in [id, nil] {
+            func refresh(_ row: [String: Any]?) throws {
+                let data = try JSONSerialization.data(withJSONObject: [
+                    "defaultComputerId": id, "computers": row.map { [$0] } ?? []
+                ])
+                chat.updateComputerSelection(choice, inventory: try JSONDecoder().decode(ComputerInventory.self, from: data))
+            }
+            try refresh(record("ready"))
+            XCTAssertNil(chat.computerSelectionIssue)
+            for (row, title) in [(nil, "Unavailable"), (record("stopped"), "Stopped"), (record("draining"), "Draining")] {
+                try refresh(row)
+                XCTAssertEqual(chat.computerName, "QA Computer")
+                XCTAssertEqual(chat.computerSelectionIssue?.title, title)
+                chat.sendMessage(draftText: "test", instructions: nil, settings: SettingsManager())
+                XCTAssertTrue(chat.messages.isEmpty)
+                XCTAssertFalse(chat.isStartingRun)
+            }
+            for row in [record("stopped", hosted: true), record("starting", hosted: true), record("ready")] {
+                try refresh(row)
+                XCTAssertNil(chat.computerSelectionIssue)
+            }
+        }
+        let empty = try JSONDecoder().decode(ComputerInventory.self, from: Data(#"{"computers":[]}"#.utf8))
+        chat.updateComputerSelection("different-computer", inventory: empty)
+        XCTAssertEqual(chat.computerName, "Selected Computer")
+        chat.updateComputerSelection(nil, inventory: empty)
+        XCTAssertNil(chat.computerName)
+        XCTAssertNil(chat.computerSelectionIssue)
+    }
+
+    @MainActor func testHealthyListAndDetailClearWarningsWithoutChangingChatSelection() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubDeviceURLProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel(); StubDeviceURLProtocol.handler = nil }
+        let service = ComputersService(api: APIClient(session: session, configuration: .init(baseURL: "https://example.invalid/api", apiVersion: "v1", apiKey: "")))
+        let chat = ChatViewModel(services: try ServiceHelper.setupServices(), id: nil)
+        chat.needsComputerPreferenceSave = true
+        chat.computerId = "qa-computer"
+        for unavailable in [true, false] {
+            let row = unavailable ? record("ready", flag: "recovery_required", reason: "offline") : record("ready")
+            StubDeviceURLProtocol.handler = { request in
+                XCTAssertEqual(request.httpMethod, "GET")
+                switch request.url?.path {
+                case "/api/v1/computers": return (200, try JSONSerialization.data(withJSONObject: ["computers": [row]]))
+                case "/api/v1/computers/qa-computer": return (200, try JSONSerialization.data(withJSONObject: row))
+                default: throw NetworkError.invalidResponse
+                }
+            }
+            let inventory = try await service.inventory()
+            let card = try XCTUnwrap(inventory.computers.first)
+            let details = try await service.inspect(card)
+            chat.applyComputerInventory(inventory)
+            XCTAssertEqual(chat.computerId, card.id)
+            for observed in [card, details, try XCTUnwrap(chat.selectedComputer)] {
+                XCTAssertEqual(observed.displayStatus, unavailable ? "Computer offline" : "Ready")
+                XCTAssertEqual(observed.executionIssue?.guidance, unavailable ? "Check that the VM and its GAIA agent are running, then refresh." : nil)
+                XCTAssertEqual(observed.selectable, !unavailable)
+            }
+        }
+    }
+}
+
+final class ComputerLifecycleRetryTests: ConfiguredServerTestCase {
+    private var session: URLSession!
+    private var api: APIClient!
+    private var computer: ExecutionComputer!
+    private let computerID = UUID().uuidString
+
+    private func computerData(status: String) throws -> Data {
+        try JSONSerialization.data(withJSONObject: [
+            "id": computerID, "userId": "fixture-account", "name": "Test Computer",
+            "status": status, "placement": ["profileId": "fixture", "provider": "fixture"]
+        ])
+    }
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubDeviceURLProtocol.self]
+        session = URLSession(configuration: configuration)
+        api = APIClient(session: session, configuration: .init(baseURL: "https://example.invalid/api", apiVersion: "v1", apiKey: ""))
+        computer = try JSONDecoder().decode(ExecutionComputer.self, from: computerData(status: "stopped"))
+    }
+
+    override func tearDownWithError() throws {
+        session?.invalidateAndCancel()
+        StubDeviceURLProtocol.handler = nil
+        try super.tearDownWithError()
+    }
+
+    private func respond(to action: String, with response: @escaping (String) throws -> (Int, Data)) {
+        let path = "/api/v1/computers/\(computer.id)/operations"
+        StubDeviceURLProtocol.handler = { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, path)
+            let operation = try JSONDecoder().decode(ComputersService.Operation.self, from: requestBody(request))
+            XCTAssertEqual(operation.action, action)
+            XCTAssertNotNil(UUID(uuidString: operation.operationId))
+            return try response(operation.operationId)
+        }
+    }
+
+    @MainActor func testStopRejectedForActiveWorkDoesNotBlockOtherActions() async throws {
+        let ready = try JSONDecoder().decode(ExecutionComputer.self, from: computerData(status: "ready"))
+        let service = ComputersService(api: api)
+        respond(to: "stop") { _ in (409, Data(#"{"code":"computer_has_workspaces"}"#.utf8)) }
+        do {
+            try await service.operate("stop", on: ready)
+            XCTFail("Expected the server to refuse the stop")
+        } catch NetworkError.apiError(409, _, "computer_has_workspaces") {}
+        XCTAssertNil(try ComputersService(api: api).pending(ready))
+    }
+
+    func testOnlyDocumentedLifecycleRejectionsClearPendingRequests() {
+        for code in ["computer_conflict", "computer_has_workspaces", "computer_operation_conflict",
+                     "workspace_profile_invalid", "workspace_profile_unavailable", "workspace_profile_disabled", "workspace_profile_changed"] {
+            XCTAssertTrue(NetworkError.apiError(statusCode: 409, message: nil, code: code).definitivelyRejectedComputerOperation, code)
+        }
+        XCTAssertTrue(NetworkError.apiError(statusCode: 400, message: nil, code: "computer_invalid_request").definitivelyRejectedComputerOperation)
+        XCTAssertFalse(NetworkError.apiError(statusCode: 409, message: nil, code: "unknown").definitivelyRejectedComputerOperation)
+        XCTAssertFalse(NetworkError.apiError(statusCode: 503, message: nil, code: "computer_unavailable").definitivelyRejectedComputerOperation)
+    }
+
+    @MainActor func testRejectedCancelStartReleasesControlsAfterReopen() async throws {
+        let service = ComputersService(api: api)
+        respond(to: "stop") { _ in (409, Data(#"{"code":"computer_conflict"}"#.utf8)) }
+        do {
+            try await service.operate("stop", on: computer)
+            XCTFail("Expected the competing provisioning operation to reject cancel")
+        } catch NetworkError.apiError(409, _, "computer_conflict") {}
+        XCTAssertNil(try ComputersService(api: api).pending(computer))
+    }
+
+    @MainActor func testUnconfirmedDeleteKeepsAmbiguous404ButClearsOwnerScopedNotFound() async throws {
+        let service = ComputersService(api: api)
+        respond(to: "delete") { _ in (404, Data()) }
+        do {
+            try await service.operate("delete", on: computer)
+            XCTFail("Expected an unconfirmed delete")
+        } catch NetworkError.httpError(404, _) {}
+        let saved = try XCTUnwrap(service.pending(computer))
+        let record = ComputersService.DeletedRecord(id: computer.id, owner: computer.userId, operation: saved)
+        respond(to: "delete") { id in
+            XCTAssertEqual(id, saved.operationId)
+            return (404, Data(#"{"code":"computer_not_found"}"#.utf8))
+        }
+        do {
+            try await ComputersService(api: api).retryDeletion(record)
+            XCTFail("Expected the server to report the missing Computer")
+        } catch NetworkError.apiError(404, _, "computer_not_found") {}
+        XCTAssertNil(try service.pending(computer))
+    }
+
+    @MainActor func testRejectedStartRetryAllowsStopWithFreshID() async throws {
+        let service = ComputersService(api: api)
+        respond(to: "start") { _ in (503, Data()) }
+        do {
+            try await service.operate("start", on: computer)
+            XCTFail("Expected the service outage")
+        } catch NetworkError.httpError(503, _) {}
+        let startID = try XCTUnwrap(service.pending(computer)?.operationId)
+
+        respond(to: "start") { id in
+            XCTAssertEqual(id, startID)
+            return (409, Data(#"{"code":"computer_operation_conflict"}"#.utf8))
+        }
+        do {
+            try await service.operate("start", on: computer)
+            XCTFail("Expected the server's rejection")
+        } catch let error as NetworkError {
+            XCTAssertTrue(error.definitivelyRejectedComputerOperation)
+        }
+        XCTAssertNil(try service.pending(computer))
+
+        let latest = try computerData(status: "recovery_required")
+        StubDeviceURLProtocol.handler = { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.url?.lastPathComponent, self.computerID)
+            return (200, latest)
+        }
+        let refreshed = try await service.inspect(computer)
+        XCTAssertTrue(refreshed.actions.contains("stop"))
+        let stopped = try computerData(status: "stopped")
+        respond(to: "stop") { id in
+            XCTAssertNotEqual(id, startID)
+            return (200, stopped)
+        }
+        try await service.operate("stop", on: refreshed)
+        XCTAssertNil(try service.pending(computer))
+    }
+
+    @MainActor func testTimedOutStartRetriesWithOriginalIDAfterReopening() async throws {
+        let service = ComputersService(api: api)
+        var timedOutID: String?
+        respond(to: "start") { id in
+            timedOutID = id
+            throw URLError(.timedOut)
+        }
+        do {
+            try await service.operate("start", on: computer)
+            XCTFail("Expected the transport timeout")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .timedOut)
+        }
+        let originalID = try XCTUnwrap(timedOutID)
+        let reopened = ComputersService(api: api)
+        XCTAssertEqual(try reopened.pending(computer)?.operationId, originalID)
+        let ready = try computerData(status: "ready")
+        respond(to: "start") { id in
+            XCTAssertEqual(id, originalID)
+            return (200, ready)
+        }
+        try await reopened.operate("start", on: computer)
+        XCTAssertNil(try reopened.pending(computer))
+    }
+}
+
+final class DesktopControlConflictTests: ConfiguredServerTestCase {
+    @MainActor func testInterruptedControlPollClosesInputAndRechecksOwnershipAutomatically() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubDeviceURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel(); StubDeviceURLProtocol.handler = nil }
+        let api = APIClient(session: session, configuration: .init(baseURL: "https://example.invalid/api", apiVersion: "v1", apiKey: ""))
+        let model = WorkspaceDesktopModel(ComputersService(api: api), "workspace", expectedParent: "run")
+        defer { model.close() }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 1280, height: 800), format: format).pngData { _ in }.base64EncodedString()
+        let reads = RequestCounter()
+        StubDeviceURLProtocol.handler = { request in
+            XCTAssertTrue(request.httpMethod == "GET" || ["performance", "screenshot"].contains(request.url?.lastPathComponent ?? ""))
+            let body: String
+            switch request.url?.lastPathComponent {
+            case "workspace": body = #"{"id":"workspace","parentRunId":"run","status":"running","gui":true,"durable":true,"generation":1}"#
+            case "performance":
+                if reads.value == 1 { return (503, Data()) }
+                body = #"{"supports60":false}"#
+            case "screenshot": body = #"{"image":"\#(picture)","mimeType":"image/png"}"#
+            case "control":
+                reads.increment()
+                if reads.value == 2 { throw URLError(.networkConnectionLost) }
+                if reads.value == 3 { return (503, Data()) }
+                if reads.value == 5 { return (403, Data(#"{"code":"workspace_gui_forbidden"}"#.utf8)) }
+                let owner = reads.value == 1 ? "human" : "run"
+                body = #"{"workspaceId":"workspace","parentRunId":"run","generation":1,"control":{"revision":4,"epoch":2,"controller":{"kind":"\#(owner)","currentView":false}}}"#
+            default: throw NetworkError.invalidURL
+            }
+            return (200, Data(body.utf8))
+        }
+        let unverified = expectation(description: "Lost control check clears the view")
+        let resumed = expectation(description: "The restored view has a new screenshot and owner")
+        var sawFailure = false
+        let errorObserver = model.$error.sink { error in
+            if error != nil && !sawFailure {
+                sawFailure = true
+                XCTAssertFalse(model.verified)
+                XCTAssertNil(model.image)
+                XCTAssertNil(model.channel)
+                XCTAssertNil(model.control)
+                unverified.fulfill()
+            }
+        }
+        let imageObserver = model.$image.sink { image in
+            if sawFailure && image != nil { resumed.fulfill() }
+        }
+        model.open()
+        await fulfillment(of: [unverified, resumed], timeout: 15, enforceOrder: true)
+        XCTAssertTrue(model.verified)
+        XCTAssertEqual(model.control?.controller.kind, "run")
+        XCTAssertNil(model.channel)
+        XCTAssertFalse(model.input("gui_click", [:]))
+        let denied = expectation(description: "A subsequent permission denial closes the desktop")
+        let deniedObserver = model.$error.compactMap { $0 }.sink { _ in denied.fulfill() }
+        await fulfillment(of: [denied], timeout: 6)
+        XCTAssertFalse(model.verified)
+        XCTAssertNil(model.image)
+        try await Task.sleep(for: .milliseconds(1200))
+        XCTAssertEqual(reads.value, 5)
+        withExtendedLifetime((errorObserver, imageObserver, deniedObserver)) {}
+    }
+
+    @MainActor func testRejectedAccessAndInvalidRepliesDoNotAutomaticallyReconnect() {
+        for error in [NetworkError.httpError(statusCode: 401, message: nil),
+                      .apiError(statusCode: 403, message: nil, code: "workspace_gui_forbidden"),
+                      .apiError(statusCode: 409, message: nil, code: "workspace_gui_binding_stale"),
+                      .invalidResponse] {
+            XCTAssertFalse(WorkspaceDesktopModel.isTemporaryConnectionFailure(error))
+        }
+    }
+
+    @MainActor func testBlockedPreviewReadsCurrentOwnerBeforeInputCanResume() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubDeviceURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel(); StubDeviceURLProtocol.handler = nil }
+        let api = APIClient(session: session, configuration: .init(baseURL: "https://example.invalid/api", apiVersion: "v1", apiKey: ""))
+        let model = WorkspaceDesktopModel(ComputersService(api: api), "workspace", expectedParent: "run")
+        let binding = DesktopViewBinding(viewId: "view", generation: 1, parentRunId: "run")
+        model.control = .init(revision: 4, epoch: 2, controller: .init(kind: "human", currentView: true), pendingInput: nil)
+        model.image = UIImage()
+        StubDeviceURLProtocol.handler = { request in
+            switch (request.httpMethod, request.url?.lastPathComponent) {
+            case ("POST", "screenshot"):
+                return (409, Data(#"{"code":"workspace_gui_input_unresolved"}"#.utf8))
+            case ("GET", "control"):
+                let body = #"{"workspaceId":"workspace","parentRunId":"run","generation":1,"control":{"revision":5,"epoch":3,"controller":{"kind":"run","currentView":false}}}"#
+                return (200, Data(body.utf8))
+            default:
+                throw NetworkError.invalidURL
+            }
+        }
+
+        let captured = try await model.refreshPreview(binding)
+        XCTAssertFalse(captured)
+        XCTAssertEqual(model.control?.controller.kind, "run")
+        XCTAssertEqual(model.control?.revision, 5)
+        XCTAssertNil(model.control?.pendingInput)
+        XCTAssertNil(model.image)
+        XCTAssertNotNil(model.controlNotice)
+    }
+
+    @MainActor func testDelayedPollCannotRestoreHumanOwnershipAfterHandback() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubDeviceURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel(); StubDeviceURLProtocol.handler = nil }
+        let api = APIClient(session: session, configuration: .init(baseURL: "https://example.invalid/api", apiVersion: "v1", apiKey: ""))
+        let model = WorkspaceDesktopModel(ComputersService(api: api), "workspace", expectedParent: "run")
+        let binding = DesktopViewBinding(viewId: "view", generation: 1, parentRunId: "run")
+        model.control = .init(revision: 4, epoch: 2, controller: .init(kind: "human", currentView: true), pendingInput: nil)
+
+        let started = expectation(description: "Control poll in flight")
+        let handback = DispatchSemaphore(value: 0)
+        StubDeviceURLProtocol.handler = { _ in
+            started.fulfill()
+            guard handback.wait(timeout: .now() + 5) == .success else { throw URLError(.timedOut) }
+            let body = #"{"workspaceId":"workspace","parentRunId":"run","generation":1,"control":{"revision":4,"epoch":2,"controller":{"kind":"human","currentView":true}}}"#
+            return (200, Data(body.utf8))
+        }
+        let poll = Task { try await model.inspect(binding, polling: true) }
+        await fulfillment(of: [started], timeout: 5)
+        model.control = .init(revision: 5, epoch: 3, controller: .init(kind: "run", currentView: false), pendingInput: nil)
+        handback.signal()
+        try await poll.value
+        XCTAssertEqual(model.control?.revision, 5)
+        XCTAssertEqual(model.control?.controller.kind, "run")
+    }
+
+    @MainActor func testTakeoverConflictRefreshesOwnerAndPreservesVerifiedPreview() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubDeviceURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel(); StubDeviceURLProtocol.handler = nil }
+        let api = APIClient(session: session, configuration: .init(baseURL: "https://example.invalid/api", apiVersion: "v1", apiKey: ""))
+        let model = WorkspaceDesktopModel(ComputersService(api: api), "workspace", expectedParent: "run")
+        defer { model.close() }
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 1280, height: 800), format: format).pngData { _ in }.base64EncodedString()
+        let attempts = RequestCounter()
+        StubDeviceURLProtocol.handler = { request in
+            let body: String
+            switch request.url?.lastPathComponent {
+            case "workspace":
+                body = #"{"id":"workspace","parentRunId":"run","status":"running","gui":true,"durable":true,"generation":1}"#
+            case "performance": body = #"{"supports60":false}"#
+            case "screenshot": body = #"{"image":"\#(picture)","mimeType":"image/png"}"#
+            case "control" where request.httpMethod == "POST":
+                attempts.increment()
+                return (409, Data(#"{"code":"workspace_gui_control_conflict"}"#.utf8))
+            case "control":
+                let owner = attempts.value == 0 ? "run" : "human"
+                body = #"{"workspaceId":"workspace","parentRunId":"run","generation":1,"control":{"revision":3,"epoch":2,"controller":{"kind":"\#(owner)","currentView":false}}}"#
+            default: throw NetworkError.invalidURL
+            }
+            return (200, Data(body.utf8))
+        }
+        model.open()
+        for _ in 0..<200 where model.busy { try await Task.sleep(for: .milliseconds(10)) }
+        let preview = try XCTUnwrap(model.image)
+        model.changeControl()
+        for _ in 0..<200 where model.busy { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(attempts.value, 1)
+        XCTAssertEqual(model.control?.controller.kind, "human")
+        XCTAssertFalse(try XCTUnwrap(model.control).owned)
+        XCTAssertTrue(model.verified)
+        XCTAssertTrue(model.image === preview)
+        XCTAssertNil(model.channel)
+        XCTAssertNil(model.error)
+        XCTAssertNotNil(model.controlNotice)
+    }
+}
+
+final class ComputersContractTests: XCTestCase {
+    func testCreateProfilesPreferAdvertisedListEvenWhenEmpty() throws {
+        let pool = #"{"id":"legacy","resources":{"workspaceCpuMillis":1000,"workspaceMemoryBytes":100}}"#
+        func choices(_ extra: String) throws -> [String] {
+            let json = #"{"computers":[],"workspacePools":[\#(pool)]\#(extra)}"#
+            return try JSONDecoder().decode(ComputerInventory.self, from: Data(json.utf8)).availableProfiles
+        }
+        XCTAssertEqual(try choices(""), ["legacy"])
+        XCTAssertEqual(try choices(#","executionProfiles":["local"]"#), ["local"])
+        XCTAssertEqual(try choices(#","executionProfiles":[]"#), [])
+    }
+
+    func testCancelStartOnlyForHostedComputerAtProvisionedCapacity() throws {
+        func computer(_ status: String, limit: String, provider: String = "azure-vm") throws -> ExecutionComputer {
+            let json = #"{"id":"qa","userId":"owner","name":"QA","status":"\#(status)","hostedCapacityLimit":"\#(limit)","hosted":{"provider":"\#(provider)","location":"test"},"placement":{"profileId":"qa","provider":"test"}}"#
+            return try JSONDecoder().decode(ExecutionComputer.self, from: Data(json.utf8))
+        }
+        XCTAssertEqual(try computer("starting", limit: "provisioned_computers").actions, ["stop"])
+        XCTAssertTrue(try computer("starting", limit: "other").actions.isEmpty)
+        XCTAssertTrue(try computer("starting", limit: "provisioned_computers", provider: "other").actions.isEmpty)
+        XCTAssertTrue(try computer("stopping", limit: "provisioned_computers").actions.isEmpty)
+    }
+
+    func testSoftwareDecoderProducesKnownGrayPixels() throws {
+        let decoder = try DesktopVP8Decoder()
+        let bytes = try XCTUnwrap(Data(base64Encoded: "cNgAnQEqAAUgAwBHCIWFiIWEiAICAAYWBh17c2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2TnD2RQAP5oAA=="))
+        let frame = try XCTUnwrap(decoder.decode(bytes, pts: 0))
+        XCTAssertEqual(CVPixelBufferGetWidth(frame),1280)
+        XCTAssertEqual(CVPixelBufferGetHeight(frame),800)
+        CVPixelBufferLockBaseAddress(frame,.readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(frame,.readOnly) }
+        let pixel = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(frame,0)).load(as: UInt8.self)
+        XCTAssertTrue((120...136).contains(pixel))
+    }
+
+
+    @MainActor func testSignOutWhileRoomJoinIsPendingClearsOldAccountBeforeLateCompletion() async throws {
+        let credentials = OAuthCredentialState(read: { _ in nil }, write: { _,_ in true }, remove: { _ in })
+        let service = ComputersService(api: APIClient(configuration: .init(baseURL: "https://test.invalid", apiVersion: "", apiKey: "")),
+                                      credentials: credentials)
+        let joinStarted = expectation(description: "Room join is pending")
+        var resume: CheckedContinuation<Void, Never>?
+        let stream = DesktopStream { _,_ in
+            await withCheckedContinuation { resume = $0; joinStarted.fulfill() }
+        }
+        let model = WorkspaceDesktopModel(service, "workspace", expectedParent: "parent", stream: stream)
+        model.image = UIImage()
+        let previous = stream.lifetime
+        let grant = DesktopGrant(type: "session", url: "wss://test.invalid", token: "fixture", room: "room",
+                                 identity: "viewer", publisherIdentity: "desktop-user", trackName: "desktop", frameRate: 30, localCursor: false)
+        let join = Task { await stream.join(grant, ticket: previous, service: service) }
+        await fulfillment(of: [joinStarted], timeout: 2)
+        credentials.clear()
+        model.credentialChanged()
+        XCTAssertNil(model.image)
+        XCTAssertNil(model.channel)
+        XCTAssertNotEqual(stream.lifetime, previous)
+        XCTAssertThrowsError(try service.checkAuthority())
+        resume?.resume()
+        await join.value
+        XCTAssertNil(stream.message)
+        XCTAssertNil(stream.track)
+        XCTAssertNil(stream.frames.latest)
+    }
+
+    @MainActor func testExpiredDesktopClearsControlAndDoesNotOfferTransportRecovery() async {
+        let api = APIClient(configuration: .init(baseURL: "https://test.invalid", apiVersion: "", apiKey: ""))
+        let model = WorkspaceDesktopModel(ComputersService(api: api), "workspace", expectedParent: "run")
+        model.verified = true
+        model.control = .init(revision: 1, epoch: 1, controller: .init(kind: "human", currentView: true), pendingInput: nil)
+        let unavailable = expectation(description: "Workspace is unavailable")
+        let observer = model.$unavailable.compactMap { $0 }.sink { _ in unavailable.fulfill() }
+
+        model.run { throw DesktopBindingError.inactive }
+        await fulfillment(of: [unavailable], timeout: 2)
+        XCTAssertFalse(model.verified)
+        XCTAssertNil(model.control)
+        XCTAssertNil(model.error)
+        XCTAssertFalse(model.busy)
+
+        model.close()
+        XCTAssertNil(model.unavailable)
+        observer.cancel()
+    }
+
+    func testLostInputAcknowledgementRetainsOriginalAndIgnoresLateResults() throws {
+        var receipt = DesktopInputReceipt()
+        let binding = DesktopViewBinding(viewId: "view", generation: 3, parentRunId: "parent")
+        let input = JSONValue.object(["action": .string("gui_type"), "payload": .object(["text": .string("fixture")])])
+        try receipt.begin(view: binding, epoch: 4, revision: 8, operation: "first", input: input)
+        let original = try XCTUnwrap(receipt.original)
+        XCTAssertThrowsError(try receipt.begin(view: binding, epoch: 4, revision: 8, operation: "second", input: input))
+        let result = DesktopReceipt(commandId: "server-receipt", action: "gui_type", success: true, controlRevision: 9)
+        XCTAssertThrowsError(try receipt.resolve(operation: "stale", result: result))
+        XCTAssertEqual(receipt.original, original)
+        XCTAssertEqual(original["admissionRevision"], .number(8))
+        XCTAssertEqual(original["cancelIfUndelivered"], .bool(true))
+        try receipt.resolve(operation: "first", result: result)
+        XCTAssertNil(receipt.original)
+    }
+
+    @MainActor func testClosingStreamRejectsPriorTrackFramesAndClearsPreview() throws {
+        let stream = DesktopStream()
+        let stamp = stream.frames.epoch
+        var frame: CVPixelBuffer?
+        XCTAssertEqual(CVPixelBufferCreate(nil, 16, 16, kCVPixelFormatType_32BGRA, nil, &frame), kCVReturnSuccess)
+        let pixel = try XCTUnwrap(frame)
+        stream.frames.submit(pixel, epoch: stamp)
+        XCTAssertNotNil(stream.frames.latest)
+        stream.stop()
+        XCTAssertNil(stream.frames.latest)
+        stream.frames.submit(pixel, epoch: stamp)
+        XCTAssertNil(stream.frames.latest)
+        stream.frames.submit(pixel, epoch: stream.frames.epoch)
+        XCTAssertNotNil(stream.frames.latest)
+    }
+
+    func testRunPlacementOmittedAndExplicit() throws {
+        var run = CreateRunRequest(conversationId: "a", content: [], model: nil, instructions: nil, tools: nil, providerStreamingEnabled: nil)
+        func body() throws -> [String: JSONValue] { try JSONDecoder().decode([String: JSONValue].self, from: JSONEncoder().encode(run)) }
+        XCTAssertNil(try body()["computerId"])
+        XCTAssertNil(try body()["workspaceIds"])
+        XCTAssertNil(try body()["execution"])
+        run.place(on: "computer", retaining: ["retained"])
+        XCTAssertEqual(try body()["execution"], .object(["durable": .bool(true)]))
+        XCTAssertEqual(try body()["computerId"], .string("computer"))
+        XCTAssertEqual(try body()["workspaceIds"], .array([.string("retained")]))
+    }
+
+    func testFramingAcrossEverySplitIncludingCoalescedPackets() throws {
+        let packet = Data([3,0,0,0, 17,0,0,0,0,0,0,0, 0,1,2])
+        let wire = packet + packet
+        for split in 0...wire.count {
+            var reader = DesktopFrameReader()
+            let one = try reader.append(wire.prefix(split))
+            let two = try reader.append(wire.suffix(from: split))
+            XCTAssertEqual((one + two).map(\.pts), [17,17])
+            XCTAssertEqual((one + two).map(\.bytes), [Data([0,1,2]), Data([0,1,2])])
+        }
+        for length in [0,2,262145] {
+            var bytes = Data(repeating: 0, count: 12)
+            withUnsafeBytes(of: UInt32(length).littleEndian) { bytes.replaceSubrange(0..<4, with: $0) }
+            var reader = DesktopFrameReader()
+            XCTAssertThrowsError(try reader.append(bytes))
+        }
+        var reader = DesktopFrameReader()
+        XCTAssertThrowsError(try reader.append(Data(repeating: 0, count: 2097153)))
+    }
+
+    func testPinchPreservesGuestPointUnderMovingFingers() {
+        let size = CGSize(width: 400, height: 250)
+        let start = CGPoint(x: 84, y: 78)
+        let end = CGPoint(x: 100, y: 84)
+        var viewport = DesktopViewport()
+        let target = viewport.point(start, in: size)
+        XCTAssertNotNil(target)
+        viewport.magnify(by: 1.75, from: start, to: end, in: size)
+        XCTAssertEqual(viewport.zoom, 1.75)
+        XCTAssertEqual(viewport.point(end, in: size), target)
+        viewport.pan(by: CGPoint(x: -10, y: 5), in: size)
+        XCTAssertEqual(viewport.point(CGPoint(x: 90, y: 89), in: size), target)
+    }
+
+    func testPinchClampsToDesktopEdgesAndReturnsToFit() {
+        let size = CGSize(width: 400, height: 500)
+        let center = CGPoint(x: 200, y: 250)
+        var viewport = DesktopViewport(zoom: 1.5)
+        viewport.pan(by: CGPoint(x: 4000, y: 4000), in: size)
+        XCTAssertEqual(viewport.offset, CGSize(width: 100, height: 0))
+        viewport.magnify(by: 10, from: center, to: center, in: size)
+        XCTAssertEqual(viewport.zoom, 4)
+        viewport.pan(by: CGPoint(x: -4000, y: -4000), in: size)
+        XCTAssertEqual(viewport.offset, CGSize(width: -600, height: -250))
+        viewport.magnify(by: 0.1, from: center, to: center, in: size)
+        XCTAssertEqual(viewport.zoom, 1)
+        XCTAssertEqual(viewport.offset, .zero)
+        XCTAssertNil(viewport.point(.zero, in: size))
+        XCTAssertEqual(viewport.point(center, in: size), ["x": .number(640), "y": .number(400)])
+    }
+
+    func testLetterboxAndDesktopEdges() {
+        let size = CGSize(width: 400, height: 500)
+        XCTAssertNil(DesktopCoordinates.point(.init(x: 0,y: 110), size: size))
+        XCTAssertEqual(DesktopCoordinates.point(.init(x: 200,y: 250), size: size), ["x": .number(640), "y": .number(400)])
+        XCTAssertNil(DesktopCoordinates.point(.init(x: 400,y: 250), size: size))
+    }
+
+    @MainActor func testNegotiationAndBinding() throws {
+        XCTAssertTrue(DesktopStream.matchesHTTPS("application/vnd.gaia.vp8", rate: 12))
+        XCTAssertTrue(DesktopStream.matchesHTTPS("application/vnd.gaia.vp8; fps=30", rate: 30))
+        for header in ["application/vnd.gaia.vp8; fps=12","application/vnd.gaia.vp8; fps=30; cursor=local",
+                       "application/vnd.gaia.vp8; fps=30; fps=30","text/plain; fps=30"] {
+            XCTAssertFalse(DesktopStream.matchesHTTPS(header, rate: 30))
+        }
+        let control = DesktopAuthority(workspaceId: "a", parentRunId: "parent", generation: 1, control: nil)
+        let binding = DesktopViewBinding(viewId: "view", generation: 1, parentRunId: "parent")
+        XCTAssertNoThrow(try control.validate("a", binding))
+        XCTAssertThrowsError(try control.validate("b", binding))
+        XCTAssertThrowsError(try control.validate("a", .init(viewId:"view",generation:2,parentRunId:"parent")))
+    }
+}

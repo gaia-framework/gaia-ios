@@ -1,0 +1,678 @@
+import GaiaSDK
+import SwiftUI
+import UIKit
+
+struct MessageInput: View {
+    @ObservedObject var viewModel: ChatViewModel
+    @Binding var isShowingPhotoPicker: Bool
+    @Binding var isShowingCamera: Bool
+    
+    let services: ServiceBundle
+    var instructions: String?
+    var onVoiceCall: () -> Void = {}
+    var voiceInput: ((String, [String], [String]) async throws -> Void)? = nil
+    @State private var voiceInputPending = false
+    @State private var voiceInputError: String?
+    @State private var voiceInputTask: Task<Void, Never>?
+
+    @FocusState private var isComposerFocused: Bool
+    @State private var textDraft: TextMessageDraft?
+    @State private var draftAfterCollapse: TextMessageDraft?
+    @State private var choosingComputer = false
+    @State private var choosingExpandedComputer = false
+    @State private var isShowingExpandedComposer = false
+    @State private var isKeyboardVisible = false
+    @State private var isShowingAssistantPicker = false
+    @State private var isShowingImageToolSettings = false
+    @State private var selectedAssistantDetails: Assistant?
+    @State private var composerText: String = ""
+    @EnvironmentObject var settingsManager: SettingsManager
+    @EnvironmentObject private var appSession: AppSessionStore
+
+    private var shouldUseExternalAttachmentButton: Bool {
+        isKeyboardVisible || canSendMessage
+    }
+    private var composerLeadingInset: CGFloat {
+        shouldUseExternalAttachmentButton ? 60 : 0
+    }
+    private var containerLeadingPadding: CGFloat {
+        shouldUseExternalAttachmentButton ? 12 : 16
+    }
+    private var shouldShowAssistantControls: Bool {
+        viewModel.currentChatId == nil
+    }
+    private var isAwaitingApproval: Bool {
+        voiceInput == nil && viewModel.pendingApproval != nil
+    }
+    private var composerRunId: String? {
+        voiceInput != nil || isAwaitingApproval ? nil : viewModel.activeRunId
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if voiceInput == nil, let name = viewModel.computerName, let issue = viewModel.computerSelectionIssue {
+                ComputerSelectionWarning(name: name, issue: issue) { choosingComputer = true }
+            }
+            if let voiceInputError { Text(voiceInputError).font(.caption).foregroundStyle(.red) }
+            if !viewModel.savedImageReferences.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("\(viewModel.savedImageReferences.count) \(viewModel.savedImageReferences.count == 1 ? "image" : "images") selected · Up to \(viewModel.savedImageLimit)").font(.caption.weight(.semibold))
+                    ScrollView(.horizontal) {
+                        HStack(alignment: .top, spacing: 12) {
+                            ForEach(viewModel.savedImageReferences) { reference in
+                                VStack(spacing: 4) {
+                                    SavedImageView(reference: reference, service: services.mediaLibraryService, showActions: false, maximumHeight: 72).frame(width: 72)
+                                    Button { viewModel.removeSavedImage(reference) } label: { Label("Remove", systemImage: "xmark.circle") }
+                                        .font(.caption).frame(minHeight: 44).accessibilityLabel("Remove selected image")
+                                }
+                            }
+                        }
+                    }
+                    Text(viewModel.imageEditingGuidance(settings: settingsManager)).font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Button("Image tool settings") { isShowingImageToolSettings = true }
+                        if viewModel.imageDiscoveryFailed {
+                            Button("Retry") { Task { await viewModel.loadImageCapabilities() } }
+                        }
+                    }
+                    .font(.caption).frame(minHeight: 44)
+                }
+                .padding(12)
+                .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
+            }
+            if shouldShowAssistantControls {
+                assistantAccessoryRow
+                    .padding(.leading, composerLeadingInset)
+            }
+
+            ZStack(alignment: shouldUseExternalAttachmentButton ? .bottomLeading : .leading) {
+                composerCapsule
+                    .padding(.leading, composerLeadingInset)
+
+                attachmentMenuButton(isInline: !shouldUseExternalAttachmentButton)
+                    .padding(.leading, shouldUseExternalAttachmentButton ? 8 : 6)
+                    .zIndex(2)
+            }
+        }
+            .padding(.leading, containerLeadingPadding)
+            .padding(.trailing, 16)
+            .padding(.bottom, 12)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                withAnimation(.snappy(duration: 0.18, extraBounce: 0)) {
+                    isKeyboardVisible = true
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                withAnimation(.snappy(duration: 0.18, extraBounce: 0)) {
+                    isKeyboardVisible = false
+                }
+            }
+            .sheet(isPresented: $isShowingExpandedComposer, onDismiss: {
+                textDraft = draftAfterCollapse
+                draftAfterCollapse = nil
+            }) {
+                ExpandedComposerSheet(
+                    text: $composerText,
+                    selectedImages: $viewModel.selectedImages,
+                    isShowingPhotoPicker: $isShowingPhotoPicker,
+                    isShowingCamera: $isShowingCamera,
+                    activeRunId: composerRunId,
+                    isStartingRun: viewModel.isStartingRun,
+                    canSendMessage: canSendMessage && !isAwaitingApproval && !voiceInputPending,
+                    onSend: handlePrimaryAction,
+                    onCancelRun: viewModel.cancelActiveRun,
+                    onDraftText: allowsTextDraft ? openTextDraft : nil,
+                    computerName: viewModel.computerName,
+                    computerIssue: voiceInput == nil ? viewModel.computerSelectionIssue : nil,
+                    onChooseComputer: voiceInput == nil && !viewModel.isStartingRun ? { choosingExpandedComputer = true } : nil,
+                    savedImages: viewModel.savedImageReferences,
+                    imageService: services.mediaLibraryService,
+                    imageGuidance: viewModel.imageEditingGuidance(settings: settingsManager),
+                    onRemoveSavedImage: viewModel.removeSavedImage
+                )
+                .sheet(isPresented: $choosingExpandedComputer) { computerPicker }
+            }
+            .sheet(isPresented: $choosingComputer) { computerPicker }
+            .sheet(item: $textDraft) { draft in
+                TextMessageDraftSheet(draft: draft) { composerText = "" }
+            }
+            .sheet(isPresented: $isShowingAssistantPicker) {
+                NavigationStack {
+                    assistantPickerSheet
+                }
+            }
+            .sheet(isPresented: $isShowingImageToolSettings) {
+                NavigationStack {
+                    ToolSettingsView()
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { isShowingImageToolSettings = false } } }
+                }
+            }
+            .onChange(of: viewModel.imageSelectionVersion) { _, _ in isComposerFocused = true }
+            .sheet(item: $selectedAssistantDetails) { assistant in
+                NavigationStack {
+                    assistantDetailSheet(assistant: assistant)
+                }
+            }
+            .onChange(of: estimatedLineCount) { _, lineCount in
+                guard isComposerFocused,
+                      !isShowingExpandedComposer,
+                      lineCount > 5 else {
+                    return
+                }
+
+                isShowingExpandedComposer = true
+            }
+            .task {
+                await viewModel.loadAssistantCatalogIfNeeded()
+                await viewModel.loadImageCapabilities()
+            }
+            .onDisappear { voiceInputTask?.cancel() }
+    }
+
+    @ViewBuilder
+    private var assistantAccessoryRow: some View {
+        if let assistant = viewModel.activeAssistant {
+            assistantSummaryCard(
+                title: viewModel.currentChatId == nil ? "Using assistant" : "Assistant conversation",
+                assistant: assistant,
+                showsClearAction: viewModel.currentChatId == nil
+            )
+        } else if viewModel.currentChatId == nil {
+            Button {
+                isShowingAssistantPicker = true
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "person.crop.circle.badge.plus")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("Choose Assistant")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.tertiary)
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(Color(uiColor: .secondarySystemFill))
+                )
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var computerPicker: some View {
+        NavigationStack { ComputersView(services: services, chat: viewModel) }
+    }
+
+    private func attachmentMenuButton(isInline: Bool) -> some View {
+        ComposerAttachmentMenuButton(
+            onPhotoLibrary: {
+                isShowingPhotoPicker = true
+            },
+            onCamera: {
+                isShowingCamera = true
+            },
+            onDraftText: allowsTextDraft ? openTextDraft : nil,
+            computerName: viewModel.computerName,
+            onChooseComputer: voiceInput == nil && !viewModel.isStartingRun ? { choosingComputer = true } : nil
+        ) {
+            attachmentMenuVisual(isInline: isInline)
+        }
+        .disabled(isAwaitingApproval)
+    }
+
+    private func attachmentMenuVisual(isInline: Bool) -> some View {
+        Image(systemName: "plus")
+            .font(.system(size: isInline ? 18 : 16, weight: .semibold))
+            .frame(width: 44, height: 44)
+            .foregroundStyle(isInline ? .secondary : .primary)
+            .background {
+                if !isInline {
+                    Color.clear
+                        .gaiaComposerGlass(in: Circle())
+                }
+            }
+    }
+
+    private var composerCapsule: some View {
+        ZStack(alignment: .bottomTrailing) {
+            VStack(alignment: .leading, spacing: 0) {
+                if !viewModel.selectedImages.isEmpty {
+                    ImageRow(
+                        images: $viewModel.selectedImages,
+                        thumbnailSize: 92,
+                        horizontalPadding: 0,
+                        rowHeightPadding: 12
+                    )
+                        .padding(.leading, shouldUseExternalAttachmentButton ? 12 : 54)
+                        .padding(.trailing, 14)
+                        .padding(.top, 10)
+                        .padding(.bottom, 4)
+                }
+
+                ZStack(alignment: .topTrailing) {
+                    if isAwaitingApproval {
+                        HStack(spacing: 10) {
+                            Image(systemName: "hand.raised.fill")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.orange)
+
+                            Text("Approve or reject to continue.")
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.leading)
+
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.leading, shouldUseExternalAttachmentButton ? 14 : 58)
+                        .padding(.trailing, 48)
+                        .padding(.top, viewModel.selectedImages.isEmpty ? 13 : 10)
+                        .padding(.bottom, 12)
+                        .frame(minHeight: 44, alignment: .topLeading)
+                    } else {
+                        TextField("Ask GAIA", text: $composerText, axis: .vertical)
+                            .accessibilityIdentifier("chat.composer")
+                            .focused($isComposerFocused)
+                            .lineLimit(1...5)
+                            .textInputAutocapitalization(.sentences)
+                            .autocorrectionDisabled(false)
+                            .font(.body)
+                            .foregroundStyle(.primary)
+                            .padding(.leading, shouldUseExternalAttachmentButton ? 14 : 58)
+                            .padding(.trailing, 104)
+                            .padding(.top, viewModel.selectedImages.isEmpty ? 13 : 10)
+                            .padding(.bottom, 12)
+                            .frame(minHeight: 44, alignment: .topLeading)
+                    }
+
+                    if estimatedLineCount >= 3 {
+                        Button(action: {
+                            isShowingExpandedComposer = true
+                        }) {
+                            Image(systemName: "arrow.down.left.and.arrow.up.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .frame(width: 24, height: 24)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Expand composer")
+                        .padding(.trailing, 14)
+                        .padding(.top, 8)
+                    }
+                }
+            }
+            .background {
+                if isAwaitingApproval {
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(Color(uiColor: .secondarySystemBackground))
+                }
+            }
+            .gaiaComposerGlass(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+
+            HStack(spacing: 7) {
+                Button(action: onVoiceCall) {
+                    Image(systemName: "headphones")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(Color.gaiaAccentCyan)
+                        .frame(width: 34, height: 34)
+                        .background(
+                            Circle()
+                                .fill(Color.gaiaAccentCyan.opacity(0.14))
+                        )
+                }
+                .disabled(isAwaitingApproval)
+
+                Button(action: handlePrimaryAction) {
+                    ZStack {
+                        Circle()
+                            .fill(primaryButtonBackground)
+
+                        if viewModel.isStartingRun && viewModel.activeRunId == nil {
+                            ProgressView()
+                                .progressViewStyle(.circular)
+                                .tint(.white)
+                                .scaleEffect(0.7)
+                        } else {
+                            Image(systemName: composerRunId != nil ? "stop.fill" : "arrow.up")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundStyle(primaryButtonForeground)
+                        }
+                    }
+                    .frame(width: 34, height: 34)
+                }
+                .accessibilityLabel(composerRunId == nil ? "Send message" : "Stop response")
+                .accessibilityIdentifier(composerRunId == nil ? "chat.composer.send" : "chat.composer.stop")
+                .disabled(((composerRunId == nil) && !canSendMessage) || viewModel.isStartingRun || isAwaitingApproval || voiceInputPending)
+            }
+            .padding(.trailing, 7)
+            .padding(.bottom, 7)
+        }
+    }
+
+    private func assistantSummaryCard(title: String, assistant: Assistant, showsClearAction: Bool) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text(assistant.name)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            Text(assistant.model)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(Color(uiColor: .secondarySystemFill))
+                )
+
+            Button {
+                selectedAssistantDetails = assistant
+            } label: {
+                Image(systemName: "info.circle")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+
+            if showsClearAction {
+                Button {
+                    isShowingAssistantPicker = true
+                } label: {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if showsClearAction {
+                Button {
+                    viewModel.clearDraftAssistant()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(uiColor: .secondarySystemFill))
+        )
+    }
+
+    private var assistantPickerSheet: some View {
+        List {
+            if viewModel.assistantCatalog.isEmpty {
+                ContentUnavailableView(
+                    "No Assistants Available",
+                    systemImage: "person.crop.circle.badge.exclamationmark",
+                    description: Text("Create an assistant first, then come back here to use it for a new chat.")
+                )
+            } else {
+                if viewModel.activeAssistant != nil {
+                    Button("Use No Assistant") {
+                        viewModel.clearDraftAssistant()
+                        isShowingAssistantPicker = false
+                    }
+                }
+
+                ForEach(viewModel.assistantCatalog) { assistant in
+                    Button {
+                        viewModel.setDraftAssistant(assistant)
+                        isShowingAssistantPicker = false
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(assistant.name)
+                                    .font(.headline)
+                                Spacer()
+                                if viewModel.activeAssistant?.id == assistant.id {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(Color.gaiaAccentBlue)
+                                }
+                            }
+
+                            Text(assistant.model)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+
+                            if !assistant.description.isEmpty {
+                                Text(assistant.description)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.plain)
+                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                        Button("Details") {
+                            selectedAssistantDetails = assistant
+                        }
+                        .tint(.blue)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Choose Assistant")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Close") {
+                    isShowingAssistantPicker = false
+                }
+            }
+        }
+    }
+
+    private func assistantDetailSheet(assistant: Assistant) -> some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(assistant.name)
+                        .font(.title3.weight(.semibold))
+
+                    if !assistant.description.isEmpty {
+                        Text(assistant.description)
+                            .font(.body)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+
+            Section("Configuration") {
+                detailRow(label: "Model", value: assistant.model)
+                detailRow(label: "Tools", value: "\(assistant.tools?.count ?? 0)")
+            }
+
+            if !assistant.instructions.isEmpty {
+                Section("Instructions") {
+                    Text(assistant.instructions)
+                        .font(.body)
+                        .foregroundStyle(.primary)
+                        .padding(.vertical, 2)
+                }
+            }
+
+            if let tools = assistant.tools, !tools.isEmpty {
+                Section("Tools") {
+                    ForEach(tools, id: \.name) { tool in
+                        Text(tool.name)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Assistant")
+        .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .bottom) {
+            NavigationLink(
+                destination: ChatView(
+                    viewModel: ChatViewModel(services: services, id: nil),
+                    services: services,
+                    draftAssistant: assistant
+                )
+            ) {
+                Text("Start Chat")
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(Color(uiColor: .secondarySystemFill))
+                    )
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(.bar)
+        }
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Done") {
+                    selectedAssistantDetails = nil
+                }
+            }
+        }
+    }
+
+    private func detailRow(label: String, value: String) -> some View {
+        HStack {
+            Text(label)
+            Spacer()
+            Text(value)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing)
+        }
+    }
+
+    private var estimatedLineCount: Int {
+        let normalized = composerText.replacingOccurrences(of: "\r\n", with: "\n")
+        let components = normalized.split(separator: "\n", omittingEmptySubsequences: false)
+
+        return max(
+            1,
+            components.reduce(0) { partialResult, line in
+                partialResult + max(1, Int(ceil(Double(max(line.count, 1)) / 32.0)))
+            }
+        )
+    }
+
+    private var canSendMessage: Bool {
+        guard voiceInput != nil || viewModel.computerSelectionIssue == nil else { return false }
+        return !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !viewModel.selectedImages.isEmpty || !viewModel.savedImageReferences.isEmpty
+    }
+
+    private var primaryButtonForeground: Color {
+        if composerRunId != nil {
+            return .white
+        }
+
+        if viewModel.isStartingRun {
+            return .white
+        }
+
+        return canSendMessage ? Color(uiColor: .systemBackground) : Color.gaiaMutedText
+    }
+
+    private var primaryButtonBackground: Color {
+        if composerRunId != nil {
+            return .red
+        }
+
+        if viewModel.isStartingRun {
+            return .red
+        }
+
+        return canSendMessage ? .primary : Color(uiColor: .tertiarySystemFill)
+    }
+
+    private var allowsTextDraft: Bool {
+        UIDevice.current.userInterfaceIdiom == .phone && voiceInput == nil && !isAwaitingApproval &&
+            viewModel.selectedImages.isEmpty && viewModel.savedImageReferences.isEmpty
+    }
+
+    private func openTextDraft() {
+        let draft = TextMessageDraft(body: composerText)
+        isComposerFocused = false
+        if isShowingExpandedComposer {
+            draftAfterCollapse = draft
+            isShowingExpandedComposer = false
+        } else {
+            textDraft = draft
+        }
+    }
+
+    private func handlePrimaryAction() {
+        if let voiceInput {
+            guard !voiceInputPending, canSendMessage else { return }
+            let submitted = composerText
+            let images = viewModel.selectedImages
+            let saved = viewModel.savedImageReferences
+            voiceInputPending = true
+            voiceInputTask = Task { @MainActor in
+                defer { voiceInputPending = false }
+                do {
+                    let dataUrls = try images.map(voiceImageDataUrl)
+                    try await voiceInput(submitted.isEmpty ? "Describe these images." : submitted, dataUrls, saved.map(\.mediaId))
+                    guard !Task.isCancelled else { return }
+                    if composerText == submitted { composerText = "" }
+                    viewModel.selectedImages.removeAll { image in images.contains { $0 === image } }
+                    saved.forEach(viewModel.removeSavedImage)
+                    voiceInputError = nil
+                } catch {
+                    if !Task.isCancelled { voiceInputError = "Delivery was not confirmed. Check the voice conversation before sending again." }
+                }
+            }
+            return
+        }
+        if isAwaitingApproval {
+            return
+        }
+
+        if composerRunId != nil {
+            viewModel.cancelActiveRun()
+            return
+        }
+
+        guard canSendMessage else {
+            return
+        }
+
+        if let previewActivity = viewModel.previewLocalUserActivity(draftText: composerText) {
+            appSession.recordLocalUserMessage(previewActivity)
+        }
+
+        viewModel.sendMessage(
+            draftText: composerText,
+            instructions: instructions,
+            settings: settingsManager,
+            onLocalUserActivity: { activity in
+                appSession.recordLocalUserMessage(activity)
+            }
+        )
+
+        composerText = ""
+    }
+}

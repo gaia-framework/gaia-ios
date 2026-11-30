@@ -1,0 +1,142 @@
+import Foundation
+
+open class ConversationsClient: @unchecked Sendable {
+    private let apiClient: GaiaClient
+    public init(apiClient: GaiaClient) { self.apiClient = apiClient }
+
+    public func fetchConversationList() async throws -> ConversationListResponse {
+        try await apiClient.requestJSON(
+            "/conversations",
+            headers: noCacheHeaders()
+        )
+    }
+
+    public func fetchChats() async throws -> [Chat] {
+        try await fetchConversationList().conversations
+    }
+
+    public func createConversation(
+        title: String,
+        model: String,
+        instructions: String? = nil,
+        assistantId: String? = nil,
+        delegation: DelegationSettings? = nil
+    ) async throws -> Chat {
+        try await apiClient.requestJSON(
+            "/conversations",
+            method: .POST,
+            payload: CreateConversationRequest(
+                title: title,
+                model: model,
+                instructions: instructions,
+                assistantId: assistantId,
+                delegation: delegation
+            ),
+            headers: noCacheHeaders()
+        )
+    }
+
+    public func fetchChat(chatId: String) async throws -> Chat {
+        try await apiClient.requestJSON(
+            "/conversations/\(chatId)",
+            headers: noCacheHeaders()
+        )
+    }
+
+    public func updateChatInstructions(chatId: String, instructions: String) async throws {
+        _ = try await apiClient.request(
+            "/conversations/\(chatId)/instructions",
+            method: .PUT,
+            body: try apiClient.encode(UpdateConversationInstructionsRequest(instructions: instructions)),
+            headers: noCacheHeaders()
+        )
+    }
+
+    public func updateDelegation(chatId: String, delegation: DelegationSettings?) async throws {
+        let value: JSONValue = delegation.map { .object(["enabled": .bool($0.enabled)]) } ?? .null
+        try await apiClient.requestVoid("/conversations/\(chatId)", method: .PUT, payload: ["delegation": value])
+    }
+
+    public func markConversationRead(conversationId: String, readThroughSequence: Int? = nil) async throws
+        -> ConversationReadReceipt
+    {
+        try await apiClient.requestJSON(
+            "/conversations/\(conversationId)/read",
+            method: .POST,
+            payload: ReadConversationRequest(readThroughSequence: readThroughSequence),
+            headers: noCacheHeaders()
+        )
+    }
+
+    public func fetchMessages(chatId: String, includeIntermediate: Bool = false) async throws -> [Message] {
+        let query = includeIntermediate ? [URLQueryItem(name: "includeIntermediate", value: "true")] : []
+        let (data, response) = try await apiClient.rawResponse("/conversations/\(chatId)/messages", queryItems: query)
+
+        if let httpResponse = response as? HTTPURLResponse,
+            !(200...299).contains(httpResponse.statusCode)
+        {
+            throw NetworkError.invalidResponse
+        }
+
+        guard !data.isEmpty else {
+            throw NetworkError.noData
+        }
+
+        let decoder = JSONDecoder()
+        if let errorResponse = try? decoder.decode(ErrorResponse.self, from: data) {
+            throw errorResponse
+        }
+
+        return try decoder.decode([Message].self, from: data)
+    }
+
+    private func noCacheHeaders() -> [String: String] {
+        [
+            "Cache-Control": "no-cache, no-store, max-age=0",
+            "Pragma": "no-cache",
+        ]
+    }
+}
+
+private struct CreateConversationRequest: Codable {
+    let title: String
+    let model: String
+    let instructions: String?
+    let assistantId: String?
+    let delegation: DelegationSettings?
+}
+
+private struct UpdateConversationInstructionsRequest: Codable {
+    let instructions: String
+}
+
+private struct ReadConversationRequest: Codable {
+    let readThroughSequence: Int?
+}
+
+public struct ConversationReadReceipt: Codable, Sendable {
+    public let conversationId: String
+    public let lastReadMessageSequence: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case conversationId
+        case lastReadMessageSequence
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        conversationId = try container.decode(String.self, forKey: .conversationId)
+
+        if !(container.contains(.lastReadMessageSequence)), true {
+            lastReadMessageSequence = nil
+        } else if try container.decodeNil(forKey: .lastReadMessageSequence) {
+            lastReadMessageSequence = nil
+        } else if let intValue = try? container.decode(Int.self, forKey: .lastReadMessageSequence) {
+            lastReadMessageSequence = intValue
+        } else if let stringValue = try? container.decode(String.self, forKey: .lastReadMessageSequence) {
+            lastReadMessageSequence = Int(stringValue)
+        } else {
+            lastReadMessageSequence = nil
+        }
+    }
+}

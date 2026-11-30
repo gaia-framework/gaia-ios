@@ -1,0 +1,72 @@
+import GaiaSDK
+import Foundation
+
+enum LiveVoiceProjection {
+    static func apply(_ event: LiveVoiceEnvelope, to state: inout LiveVoiceState) throws {
+        switch event.type {
+        case "conversation.entry.added", "conversation.entry.updated":
+            struct Payload: Decodable { let entry: VoiceCaption }
+            state.captions = VoiceCaption.merge(state.captions, [try event.decodePayload(Payload.self).entry])
+        case "message.persisted":
+            applyTypedMessage(event, to: &state)
+        case "voice.recording.updated":
+            state.recordingActive = state.connection == .active && (event.payload["fullCallActive"]?.boolValue ?? state.recordingActive)
+            state.recordingStatus = event.payload["status"]?.stringValue ?? state.recordingStatus
+            // Later segment/off updates must not hide an earlier loss of saved audio.
+            if state.recordingStatus == "failed" {
+                state.recordingWarning = "Audio could not be saved. Check any available recordings."
+            } else if state.recordingStatus == "partial" && state.recordingWarning == nil {
+                state.recordingWarning = "Some audio could not be saved. Check recordings for gaps."
+            }
+        case "voice.task.event", "voice.task.associated", "voice.task.result":
+            if let runId = event.payload["runId"]?.stringValue, !state.taskRunIds.contains(runId) { state.taskRunIds.append(runId) }
+        case "voice.session.usage":
+            state.usageSeconds = event.payload["seconds"]?.voiceNumber
+            state.usageComplete = event.payload["complete"]?.boolValue == true
+        default: break
+        }
+    }
+
+    private static func applyTypedMessage(_ event: LiveVoiceEnvelope, to state: inout LiveVoiceState) {
+        guard let sessionId = state.sessionId, let conversationId = state.conversationId,
+              event.sessionId == sessionId, event.conversationId == conversationId,
+              event.epoch == state.epoch, event.generation == state.generation,
+              event.payload["role"]?.stringValue == "user", event.payload["provenance"]?.stringValue == "typed",
+              let messageId = event.payload["messageId"]?.stringValue, !messageId.isEmpty,
+              let content = event.payload["content"]?.arrayValue else { return }
+        let items = content.compactMap(\.objectValue)
+        let text = items.filter { $0["type"]?.stringValue == "text" }.compactMap { $0["text"]?.stringValue }
+            .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        var imageMediaIds: [String] = []
+        for item in items where item["type"]?.stringValue == "image" {
+            if let id = item["mediaId"]?.stringValue, !id.isEmpty, !imageMediaIds.contains(id) { imageMediaIds.append(id) }
+        }
+        guard !text.isEmpty || !imageMediaIds.isEmpty else { return }
+        let existing = state.typedInputs.firstIndex { $0.messageId == messageId }
+        let anchor = existing.map { state.typedInputs[$0].afterCaptionId } ?? state.captions.last?.id
+        let input = VoiceTypedInput(messageId: messageId, text: text, imageMediaIds: imageMediaIds, afterCaptionId: anchor)
+        if let existing { state.typedInputs[existing] = input } else { state.typedInputs.append(input) }
+    }
+
+    static func readyRecording(allowed: Bool, active: Bool, to state: inout LiveVoiceState) {
+        state.recordingAllowed = allowed
+        state.recordingActive = active
+        if active && state.recordingStatus == "off" { state.recordingStatus = "active" }
+    }
+
+    static func restore(_ snapshot: VoiceSessionSnapshot, recordings: [VoiceRecording], to state: inout LiveVoiceState) {
+        guard snapshot.session.sessionId == state.sessionId else { return }
+        state.captions = VoiceCaption.merge(state.captions, snapshot.entries)
+        state.recordings = recordings
+        state.usageSeconds = snapshot.session.usageSeconds
+        state.usageComplete = snapshot.session.usageComplete
+        for task in snapshot.tasks where !state.taskRunIds.contains(task.runId) { state.taskRunIds.append(task.runId) }
+    }
+}
+
+extension JSONValue {
+    var voiceNumber: Double? {
+        guard case .number(let number) = self, number.isFinite else { return nil }
+        return number
+    }
+}

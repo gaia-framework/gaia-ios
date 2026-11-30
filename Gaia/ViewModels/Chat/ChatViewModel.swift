@@ -1,0 +1,2490 @@
+import GaiaSDK
+import Foundation
+import PhotosUI
+import Combine
+#if canImport(UIKit)
+import UIKit
+#endif
+
+enum RunApprovalDecisionInFlight: String {
+    case approving
+    case rejecting
+}
+
+@MainActor
+class ChatViewModel: ObservableObject {
+    @Published var messages: [ChatMessage] = []
+    @Published var draftDelegationEnabled = false
+    @Published private(set) var delegationPolicyReady = true
+    @Published private(set) var resolvedDelegationEnabled = false
+    @Published private(set) var delegationPolicyError: String?
+    @Published var isLoading: Bool = false
+    @Published var chatResponse: String?
+    @Published var errorMessage: String?
+    @Published var selectedImages: [UIImage] = []
+    @Published private(set) var savedImageReferences: [SavedImageReference] = []
+    @Published private(set) var imageSelectionVersion = 0
+    @Published private(set) var imageCapabilities: NativeImageEditingCapabilities?
+    @Published private(set) var imageDiscoveryFailed = false
+    @Published private(set) var imageChatModels: [IdentifiableModel] = []
+    @Published private(set) var imageGenerationModels: [IdentifiableModel] = []
+    private var imageModelService: ModelService?
+    private var imageMediaService: MediaLibraryService?
+    var savedImageLimit: Int { imageCapabilities?.selectionLimit ?? 4 }
+
+    func loadImageCapabilities() async {
+        do {
+            if let imageModelService { imageChatModels = try await imageModelService.fetchModels() }
+            if let imageModelService { imageGenerationModels = try await imageModelService.fetchImageModels() }
+            if let imageMediaService { imageCapabilities = try await imageMediaService.editingCapabilities() }
+            imageDiscoveryFailed = false
+        } catch is CancellationError { }
+        catch { imageDiscoveryFailed = true }
+    }
+
+    func useImageForEdit(_ reference: SavedImageReference) {
+        guard !savedImageReferences.contains(where: { $0.mediaId == reference.mediaId }) else { imageSelectionVersion += 1; return }
+        guard savedImageReferences.count < savedImageLimit else { errorMessage = "Select up to \(savedImageLimit) saved images."; return }
+        savedImageReferences.append(reference)
+        imageSelectionVersion += 1
+    }
+
+    func removeSavedImage(_ reference: SavedImageReference) { savedImageReferences.removeAll { $0.mediaId == reference.mediaId } }
+
+    func imageEditingGuidance(settings: SettingsManager) -> String {
+        let model = imageChatModels.first { $0.id == selectedModel }?.model
+        if model?.supportsConversationalImageEditing == true { return "Describe your changes. This model edits images directly in the conversation." }
+        if imageDiscoveryFailed { return "Could not check image editing. Retry discovery before editing." }
+        guard imageCapabilities?.enabled == true else { return "Image editing is unavailable on this server." }
+        guard model?.supportsTools == true else { return "Choose a chat model that supports image-editing tools." }
+        if let assistant = activeAssistant ?? draftAssistant {
+            return assistant.tools?.contains { $0.name == "edit_image" } == true
+                ? "Image Editing is enabled for this assistant. Approval may be required."
+                : "Image Editing must be enabled in this assistant’s configuration."
+        }
+        return settings.selectedToolNames.contains("edit_image")
+            ? "Image Editing is on. Describe your changes; approval may be required."
+            : "Image Editing is off. Enable edit_image in Settings → Tools."
+    }
+
+    private func imageSafeTools(_ tools: [String]) -> [String] {
+        let model = imageChatModels.first { $0.id == selectedModel }?.model
+        return NativeImageToolPolicy.functions(tools, model: model, editingEnabled: imageCapabilities?.enabled == true,
+                                               discoveryFailed: imageDiscoveryFailed)
+    }
+    @Published var selectedModel: String = SettingsManager.preferredDefaultModel
+    @Published var isPlayingAudio: Bool = false
+    @Published private(set) var readAloudMessageId: String?
+    @Published private(set) var isPreparingReadAloud = false
+    private var readAloudTask: Task<Void, Never>?
+    private var readAloudGeneration = UUID()
+    @Published var activeRunId: String?
+    @Published private(set) var cancellingRunId: String?
+    @Published private(set) var settledRunStatuses: [String: RunStatus] = [:]
+    @Published var isStartingRun: Bool = false
+    @Published private(set) var executionPause: RunExecutionPause?
+    @Published var reasoningText: String = ""
+    @Published private(set) var pendingApproval: PendingRunApproval?
+    @Published private(set) var approvalDecisionInFlight: RunApprovalDecisionInFlight?
+    @Published private(set) var recoveryRunId: String?
+    @Published private(set) var isRecoveringRun = false
+    // Initial presentation waits for the snapshot, not the lifetime of its stream.
+    @Published private(set) var isRestoringInitialRun = false
+    @Published private(set) var latestLoadedPersistedSequence: Int?
+    @Published private(set) var draftAssistant: Assistant?
+    @Published private(set) var activeAssistant: Assistant?
+    @Published private(set) var assistantCatalog: [Assistant] = []
+
+    private var showIntermediateMessages = true
+    private var showReasoningText = true
+    private var showToolInvocations = true
+    private var realtimeAssistantPlaceholderId: String?
+    private var realtimeTurnStartIndex: Int?
+    private var realtimeUserTranscriptItemIds = Set<String>()
+    
+    private var chatId: String?
+    private var hasLoadedInitialState = false
+    private var runsService: (any RunServing)?
+    private var runTask: Task<Void, Never>?
+    private var pendingApprovalObservationTask: Task<Void, Never>?
+    private var approvalRefreshDelay: (@Sendable () async throws -> Void)? = {
+        try await Task.sleep(nanoseconds: 2_000_000_000)
+    }
+    private var runGeneration = UUID()
+    private var viewGeneration = UUID()
+    private var isObservingChat = true
+    private var approvalState = RunApprovalDecisionState()
+    private var approvalRecoveryNotice: (runId: String, approvalRequestId: String)?
+    private var submittedApprovalId: String?
+    private let runStatePrefix = AppConfig.accountStoragePrefix
+    private let runStateDefaults: UserDefaults?
+    private var authService: AuthService?
+    private var speechService: SpeechService?
+    private var conversationService: ConversationService?
+    private var messageService: MessageService?
+    private var assistantService: AssistantService?
+    var audioService = AudioService.shared
+    private var lastResolvedAssistantId: String?
+    private var pendingConversationAssistantId: String?
+    private var initialPendingRunId: String?
+        
+    private var computers: ComputersService?
+    @Published var selectedComputer: ExecutionComputer?
+    private var lastComputerName: String?
+    private var effectiveComputerId: String? { computerId ?? accountDefaultComputerId }
+    var computerName: String? {
+        guard effectiveComputerId != nil else { return nil }
+        return selectedComputer?.name ?? lastComputerName ?? "Selected Computer"
+    }
+    var computerSelectionIssue: ComputerSelectionIssue? {
+        guard effectiveComputerId != nil, selectedComputer?.selectable != true else { return nil }
+        return ComputerSelectionIssue(computer: selectedComputer)
+    }
+    @Published var computerId: String?
+    private var accountDefaultComputerId: String?
+    private(set) var selectionRevision = UUID()
+
+    func updateComputerSelection(_ choice: String?, inventory: ComputerInventory) {
+        selectionRevision = UUID()
+        let nextId = choice ?? inventory.defaultComputerId
+        lastComputerName = nextId == effectiveComputerId ? computerName : nil
+        computerId = choice
+        accountDefaultComputerId = inventory.defaultComputerId
+        selectedComputer = inventory.computers.first { $0.id == nextId }
+    }
+
+    func applyComputerInventory(_ inventory: ComputerInventory) {
+        let keepSelection = needsComputerPreferenceSave || retainedWorkspaceId != nil
+        updateComputerSelection(keepSelection ? computerId : inventory.conversationComputerId, inventory: inventory)
+    }
+
+    func refreshComputerSelection() async {
+        guard let computers else { return }
+        let revision = UUID()
+        selectionRevision = revision
+        let conversation = currentChatId
+        do {
+            let result = try await computers.inventory(conversation: conversation)
+            try computers.checkAuthority()
+            guard currentChatId == conversation, selectionRevision == revision else { return }
+            applyComputerInventory(result)
+        } catch {
+            // Servers without Computers continue to handle ordinary chat requests.
+        }
+    }
+
+    var retainedWorkspaceId: String?
+    var needsComputerPreferenceSave = false
+
+    var currentChatId: String? {
+        return chatId
+    }
+
+    var hasLivePendingAssistantMessage: Bool {
+        messages.contains { !$0.isUser && $0.isPending && !$0.isRealtime }
+    }
+
+    var runRecoveryLabel: String {
+        guard let recoveryRunId,
+              let receipt = approvalState.receipts(for: recoveryRunId).last else { return "Run state unavailable" }
+        return receipt.toolStatus == "approved" ? "Approved" : "Rejected"
+    }
+
+    func decisionInFlight(for approvalRequestId: String?) -> RunApprovalDecisionInFlight? {
+        guard let approvalRequestId, approvalRequestId == submittedApprovalId else { return nil }
+        return approvalDecisionInFlight
+    }
+    
+    init(services: ServiceBundle, id: String?, pendingRunId: String? = nil) {
+        runStateDefaults = runStatePrefix == nil ? nil : .standard
+        self.chatId = id
+        self.initialPendingRunId = pendingRunId
+        
+        self.computers = services.computers
+        self.runsService = services.runsService
+        self.authService = services.authService
+        self.speechService = services.speechService
+        self.conversationService = services.conversationService
+        self.messageService = services.messageService
+        self.assistantService = services.assistantService
+        self.imageModelService = services.modelService
+        self.imageMediaService = services.mediaLibraryService
+        
+        // Observe changes in the audioService's isPlaying property
+        self.audioService.$isPlaying
+            .receive(on: RunLoop.main)
+            .assign(to: &$isPlayingAudio)
+    }
+
+    init(runsService: any RunServing, id: String, pendingRunId: String? = nil, runStateDefaults: UserDefaults? = nil,
+         approvalRefreshDelay: (@Sendable () async throws -> Void)? = nil) {
+        self.runsService = runsService
+        self.chatId = id
+        self.initialPendingRunId = pendingRunId
+        self.runStateDefaults = runStatePrefix == nil ? nil : runStateDefaults
+        self.approvalRefreshDelay = approvalRefreshDelay
+    }
+
+    /// Fresh launches and uncertain policy writes are resolved from canonical resources.
+    func refreshDelegationPolicy() async {
+        delegationPolicyReady = false
+        delegationPolicyError = nil
+        let expected = viewGeneration
+        let expectedChat = chatId
+        let assistantId = draftAssistant?.id
+        do {
+            if let id = expectedChat {
+                guard let conversationService else { throw NetworkError.invalidResponse }
+                let chat = try await conversationService.fetchChat(chatId: id)
+                let enabled: Bool
+                if let explicit = chat.delegation { enabled = explicit.enabled }
+                else if let assistantId = chat.assistantId {
+                    guard let assistantService else { throw NetworkError.invalidResponse }
+                    enabled = try await assistantService.getAssistant(id: assistantId).delegation?.enabled ?? false
+                } else { enabled = false }
+                guard expected == viewGeneration, chatId == expectedChat else { return }
+                resolvedDelegationEnabled = enabled
+                DelegationWriteState.clear(chatId: id)
+            } else if expectedChat == nil, let assistantId {
+                guard let assistantService else { throw NetworkError.invalidResponse }
+                let fresh = try await assistantService.getAssistant(id: assistantId)
+                guard expected == viewGeneration, chatId == nil, draftAssistant?.id == assistantId, fresh.id == assistantId else { return }
+                draftAssistant = fresh
+                activeAssistant = fresh
+            }
+            guard expected == viewGeneration, chatId == expectedChat else { return }
+            delegationPolicyReady = true
+        } catch {
+            if expected == viewGeneration {
+                delegationPolicyError = "The assistant or chat setting could not be verified. Refresh it before sending."
+            }
+        }
+    }
+
+    func resumeChatObservation() {
+        isObservingChat = true
+    }
+
+    func suspendChatObservation() {
+        isObservingChat = false
+        cancellingRunId = nil
+        viewGeneration = UUID()
+        runGeneration = UUID()
+        runTask?.cancel()
+        runTask = nil
+        pendingApprovalObservationTask?.cancel()
+        pendingApprovalObservationTask = nil
+        approvalDecisionInFlight = nil
+        submittedApprovalId = nil
+        recoveryRunId = nil
+        executionPause = nil
+        isRecoveringRun = false
+        isRestoringInitialRun = false
+        pendingApproval = nil
+        isStartingRun = false
+        hasLoadedInitialState = false
+        for index in messages.indices where !messages[index].isRealtime {
+            messages[index].isPending = false
+            messages[index].pendingApproval = nil
+        }
+    }
+
+    private func beginRunObservation() -> UUID {
+        runTask?.cancel()
+        pendingApprovalObservationTask?.cancel()
+        pendingApprovalObservationTask = nil
+        runGeneration = UUID()
+        isRestoringInitialRun = false
+        return runGeneration
+    }
+
+    private func acceptsRunUpdate(_ generation: UUID, conversationId: String) -> Bool {
+        isObservingChat && generation == runGeneration && chatId == conversationId && !Task.isCancelled
+    }
+
+    func setDraftAssistant(_ assistant: Assistant?) {
+        guard chatId == nil else {
+            draftAssistant = nil
+            return
+        }
+
+        draftAssistant = assistant
+        delegationPolicyReady = assistant == nil
+        activeAssistant = assistant
+        lastResolvedAssistantId = assistant?.id
+
+        if let assistant {
+            selectedModel = assistant.model
+        }
+    }
+
+    func clearDraftAssistant() {
+        guard chatId == nil else {
+            return
+        }
+
+        draftAssistant = nil
+        activeAssistant = nil
+        lastResolvedAssistantId = nil
+    }
+
+    func loadAssistantCatalogIfNeeded(force: Bool = false) async {
+        guard force || assistantCatalog.isEmpty else {
+            return
+        }
+
+        guard let assistantService else {
+            return
+        }
+
+        do {
+            assistantCatalog = try await assistantService.getAssistants()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func syncAssistantContext(conversationAssistantId: String?) async {
+        if let draftAssistant, chatId == nil {
+            activeAssistant = draftAssistant
+            lastResolvedAssistantId = draftAssistant.id
+            return
+        }
+
+        guard let conversationAssistantId, !conversationAssistantId.isEmpty else {
+            if let pendingConversationAssistantId,
+               activeAssistant?.id == pendingConversationAssistantId || lastResolvedAssistantId == pendingConversationAssistantId {
+                return
+            }
+
+            activeAssistant = nil
+            lastResolvedAssistantId = nil
+            return
+        }
+
+        pendingConversationAssistantId = nil
+
+        if activeAssistant?.id == conversationAssistantId, lastResolvedAssistantId == conversationAssistantId {
+            return
+        }
+
+        if let cachedAssistant = assistantCatalog.first(where: { $0.id == conversationAssistantId }) {
+            activeAssistant = cachedAssistant
+            lastResolvedAssistantId = cachedAssistant.id
+            return
+        }
+
+        guard let assistantService else {
+            return
+        }
+
+        do {
+            let assistant = try await assistantService.getAssistant(id: conversationAssistantId)
+            activeAssistant = assistant
+            lastResolvedAssistantId = assistant.id
+
+            if let existingIndex = assistantCatalog.firstIndex(where: { $0.id == assistant.id }) {
+                assistantCatalog[existingIndex] = assistant
+            } else {
+                assistantCatalog.insert(assistant, at: 0)
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func loadIfNeeded() {
+        guard !hasLoadedInitialState else {
+            return
+        }
+
+        hasLoadedInitialState = true
+        fetchMessages(showLoadingOverlay: true)
+        recoverPendingRunIfNeeded(restoringInitialState: true)
+    }
+
+    func setShowIntermediateMessages(_ isEnabled: Bool) {
+        showIntermediateMessages = isEnabled
+    }
+
+    func setShowReasoningText(_ isEnabled: Bool) {
+        showReasoningText = isEnabled
+    }
+
+    func setShowToolInvocations(_ isEnabled: Bool) {
+        showToolInvocations = isEnabled
+    }
+
+    func ensureConversationForRealtimeVoiceCall(
+        instructions: String?,
+        onLocalUserActivity: ((LocalConversationActivity) -> Void)? = nil
+    ) async throws -> String {
+        await refreshDelegationPolicy()
+        guard delegationPolicyReady else { throw NetworkError.invalidResponse }
+        if let chatId { return chatId }
+        let newChat = try await conversationService?.createConversation(
+            title: "Voice Call",
+            model: selectedModel,
+            instructions: instructions,
+            assistantId: currentAssistantContextId,
+            delegation: currentAssistantContextId == nil ? DelegationSettings(enabled: draftDelegationEnabled) : nil
+        )
+
+        guard let newChat else {
+            throw NSError(domain: "ChatViewModel", code: 0, userInfo: [NSLocalizedDescriptionKey: "Unable to create a conversation for the voice call."])
+        }
+
+        chatId = newChat.id
+        pendingConversationAssistantId = newChat.assistantId ?? currentAssistantContextId
+        draftAssistant = nil
+        emitLocalUserActivity(
+            conversationId: newChat.id,
+            title: newChat.title,
+            createdAt: newChat.createdAt,
+            onLocalUserActivity: onLocalUserActivity
+        )
+        return newChat.id
+    }
+
+    func handleRealtimeSpeechStarted() {
+        guard isObservingChat else { return }
+        realtimeTurnStartIndex = messages.count
+        realtimeAssistantPlaceholderId = nil
+    }
+
+    func handleRealtimeUserTranscriptCompleted(_ transcript: String, itemId: String?) {
+        guard isObservingChat else { return }
+        let trimmedTranscript = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTranscript.isEmpty else {
+            return
+        }
+
+        if let itemId {
+            guard !realtimeUserTranscriptItemIds.contains(itemId) else {
+                return
+            }
+
+            realtimeUserTranscriptItemIds.insert(itemId)
+        }
+
+        let insertionIndex = min(realtimeTurnStartIndex ?? messages.count, messages.count)
+        messages.insert(ChatMessage(message: trimmedTranscript, isUser: true, isRealtime: true), at: insertionIndex)
+        realtimeTurnStartIndex = nil
+    }
+
+    func handleRealtimeAssistantTextDelta(_ delta: String, contentItemId: String?) {
+        guard isObservingChat else { return }
+        let placeholderId = ensureRealtimeAssistantPlaceholder()
+        updateMessage(id: placeholderId) { message in
+            message.upsertTextDelta(delta, contentItemId: contentItemId ?? "gaia_realtime_text_1")
+            message.isPending = true
+        }
+    }
+
+    func handleRealtimeIntermediateTextDelta(_ delta: String, contentItemId: String?) {
+        guard isObservingChat else { return }
+        guard showIntermediateMessages || contentItemId?.hasPrefix("subagent_update_") == true else {
+            return
+        }
+
+        let placeholderId = ensureRealtimeAssistantPlaceholder()
+        let resolvedContentItemId = contentItemId ?? "gaia_realtime_intermediate_1"
+        updateMessage(id: placeholderId) { message in
+            if let index = message.content.firstIndex(where: { $0.type == "intermediate_text" && $0.contentItemId == resolvedContentItemId }) {
+                message.content[index].text = (message.content[index].text ?? "") + delta
+            } else {
+                message.upsertContentItem(MessageContentItem(type: "intermediate_text", text: delta, url: nil, contentItemId: resolvedContentItemId))
+            }
+            message.isPending = true
+        }
+    }
+
+    func handleRealtimeIntermediateCompleted(_ contentItems: [MessageContentItem]) {
+        guard isObservingChat else { return }
+        let displayItems = contentItems.filter {
+            ($0.type == "intermediate_text" || $0.type == "text") &&
+                (showIntermediateMessages || $0.contentItemId?.hasPrefix("subagent_update_") == true)
+        }
+        guard !displayItems.isEmpty else { return }
+        let placeholderId = ensureRealtimeAssistantPlaceholder()
+        updateMessage(id: placeholderId) { message in
+            for item in displayItems where item.text?.isEmpty == false {
+                var nextItem = item
+                if nextItem.type == "text" {
+                    nextItem.type = "intermediate_text"
+                }
+                message.upsertContentItem(nextItem)
+            }
+            message.isPending = true
+        }
+    }
+
+    func handleRealtimeToolInvocationUpdated(_ item: MessageContentItem) {
+        guard isObservingChat else { return }
+        guard item.type == "tool_invocation" else {
+            return
+        }
+
+        if ChatMessage.reconcileToolInvocation(item, in: &messages, isRealtime: true) { return }
+
+        let placeholderId = ensureRealtimeAssistantPlaceholder()
+        updateMessage(id: placeholderId) { message in
+            message.upsertContentItem(item)
+            message.isPending = true
+        }
+    }
+
+    func handleRealtimeMessageCompleted(messageId: String?, contentItems: [MessageContentItem]) {
+        guard isObservingChat else { return }
+        defer { reconcileToolInvocations() }
+        let placeholderId = ensureRealtimeAssistantPlaceholder()
+        let displayContent = filteredDisplayContent(contentItems)
+
+        updateMessage(id: placeholderId) { message in
+            Self.bindRealtimeSavedMessage(messageId, to: &message)
+            if !displayContent.isEmpty {
+                message.content = Self.mergeCompletedContent(
+                    existingContent: message.content,
+                    nextContent: displayContent
+                )
+            }
+            message.streamingReasoningText = ""
+            message.isPending = false
+            message.pendingApproval = nil
+        }
+
+        realtimeAssistantPlaceholderId = nil
+    }
+
+    func handleSavedMessageSources(messageId: String?, webSources: MessageWebSources?) {
+        guard isObservingChat, let messageId, let webSources,
+              let index = messages.firstIndex(where: { !$0.isUser && ($0.backendMessageId ?? $0.id) == messageId }) else { return }
+
+        messages[index].webSources = webSources
+    }
+
+    private static func bindRealtimeSavedMessage(_ messageId: String?, to message: inout ChatMessage) {
+        message.webSources = MessageWebSources.matchingSnapshot(
+            incoming: nil, incomingMessageId: messageId,
+            retained: message.webSources, retainedMessageId: message.backendMessageId ?? message.id
+        )
+        message.backendMessageId = messageId ?? message.backendMessageId
+    }
+
+    func resetRealtimeSessionState() {
+        realtimeAssistantPlaceholderId = nil
+        realtimeTurnStartIndex = nil
+        realtimeUserTranscriptItemIds.removeAll()
+    }
+
+    func registerRealtimeMessageItem(role: String, metadata: RealtimeTimelineMetadata) {
+        guard isObservingChat else { return }
+        guard metadata.hasTimelineIdentity else {
+            return
+        }
+
+        guard let resolvedRole = resolvedRealtimeRole(role: role, metadata: metadata) else {
+            return
+        }
+
+        let isUserMessage = resolvedRole == "user"
+        if let existingIndex = realtimeMessageIndex(for: metadata, isUser: isUserMessage) {
+            applyRealtimeMetadata(metadata, to: &messages[existingIndex])
+            return
+        }
+
+        var message = ChatMessage(
+            id: realtimeMessageId(for: metadata, isUser: isUserMessage),
+            message: "",
+            isUser: isUserMessage,
+            content: [MessageContentItem(type: "text", text: "", url: nil, contentItemId: metadata.contentItemId)],
+            isPending: !isUserMessage,
+            isRealtime: true,
+            realtime: metadata.messageRealtime,
+            realtimePreviousEntryId: metadata.previousEntryId,
+            realtimeEntryIndex: metadata.entryIndex,
+            realtimePreviousItemId: metadata.previousItemId,
+            realtimeReceivedSequence: metadata.receivedSequence,
+            realtimeDisplayMessageId: metadata.displayMessageId,
+            realtimeInteractionUserItemId: metadata.interactionUserItemId
+        )
+        applyRealtimeMetadata(metadata, to: &message)
+        insertRealtimeMessage(message, metadata: metadata)
+    }
+
+    func handleCanonicalRealtimeMessageDelta(
+        text: String,
+        role: String,
+        contentType: String,
+        metadata: RealtimeTimelineMetadata
+    ) {
+        guard isObservingChat else { return }
+        guard metadata.hasTimelineIdentity else {
+            return
+        }
+
+        guard let resolvedRole = resolvedRealtimeRole(role: role, metadata: metadata) else {
+            return
+        }
+
+        if resolvedRole == "user" {
+            upsertRealtimeUserMessage(text: text, metadata: metadata)
+            return
+        }
+
+        guard resolvedRole == "assistant" else {
+            return
+        }
+
+        let resolvedContentType = contentType == "intermediate_text" ? "intermediate_text" : "text"
+        if resolvedContentType == "intermediate_text", !showIntermediateMessages, metadata.contentItemId?.hasPrefix("subagent_update_") != true {
+            return
+        }
+
+        upsertRealtimeAssistantText(text: text, contentType: resolvedContentType, metadata: metadata)
+    }
+
+    func handleCanonicalRealtimeContentItemUpdated(
+        role: String,
+        text: String?,
+        contentItem: MessageContentItem?,
+        metadata: RealtimeTimelineMetadata
+    ) {
+        guard isObservingChat else { return }
+        guard metadata.hasTimelineIdentity else {
+            return
+        }
+
+        guard let resolvedRole = resolvedRealtimeRole(role: role, metadata: metadata) else {
+            return
+        }
+
+        if resolvedRole == "user", let text {
+            upsertRealtimeUserMessage(text: text, metadata: metadata)
+            return
+        }
+
+        guard resolvedRole == "assistant" || resolvedRole == "tool" else {
+            return
+        }
+
+        guard var contentItem else {
+            return
+        }
+
+        if contentItem.contentItemId == nil {
+            contentItem.contentItemId = metadata.contentItemId
+        }
+
+        guard shouldDisplayRealtimeContentItem(contentItem) else {
+            return
+        }
+
+        if settleSupersededApprovalContentItem(contentItem, sessionId: metadata.sessionId) {
+            return
+        }
+
+        let index = realtimeMessageIndex(for: metadata, isUser: false)
+            ?? assistantContentItemOwnerIndex(for: contentItem, sessionId: metadata.sessionId)
+            ?? mergeableAssistantContinuationIndex(for: metadata)
+            ?? insertRealtimeAssistantMessageIndex(metadata: metadata)
+        applyRealtimeMetadata(metadata, to: &messages[index])
+        messages[index].upsertContentItem(contentItem)
+        messages[index].isPending = true
+        messages[index].pendingApproval = nil
+    }
+
+    func handleCanonicalRealtimeMessageCompleted(
+        role: String,
+        messageId: String?,
+        sequence: Int? = nil,
+        contentItems: [MessageContentItem],
+        metadata: RealtimeTimelineMetadata
+    ) {
+        guard isObservingChat else { return }
+        guard metadata.hasTimelineIdentity else {
+            return
+        }
+
+        guard let resolvedRole = resolvedRealtimeRole(role: role, metadata: metadata) else {
+            return
+        }
+
+        if resolvedRole == "user" {
+            let text = contentItems.filter { $0.type == "text" }.compactMap(\.text).joined(separator: "\n")
+            upsertRealtimeUserMessage(text: text, metadata: metadata, messageId: messageId, sequence: sequence)
+            return
+        }
+
+        guard resolvedRole == "assistant" else {
+            return
+        }
+
+        let displayContent = settleSupersededApprovalContent(filteredDisplayContent(contentItems), sessionId: metadata.sessionId)
+        let index = durableAssistantMessageIndex(messageId: messageId)
+            ?? realtimeMessageIndex(for: metadata, isUser: false)
+            ?? insertRealtimeAssistantMessageIndex(metadata: metadata, messageId: messageId)
+        applyRealtimeMetadata(metadata, to: &messages[index])
+        Self.bindRealtimeSavedMessage(messageId, to: &messages[index])
+        messages[index].sequence = sequence ?? messages[index].sequence
+        if !displayContent.isEmpty {
+            messages[index].content = Self.mergeCompletedContent(
+                existingContent: messages[index].content,
+                nextContent: displayContent
+            )
+        }
+        messages[index].streamingReasoningText = ""
+        messages[index].isPending = false
+        messages[index].pendingApproval = nil
+        removeDuplicateRealtimeStreamingAssistants(representedBy: messages[index], preserving: index)
+    }
+
+    func handleRealtimeItemInterrupted(metadata: RealtimeTimelineMetadata) {
+        guard isObservingChat else { return }
+        guard let index = realtimeMessageIndex(for: metadata, isUser: nil) else {
+            return
+        }
+
+        if !messages[index].isUser && !hasVisibleContent(messages[index]) {
+            messages.remove(at: index)
+            return
+        }
+
+        messages[index].isPending = false
+        messages[index].pendingApproval = nil
+    }
+
+    func removeRealtimeMessageItem(metadata: RealtimeTimelineMetadata) {
+        guard isObservingChat else { return }
+        guard metadata.entryId != nil || metadata.timelineItemId != nil else {
+            return
+        }
+
+        messages.removeAll { message in
+            if let entryId = metadata.entryId,
+               message.realtime?.source?.entryId == entryId {
+                return true
+            }
+
+            if let timelineItemId = metadata.timelineItemId,
+               message.realtime?.source?.timelineItemId == timelineItemId {
+                return true
+            }
+
+            return false
+        }
+    }
+
+    func refreshPendingRunStateIfNeeded() {
+        guard isObservingChat, approvalDecisionInFlight == nil, runTask == nil else { return }
+        recoverPendingRunIfNeeded()
+    }
+    
+    func fetchMessages(showLoadingOverlay: Bool = false) {
+        guard let chatId = chatId else {
+            return
+        }
+        guard let messageService = messageService else {
+            self.errorMessage = "No message service available"
+            return
+        }
+        
+        if showLoadingOverlay {
+            isLoading = true
+        }
+        
+        let generation = viewGeneration
+        Task {
+            do {
+                let fetchedMessages = try await messageService.fetchMessages(chatId: chatId, includeIntermediate: true)
+                
+                // Convert [Message] -> [ChatMessage], loading images for each message
+                var messagesWithImages: [ChatMessage] = []
+                
+                for apiMessage in fetchedMessages {
+                    let savedURLs = Set(apiMessage.content.filter { $0.type == "image" && $0.mediaId != nil }.compactMap { $0.url })
+                    let legacyURLs = apiMessage.content
+                        .filter { $0.type == "image" && $0.mediaId == nil }
+                        .compactMap { $0.url }
+                        + (apiMessage.images?.compactMap { $0.path } ?? [])
+                    
+                    var images: [UIImage] = []
+                    
+                    var seenURLs = savedURLs
+
+                    for imageUrl in legacyURLs where seenURLs.insert(imageUrl).inserted {
+                        if let url = URL(string: imageUrl) {
+                            #if canImport(UIKit)
+                            do {
+                                let original = try await OriginalNativeImage.download(url: url, mimeType: nil, fileName: nil)
+                                images.append(UIImage(cgImage: try original.preview()))
+                            } catch is CancellationError { throw CancellationError() }
+                            catch { /* One unavailable legacy image must not discard the conversation. */ }
+                            #endif
+                        }
+                    }
+               
+                    let chatMessage = ChatMessage(apiMessage: apiMessage, images: images)
+
+                    messagesWithImages.append(chatMessage)
+                }
+                
+                guard isObservingChat, generation == viewGeneration, self.chatId == chatId else { return }
+                self.messages = self.mergedMessagesPreservingLiveState(messagesWithImages)
+                self.latestLoadedPersistedSequence = fetchedMessages.compactMap(\ .sequence).max()
+            } catch {
+                guard isObservingChat, generation == viewGeneration, self.chatId == chatId else { return }
+                self.errorMessage = error.localizedDescription
+                print("Error fetching messages: \(error.localizedDescription)")
+            }
+            
+            if showLoadingOverlay {
+                self.isLoading = false
+            }
+        }
+    }
+    
+    func sendMessage(
+        draftText: String,
+        instructions: String?,
+        settings: SettingsManager,
+        onLocalUserActivity: ((LocalConversationActivity) -> Void)? = nil
+    ) {
+        let normalizedDraftText = draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : draftText
+
+        guard !normalizedDraftText.isEmpty || !selectedImages.isEmpty || !savedImageReferences.isEmpty else { return }
+        guard savedImageReferences.count <= savedImageLimit else { errorMessage = "Remove extra saved images before sending."; return }
+        guard isObservingChat, !isStartingRun, !isRecoveringRun, activeRunId == nil, pendingApproval == nil else { return }
+        guard delegationPolicyReady, chatId.map({ !DelegationWriteState.isPending(chatId: $0) }) ?? true else {
+            delegationPolicyReady = false
+            delegationPolicyError = "Recover the current subagent setting before sending."
+            return
+        }
+        
+        guard computerSelectionIssue == nil else { return }
+        let explicitComputerId = computerId
+        let runComputerId = effectiveComputerId
+        let runWorkspaceId = retainedWorkspaceId
+        let userMessage = normalizedDraftText
+        let imagesToProcess = selectedImages
+        let savedImages = savedImageReferences
+        let hadExistingConversation = (chatId != nil)
+        isStartingRun = true
+        reasoningText = ""
+        
+        var chatMessage = ChatMessage(message: userMessage, isUser: true, images: imagesToProcess)
+        chatMessage.content.append(contentsOf: savedImages.map(\.messageContent))
+        messages.append(chatMessage)
+        
+        let base64Images = selectedImages.compactMap { convertImageToBase64($0) }
+        selectedImages.removeAll()
+        savedImageReferences.removeAll()
+        
+        let generation = beginRunObservation()
+        runTask = Task {
+            defer { if generation == runGeneration { runTask = nil } }
+            do {
+                var localConversationTitle = String(userMessage.prefix(20))
+                var localConversationCreatedAt: String?
+                let selectedAssistant = draftAssistant
+
+                if let selectedAssistant {
+                    activeAssistant = selectedAssistant
+                    lastResolvedAssistantId = selectedAssistant.id
+                    pendingConversationAssistantId = selectedAssistant.id
+
+                    if assistantCatalog.contains(where: { $0.id == selectedAssistant.id }) == false {
+                        assistantCatalog.insert(selectedAssistant, at: 0)
+                    }
+                }
+
+                if chatId == nil {
+                    let title = localConversationTitle
+                    let newChat = try await conversationService?.createConversation(
+                        title: title,
+                        model: selectedModel,
+                        instructions: instructions,
+                        assistantId: selectedAssistant?.id,
+                        delegation: selectedAssistant == nil ? DelegationSettings(enabled: draftDelegationEnabled) : nil
+                    )
+                    guard isObservingChat, generation == runGeneration, !Task.isCancelled else { return }
+                    localConversationTitle = newChat?.title ?? title
+                    localConversationCreatedAt = newChat?.createdAt
+                    self.chatId = newChat?.id
+                    self.resolvedDelegationEnabled = newChat?.delegation?.enabled ?? selectedAssistant?.delegation?.enabled ?? draftDelegationEnabled
+                    self.pendingConversationAssistantId = newChat?.assistantId ?? selectedAssistant?.id
+                    self.draftAssistant = nil
+                }
+                
+                guard let chatId = chatId else {
+                    self.errorMessage = "No chat ID available"
+                    self.isStartingRun = false
+                    return
+                }
+
+                if !hadExistingConversation {
+                    emitLocalUserActivity(
+                        conversationId: chatId,
+                        title: localConversationTitle,
+                        createdAt: localConversationCreatedAt,
+                        onLocalUserActivity: onLocalUserActivity
+                    )
+                }
+
+                if needsComputerPreferenceSave {
+                    try await computers?.preference(explicitComputerId, conversation: chatId)
+                    guard acceptsRunUpdate(generation, conversationId: chatId) else { return }
+                    // Ignore inventory requests started before the preference write completed.
+                    selectionRevision = UUID()
+                    needsComputerPreferenceSave = false
+                }
+                let placeholderId = UUID().uuidString
+                messages.append(ChatMessage(id: placeholderId, message: "", isUser: false, content: [], isPending: true))
+
+                let streamResponse = try await runsService?.sendMessageWithRunStream(
+                    message: userMessage,
+                    conversationId: chatId,
+                    options: SendRunChatMessageOptions(
+                        model: selectedModel,
+                        images: base64Images.map { RunContentItem(type: $0["type"] ?? "image", text: nil, url: $0["url"]) } + savedImages.map(\.runContent),
+                        instructions: instructions,
+                        tools: activeAssistant == nil ? imageSafeTools(settings.selectedToolNames) : [],
+                        providerStreamingEnabled: settings.providerStreamingEnabled,
+                        computerId: runComputerId,
+                        workspaceIds: runWorkspaceId.map { [$0] }
+                    ),
+                    handlers: makeRunStreamHandlers(placeholderId: placeholderId, conversationId: chatId)
+                )
+
+                guard acceptsRunUpdate(generation, conversationId: chatId) else { return }
+                if let streamResponse {
+                    retainedWorkspaceId = nil
+                    handleStreamCompletion(streamResponse, placeholderId: placeholderId, conversationId: chatId)
+                }
+
+            } catch {
+                guard isObservingChat, generation == runGeneration, !Task.isCancelled else { return }
+                self.isStartingRun = false
+                self.errorMessage = error.localizedDescription
+                print("Error sending message: \(error.localizedDescription)")
+                if let lastAssistantIndex = self.messages.lastIndex(where: { !$0.isUser }) {
+                    self.messages[lastAssistantIndex].isPending = false
+                }
+            }
+            
+        }
+    }
+
+    func cancelActiveRun() {
+        guard isObservingChat, let chatId, let activeRunId, let runsService else {
+            return
+        }
+
+        let wasPaused = executionPause?.runId == activeRunId
+        if wasPaused && cancellingRunId == activeRunId { return }
+        cancellingRunId = activeRunId
+        let generation = wasPaused ? beginRunObservation() : runGeneration
+        let cancellation = Task {
+            defer {
+                if cancellingRunId == activeRunId { cancellingRunId = nil }
+                if wasPaused && generation == runGeneration { runTask = nil }
+            }
+            do {
+                try await runsService.cancelRun(activeRunId)
+                guard acceptsRunUpdate(generation, conversationId: chatId), self.activeRunId == activeRunId else { return }
+                if wasPaused {
+                    // The acknowledgement can still mean cancelling. Keep ownership and
+                    // restoration until recovery or the event stream confirms a terminal Run.
+                    _ = try await recoverRun(runId: activeRunId, conversationId: chatId, generation: generation)
+                    return
+                }
+                runTask?.cancel()
+                runTask = nil
+                runGeneration = UUID()
+                isRestoringInitialRun = false
+                settleCancelledRun(runId: activeRunId, conversationId: chatId)
+            } catch {
+                guard acceptsRunUpdate(generation, conversationId: chatId) else { return }
+                self.errorMessage = error.localizedDescription
+            }
+        }
+        if wasPaused { runTask = cancellation }
+    }
+
+    func decidePendingApproval(_ decision: RunApprovalDecisionInFlight, approvalRequestId: String) {
+        guard isObservingChat, approvalDecisionInFlight == nil,
+              let chatId, let activeRunId, let runsService,
+              let approval = approvalState.actionable(pendingApproval, runId: activeRunId),
+              approval.approvalRequestId == approvalRequestId else { return }
+        if decision == .approving, approval.approvalPreviewError != nil { return }
+
+        let generation = beginRunObservation()
+        let approvalId = approval.approvalRequestId
+        let toolIdentities = approvalToolIdentities(approvalId: approvalId, runId: activeRunId)
+        approvalState.begin(approvalId, runId: activeRunId, tools: toolIdentities, expectedToolCount: approval.gatedToolCalls.count)
+        submittedApprovalId = approvalId
+        approvalDecisionInFlight = decision
+        clearApproval(matching: approvalId, runId: activeRunId)
+        isStartingRun = false
+
+        runTask = Task {
+            defer {
+                if generation == runGeneration { approvalDecisionInFlight = nil; submittedApprovalId = nil; runTask = nil }
+            }
+            do {
+                switch decision {
+                case .approving:
+                    try await runsService.approveRunApproval(activeRunId, approvalRequestId: approvalId)
+                case .rejecting:
+                    try await runsService.rejectRunApproval(activeRunId, approvalRequestId: approvalId)
+                }
+            } catch {
+                guard acceptsRunUpdate(generation, conversationId: chatId) else { return }
+                // The server may have accepted the decision even when the response was lost.
+                await recoverAfterApproval(runId: activeRunId, conversationId: chatId, generation: generation)
+                return
+            }
+
+            // A successful POST remains authoritative after its observing task is retired.
+            recordApprovalAcknowledgment(approvalId, runId: activeRunId, conversationId: chatId,
+                                         toolStatus: decision == .approving ? "approved" : "rejected", tools: toolIdentities)
+            if isObservingChat, self.chatId == chatId, self.activeRunId == activeRunId {
+                clearApproval(matching: approvalId, runId: activeRunId)
+                messages = approvalState.applyingAcknowledgments(to: messages)
+            }
+            guard acceptsRunUpdate(generation, conversationId: chatId) else { return }
+            await recoverAfterApproval(runId: activeRunId, conversationId: chatId, generation: generation)
+        }
+    }
+
+    private func recoverAfterApproval(runId: String, conversationId: String, generation: UUID) async {
+        isRecoveringRun = true
+        defer { if generation == runGeneration { isRecoveringRun = false } }
+        do {
+            _ = try await recoverRun(runId: runId, conversationId: conversationId, generation: generation)
+        } catch {
+            guard acceptsRunUpdate(generation, conversationId: conversationId) else { return }
+            showRunRecovery(runId: runId)
+        }
+    }
+
+    func retryRunRecovery(runId: String) {
+        guard recoveryRunId == runId else { return }
+        recoverPendingRunIfNeeded()
+    }
+
+    private func showRunRecovery(runId: String) {
+        let uncertainIds = approvalState.uncertainApprovalIds(for: runId)
+        if let submittedApprovalId, uncertainIds.contains(submittedApprovalId) {
+            approvalRecoveryNotice = (runId, submittedApprovalId)
+        } else if uncertainIds.count == 1 {
+            approvalRecoveryNotice = (runId, uncertainIds[0])
+        } else { approvalRecoveryNotice = nil }
+        recoveryRunId = pendingApproval == nil ? runId : nil
+        for index in messages.indices where messages[index].runId == runId { messages[index].isPending = false }
+        messages = approvalState.applyingAcknowledgments(to: messages)
+        errorMessage = "Unable to confirm the latest run state."
+        schedulePendingApprovalObservation()
+    }
+
+    private func clearApprovalRecoveryNotice(approvalId: String, runId: String) {
+        guard approvalRecoveryNotice?.runId == runId,
+              approvalRecoveryNotice?.approvalRequestId == approvalId else { return }
+        approvalRecoveryNotice = nil
+        if recoveryRunId == runId { recoveryRunId = nil }
+        if errorMessage == "Unable to confirm the latest run state." { errorMessage = nil }
+    }
+
+    private func reconcileApprovalProgress(_ content: [MessageContentItem], runId: String, conversationId: String) {
+        guard isObservingChat, chatId == conversationId else { return }
+        let existing = messages.filter {
+            !$0.isUser && !$0.isRealtime && ($0.runId == nil || $0.runId == runId)
+        }.flatMap(\.toolInvocationItems)
+        for approvalId in approvalState.reconcileResolvedTools(existing + content, runId: runId) {
+            clearApproval(matching: approvalId, runId: runId)
+            clearApprovalRecoveryNotice(approvalId: approvalId, runId: runId)
+        }
+    }
+
+    private func schedulePendingApprovalObservation() {
+        pendingApprovalObservationTask?.cancel()
+        guard isObservingChat, let approvalId = pendingApproval?.approvalRequestId,
+              let runId = activeRunId, let conversationId = chatId, let approvalRefreshDelay else { return }
+        let generation = runGeneration
+        pendingApprovalObservationTask = Task { [weak self] in
+            do { try await approvalRefreshDelay() } catch { return }
+            guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId),
+                  self.activeRunId == runId, self.pendingApproval?.approvalRequestId == approvalId else { return }
+            self.pendingApprovalObservationTask = nil
+            self.refreshPendingRunStateIfNeeded()
+        }
+    }
+
+    private func approvalToolIdentities(approvalId: String, runId: String) -> [RunApprovalToolIdentity] {
+        messages.filter { !$0.isUser && !$0.isRealtime && ($0.runId == nil || $0.runId == runId) }.flatMap { message in
+            message.toolInvocationItems.filter { item in
+                if let approval = item.pendingApproval { return approval.approvalRequestId == approvalId }
+                return item.status == "requires_approval" && message.runId == runId && message.pendingApproval?.approvalRequestId == approvalId
+            }.map { RunApprovalToolIdentity(toolInvocationId: $0.toolInvocationId, contentItemId: $0.contentItemId) }
+        }
+    }
+
+    private func recordApprovalAcknowledgment(_ approvalId: String, runId: String, conversationId: String,
+                                             toolStatus: String, tools: [RunApprovalToolIdentity]) {
+        restoreApprovalAcknowledgments(runId: runId, conversationId: conversationId)
+        approvalState.acknowledge(approvalId, runId: runId, toolStatus: toolStatus, tools: tools)
+        if chatId == conversationId { clearApprovalRecoveryNotice(approvalId: approvalId, runId: runId) }
+        if let data = try? JSONEncoder().encode(approvalState.receipts(for: runId)) {
+            runStateDefaults?.set(data, forKey: approvalReceiptsKey(runId: runId, conversationId: conversationId))
+        }
+    }
+
+    private func restoreApprovalAcknowledgments(runId: String, conversationId: String) {
+        guard let data = runStateDefaults?.data(forKey: approvalReceiptsKey(runId: runId, conversationId: conversationId)),
+              let receipts = try? JSONDecoder().decode([RunApprovalAcknowledgment].self, from: data) else { return }
+        approvalState.restore(receipts, runId: runId)
+    }
+
+    private func approvalReceiptsKey(runId: String, conversationId: String) -> String {
+        (runStatePrefix ?? "") + "runApprovalReceipts.\(conversationId).\(runId)"
+    }
+
+    private func clearApproval(matching approvalId: String, runId: String) {
+        if activeRunId == runId, pendingApproval?.approvalRequestId == approvalId {
+            pendingApproval = nil
+            pendingApprovalObservationTask?.cancel()
+            pendingApprovalObservationTask = nil
+        }
+        for index in messages.indices where !messages[index].isRealtime && messages[index].runId == runId {
+            if messages[index].pendingApproval?.approvalRequestId == approvalId {
+                messages[index].pendingApproval = nil
+            }
+        }
+    }
+
+    private func assignPendingApproval(_ approval: PendingRunApproval?, runId: String, messageId: String) {
+        if let approval, let submittedApprovalId, submittedApprovalId != approval.approvalRequestId {
+            approvalDecisionInFlight = nil
+            self.submittedApprovalId = nil
+        }
+        pendingApproval = approval
+        for index in messages.indices where !messages[index].isRealtime && messages[index].runId == runId {
+            messages[index].pendingApproval = messages[index].id == messageId ? approval : nil
+        }
+    }
+
+    private func settleCancelledRun(runId: String, conversationId: String, placeholderId: String? = nil) {
+        settledRunStatuses[runId] = .cancelled
+        if executionPause?.runId == runId { executionPause = nil }
+        if activeRunId == runId {
+            activeRunId = nil
+            isStartingRun = false
+            pendingApproval = nil
+            approvalDecisionInFlight = nil
+            submittedApprovalId = nil
+            clearPendingRun(conversationId: conversationId)
+        }
+        for index in messages.indices where !messages[index].isRealtime && messages[index].runId == runId {
+            messages[index].isPending = false
+            messages[index].pendingApproval = nil
+        }
+        if let index = messages.lastIndex(where: {
+            !$0.isUser && !$0.isRealtime && ($0.id == placeholderId || $0.runId == runId)
+        }) {
+            messages[index].runId = runId
+            messages[index].isPending = false
+            messages[index].pendingApproval = nil
+            messages[index].isRunCancelled = true
+        }
+    }
+    
+    private func convertImageToBase64(_ image: UIImage) -> [String: String]? {
+        guard let imageData = image.jpegData(compressionQuality: 0.8) else { return nil }
+        let base64String = imageData.base64EncodedString()
+        return ["type": "image", "url": base64String]
+    }
+
+    private func updateMessage(id: String, mutate: (inout ChatMessage) -> Void) {
+        guard let index = messages.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+
+        var nextMessage = messages[index]
+        mutate(&nextMessage)
+        messages[index] = nextMessage
+    }
+
+    private func recoverPendingRunIfNeeded(restoringInitialState: Bool = false) {
+        guard isObservingChat, approvalDecisionInFlight == nil, runTask == nil,
+              let chatId, runsService != nil else { return }
+
+        let generation = beginRunObservation()
+        let observedRunId = activeRunId ?? initialPendingRunId ?? recoveryRunId
+        let knownRunId = observedRunId ?? runStateDefaults?.string(forKey: pendingRunKey(conversationId: chatId))
+        let restoringCachedRun = observedRunId == nil && knownRunId != nil
+        isRecoveringRun = true
+        isRestoringInitialRun = restoringInitialState
+        runTask = Task {
+            defer {
+                if generation == runGeneration {
+                    runTask = nil
+                    isRecoveringRun = false
+                    isRestoringInitialRun = false
+                }
+            }
+            var recoveryId = knownRunId
+            do {
+                if recoveryId == nil {
+                    recoveryId = try await discoverActiveRunId(conversationId: chatId, generation: generation)
+                }
+                guard let runId = recoveryId, acceptsRunUpdate(generation, conversationId: chatId) else { return }
+                let status = try await recoverRun(runId: runId, conversationId: chatId, generation: generation)
+                // Another client may have started a new run while this cached run was settling.
+                if restoringCachedRun, let status, [.completed, .failed, .cancelled].contains(status),
+                   acceptsRunUpdate(generation, conversationId: chatId) {
+                    recoveryId = nil
+                    recoveryId = try await discoverActiveRunId(conversationId: chatId, generation: generation)
+                    if let latest = recoveryId, latest != runId, acceptsRunUpdate(generation, conversationId: chatId) {
+                        _ = try await recoverRun(runId: latest, conversationId: chatId, generation: generation)
+                    }
+                }
+            } catch {
+                guard acceptsRunUpdate(generation, conversationId: chatId) else { return }
+                isStartingRun = false
+                if let recoveryId { showRunRecovery(runId: recoveryId) }
+                else { errorMessage = "Unable to confirm the latest run state." }
+            }
+        }
+    }
+
+    private func discoverActiveRunId(conversationId: String, generation: UUID) async throws -> String? {
+        guard let run = try await runsService?.findLatestActiveRun(conversationId: conversationId),
+              acceptsRunUpdate(generation, conversationId: conversationId),
+              run.conversationId == conversationId,
+              run.status == .queued || run.status == .running else { return nil }
+        return run.id
+    }
+
+    private func recoverRun(runId: String, conversationId: String, generation: UUID) async throws -> RunStatus? {
+        guard let runsService else { return nil }
+        restoreApprovalAcknowledgments(runId: runId, conversationId: conversationId)
+        messages = approvalState.applyingAcknowledgments(to: messages)
+        persistPendingRun(runId: runId, conversationId: conversationId)
+        let snapshot = try await runsService.getRunRecovery(runId)
+        guard acceptsRunUpdate(generation, conversationId: conversationId),
+              snapshot.runId == runId, snapshot.conversationId == conversationId else { return nil }
+
+        reconcileApprovalProgress(contentItems(from: snapshot.partialMessage), runId: runId, conversationId: conversationId)
+        if approvalRecoveryNotice?.runId != runId { recoveryRunId = nil }
+
+        let placeholderId = ensurePendingAssistantPlaceholder(
+            initialContent: contentItems(from: snapshot.partialMessage),
+            initialReasoningText: "", runId: runId, backendMessageId: snapshot.partialMessage?.messageId ?? snapshot.resultMessageId
+        )
+        updateMessage(id: placeholderId) { message in
+            message.webSources = snapshot.partialMessage?.webSources ?? message.webSources
+        }
+        activeRunId = runId
+        isStartingRun = false
+        assignPendingApproval(approvalState.recover(snapshot.pendingApproval, runId: runId), runId: runId, messageId: placeholderId)
+        if let pendingApproval { clearApprovalRecoveryNotice(approvalId: pendingApproval.approvalRequestId, runId: runId) }
+
+        if snapshot.status == .completed || snapshot.status == .cancelled || snapshot.status == .failed {
+            if executionPause?.runId == runId { executionPause = nil }
+            settledRunStatuses[runId] = snapshot.status
+            if snapshot.status == .cancelled {
+                settleCancelledRun(runId: runId, conversationId: conversationId, placeholderId: placeholderId)
+            }
+            clearPendingRun(conversationId: conversationId)
+            activeRunId = nil
+            pendingApproval = nil
+            updateMessage(id: placeholderId) { $0.isPending = false; $0.pendingApproval = nil }
+            try? await refreshMessages(chatId: conversationId)
+            guard acceptsRunUpdate(generation, conversationId: conversationId) else { return nil }
+            if snapshot.status == .failed { errorMessage = failureMessage(from: snapshot) }
+            return snapshot.status
+        }
+        if pendingApproval != nil {
+            schedulePendingApprovalObservation()
+            return snapshot.status
+        }
+        // An acknowledged approval must not become actionable even if recovery is briefly stale.
+        if snapshot.pendingApproval != nil {
+            updateMessage(id: placeholderId) { $0.isPending = false }
+            recoveryRunId = runId
+            return snapshot.status
+        }
+        let continuationId = prepareRunContinuation(runId: runId, recoveredMessageId: placeholderId)
+        isRestoringInitialRun = false
+        let recovered = try await runsService.continueRunFromRecovery(
+            snapshot: snapshot,
+            handlers: makeRunStreamHandlers(placeholderId: continuationId, conversationId: conversationId, existingRunId: runId)
+        )
+        guard acceptsRunUpdate(generation, conversationId: conversationId) else { return nil }
+        handleStreamCompletion(recovered, placeholderId: continuationId, conversationId: conversationId)
+        return snapshot.status
+    }
+
+    private func refreshMessages(chatId: String) async throws {
+        guard let messageService else {
+            return
+        }
+
+        let generation = viewGeneration
+        let fetchedMessages = try await messageService.fetchMessages(chatId: chatId, includeIntermediate: true)
+        guard isObservingChat, generation == viewGeneration, self.chatId == chatId else { return }
+        let mappedMessages = fetchedMessages.map { ChatMessage(apiMessage: $0) }
+        self.messages = mergedMessagesPreservingLiveState(mappedMessages)
+        self.latestLoadedPersistedSequence = fetchedMessages.compactMap(\ .sequence).max()
+    }
+
+    func mergedMessagesPreservingLiveState(_ fetchedMessages: [ChatMessage]) -> [ChatMessage] {
+        if let activeRunId, let chatId {
+            let content = fetchedMessages.filter {
+                !$0.isUser && !$0.isRealtime && ($0.runId == nil || $0.runId == activeRunId)
+            }.flatMap(\.toolInvocationItems)
+            reconcileApprovalProgress(content, runId: activeRunId, conversationId: chatId)
+        }
+        var mergedMessages = fetchedMessages.map { fetched in
+            guard !fetched.isUser, let existing = messages.first(where: {
+                $0.id == fetched.id || $0.backendMessageId == fetched.id
+            }) else { return fetched }
+            var merged = fetched
+            merged.webSources = MessageWebSources.matchingSnapshot(
+                incoming: fetched.webSources, incomingMessageId: fetched.backendMessageId ?? fetched.id,
+                retained: existing.webSources, retainedMessageId: existing.backendMessageId ?? existing.id
+            )
+            merged.content = Self.mergeCompletedContent(existingContent: existing.content, nextContent: fetched.content)
+            merged.runId = fetched.runId ?? existing.runId
+            merged.isPending = existing.isPending
+            merged.isRunCancelled = existing.isRunCancelled
+            merged.pendingApproval = existing.runId.flatMap { approvalState.actionable(existing.pendingApproval, runId: $0) }
+            return merged
+        }
+
+        for realtimeMessage in messages where realtimeMessage.isRealtime {
+            guard !isRealtimeMessage(realtimeMessage, representedIn: mergedMessages) else {
+                continue
+            }
+
+            insertRealtimeMessage(realtimeMessage, into: &mergedMessages)
+        }
+
+        // A cancelled run may have no persisted result message; retain its outcome in timeline order.
+        for (index, cancelled) in messages.enumerated() where cancelled.isRunCancelled {
+            guard !mergedMessages.contains(where: { $0.id == cancelled.id || $0.id == cancelled.backendMessageId }) else { continue }
+            let followingIds = Set(messages.dropFirst(index + 1).flatMap { [$0.id, $0.backendMessageId].compactMap { $0 } })
+            let insertionIndex = mergedMessages.firstIndex(where: { followingIds.contains($0.id) }) ?? mergedMessages.endIndex
+            mergedMessages.insert(cancelled, at: insertionIndex)
+        }
+
+        guard activeRunId != nil || isStartingRun,
+              let pendingAssistant = messages.last(where: { !$0.isUser && !$0.isRealtime && ($0.isPending || (activeRunId != nil && $0.runId == activeRunId)) }) else {
+            return reconciledToolInvocations(in: mergedMessages)
+        }
+
+        if mergedMessages.contains(where: { $0.id == pendingAssistant.id || $0.id == pendingAssistant.backendMessageId }) {
+            return reconciledToolInvocations(in: mergedMessages)
+        }
+
+        mergedMessages.append(pendingAssistant)
+        return reconciledToolInvocations(in: mergedMessages)
+    }
+
+    private func isRealtimeMessage(_ realtimeMessage: ChatMessage, representedIn messages: [ChatMessage]) -> Bool {
+        if let backendMessageId = realtimeMessage.backendMessageId,
+           messages.contains(where: { $0.id == backendMessageId || $0.backendMessageId == backendMessageId }) {
+            return true
+        }
+
+        let metadata = realtimeMetadata(from: realtimeMessage)
+        guard metadata.hasTimelineIdentity else {
+            return false
+        }
+
+        return realtimeMessageIndex(in: messages, for: metadata, isUser: realtimeMessage.isUser) != nil
+    }
+
+    private func persistPendingRun(runId: String, conversationId: String) {
+        runStateDefaults?.set(runId, forKey: pendingRunKey(conversationId: conversationId))
+    }
+
+    private func clearPendingRun(conversationId: String) {
+        initialPendingRunId = nil
+        recoveryRunId = nil
+        pendingApprovalObservationTask?.cancel()
+        pendingApprovalObservationTask = nil
+        runStateDefaults?.removeObject(forKey: pendingRunKey(conversationId: conversationId))
+    }
+
+    private func pendingRunKey(conversationId: String) -> String {
+        (runStatePrefix ?? "") + "pendingRun.\(conversationId)"
+    }
+
+    private func ensurePendingAssistantPlaceholder(
+        initialContent: [MessageContentItem],
+        initialReasoningText: String,
+        runId: String?,
+        backendMessageId: String?
+    ) -> String {
+        let boundIndex = backendMessageId.flatMap { backendId in
+            messages.firstIndex { !$0.isUser && !$0.isRealtime && ($0.id == backendId || $0.backendMessageId == backendId) }
+        }
+        let unboundIndex = messages.lastIndex { message in
+            !message.isUser && !message.isRealtime && message.backendMessageId == nil
+                && (message.runId == runId || (message.runId == nil && message.isPending))
+        }
+        if let existingIndex = boundIndex ?? unboundIndex {
+            let existingId = messages[existingIndex].id
+            updateMessage(id: existingId) { message in
+                message.content = Self.mergeCompletedContent(existingContent: message.content, nextContent: initialContent)
+                message.streamingReasoningText = initialReasoningText
+                message.runId = runId
+                message.backendMessageId = backendMessageId ?? message.backendMessageId
+                message.isPending = true
+                message.pendingApproval = nil
+            }
+            reconcileToolInvocations()
+            return existingId
+        }
+
+        let placeholderId = UUID().uuidString
+        messages.append(
+            ChatMessage(
+                id: placeholderId,
+                message: initialContent.filter { $0.type == "text" }.compactMap { $0.text }.joined(separator: "\n"),
+                isUser: false,
+                content: initialContent,
+                reasoningText: initialReasoningText,
+                isPending: true,
+                runId: runId,
+                backendMessageId: backendMessageId,
+                pendingApproval: nil
+            )
+        )
+        reconcileToolInvocations()
+        return placeholderId
+    }
+
+    private func prepareRunContinuation(runId: String, recoveredMessageId: String) -> String {
+        guard messages.first(where: { $0.id == recoveredMessageId })?.backendMessageId != nil else { return recoveredMessageId }
+        updateMessage(id: recoveredMessageId) { $0.isPending = false }
+        return ensurePendingAssistantPlaceholder(initialContent: [], initialReasoningText: "", runId: runId, backendMessageId: nil)
+    }
+
+    // A run can own multiple assistant messages; only an unbound placeholder may acquire an ID.
+    private func bindRunMessage(placeholderId: String, backendMessageId: String?, runId: String?) -> String {
+        guard let backendMessageId else { return placeholderId }
+        if let existing = messages.first(where: {
+            !$0.isUser && !$0.isRealtime && ($0.id == backendMessageId || $0.backendMessageId == backendMessageId)
+        }) {
+            if existing.id != placeholderId,
+               let placeholder = messages.first(where: { $0.id == placeholderId && $0.backendMessageId == nil }) {
+                messages.removeAll { $0.id == placeholderId }
+                mergeRunContent(placeholder.content, into: existing.id, runId: runId)
+                updateMessage(id: existing.id) { message in
+                    message.isPending = placeholder.isPending
+                    message.pendingApproval = placeholder.pendingApproval
+                }
+            }
+            updateMessage(id: existing.id) { $0.backendMessageId = backendMessageId; $0.runId = runId }
+            return existing.id
+        }
+        if let placeholder = messages.first(where: { $0.id == placeholderId }), placeholder.backendMessageId == nil {
+            updateMessage(id: placeholderId) { $0.backendMessageId = backendMessageId }
+            return placeholderId
+        }
+        return ensurePendingAssistantPlaceholder(initialContent: [], initialReasoningText: "", runId: runId, backendMessageId: backendMessageId)
+    }
+
+    private func mergeRunContent(_ content: [MessageContentItem], into messageId: String, runId: String?) {
+        for item in content {
+            if ChatMessage.reconcileToolInvocation(item, in: &messages, isRealtime: false) { continue }
+            let owner = item.contentItemId.flatMap { contentId in
+                messages.first { message in
+                    !message.isUser && !message.isRealtime && message.id != messageId && message.runId == runId
+                        && !contentId.isEmpty && message.content.contains { $0.type == item.type && $0.contentItemId == contentId }
+                }?.id
+            }
+            updateMessage(id: owner ?? messageId) { $0.upsertContentItem(item) }
+        }
+        if let runId, let chatId { reconcileApprovalProgress(content, runId: runId, conversationId: chatId) }
+    }
+
+    private func ensureRealtimeAssistantPlaceholder() -> String {
+        if let realtimeAssistantPlaceholderId,
+           messages.contains(where: { $0.id == realtimeAssistantPlaceholderId }) {
+            return realtimeAssistantPlaceholderId
+        }
+
+        if let existingIndex = messages.lastIndex(where: { !$0.isUser && $0.isPending && $0.runId == nil && $0.isRealtime }) {
+            let existingId = messages[existingIndex].id
+            realtimeAssistantPlaceholderId = existingId
+            return existingId
+        }
+
+        let placeholderId = UUID().uuidString
+        messages.append(ChatMessage(id: placeholderId, message: "", isUser: false, content: [], isPending: true, isRealtime: true))
+        realtimeAssistantPlaceholderId = placeholderId
+        return placeholderId
+    }
+
+    private func realtimeMessageId(for metadata: RealtimeTimelineMetadata, isUser: Bool) -> String {
+        metadata.entryId ?? metadata.timelineItemId ?? UUID().uuidString
+    }
+
+    private func resolvedRealtimeRole(role: String, metadata: RealtimeTimelineMetadata) -> String? {
+        normalizedRealtimeRole(role, allowToolRole: true)
+            ?? normalizedRealtimeRole(metadata.displayMessageRole)
+    }
+
+    private func normalizedRealtimeRole(_ role: String?, allowToolRole: Bool = false) -> String? {
+        guard let role else {
+            return nil
+        }
+
+        if role == "user" || role == "assistant" {
+            return role
+        }
+
+        if allowToolRole, role == "tool" {
+            return role
+        }
+
+        return nil
+    }
+
+    private func realtimeMessageIndex(for metadata: RealtimeTimelineMetadata, isUser: Bool?) -> Int? {
+        realtimeMessageIndex(in: messages, for: metadata, isUser: isUser)
+    }
+
+    private func realtimeMessageIndex(in messageList: [ChatMessage], for metadata: RealtimeTimelineMetadata, isUser: Bool?) -> Int? {
+        messageList.firstIndex { message in
+            if let isUser, message.isUser != isUser {
+                return false
+            }
+
+            let source = message.realtime?.source
+            if let entryId = metadata.entryId,
+               source?.entryId == entryId {
+                return metadata.sessionId == nil || source?.sessionId == metadata.sessionId
+            }
+
+            if let timelineItemId = metadata.timelineItemId,
+               source?.timelineItemId == timelineItemId {
+                return metadata.sessionId == nil || source?.sessionId == metadata.sessionId
+            }
+
+            return false
+        }
+    }
+
+    private func durableAssistantMessageIndex(messageId: String?) -> Int? {
+        guard let messageId else {
+            return nil
+        }
+
+        return messages.firstIndex { message in
+            !message.isUser && (message.backendMessageId == messageId || message.id == messageId)
+        }
+    }
+
+    private func hasOpenApprovalToolInvocationContent(_ message: ChatMessage) -> Bool {
+        message.content.contains { item in
+            item.type == "tool_invocation"
+                && (item.status == "requires_approval" || item.pendingApproval?.status == .pending)
+        }
+    }
+
+    private func isDurableMessage(_ message: ChatMessage) -> Bool {
+        message.backendMessageId != nil || message.sequence != nil
+    }
+
+    private func canMergeLiveAssistantContinuation(_ message: ChatMessage, metadata: RealtimeTimelineMetadata) -> Bool {
+        let source = message.realtime?.source
+        let canMergeOpenApprovalContinuation = hasOpenApprovalToolInvocationContent(message)
+          let metadataTurnId = metadata.turnId ?? metadata.interactionId
+          let sourceTurnId = source?.turnId ?? source?.interactionId
+
+        guard !message.isUser,
+              source?.sessionId == metadata.sessionId,
+              sourceTurnId == metadataTurnId,
+              canMergeOpenApprovalContinuation || (message.isPending && !isDurableMessage(message)) else {
+            return false
+        }
+
+        let hasTerminalTool = message.content.contains { $0.hasTerminalToolStatus }
+        if hasTerminalTool,
+           let previousItemId = metadata.previousItemId,
+           previousItemId != source?.timelineItemId {
+            return false
+        }
+
+        return true
+    }
+
+    private func mergeableAssistantContinuationIndex(for metadata: RealtimeTimelineMetadata) -> Int? {
+        guard metadata.entryId == nil,
+              metadata.sessionId != nil,
+              metadata.turnId != nil || metadata.interactionId != nil else {
+            return nil
+        }
+
+        return messages.indices.reversed().first { index in
+            canMergeLiveAssistantContinuation(messages[index], metadata: metadata)
+        }
+    }
+
+    private func assistantContentItemOwnerIndex(for contentItem: MessageContentItem, sessionId: String?) -> Int? {
+        guard let identity = Self.contentItemIdentity(contentItem) else {
+            return nil
+        }
+
+        return messages.firstIndex { message in
+            !message.isUser && message.isRealtime
+                && (sessionId == nil || message.realtime?.source?.sessionId == sessionId)
+                && message.content.contains { Self.contentItemIdentity($0) == identity }
+        }
+    }
+
+    private func realtimeInsertionIndex(for metadata: RealtimeTimelineMetadata, isUser: Bool) -> Int? {
+        realtimeInsertionIndex(in: messages, for: metadata, isUser: isUser)
+    }
+
+    private func realtimeInsertionIndex(in messageList: [ChatMessage], for metadata: RealtimeTimelineMetadata, isUser: Bool) -> Int? {
+        if let entryId = metadata.entryId,
+           let childIndex = messageList.firstIndex(where: { $0.realtimePreviousEntryId == entryId }) {
+            return childIndex
+        }
+
+        if let previousEntryId = metadata.previousEntryId,
+           let previousIndex = messageList.firstIndex(where: { $0.realtime?.source?.entryId == previousEntryId }) {
+            return insertionIndexAfterRealtimeInteraction(in: messageList, anchorIndex: previousIndex)
+        }
+
+        if let entryIndex = metadata.entryIndex,
+           let laterEntryIndex = messageList.firstIndex(where: { message in
+               guard message.realtime?.source?.sessionId == metadata.sessionId,
+                     let messageEntryIndex = message.realtimeEntryIndex else {
+                   return false
+               }
+
+               return messageEntryIndex > entryIndex
+           }) {
+            return laterEntryIndex
+        }
+
+        if let timelineItemId = metadata.timelineItemId,
+           let childIndex = messageList.firstIndex(where: { $0.realtimePreviousItemId == timelineItemId }) {
+            return childIndex
+        }
+
+        if let previousItemId = metadata.previousItemId,
+           let previousIndex = messageList.firstIndex(where: {
+               $0.realtime?.source?.timelineItemId == previousItemId || $0.realtimeDisplayMessageId == previousItemId
+           }) {
+            return insertionIndexAfterRealtimeInteraction(in: messageList, anchorIndex: previousIndex)
+        }
+
+        if !isUser, let turnId = metadata.turnId ?? metadata.interactionId {
+            for index in messageList.indices.reversed() {
+                let source = messageList[index].realtime?.source
+                if (source?.turnId ?? source?.interactionId) == turnId,
+                   metadata.sessionId == nil || source?.sessionId == metadata.sessionId {
+                    return min(index + 1, messageList.count)
+                }
+            }
+        }
+
+        if let sessionId = metadata.sessionId,
+           let receivedSequence = metadata.receivedSequence,
+           let sequenceIndex = messageList.firstIndex(where: { message in
+               guard message.realtime?.source?.sessionId == sessionId else {
+                   return false
+               }
+
+               guard let messageSequence = message.realtimeReceivedSequence else {
+                   return false
+               }
+
+               return messageSequence > receivedSequence
+           }) {
+            return sequenceIndex
+        }
+
+        if metadata.previousItemId != nil,
+           let lastVisibleMessageIndex = lastVisibleMessageIndex(in: messageList) {
+            return min(lastVisibleMessageIndex + 1, messageList.count)
+        }
+
+        return nil
+    }
+
+    private func insertionIndexAfterRealtimeInteraction(in messageList: [ChatMessage], anchorIndex: Int) -> Int {
+        let anchorMetadata = realtimeMetadata(from: messageList[anchorIndex])
+        guard anchorMetadata.sessionId != nil,
+              anchorMetadata.turnId != nil || anchorMetadata.interactionId != nil else {
+            return min(anchorIndex + 1, messageList.count)
+        }
+
+        var insertionIndex = min(anchorIndex + 1, messageList.count)
+        guard anchorIndex + 1 < messageList.count else {
+            return insertionIndex
+        }
+
+        for index in (anchorIndex + 1)..<messageList.count where belongsToRealtimeInteraction(messageList[index], anchorMetadata: anchorMetadata) {
+            insertionIndex = min(index + 1, messageList.count)
+        }
+
+        return insertionIndex
+    }
+
+    private func belongsToRealtimeInteraction(_ message: ChatMessage, anchorMetadata: RealtimeTimelineMetadata) -> Bool {
+        guard let sessionId = anchorMetadata.sessionId,
+              let turnId = anchorMetadata.turnId ?? anchorMetadata.interactionId else {
+            return false
+        }
+
+        let source = message.realtime?.source
+        return source?.sessionId == sessionId && (source?.turnId ?? source?.interactionId) == turnId
+    }
+
+    private func lastVisibleMessageIndex(in messageList: [ChatMessage]) -> Int? {
+        messageList.indices.reversed().first { index in
+            let message = messageList[index]
+            let hasText = message.content.contains { item in
+                (item.type == "text" || item.type == "intermediate_text")
+                    && item.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            }
+            let hasMediaOrTool = message.content.contains { item in
+                item.type != "text" && item.type != "intermediate_text"
+            }
+            let hasReasoning = !message.reasoningText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+            return hasText || hasMediaOrTool || hasReasoning || message.isRunCancelled
+        }
+    }
+
+    private func insertRealtimeMessage(_ message: ChatMessage, metadata: RealtimeTimelineMetadata) {
+        if let insertionIndex = realtimeInsertionIndex(for: metadata, isUser: message.isUser) {
+            messages.insert(message, at: insertionIndex)
+        } else {
+            messages.append(message)
+        }
+    }
+
+    private func insertRealtimeMessage(_ message: ChatMessage, into messageList: inout [ChatMessage]) {
+        let metadata = realtimeMetadata(from: message)
+        if let insertionIndex = realtimeInsertionIndex(in: messageList, for: metadata, isUser: message.isUser) {
+            messageList.insert(message, at: insertionIndex)
+        } else {
+            messageList.append(message)
+        }
+    }
+
+    private func realtimeMetadata(from message: ChatMessage) -> RealtimeTimelineMetadata {
+        let source = message.realtime?.source
+        return RealtimeTimelineMetadata(
+            sessionId: source?.sessionId,
+            turnId: source?.turnId ?? source?.interactionId,
+            entryId: source?.entryId,
+            entryIndex: message.realtimeEntryIndex,
+            previousEntryId: message.realtimePreviousEntryId,
+            timelineItemId: source?.timelineItemId,
+            previousItemId: message.realtimePreviousItemId,
+            contentItemId: source?.contentItemId,
+            interactionId: source?.interactionId,
+            interactionUserItemId: message.realtimeInteractionUserItemId,
+            receivedSequence: message.realtimeReceivedSequence,
+            displayMessageId: message.realtimeDisplayMessageId,
+            displayMessageRole: message.isUser ? "user" : "assistant"
+        )
+    }
+
+    private func applyRealtimeMetadata(_ metadata: RealtimeTimelineMetadata, to message: inout ChatMessage) {
+        let existingSource = message.realtime?.source
+        message.realtime = MessageRealtimeMetadata(
+            source: MessageRealtimeSource(
+                sessionId: metadata.sessionId ?? existingSource?.sessionId,
+                turnId: metadata.turnId ?? metadata.interactionId ?? existingSource?.turnId,
+                entryId: metadata.entryId ?? existingSource?.entryId,
+                timelineItemId: metadata.timelineItemId ?? existingSource?.timelineItemId,
+                contentItemId: metadata.contentItemId ?? existingSource?.contentItemId,
+                interactionId: metadata.interactionId ?? existingSource?.interactionId
+            )
+        )
+
+        if let previousEntryId = metadata.previousEntryId {
+            message.realtimePreviousEntryId = previousEntryId
+        }
+
+        if let entryIndex = metadata.entryIndex {
+            message.realtimeEntryIndex = entryIndex
+        }
+
+        if let previousItemId = metadata.previousItemId {
+            message.realtimePreviousItemId = previousItemId
+        }
+
+        if let receivedSequence = metadata.receivedSequence {
+            message.realtimeReceivedSequence = receivedSequence
+        }
+
+        if let displayMessageId = metadata.displayMessageId {
+            message.realtimeDisplayMessageId = displayMessageId
+        }
+
+        if let interactionUserItemId = metadata.interactionUserItemId {
+            message.realtimeInteractionUserItemId = interactionUserItemId
+        }
+    }
+
+    private func upsertRealtimeUserMessage(text: String, metadata: RealtimeTimelineMetadata, messageId: String? = nil, sequence: Int? = nil) {
+        let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedText.isEmpty else {
+            return
+        }
+
+        let contentItem = MessageContentItem(type: "text", text: text, url: nil, contentItemId: metadata.contentItemId)
+        if let existingIndex = realtimeMessageIndex(for: metadata, isUser: true) {
+            applyRealtimeMetadata(metadata, to: &messages[existingIndex])
+            messages[existingIndex].backendMessageId = messageId ?? messages[existingIndex].backendMessageId
+            messages[existingIndex].sequence = sequence ?? messages[existingIndex].sequence
+            messages[existingIndex].upsertContentItem(contentItem)
+            return
+        }
+
+        var message = ChatMessage(
+            id: messageId ?? realtimeMessageId(for: metadata, isUser: true),
+            message: text,
+            isUser: true,
+            sequence: sequence,
+            content: [contentItem],
+            backendMessageId: messageId,
+            isRealtime: true,
+            realtime: metadata.messageRealtime,
+            realtimePreviousEntryId: metadata.previousEntryId,
+            realtimeEntryIndex: metadata.entryIndex,
+            realtimePreviousItemId: metadata.previousItemId,
+            realtimeReceivedSequence: metadata.receivedSequence,
+            realtimeDisplayMessageId: metadata.displayMessageId,
+            realtimeInteractionUserItemId: metadata.interactionUserItemId
+        )
+        applyRealtimeMetadata(metadata, to: &message)
+        insertRealtimeMessage(message, metadata: metadata)
+    }
+
+    private func insertRealtimeAssistantMessageIndex(metadata: RealtimeTimelineMetadata, messageId: String? = nil) -> Int {
+        var message = ChatMessage(
+            id: messageId ?? realtimeMessageId(for: metadata, isUser: false),
+            message: "",
+            isUser: false,
+            content: [],
+            isPending: true,
+            backendMessageId: messageId,
+            isRealtime: true,
+            realtime: metadata.messageRealtime,
+            realtimePreviousEntryId: metadata.previousEntryId,
+            realtimeEntryIndex: metadata.entryIndex,
+            realtimePreviousItemId: metadata.previousItemId,
+            realtimeReceivedSequence: metadata.receivedSequence,
+            realtimeDisplayMessageId: metadata.displayMessageId,
+            realtimeInteractionUserItemId: metadata.interactionUserItemId
+        )
+        applyRealtimeMetadata(metadata, to: &message)
+        insertRealtimeMessage(message, metadata: metadata)
+        return realtimeMessageIndex(for: metadata, isUser: false) ?? messages.indices.last ?? 0
+    }
+
+    private func upsertRealtimeAssistantText(text: String, contentType: String, metadata: RealtimeTimelineMetadata) {
+        let index = realtimeMessageIndex(for: metadata, isUser: false)
+            ?? mergeableAssistantContinuationIndex(for: metadata)
+            ?? insertRealtimeAssistantMessageIndex(metadata: metadata)
+        applyRealtimeMetadata(metadata, to: &messages[index])
+        let contentItem = MessageContentItem(
+            type: contentType,
+            text: text,
+            url: nil,
+            contentItemId: metadata.contentItemId
+        )
+        messages[index].upsertContentItem(contentItem)
+        messages[index].isPending = true
+        messages[index].pendingApproval = nil
+    }
+
+    private func settleSupersededApprovalContent(_ contentItems: [MessageContentItem], sessionId: String?) -> [MessageContentItem] {
+        var unsettledContent: [MessageContentItem] = []
+
+        for item in contentItems {
+            if settleSupersededApprovalContentItem(item, sessionId: sessionId) {
+                continue
+            }
+
+            unsettledContent.append(item)
+        }
+
+        return unsettledContent
+    }
+
+    private func settleSupersededApprovalContentItem(_ item: MessageContentItem, sessionId: String?) -> Bool {
+        ChatMessage.reconcileToolInvocation(item, in: &messages, isRealtime: true, sessionId: sessionId)
+    }
+
+    private func reconcileToolInvocations() {
+        messages = reconciledToolInvocations(in: messages)
+    }
+
+    private func reconciledToolInvocations(in messageList: [ChatMessage]) -> [ChatMessage] {
+        var result = approvalState.applyingAcknowledgments(to: messageList)
+        for message in messageList where !message.isUser {
+            for item in message.toolInvocationItems {
+                ChatMessage.reconcileToolInvocation(item, in: &result, isRealtime: message.isRealtime, sessionId: message.realtime?.source?.sessionId)
+            }
+        }
+        return result
+    }
+
+    private func shouldDisplayRealtimeContentItem(_ item: MessageContentItem) -> Bool {
+        (showIntermediateMessages || item.type != "intermediate_text" || item.contentItemId?.hasPrefix("subagent_update_") == true)
+            && (showReasoningText || item.type != "reasoning_text")
+    }
+
+    private func hasVisibleContent(_ message: ChatMessage) -> Bool {
+        message.content.contains { item in
+            if item.type == "text" || item.type == "intermediate_text" || item.type == "reasoning_text" {
+                return item.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            }
+
+            return item.type == "tool_invocation" || item.url != nil
+        } || message.streamingReasoningText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            || !(message.webSources?.viewableEntries.isEmpty ?? true)
+    }
+
+    private func removeDuplicateRealtimeStreamingAssistants(representedBy completedMessage: ChatMessage, preserving preservedIndex: Int) {
+        messages = messages.enumerated().filter { index, message in
+            guard index != preservedIndex,
+                  !message.isUser,
+                  message.isPending,
+                  isAssistantMessage(message, representedBy: completedMessage.content) else {
+                return true
+            }
+
+            return false
+        }.map(\.element)
+    }
+
+    private func isAssistantMessage(_ message: ChatMessage, representedBy content: [MessageContentItem]) -> Bool {
+        let visibleItems = message.content.filter { item in
+            if item.type == "text" || item.type == "intermediate_text" || item.type == "reasoning_text" {
+                return item.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            }
+
+            return item.type == "tool_invocation"
+        }
+
+        guard !visibleItems.isEmpty else {
+            return false
+        }
+
+        return visibleItems.allSatisfy { item in
+            content.contains { completedItem in
+                Self.contentItemIdentity(item) != nil && Self.contentItemIdentity(item) == Self.contentItemIdentity(completedItem)
+                    || item.type == completedItem.type
+                    && item.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                    && completedItem.text?.contains(item.text ?? "") == true
+            }
+        }
+    }
+
+    private func filteredDisplayContent(_ contentItems: [MessageContentItem]) -> [MessageContentItem] {
+        contentItems.filter { item in
+            (showIntermediateMessages || item.type != "intermediate_text" || item.contentItemId?.hasPrefix("subagent_update_") == true)
+                && (showReasoningText || item.type != "reasoning_text")
+        }
+    }
+
+    private func makeRunStreamHandlers(
+        placeholderId initialPlaceholderId: String,
+        conversationId: String,
+        existingRunId: String? = nil
+    ) -> RunStreamHandlers {
+        let generation = runGeneration
+        var placeholderId = initialPlaceholderId
+        return RunStreamHandlers(
+            onRunCreated: { [weak self] runId, createdConversationId in
+                guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
+                self.activeRunId = runId
+                self.isStartingRun = false
+                self.persistPendingRun(runId: runId, conversationId: createdConversationId)
+                self.updateMessage(id: placeholderId) { message in
+                    message.runId = runId
+                    message.isPending = true
+                }
+            },
+            onMessageDelta: { [weak self] delta, contentItem in
+                guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
+                self.executionPause = nil
+                self.updateMessage(id: placeholderId) { message in
+                    message.upsertTextDelta(delta, contentItemId: contentItem?.contentItemId)
+                    message.isPending = true
+                }
+            },
+            onIntermediateMessageDelta: { [weak self] _, contentItem in
+                guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
+                guard let contentItem else { return }
+                self.updateMessage(id: placeholderId) { message in
+                    message.upsertContentItem(Self.messageContentItem(from: contentItem))
+                    message.isPending = true
+                }
+            },
+            onReasoningDelta: { [weak self] delta in
+                guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
+                self.reasoningText += delta
+                self.updateMessage(id: placeholderId) { message in
+                    message.streamingReasoningText += delta
+                    message.isPending = true
+                }
+            },
+            onReasoningDone: { [weak self] text, contentItem in
+                guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
+                self.updateMessage(id: placeholderId) { message in
+                    message.streamingReasoningText = ""
+                    message.upsertContentItem(
+                        contentItem.map(Self.messageContentItem(from:))
+                            ?? MessageContentItem(type: "reasoning_text", text: text, url: nil)
+                    )
+                    message.isPending = true
+                }
+            },
+            onToolInvocationUpdated: { [weak self] toolInvocation in
+                guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
+                let item = Self.messageContentItem(from: toolInvocation)
+                if !ChatMessage.reconcileToolInvocation(item, in: &self.messages, isRealtime: false) {
+                    self.updateMessage(id: placeholderId) { $0.upsertContentItem(item) }
+                }
+                if let runId = existingRunId ?? self.activeRunId {
+                    self.reconcileApprovalProgress([item], runId: runId, conversationId: conversationId)
+                }
+            },
+            onMessageCompleted: { [weak self] backendMessageId, content in
+                guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
+                let runId = existingRunId ?? self.activeRunId
+                placeholderId = self.bindRunMessage(placeholderId: placeholderId, backendMessageId: backendMessageId, runId: runId)
+                if let content {
+                    self.mergeRunContent(content.map(Self.messageContentItem(from:)), into: placeholderId, runId: runId)
+                }
+                self.updateMessage(id: placeholderId) { message in
+                    message.streamingReasoningText = ""
+                }
+                self.reconcileToolInvocations()
+            },
+            onApprovalRequired: { [weak self] approval in
+                guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
+                if let existingRunId {
+                    self.activeRunId = existingRunId
+                    self.persistPendingRun(runId: existingRunId, conversationId: conversationId)
+                    self.updateMessage(id: placeholderId) { message in
+                        message.runId = existingRunId
+                    }
+                }
+                guard let runId = existingRunId ?? self.activeRunId,
+                      let approval = self.approvalState.actionable(approval, runId: runId) else { return }
+                self.assignPendingApproval(approval, runId: runId, messageId: placeholderId)
+                self.recoveryRunId = nil
+                self.isStartingRun = false
+                self.updateMessage(id: placeholderId) { message in
+                    message.isPending = true
+                    message.pendingApproval = approval
+                }
+                self.schedulePendingApprovalObservation()
+            },
+            onApprovalApproved: { [weak self] approvalId in
+                guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId),
+                      let runId = existingRunId ?? self.activeRunId else { return }
+                self.recordApprovalAcknowledgment(approvalId, runId: runId, conversationId: conversationId,
+                    toolStatus: "approved", tools: self.approvalToolIdentities(approvalId: approvalId, runId: runId))
+                self.clearApproval(matching: approvalId, runId: runId)
+                self.reconcileToolInvocations()
+            },
+            onApprovalRejected: { [weak self] approvalId in
+                guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId),
+                      let runId = existingRunId ?? self.activeRunId else { return }
+                self.recordApprovalAcknowledgment(approvalId, runId: runId, conversationId: conversationId,
+                    toolStatus: "rejected", tools: self.approvalToolIdentities(approvalId: approvalId, runId: runId))
+                self.clearApproval(matching: approvalId, runId: runId)
+                self.reconcileToolInvocations()
+            },
+            onRunCompleted: { [weak self] in
+                guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
+                if let runId = existingRunId ?? self.activeRunId {
+                    self.settledRunStatuses[runId] = .completed
+                }
+                self.executionPause = nil
+                self.isStartingRun = false
+                self.pendingApproval = nil
+                self.updatePendingApprovalOnMessage(nil)
+            },
+            onRunCancelled: { [weak self] in
+                guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId),
+                      let runId = existingRunId ?? self.activeRunId else { return }
+                self.executionPause = nil
+                self.settleCancelledRun(runId: runId, conversationId: conversationId, placeholderId: placeholderId)
+            },
+            onRunFailed: { [weak self] error in
+                guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
+                if let runId = existingRunId ?? self.activeRunId {
+                    self.settledRunStatuses[runId] = .failed
+                }
+                self.isStartingRun = false
+                self.pendingApproval = nil
+                self.updatePendingApprovalOnMessage(nil)
+                self.errorMessage = error
+                self.executionPause = nil
+            },
+            onRunPaused: { [weak self] pause in
+                guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId),
+                      pause.runId == (existingRunId ?? self.activeRunId) else { return }
+                self.executionPause = pause
+                self.activeRunId = pause.runId
+                self.isStartingRun = false
+                self.persistPendingRun(runId: pause.runId, conversationId: conversationId)
+                for index in self.messages.indices where self.messages[index].runId == pause.runId {
+                    self.messages[index].isPending = false
+                }
+            }
+        )
+    }
+
+    private func handleStreamCompletion(
+        _ streamResponse: RunChatStreamResponse,
+        placeholderId initialPlaceholderId: String,
+        conversationId: String
+    ) {
+        guard isObservingChat, chatId == conversationId,
+              activeRunId == nil || activeRunId == streamResponse.runId else { return }
+        let placeholderId = bindRunMessage(placeholderId: initialPlaceholderId, backendMessageId: streamResponse.resultMessageId, runId: streamResponse.runId)
+        updateMessage(id: placeholderId) { message in
+            message.webSources = streamResponse.result?.message?.webSources ?? streamResponse.webSources ?? message.webSources
+            message.sequence = streamResponse.result?.message?.sequence ?? message.sequence
+        }
+        mergeRunContent(streamResponse.content.map(Self.messageContentItem(from:)), into: placeholderId, runId: streamResponse.runId)
+        defer { reconcileToolInvocations() }
+        isStartingRun = false
+
+        switch streamResponse.finalStatus {
+        case .completed:
+            executionPause = nil
+            settledRunStatuses[streamResponse.runId] = .completed
+            clearPendingRun(conversationId: conversationId)
+            activeRunId = nil
+            pendingApproval = nil
+            updateMessage(id: placeholderId) { message in
+                if streamResponse.content.isEmpty {
+                    message.replaceTextContent(with: streamResponse.text)
+                }
+                message.streamingReasoningText = ""
+                message.isPending = false
+                message.backendMessageId = streamResponse.resultMessageId ?? message.backendMessageId
+                message.pendingApproval = nil
+            }
+        case .paused:
+            executionPause = streamResponse.pause
+            activeRunId = streamResponse.runId
+            persistPendingRun(runId: streamResponse.runId, conversationId: conversationId)
+            updateMessage(id: placeholderId) { message in
+                message.isPending = false
+                message.isIncomplete = true
+                message.backendMessageId = streamResponse.resultMessageId ?? message.backendMessageId
+            }
+        case .waitingForApproval:
+            activeRunId = streamResponse.runId
+            assignPendingApproval(approvalState.actionable(streamResponse.pendingApproval, runId: streamResponse.runId), runId: streamResponse.runId, messageId: placeholderId)
+            persistPendingRun(runId: streamResponse.runId, conversationId: conversationId)
+            updateMessage(id: placeholderId) { message in
+                message.runId = streamResponse.runId
+                message.backendMessageId = streamResponse.resultMessageId ?? message.backendMessageId
+                let hasOrderedReasoning = message.content.contains { $0.type == "reasoning_text" }
+                if !hasOrderedReasoning,
+                   !streamResponse.reasoningText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    message.streamingReasoningText = streamResponse.reasoningText
+                } else if hasOrderedReasoning {
+                    message.streamingReasoningText = ""
+                }
+                message.isPending = pendingApproval != nil
+                message.pendingApproval = pendingApproval
+            }
+            recoveryRunId = pendingApproval == nil && streamResponse.pendingApproval != nil ? streamResponse.runId : nil
+            schedulePendingApprovalObservation()
+        case .cancelled:
+            clearPendingRun(conversationId: conversationId)
+            updateMessage(id: placeholderId) { message in
+                message.backendMessageId = streamResponse.resultMessageId ?? message.backendMessageId
+                if streamResponse.content.isEmpty && !streamResponse.text.isEmpty {
+                    message.replaceTextContent(with: streamResponse.text)
+                }
+            }
+            settleCancelledRun(runId: streamResponse.runId, conversationId: conversationId, placeholderId: placeholderId)
+        case .failed:
+            executionPause = nil
+            settledRunStatuses[streamResponse.runId] = .failed
+            clearPendingRun(conversationId: conversationId)
+            activeRunId = nil
+            pendingApproval = nil
+
+            let failureMessage = streamResponse.result?.errorMessage
+                ?? streamResponse.terminalPayload?.objectValue?["errorMessage"]?.stringValue
+                ?? streamResponse.terminalPayload?.objectValue?["error"]?.stringValue
+                ?? streamResponse.terminalPayload?.objectValue?["message"]?.stringValue
+                ?? failureMessage(
+                    code: streamResponse.result?.errorCode
+                        ?? streamResponse.terminalPayload?.objectValue?["errorCode"]?.stringValue
+                        ?? streamResponse.terminalPayload?.objectValue?["code"]?.stringValue,
+                    retryable: streamResponse.result?.errorRetryable
+                        ?? streamResponse.terminalPayload?.objectValue?["errorRetryable"]?.boolValue
+                        ?? streamResponse.terminalPayload?.objectValue?["retryable"]?.boolValue
+                )
+
+            settleFailedAssistantPlaceholder(
+                placeholderId: placeholderId,
+                streamResponse: streamResponse
+            )
+            errorMessage = failureMessage
+        }
+    }
+
+    private func settleFailedAssistantPlaceholder(
+        placeholderId: String,
+        streamResponse: RunChatStreamResponse
+    ) {
+        guard let index = messages.firstIndex(where: { $0.id == placeholderId }) else {
+            return
+        }
+
+        let completedContent = filteredDisplayContent(messages[index].content)
+        let existingContent = messages[index].content
+        let fallbackText = streamResponse.content.isEmpty ? streamResponse.text.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+
+        if completedContent.isEmpty,
+           existingContent.allSatisfy({ ($0.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
+           fallbackText.isEmpty,
+           messages[index].webSources?.viewableEntries.isEmpty ?? true,
+           messages[index].streamingReasoningText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            messages.remove(at: index)
+            return
+        }
+
+        messages[index].backendMessageId = streamResponse.resultMessageId
+        if !completedContent.isEmpty {
+            messages[index].content = Self.mergeCompletedContent(
+                existingContent: existingContent,
+                nextContent: completedContent
+            )
+        } else if !fallbackText.isEmpty {
+            messages[index].upsertContentItem(
+                MessageContentItem(type: "text", text: fallbackText, url: nil, contentItemId: "gaia_text_1")
+            )
+        }
+        messages[index].streamingReasoningText = ""
+        messages[index].isPending = false
+        messages[index].isIncomplete = true
+        messages[index].pendingApproval = nil
+    }
+
+    private func failureMessage(from snapshot: RunRecoveryResponse) -> String {
+        if let message = snapshot.errorMessage,
+           !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return message
+        }
+
+        return failureMessage(code: snapshot.errorCode, retryable: snapshot.errorRetryable)
+    }
+
+    private func failureMessage(code: String?, retryable: Bool?) -> String {
+        switch code {
+        case "llm_context_window_exceeded":
+            return "The selected model does not have enough context for this request. Reduce the conversation or enabled tools, or choose a larger-context model."
+        case "llm_response_incomplete":
+            return "The model response ended before it completed. Please try again."
+        case "provider_rate_limited":
+            return "The model provider is temporarily rate limited. Please try again shortly."
+        case "provider_request_rejected":
+            return "The model provider rejected this request. Review the selected model and request settings."
+        case "provider_unavailable":
+            return "The selected model provider is temporarily unavailable. Please try again."
+        case "provider_timeout":
+            return "The model provider did not respond in time. Please try again."
+        case "operation_cancelled":
+            return "The operation was cancelled."
+        default:
+            return retryable == false
+                ? "GAIA could not complete this response."
+                : "GAIA could not complete this response. Please try again."
+        }
+    }
+
+    private func updatePendingApprovalOnMessage(_ approval: PendingRunApproval?) {
+        guard let index = messages.lastIndex(where: { !$0.isUser && ($0.isPending || $0.pendingApproval != nil) }) else {
+            return
+        }
+
+        messages[index].pendingApproval = approval
+    }
+
+    private func contentItems(from partialMessage: RunRecoveryPartialMessage?) -> [MessageContentItem] {
+        guard let partialMessage else {
+            return []
+        }
+
+        return partialMessage.contentItems.map(Self.messageContentItem(from:))
+    }
+
+    private static func messageContentItem(from item: RunContentItem) -> MessageContentItem {
+        MessageContentItem(
+            type: item.type,
+            text: item.text,
+            url: item.url,
+            contentItemId: item.contentItemId,
+            toolInvocationId: item.toolInvocationId,
+            toolId: item.toolId,
+            functionName: item.functionName,
+            status: item.status,
+            displayArguments: item.displayArguments,
+            displayResult: item.displayResult,
+            pendingApproval: item.pendingApproval,
+            mediaId: item.mediaId, fileName: item.fileName, mimeType: item.mimeType,
+            fileSize: item.fileSize, urlExpiresAt: item.urlExpiresAt
+        )
+    }
+
+    private static func contentItemIdentity(_ item: MessageContentItem) -> String? {
+        if let reference = SavedImageReference(item) { return "image:\(reference.mediaId)" }
+        if item.type == "text" {
+            return item.contentItemId.map { "text:\($0)" }
+        }
+
+        if item.type == "reasoning_text" {
+            if let contentItemId = item.contentItemId {
+                return "reasoning_text:\(contentItemId)"
+            }
+            return item.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                ? "reasoning_text:\(item.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")"
+                : nil
+        }
+
+        if item.type == "intermediate_text" {
+            if let contentItemId = item.contentItemId {
+                return "intermediate_text:\(contentItemId)"
+            }
+            return item.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                ? "intermediate_text:\(item.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")"
+                : nil
+        }
+
+        if item.type == "tool_invocation" {
+            if let toolInvocationId = item.toolInvocationId {
+                return "tool_invocation:\(toolInvocationId)"
+            }
+            if let contentItemId = item.contentItemId {
+                return "tool_invocation_content:\(contentItemId)"
+            }
+        }
+
+        return nil
+    }
+
+    private static func mergeCompletedContent(
+        existingContent: [MessageContentItem],
+        nextContent: [MessageContentItem]
+    ) -> [MessageContentItem] {
+        ChatMessage.mergeCompletedContent(existingContent: existingContent, nextContent: nextContent)
+    }
+    
+    func stopReadAloud() {
+        readAloudGeneration = UUID()
+        readAloudTask?.cancel()
+        readAloudTask = nil
+        isPreparingReadAloud = false
+        readAloudMessageId = nil
+        audioService.stopAudio()
+    }
+
+    func fetchSpeech(for text: String, voiceName: String, platform: String, messageId: String? = nil) {
+        stopReadAloud()
+        guard !VoiceSessionManager.hasActiveCall else { return }
+        VoiceRecordingPlayer.stopCurrent()
+        let expected = readAloudGeneration
+        readAloudMessageId = messageId
+        isPreparingReadAloud = true
+        readAloudTask = Task {
+            defer {
+                if readAloudGeneration == expected {
+                    isPreparingReadAloud = false
+                    readAloudTask = nil
+                }
+            }
+            do {
+                let data = try await speechService?.fetchSpeech(from: text, voiceName: voiceName, platform: platform)
+                try Task.checkCancellation()
+                guard readAloudGeneration == expected, !VoiceSessionManager.hasActiveCall else { return }
+                guard let data else { throw ErrorResponse(error: "Speech data is unavailable") }
+                audioService.playAudio(from: data)
+            } catch is CancellationError {
+            } catch {
+                guard readAloudGeneration == expected else { return }
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func setModel(model: String) {
+        self.selectedModel = model
+    }
+
+    func previewLocalUserActivity(draftText: String) -> LocalConversationActivity? {
+        let normalizedDraftText = draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : draftText
+
+        guard let chatId,
+              !normalizedDraftText.isEmpty || !selectedImages.isEmpty else {
+            return nil
+        }
+
+        let activityAt = Self.localActivityTimestampFormatter.string(from: Date())
+        return LocalConversationActivity(
+            conversationId: chatId,
+            title: String(normalizedDraftText.prefix(20)),
+            model: selectedModel,
+            activityAt: activityAt,
+            createdAt: nil,
+            assistantId: currentAssistantContextId
+        )
+    }
+
+    private func emitLocalUserActivity(
+        conversationId: String,
+        title: String,
+        createdAt: String?,
+        onLocalUserActivity: ((LocalConversationActivity) -> Void)?
+    ) {
+        let activityAt = Self.localActivityTimestampFormatter.string(from: Date())
+        onLocalUserActivity?(
+            LocalConversationActivity(
+                conversationId: conversationId,
+                title: title,
+                model: selectedModel,
+                activityAt: activityAt,
+                createdAt: createdAt ?? activityAt,
+                assistantId: currentAssistantContextId
+            )
+        )
+    }
+
+    private var currentAssistantContextId: String? {
+        draftAssistant?.id ?? pendingConversationAssistantId ?? activeAssistant?.id
+    }
+
+    private static let localActivityTimestampFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+}

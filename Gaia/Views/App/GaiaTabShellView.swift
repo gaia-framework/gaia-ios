@@ -1,0 +1,803 @@
+import GaiaSDK
+import SwiftUI
+
+enum GaiaAppTab: String, CaseIterable, Identifiable {
+    case home
+    case chats
+    case voice
+    case create
+    case more
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .home:
+            return "Home"
+        case .chats:
+            return "Chats"
+        case .voice:
+            return "Voice"
+        case .create:
+            return "Create"
+        case .more:
+            return "More"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .home:
+            return "house"
+        case .chats:
+            return "bubble.left.and.bubble.right"
+        case .voice:
+            return "waveform"
+        case .create:
+            return "sparkles"
+        case .more:
+            return "ellipsis"
+        }
+    }
+}
+
+struct GaiaTabShellView: View {
+    private struct ConversationRoute: Hashable {
+        let id: String
+        let runId: String?
+        let approvalRequestId: String?
+    }
+
+    private enum HomeRoute: Hashable {
+        case newChat(opensCamera: Bool)
+        case conversation(ConversationRoute)
+        case notifications
+        case systemStatus
+    }
+
+    private enum ChatsRoute: Hashable {
+        case newChat(opensCamera: Bool)
+        case conversation(ConversationRoute)
+    }
+
+    private enum VoiceRoute: Hashable {
+        case call
+        case translation
+    }
+
+    fileprivate enum CreateRoute: Hashable {
+        case assistants
+        case prompts
+        case speech
+        case mediaLibrary
+    }
+
+    enum MoreRoute: Hashable {
+        case projects
+        case projectFolder(String)
+        case projectChat(String, authority: UUID)
+        case tasks
+        case notifications
+        case integrations
+        case computers
+        case connectedDevices
+        case accountAccess
+        case systemStatus
+        case memory
+        case settings
+    }
+
+    let services: ServiceBundle
+    let onLogout: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @EnvironmentObject private var appRouter: AppRouter
+    @State private var selectedTab: GaiaAppTab = .home
+    @State private var homePath: [HomeRoute] = []
+    @State private var chatsPath: [ChatsRoute] = []
+    @State private var voicePath: [VoiceRoute] = []
+    @State private var createPath: [CreateRoute] = []
+    @State private var morePath: [MoreRoute] = []
+    @State private var handledVoiceCallRequestId: UUID?
+    @State private var handledNewChatRequestId: UUID?
+    @State private var handledConnectedDevicesRequestId: UUID?
+
+    private var pendingConversationId: String? {
+        appRouter.activeConversationDestination?.id
+    }
+
+    private var pendingVoiceCallRequestId: UUID? {
+        appRouter.voiceCallRequestId
+    }
+
+    private var pendingNewChatRequestId: UUID? {
+        appRouter.newChatRequest?.id
+    }
+
+    private var pendingConnectedDevicesRequestId: UUID? {
+        appRouter.connectedDevicesRequestId
+    }
+
+    @State private var sidebarVisibility: NavigationSplitViewVisibility = .all
+    @State private var preferredCompactColumn: NavigationSplitViewColumn = .detail
+
+    // Keep navigation containers stable across Duo folds. Its native TabView
+    // adapts to both displays; tablet/Mac retain their persistent split view.
+    private var usesSidebar: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad || ProcessInfo.processInfo.isiOSAppOnMac
+    }
+
+    var body: some View {
+        tabs
+            .onAppear {
+                handlePendingConversationNavigation()
+                handlePendingVoiceCallNavigation()
+                handlePendingNewChatNavigation()
+                handlePendingConnectedDevicesNavigation()
+            }
+            .onChange(of: pendingConversationId) { _, _ in
+                handlePendingConversationNavigation()
+            }
+            .onChange(of: pendingVoiceCallRequestId) { _, _ in
+                handlePendingVoiceCallNavigation()
+            }
+            .onChange(of: pendingNewChatRequestId) { _, _ in
+                handlePendingNewChatNavigation()
+            }
+            .onChange(of: pendingConnectedDevicesRequestId) { _, _ in
+                handlePendingConnectedDevicesNavigation()
+            }
+    }
+
+    private var sidebar: some View {
+        List(GaiaAppTab.allCases) { tab in
+            Button {
+                selectedTab = tab
+                preferredCompactColumn = .detail
+            } label: {
+                Group {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        Text(tab.title)
+                    } else {
+                        Label(tab.title, systemImage: tab.systemImage)
+                    }
+                }
+                .fontWeight(selectedTab == tab ? .semibold : .regular)
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .listRowBackground(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(selectedTab == tab ? Color.primary.opacity(0.10) : Color.clear)
+            )
+            .accessibilityIdentifier("navigation.\(tab.rawValue)")
+            .accessibilityAddTraits(selectedTab == tab ? .isSelected : [])
+        }
+        .listStyle(.sidebar)
+        .navigationTitle("GAIA")
+        .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 300)
+    }
+
+    // Explicit section buttons avoid split-view selection resetting the outgoing
+    // detail stack. Keep each tab alive, including an unsent chat or active call.
+    // The iPad/Mac split view collapses its sidebar without becoming a tab bar.
+    private var tabs: some View {
+        TabView(selection: $selectedTab) {
+            platformNavigation { homeNavigation }
+                .tabItem { Label(GaiaAppTab.home.title, systemImage: GaiaAppTab.home.systemImage) }
+                .tag(GaiaAppTab.home)
+            platformNavigation { chatsNavigation }
+                .tabItem { Label(GaiaAppTab.chats.title, systemImage: GaiaAppTab.chats.systemImage) }
+                .tag(GaiaAppTab.chats)
+            platformNavigation { voiceNavigation }
+                .tabItem { Label(GaiaAppTab.voice.title, systemImage: GaiaAppTab.voice.systemImage) }
+                .tag(GaiaAppTab.voice)
+            platformNavigation { createNavigation }
+                .tabItem { Label(GaiaAppTab.create.title, systemImage: GaiaAppTab.create.systemImage) }
+                .tag(GaiaAppTab.create)
+            platformNavigation { moreNavigation }
+                .tabItem { Label(GaiaAppTab.more.title, systemImage: GaiaAppTab.more.systemImage) }
+                .tag(GaiaAppTab.more)
+        }
+    }
+
+    @ViewBuilder
+    private func platformNavigation<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        if usesSidebar {
+            NavigationSplitView(
+                columnVisibility: $sidebarVisibility,
+                preferredCompactColumn: $preferredCompactColumn
+            ) {
+                sidebar
+            } detail: {
+                content()
+            }
+            .navigationSplitViewStyle(.balanced)
+            .toolbar(.hidden, for: .tabBar)
+            .ignoresSafeArea(.container, edges: ProcessInfo.processInfo.isiOSAppOnMac ? .top : [])
+        } else {
+            content()
+        }
+    }
+
+    private var homeNavigation: some View {
+        NavigationStack(path: $homePath) {
+            HomeView(
+                services: services,
+                onOpenNewChat: {
+                    homePath = [.newChat(opensCamera: false)]
+                },
+                onContinueConversation: { conversation in
+                    homePath = [
+                        .conversation(
+                            ConversationRoute(
+                                id: conversation.id,
+                                runId: nil,
+                                approvalRequestId: nil
+                            )
+                        )
+                    ]
+                },
+                onOpenChats: {
+                    selectedTab = .chats
+                },
+                onOpenVoiceCall: {
+                    selectedTab = .voice
+                    voicePath = [.call]
+                },
+                onOpenTranslation: {
+                    selectedTab = .voice
+                    voicePath = [.translation]
+                },
+                onOpenCreate: {
+                    selectedTab = .create
+                },
+                onOpenNotifications: {
+                    homePath = [.notifications]
+                },
+                onOpenSystemStatus: {
+                    homePath = [.systemStatus]
+                }
+            )
+            .navigationDestination(for: HomeRoute.self) { route in
+                switch route {
+                case .newChat(let opensCamera):
+                    ChatView(
+                        viewModel: ChatViewModel(services: services, id: nil),
+                        services: services,
+                        opensCameraOnAppear: opensCamera
+                    )
+                case .conversation(let conversation):
+                    ChatView(
+                        viewModel: ChatViewModel(services: services, id: conversation.id, pendingRunId: conversation.runId),
+                        services: services
+                    )
+                case .notifications:
+                    NotificationsView(services: services)
+                case .systemStatus:
+                    SystemStatusView()
+                }
+            }
+        }
+    }
+
+    private var chatsNavigation: some View {
+        NavigationStack(path: $chatsPath) {
+            ChatsView(services: services)
+                .navigationDestination(for: ChatsRoute.self) { route in
+                    switch route {
+                    case .newChat(let opensCamera):
+                        ChatView(
+                            viewModel: ChatViewModel(services: services, id: nil),
+                            services: services,
+                            opensCameraOnAppear: opensCamera
+                        )
+                    case .conversation(let conversation):
+                        ChatView(
+                            viewModel: ChatViewModel(services: services, id: conversation.id, pendingRunId: conversation.runId),
+                            services: services
+                        )
+                    }
+                }
+        }
+    }
+
+    private var voiceNavigation: some View {
+        NavigationStack(path: $voicePath) {
+            VoiceHubView(
+                onOpenVoiceCall: {
+                    voicePath = [.call]
+                },
+                onOpenTranslation: {
+                    voicePath = [.translation]
+                }
+            )
+            .navigationDestination(for: VoiceRoute.self) { route in
+                switch route {
+                case .call:
+                    CallView(services: services)
+                case .translation:
+                    TranslationView(services: services)
+                }
+            }
+        }
+    }
+
+    private var createNavigation: some View {
+        NavigationStack(path: $createPath) {
+            CreateHubView { route in
+                createPath = [route]
+            }
+            .navigationDestination(for: CreateRoute.self) { route in
+                switch route {
+                case .assistants:
+                    AssistantsView(services: services)
+                case .prompts:
+                    PromptsView(services: services)
+                case .speech:
+                    SpeechToolsView(services: services)
+                case .mediaLibrary:
+                    MediaLibraryView(services: services)
+                }
+            }
+        }
+    }
+
+    private func projectsBrowser(_ id: String? = nil) -> some View {
+        ProjectsView(services: services, projectID: id) { destination in
+            guard morePath.last == (id.map(MoreRoute.projectFolder) ?? .projects) else { return }
+            morePath.append(destination)
+        }
+    }
+
+    private var moreNavigation: some View {
+        NavigationStack(path: $morePath) {
+            GaiaMoreView(
+                unreadNotificationCount: unreadNotificationCount,
+                isSessionConnected: isSessionConnected,
+                onOpenRoute: { route in
+                    morePath = [route]
+                },
+                onLogout: onLogout
+            )
+            .navigationDestination(for: MoreRoute.self) { route in
+                switch route {
+                case .projects:
+                    projectsBrowser()
+                case .projectFolder(let id):
+                    projectsBrowser(id)
+                case .projectChat(let id, let authority):
+                    ProjectChatDestination(services: services, chatID: id, authority: authority)
+                case .tasks:
+                    ScheduledTasksView(services: services)
+                case .notifications:
+                    NotificationsView(services: services)
+                case .integrations:
+                    IntegrationsView(services: services)
+                case .computers:
+                    ComputersView(services: services)
+                case .connectedDevices:
+                    ConnectedDevicesView(services: services)
+                case .accountAccess:
+                    AccountAccessView(services: services)
+                case .systemStatus:
+                    SystemStatusView()
+                case .memory:
+                    MemoryManagementView(services: services)
+                case .settings:
+                    SettingsView(services: services)
+                }
+            }
+        }
+    }
+
+    @EnvironmentObject private var appSession: AppSessionStore
+
+    private var unreadNotificationCount: Int {
+        appSession.areNotificationsHydrated ? appSession.unreadNotificationCount : 0
+    }
+
+    private var isSessionConnected: Bool {
+        appSession.isSessionConnected
+    }
+
+    private func handlePendingConversationNavigation() {
+        guard let destination = appRouter.consumeActiveConversationDestination() else {
+            return
+        }
+
+        selectedTab = .chats
+        chatsPath = [
+            .conversation(
+                ConversationRoute(
+                    id: destination.id,
+                    runId: destination.runId,
+                    approvalRequestId: destination.approvalRequestId
+                )
+            )
+        ]
+    }
+
+    private func handlePendingVoiceCallNavigation() {
+        guard let requestId = appRouter.voiceCallRequestId else {
+            return
+        }
+
+        guard handledVoiceCallRequestId != requestId else {
+            appRouter.voiceCallRequestId = nil
+            return
+        }
+
+        handledVoiceCallRequestId = requestId
+        selectedTab = .voice
+        voicePath = [.call]
+        appRouter.voiceCallRequestId = nil
+    }
+
+    private func handlePendingNewChatNavigation() {
+        guard let request = appRouter.newChatRequest else {
+            return
+        }
+
+        guard handledNewChatRequestId != request.id else {
+            appRouter.newChatRequest = nil
+            return
+        }
+
+        handledNewChatRequestId = request.id
+        selectedTab = .chats
+        chatsPath = [.newChat(opensCamera: request.opensCamera)]
+        appRouter.newChatRequest = nil
+    }
+
+    private func handlePendingConnectedDevicesNavigation() {
+        guard let requestId = appRouter.connectedDevicesRequestId else {
+            return
+        }
+
+        guard handledConnectedDevicesRequestId != requestId else {
+            appRouter.connectedDevicesRequestId = nil
+            return
+        }
+
+        handledConnectedDevicesRequestId = requestId
+        selectedTab = .more
+        morePath = [.connectedDevices]
+        appRouter.connectedDevicesRequestId = nil
+    }
+}
+
+private struct VoiceHubView: View {
+    let onOpenVoiceCall: () -> Void
+    let onOpenTranslation: () -> Void
+
+    var body: some View {
+        List {
+            Section {
+                HubHeader(
+                    subtitle: "Realtime conversations and live translation.",
+                    systemImage: "waveform",
+                    tint: Color.gaiaAccentCyan
+                )
+                .listRowInsets(EdgeInsets(top: 10, leading: 0, bottom: 10, trailing: 0))
+                .listRowBackground(Color.clear)
+            }
+
+            Section("REALTIME") {
+                HubRow(
+                    title: "Voice Call",
+                    subtitle: "Talk with Gaia in a live session",
+                    systemImage: "headphones",
+                    tint: Color.gaiaAccentCyan,
+                    action: onOpenVoiceCall
+                )
+
+                HubRow(
+                    title: "Live Translation",
+                    subtitle: "Translate speech with text and audio output",
+                    systemImage: "translate",
+                    tint: Color.gaiaAccentMint,
+                    action: onOpenTranslation
+                )
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.automatic)
+        .gaiaReadableListContent()
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("Voice")
+        .gaiaLibraryTitleDisplayMode()
+    }
+}
+
+private struct CreateHubView: View {
+    let onOpenRoute: (GaiaTabShellView.CreateRoute) -> Void
+
+    var body: some View {
+        List {
+            Section {
+                HubHeader(
+                    subtitle: "Build reusable assets, assistants, media, and speech.",
+                    systemImage: "sparkles",
+                    tint: Color.gaiaAccentIndigo
+                )
+                .listRowInsets(EdgeInsets(top: 10, leading: 0, bottom: 10, trailing: 0))
+                .listRowBackground(Color.clear)
+            }
+
+            Section("CHAT ASSETS") {
+                HubRow(
+                    title: "Assistants",
+                    subtitle: "Models, identities, and task specialists",
+                    systemImage: "person.fill",
+                    tint: Color.gaiaAccentMint
+                ) {
+                    onOpenRoute(.assistants)
+                }
+
+                HubRow(
+                    title: "Prompts",
+                    subtitle: "Reusable templates and variables",
+                    systemImage: "text.badge.star",
+                    tint: Color.gaiaAccentIndigo
+                ) {
+                    onOpenRoute(.prompts)
+                }
+            }
+
+            Section("MEDIA") {
+                HubRow(
+                    title: "Speech",
+                    subtitle: "Create audio, transcribe, and translate",
+                    systemImage: "waveform",
+                    tint: Color.gaiaAccentAmber
+                ) {
+                    onOpenRoute(.speech)
+                }
+
+                HubRow(
+                    title: "Media Library",
+                    subtitle: "Review generated images and uploads",
+                    systemImage: "photo.on.rectangle.angled",
+                    tint: Color.gaiaAccentBlue
+                ) {
+                    onOpenRoute(.mediaLibrary)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.automatic)
+        .gaiaReadableListContent()
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("Create")
+        .gaiaLibraryTitleDisplayMode()
+    }
+}
+
+private struct GaiaMoreView: View {
+    let unreadNotificationCount: Int
+    let isSessionConnected: Bool
+    let onOpenRoute: (GaiaTabShellView.MoreRoute) -> Void
+    let onLogout: () -> Void
+
+    var body: some View {
+        List {
+            Section {
+                MoreRow(title: "Projects", subtitle: "Project chats, knowledge and memories", systemImage: "folder", tint: Color.gaiaAccentBlue) {
+                    onOpenRoute(.projects)
+                }
+
+                MoreRow(
+                    title: "Tasks",
+                    subtitle: "Reminders and scheduled AI work",
+                    systemImage: "calendar.badge.clock",
+                    tint: Color.gaiaAccentBlue
+                ) {
+                    onOpenRoute(.tasks)
+                }
+
+                MoreRow(
+                    title: "Notifications",
+                    subtitle: unreadNotificationCount > 0 ? "\(unreadNotificationCount) unread" : "Inbox and archived items",
+                    systemImage: "bell.badge.fill",
+                    tint: Color.gaiaAccentIndigo
+                ) {
+                    onOpenRoute(.notifications)
+                }
+
+            }
+
+            Section {
+                MoreRow(
+                    title: "Integrations",
+                    subtitle: "Manage connected accounts and services",
+                    systemImage: "point.3.connected.trianglepath.dotted",
+                    tint: Color.gaiaAccentBlue
+                ) {
+                    onOpenRoute(.integrations)
+                }
+
+                MoreRow(title: "Computers", subtitle: "Workspaces and desktops", systemImage: "desktopcomputer", tint: Color.gaiaAccentMint) {
+                    onOpenRoute(.computers)
+                }
+
+                MoreRow(
+                    title: "Connected Devices",
+                    subtitle: "Local agents and device keys",
+                    systemImage: "desktopcomputer.and.macbook",
+                    tint: Color.gaiaAccentMint
+                ) {
+                    onOpenRoute(.connectedDevices)
+                }
+
+                MoreRow(
+                    title: "Account Access",
+                    subtitle: "Passkeys and sign-ins",
+                    systemImage: "person.crop.circle.badge.checkmark",
+                    tint: Color.gaiaAccentCyan
+                ) {
+                    onOpenRoute(.accountAccess)
+                }
+            }
+
+            Section {
+                MoreRow(
+                    title: "System Status",
+                    subtitle: isSessionConnected ? "Online" : "Reconnecting",
+                    systemImage: isSessionConnected ? "waveform.path.ecg" : "arrow.triangle.2.circlepath",
+                    tint: isSessionConnected ? .green : .orange
+                ) {
+                    onOpenRoute(.systemStatus)
+                }
+
+                MoreRow(
+                    title: "Memory",
+                    subtitle: "Durable facts GAIA remembers",
+                    systemImage: "brain.head.profile",
+                    tint: Color.gaiaAccentIndigo
+                ) {
+                    onOpenRoute(.memory)
+                }
+
+                MoreRow(
+                    title: "Settings",
+                    subtitle: "Models, voice, realtime, and tools",
+                    systemImage: "gearshape.fill",
+                    tint: Color.gaiaMutedText
+                ) {
+                    onOpenRoute(.settings)
+                }
+            }
+
+            Section {
+                Button(role: .destructive, action: onLogout) {
+                    Label("Logout", systemImage: "arrow.backward.circle")
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.automatic)
+        .gaiaReadableListContent()
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("More")
+        .gaiaLibraryTitleDisplayMode()
+    }
+}
+
+private struct HubHeader: View {
+    let subtitle: String
+    let systemImage: String
+    let tint: Color
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: systemImage)
+                .font(.title3.weight(.semibold))
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .foregroundStyle(tint)
+                .frame(width: 44, height: 44)
+                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 14))
+                .accessibilityHidden(true)
+            Text(subtitle)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 4)
+    }
+}
+
+private struct HubRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let title: String
+    let subtitle: String
+    let systemImage: String
+    let tint: Color
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                if !typeSize.isAccessibilitySize {
+                    Image(systemName: systemImage)
+                        .font(.headline.weight(.semibold))
+                        .foregroundStyle(tint)
+                        .frame(width: 38, height: 38)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(tint.opacity(0.13))
+                        )
+
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.headline.weight(.semibold))
+                        .foregroundStyle(.primary)
+
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(Color.gaiaMutedText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if !typeSize.isAccessibilitySize {
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct MoreRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let title: String
+    let subtitle: String
+    let systemImage: String
+    let tint: Color
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                if !typeSize.isAccessibilitySize {
+                    Image(systemName: systemImage)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(tint)
+                        .frame(width: 30, height: 30)
+
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(Color.gaiaMutedText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if !typeSize.isAccessibilitySize {
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}

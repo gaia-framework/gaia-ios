@@ -1,0 +1,310 @@
+import GaiaSDK
+import Foundation
+import UIKit
+import UserNotifications
+
+@MainActor
+final class PushNotificationManager: ObservableObject {
+    static let shared = PushNotificationManager()
+    nonisolated static let notificationIdUserInfoKey = "notificationId"
+    nonisolated static let notificationURLUserInfoKey = "url"
+    nonisolated static let activeConversationIdDefaultsKey = "push.activeConversationId"
+
+    @Published private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
+    @Published private(set) var deviceTokenHex: String?
+    @Published private(set) var lastErrorMessage: String?
+
+    private let deviceIdKey = "apns.installationId"
+    enum Availability { case loading, available, unavailable, failed }
+    @Published private(set) var availability: Availability = .loading
+    private weak var service: NotificationService?
+    private var wantsPush = false
+    private var registeredToken: String?
+    private var endpointWork: Task<Void, Never>?
+    private var revision = UUID()
+
+
+    var installationId: String {
+        if let existing = UserDefaults.standard.string(forKey: deviceIdKey) {
+            return existing
+        }
+
+        let next = UUID().uuidString
+        UserDefaults.standard.set(next, forKey: deviceIdKey)
+        return next
+    }
+
+    // Development-signed Release builds also use sandbox. App Store builds have no embedded profile.
+    static let deviceEnvironment: String? = {
+#if targetEnvironment(simulator)
+        return "sandbox"
+#else
+        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision") else {
+            return "production"
+        }
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return environment(inProvisioningProfile: data)
+#endif
+    }()
+
+    static func environment(inProvisioningProfile data: Data) -> String? {
+        guard let start = data.range(of: Data("<?xml".utf8)),
+              let end = data.range(of: Data("</plist>".utf8), in: start.lowerBound..<data.endIndex),
+              let profile = try? PropertyListSerialization.propertyList(from: data[start.lowerBound..<end.upperBound],
+                                                                       format: nil) as? [String: Any],
+              let entitlements = profile["Entitlements"] as? [String: Any] else { return nil }
+        switch entitlements["aps-environment"] as? String {
+        case "development": return "sandbox"
+        case "production": return "production"
+        default: return nil
+        }
+    }
+
+    func configure() {
+        UNUserNotificationCenter.current().delegate = AppNotificationDelegate.shared
+    }
+
+    func bind(_ newService: NotificationService?) {
+        revision = UUID()
+        service = newService
+        registeredToken = nil
+        wantsPush = false
+        lastErrorMessage = nil
+        availability = .loading
+    }
+
+    func apply(_ config: NotificationPushConfig.APNSConfig?, for source: NotificationService) {
+        guard source === service else { return }
+        let matches = config?.supports(team: Bundle.main.object(forInfoDictionaryKey: "GAIA_SIGNING_TEAM") as? String,
+                                       topic: Bundle.main.bundleIdentifier, deviceEnvironment: Self.deviceEnvironment)
+        availability = matches.map { $0 ? .available : .unavailable } ?? .failed
+        if availability != .available {
+            revision = UUID()
+            wantsPush = false
+            registeredToken = nil
+        }
+    }
+
+    func ensureAuthorizedForRemoteNotifications() async -> Bool {
+        guard availability == .available else { return false }
+        let expected = revision
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        guard expected == revision else { return false }
+        authorizationStatus = settings.authorizationStatus
+        print("[PushNotificationManager] ensureAuthorized currentStatus=\(settings.authorizationStatus.rawValue)")
+
+        if settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional {
+            if deviceTokenHex == nil {
+                print("[PushNotificationManager] ensureAuthorized already granted, registering with APNs")
+                UIApplication.shared.registerForRemoteNotifications()
+            } else {
+                print("[PushNotificationManager] ensureAuthorized already granted and APNs token is already available")
+            }
+            return true
+        }
+
+        do {
+            let granted = try await center.requestAuthorization(options: [.alert, .badge, .sound])
+            let refreshedSettings = await center.notificationSettings()
+            guard expected == revision else { return false }
+            authorizationStatus = refreshedSettings.authorizationStatus
+            print("[PushNotificationManager] ensureAuthorized promptResult granted=\(granted) refreshedStatus=\(refreshedSettings.authorizationStatus.rawValue)")
+
+            if granted {
+                print("[PushNotificationManager] ensureAuthorized prompt granted, registering with APNs")
+                UIApplication.shared.registerForRemoteNotifications()
+            }
+
+            return granted
+        } catch {
+            guard expected == revision else { return false }
+            lastErrorMessage = error.localizedDescription
+            print("[PushNotificationManager] ensureAuthorized failed error=\(error.localizedDescription)")
+            return false
+        }
+    }
+
+    func refreshAuthorizationStatus() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        authorizationStatus = settings.authorizationStatus
+    }
+
+    func handleDeviceToken(_ deviceToken: Data) {
+        let nextDeviceTokenHex = deviceToken.map { String(format: "%02x", $0) }.joined()
+        deviceTokenHex = nextDeviceTokenHex
+        lastErrorMessage = nil
+        if wantsPush, let service { Task { await syncEndpoint(for: service) } }
+    }
+
+    func handleRegistrationFailure(_ error: Error) {
+        lastErrorMessage = error.localizedDescription
+        print("[PushNotificationManager] APNs registration failed error=\(error.localizedDescription)")
+    }
+
+    func setActiveConversation(_ conversationId: String?) {
+        if let conversationId, !conversationId.isEmpty {
+            UserDefaults.standard.set(conversationId, forKey: Self.activeConversationIdDefaultsKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.activeConversationIdDefaultsKey)
+        }
+    }
+
+    func syncIfNeeded(notificationService: NotificationService, preferences: NotificationPreferences?) async {
+        guard notificationService === service, availability == .available, let preferences else { return }
+        wantsPush = preferences.categories.values.contains { $0.push }
+        if wantsPush {
+            guard await ensureAuthorizedForRemoteNotifications() else { return }
+        }
+        await syncEndpoint(for: notificationService)
+    }
+
+    private func syncEndpoint(for source: NotificationService) async {
+        let previous = endpointWork
+        let expected = revision
+        let work = Task {
+            await previous?.value
+            guard expected == revision, source === service, availability == .available else { return }
+            do {
+                if !wantsPush {
+                    try await removeEnrollment(from: source)
+                    if expected == revision { registeredToken = nil }
+                    return
+                }
+                guard let token = deviceTokenHex, token != registeredToken else { return }
+                // A lost response can still leave an endpoint on this server.
+                UserDefaults.standard.set(true, forKey: enrollmentKey(for: source))
+                _ = try await source.registerPushEndpoint(RegisterPushEndpointRequest(
+                    provider: "apns", deviceType: "ios", deviceId: installationId, address: token,
+                    subscription: ["bundleId": .string(Bundle.main.bundleIdentifier ?? "")],
+                    userAgent: "Gaia-iOS",
+                    metadata: ["authorizationStatus": .string(String(describing: authorizationStatus))]
+                ))
+                if expected == revision { registeredToken = token }
+            } catch {
+                if expected == revision { lastErrorMessage = error.localizedDescription }
+            }
+        }
+        endpointWork = work
+        await work.value
+    }
+
+    private func enrollmentKey(for source: NotificationService) -> String {
+        "apns.registered.\(source.apiRoot)"
+    }
+
+    private func hasEnrollment(on source: NotificationService) -> Bool {
+        UserDefaults.standard.bool(forKey: enrollmentKey(for: source))
+    }
+
+    private func removeEnrollment(from source: NotificationService) async throws {
+        _ = try await source.unregisterPushEndpoint(provider: "apns", deviceId: installationId)
+        UserDefaults.standard.removeObject(forKey: enrollmentKey(for: source))
+    }
+
+    /// Finish any posted registration before removing this device from the old account.
+    func disconnect(from source: NotificationService) async {
+        guard source === service else { return }
+        let shouldUnregister = availability == .available || hasEnrollment(on: source)
+        let previous = endpointWork
+        bind(nil)
+        guard shouldUnregister else { return }
+        await previous?.value
+        try? await removeEnrollment(from: source)
+    }
+
+}
+
+extension Notification.Name {
+    static let gaiaPushNotificationReceived = Notification.Name("gaia.push.notification.received")
+    static let gaiaPushNotificationOpened = Notification.Name("gaia.push.notification.opened")
+}
+
+final class AppNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = AppNotificationDelegate()
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        let normalizedUserInfo = normalizedUserInfo(from: notification.request.content.userInfo)
+        NotificationCenter.default.post(name: .gaiaPushNotificationReceived, object: nil, userInfo: normalizedUserInfo)
+
+        if shouldSuppressForegroundPresentation(for: normalizedUserInfo) {
+            completionHandler([])
+        } else {
+            completionHandler([.banner, .badge, .sound, .list])
+        }
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        postNotificationEvent(
+            name: .gaiaPushNotificationOpened,
+            userInfo: response.notification.request.content.userInfo
+        )
+        completionHandler()
+    }
+
+    private func postNotificationEvent(name: Notification.Name, userInfo: [AnyHashable: Any]) {
+        let normalizedUserInfo = normalizedUserInfo(from: userInfo)
+
+        NotificationCenter.default.post(name: name, object: nil, userInfo: normalizedUserInfo)
+    }
+
+    private func normalizedUserInfo(from userInfo: [AnyHashable: Any]) -> [AnyHashable: Any] {
+        var normalizedUserInfo: [AnyHashable: Any] = userInfo
+
+        if let payload = userInfo["data"] as? [AnyHashable: Any] {
+            if let notificationId = payload[PushNotificationManager.notificationIdUserInfoKey] {
+                normalizedUserInfo[PushNotificationManager.notificationIdUserInfoKey] = notificationId
+            }
+
+            if let url = payload[PushNotificationManager.notificationURLUserInfoKey] {
+                normalizedUserInfo[PushNotificationManager.notificationURLUserInfoKey] = url
+            }
+        }
+
+        return normalizedUserInfo
+    }
+
+    private func shouldSuppressForegroundPresentation(for userInfo: [AnyHashable: Any]) -> Bool {
+        guard let activeConversationId = UserDefaults.standard.string(forKey: PushNotificationManager.activeConversationIdDefaultsKey),
+              let notificationConversationId = conversationId(from: userInfo) else {
+            return false
+        }
+
+        return activeConversationId == notificationConversationId
+    }
+
+    private func conversationId(from userInfo: [AnyHashable: Any]) -> String? {
+        guard let rawURL = userInfo[PushNotificationManager.notificationURLUserInfoKey] as? String else {
+            return nil
+        }
+
+        if let url = URL(string: rawURL), let conversationId = conversationId(from: url) {
+            return conversationId
+        }
+
+        let trimmedPath = rawURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let pathComponents = trimmedPath.split(separator: "/")
+        if let index = pathComponents.firstIndex(of: "conversations"), pathComponents.indices.contains(index + 1) {
+            return String(pathComponents[index + 1])
+        }
+
+        return nil
+    }
+
+    private func conversationId(from url: URL) -> String? {
+        let pathComponents = url.path.split(separator: "/")
+        if let index = pathComponents.firstIndex(of: "conversations"), pathComponents.indices.contains(index + 1) {
+            return String(pathComponents[index + 1])
+        }
+
+        return nil
+    }
+}

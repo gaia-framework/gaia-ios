@@ -1,0 +1,155 @@
+import GaiaSDK
+import AVFoundation
+import Combine
+import Foundation
+
+/// The existing call views observe one service. Provider-specific event and audio behavior stays below it.
+@MainActor final class VoiceSessionManager: ObservableObject {
+    @Published private(set) var models: [VoiceModel] = []
+    @Published private(set) var selectedModelId = ""
+    @Published var selectedVoice = ""
+    @Published private(set) var liveState = LiveVoiceState()
+    @Published private(set) var isPreparing = false
+    @Published private var realtimeConversationId: String?
+    @Published private var preparationError = false
+    @Published private(set) var usesLive = false
+    private(set) var liveSession: LiveVoiceSession?
+    private let legacy = WebSocketManager()
+    private let services: ServiceBundle
+    private var observation: AnyCancellable?
+    private var liveObservation: AnyCancellable?
+    private var sessionEnding: AnyCancellable?
+    private var preparation: Task<Void, Never>?
+    private var generation = UUID()
+    private var catalogGeneration = UUID()
+    private static weak var active: VoiceSessionManager?
+    static var hasActiveCall: Bool { active?.isConnected == true }
+
+    init(services: ServiceBundle) {
+        self.services = services
+        legacy.authorizationFactory = services.voiceService.authorizationFactory
+        observation = legacy.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in self?.objectWillChange.send() }
+        // Auth posts this application event on MainActor before revocation starts.
+        sessionEnding = NotificationCenter.default.publisher(for: .gaiaSessionEnding).sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.dispose() }
+        }
+    }
+
+
+    var model: VoiceModel? { models.first { $0.id == selectedModelId } }
+    var isConnected: Bool { isPreparing || (usesLive ? [.connecting, .active, .recovering, .closing].contains(liveState.connection) : legacy.isConnected) }
+    var presentedConversationId: String? {
+        guard (isConnected || isReconnecting), !isDisconnecting, !connectionError else { return nil }
+        return usesLive ? liveState.conversationId : realtimeConversationId
+    }
+    var isSessionCreated: Bool { usesLive ? liveState.connection == .active : legacy.isSessionCreated }
+    var isDisconnecting: Bool { usesLive ? liveState.connection == .closing : legacy.isDisconnecting }
+    var isReconnecting: Bool { usesLive ? liveState.connection == .recovering : legacy.isReconnecting }
+    var isAssistantSpeaking: Bool { usesLive ? liveState.outputLevel > 0.03 : legacy.isAssistantSpeaking }
+    var assistantAudioLevel: CGFloat { usesLive ? CGFloat(liveState.outputLevel) : legacy.assistantAudioLevel }
+    var audioLevel: CGFloat { usesLive ? CGFloat(liveState.inputLevel) : legacy.audioLevel }
+    var smoothedAudioLevel: CGFloat { usesLive ? CGFloat(liveState.inputLevel) : legacy.smoothedAudioLevel }
+    var callDuration: TimeInterval { usesLive ? liveState.duration : legacy.callDuration }
+    var connectionError: Bool {
+        get { preparationError || (usesLive ? liveState.connection == .failed : legacy.connectionError) }
+        set { preparationError = newValue; if !usesLive { legacy.connectionError = newValue } }
+    }
+    var isMuted: Bool {
+        get { usesLive ? liveState.muted : legacy.isMuted }
+        set { if usesLive { liveSession?.setMuted(newValue) } else { legacy.isMuted = newValue } }
+    }
+
+    func loadModels(provider: String, legacyModel: String?, voice: String, force: Bool = false) async throws {
+        guard force || models.isEmpty else { return }
+        let expected = UUID()
+        catalogGeneration = expected
+        let catalog = try await services.voiceService.models()
+        guard !Task.isCancelled, catalogGeneration == expected else { return }
+        models = catalog
+        guard !catalog.contains(where: { $0.id == selectedModelId }) else { return }
+        let candidates = catalog.filter { $0.runtime == "realtime" && $0.availability.configured }
+        let selected = candidates.first { $0.provider == provider && $0.providerModel == legacyModel }
+            ?? candidates.first { $0.provider == provider && $0.isDefault == true }
+            ?? candidates.first { $0.provider == provider } ?? candidates.first
+        if let selected {
+            selectModel(selected.id)
+            if selected.voices.contains(where: { $0.id == voice }) { selectedVoice = voice }
+        }
+    }
+
+    func selectModel(_ id: String) {
+        guard !isConnected, let model = models.first(where: { $0.id == id && $0.availability.configured }) else { return }
+        selectedModelId = id
+        if !model.voices.contains(where: { $0.id == selectedVoice }) { selectedVoice = model.defaultVoice }
+    }
+
+    func start(conversationId: String?, reasoningModel: String, instructions: String?, toolNames: [String]?,
+               delegation: DelegationSettings? = nil, handlers: RealtimeChatEventHandlers) {
+        guard !isConnected, let model, model.voices.contains(where: { $0.id == selectedVoice }) else { return }
+        VoiceRecordingPlayer.stopCurrent()
+        AudioService.shared.stopAudio()
+        Self.active?.disconnect()
+        Self.active = self
+        generation = UUID()
+        let expected = generation
+        realtimeConversationId = nil
+        preparationError = false
+        usesLive = model.isLive
+        if model.isLive {
+            liveSession?.dispose()
+            let session = LiveVoiceSession(services: services)
+            liveSession = session
+            liveObservation = session.$state.sink { [weak self] in self?.liveState = $0 }
+            session.start(VoiceCallConfiguration(model: model, voice: selectedVoice, conversationId: conversationId,
+                reasoningModel: reasoningModel, instructions: instructions, toolNames: toolNames, delegation: delegation))
+            return
+        }
+        liveSession?.dispose()
+        liveObservation = nil
+        liveSession = nil
+        isPreparing = true
+        let voice = selectedVoice
+        preparation = Task {
+            defer { if generation == expected { isPreparing = false } }
+            do {
+                let permitted = await withCheckedContinuation { completion in
+                    AVAudioSession.sharedInstance().requestRecordPermission { completion.resume(returning: $0) }
+                }
+                guard generation == expected, !Task.isCancelled else { return }
+                guard permitted else { preparationError = true; return }
+                let conversation: Chat
+                if let id = conversationId { conversation = try await services.conversationService.fetchChat(chatId: id) }
+                else { conversation = try await services.conversationService.createConversation(title: "Voice conversation", model: reasoningModel) }
+                guard generation == expected, !Task.isCancelled else { return }
+                let request = try services.voiceService.makeWebSocketRequest(model: model, conversationId: conversation.id)
+                realtimeConversationId = conversation.id
+                legacy.connect(with: request, configuration: RealtimeSessionClientConfiguration(instructions: instructions,
+                    toolNames: toolNames, voice: voice, model: model.providerModel), chatEventHandlers: handlers)
+            } catch { if generation == expected && !Task.isCancelled { preparationError = true } }
+        }
+    }
+
+    func disconnect() {
+        generation = UUID()
+        preparation?.cancel()
+        preparation = nil
+        realtimeConversationId = nil
+        isPreparing = false
+        if usesLive { liveSession?.end() } else { legacy.disconnect() }
+        if Self.active === self { Self.active = nil }
+    }
+
+    func sendRealtimeToolApprovalDecision(approvalRequestId: String, decision: RunApprovalDecisionInFlight,
+                                         completion: @escaping (Error?) -> Void) {
+        guard !usesLive else { completion(VoiceProtocolError.incompatible); return }
+        legacy.sendRealtimeToolApprovalDecision(approvalRequestId: approvalRequestId, decision: decision, completion: completion)
+    }
+
+    func dispose() {
+        disconnect()
+        catalogGeneration = UUID()
+        liveSession?.dispose()
+        liveObservation = nil
+        liveState = LiveVoiceState()
+    }
+}

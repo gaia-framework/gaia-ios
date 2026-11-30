@@ -1,0 +1,628 @@
+import GaiaSDK
+import SwiftUI
+
+extension EnvironmentValues {
+    @Entry var changeGaiaServer: (() -> Void)?
+}
+
+struct SignOutToChangeServerButton: View {
+    let action: () -> Void
+    @State private var confirming = false
+
+    var body: some View {
+        Button("Change server") { confirming = true }
+            .confirmationDialog("Sign out to change servers?", isPresented: $confirming, titleVisibility: .visible) {
+                Button("Sign out and change server", role: .destructive, action: action)
+                Button("Cancel", role: .cancel) {}
+            }
+    }
+}
+
+struct SettingsView: View {
+    @Environment(\.changeGaiaServer) private var changeServer
+    @Environment(\.presentationMode) var presentationMode
+    @State private var showingModelSelection = false
+    @State private var showingVoiceSelection = false
+    @State private var showingInstructionsEditor = false
+    @State private var showingToolSettings = false
+    @State private var showingRealtimeSettings = false
+    @State private var showingNotificationPreferences = false
+    @State private var showingSystemStatus = false
+
+    @EnvironmentObject var settingsManager: SettingsManager
+    @EnvironmentObject var appSession: AppSessionStore
+    let services: ServiceBundle
+    
+    var body: some View {
+        Group {
+            Form {
+                if let profile = ServerProfile.current, let changeServer {
+                    Section("GAIA server") {
+                        LabeledContent("Website", value: profile.frontend.absoluteString)
+                            .accessibilityValue(profile.frontend.absoluteString)
+                            .accessibilityIdentifier("server.website")
+                        SignOutToChangeServerButton(action: changeServer)
+                    }
+                }
+
+                Section(header: Text("DEFAULT MODEL")) {
+                    SettingsItemView(
+                        title: "DEFAULT MODEL",
+                        selectedValue: settingsManager.selectedModel,
+                        action: {
+                            showingModelSelection.toggle()
+                        }
+                    )
+                }
+                
+                Section(header: Text("DEFAULT VOICE")) {
+                    SettingsItemView(
+                        title: "DEFAULT VOICE",
+                        selectedValue: settingsManager.selectedVoice,
+                        action: {
+                            showingVoiceSelection.toggle()
+                        }
+                    )
+                }
+                
+                Section(header: Text("INSTRUCTIONS")) {
+                    SettingsItemView(
+                        title: "INSTRUCTIONS",
+                        selectedValue: "Edit Instructions",
+                        action: {
+                            showingInstructionsEditor.toggle()
+                        }
+                    )
+                }
+
+                Section(header: Text("PERSONALIZATION")) {
+                    NavigationLink {
+                        MemoryManagementView(services: services)
+                    } label: {
+                        GaiaDetailLabel(title: "Memory", value: "Durable facts")
+                    }
+                }
+
+                Section(header: Text("CHAT")) {
+                    Toggle("Show run status and duration", isOn: $settingsManager.showRunStatusAndDuration)
+                    Toggle("Provider Streaming", isOn: $settingsManager.providerStreamingEnabled)
+                    Toggle("Show Intermediate Messages", isOn: $settingsManager.showIntermediateMessages)
+                    Toggle("Show Reasoning Summaries", isOn: $settingsManager.showReasoningText)
+                    Toggle("Show Tool Activity", isOn: $settingsManager.showToolInvocations)
+
+                    Button(action: {
+                        showingToolSettings = true
+                    }) {
+                        HStack {
+                            Text("Enabled Tools")
+                            Spacer()
+                            Text("\(settingsManager.selectedToolNames.count)")
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.footnote)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Section(header: Text("REALTIME")) {
+                    Button(action: {
+                        showingRealtimeSettings = true
+                    }) {
+                        HStack {
+                            GaiaDetailLabel(title: "Realtime Voice", value: realtimeSummary)
+                            Image(systemName: "chevron.right")
+                                .font(.footnote)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Section(header: Text("NOTIFICATIONS")) {
+                    Button(action: {
+                        showingNotificationPreferences = true
+                    }) {
+                        HStack {
+                            Text("Push Notifications")
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.footnote)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Section(header: Text("CONNECTED SERVICES")) {
+                    NavigationLink {
+                        AccountAccessView(services: services)
+                    } label: {
+                        GaiaDetailLabel(title: "Account Access", value: "Passkeys, sign-ins")
+                    }
+
+                    NavigationLink {
+                        AuthorizationSessionsView(authService: services.authService)
+                    } label: {
+                        GaiaDetailLabel(title: "Signed-in Devices", value: "Sessions")
+                    }
+
+                    NavigationLink {
+                        IntegrationsView(services: services)
+                    } label: {
+                        GaiaDetailLabel(title: "Integrations", value: "GitHub, X, Spotify")
+                    }
+
+                    NavigationLink {
+                        ConnectedDevicesView(services: services)
+                    } label: {
+                        GaiaDetailLabel(title: "Connected Devices", value: "Local agents")
+                    }
+                }
+
+                Section(header: Text("SYSTEM")) {
+                    Button(action: {
+                        showingSystemStatus = true
+                    }) {
+                        HStack {
+                            Text("System Status")
+                            Spacer()
+                            Text(appSession.isSessionConnected ? "Online" : "Reconnecting")
+                                .foregroundStyle(appSession.isSessionConnected ? .green : .orange)
+                            Image(systemName: "chevron.right")
+                                .font(.footnote)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .gaiaReadableListContent()
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationBarTitle("Settings", displayMode: .inline)
+            .task {
+                settingsManager.seedAvailableTools(appSession.availableTools)
+                if appSession.availableTools.isEmpty {
+                    await appSession.refreshTools()
+                    settingsManager.seedAvailableTools(appSession.availableTools)
+                }
+                if appSession.notificationPreferences == nil {
+                    await appSession.refreshNotificationPreferences()
+                }
+            }
+            .sheet(isPresented: $showingModelSelection) {
+                NavigationStack {
+                    ModelSelectionView(showingModelSelection: $showingModelSelection, services: services)
+                        .environmentObject(settingsManager)
+                }
+            }
+            .sheet(isPresented: $showingVoiceSelection) {
+                NavigationStack {
+                    VoiceSelectionView(showingVoiceSelection: $showingVoiceSelection, services: services)
+                        .environmentObject(settingsManager)
+                }
+            }
+            .sheet(isPresented: $showingInstructionsEditor) {
+                NavigationStack {
+                    InstructionsEditorView(
+                        showingInstructionsEditor: $showingInstructionsEditor,
+                        initialInstructions: settingsManager.instructions
+                    )
+                    .environmentObject(settingsManager)
+                }
+            }
+            .sheet(isPresented: $showingToolSettings) {
+                NavigationStack {
+                    ToolSettingsView()
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showingToolSettings = false } } }
+                        .environmentObject(settingsManager)
+                        .environmentObject(appSession)
+                }
+            }
+            .sheet(isPresented: $showingRealtimeSettings) {
+                NavigationStack {
+                    RealtimeSettingsView(services: services)
+                        .environmentObject(settingsManager)
+                }
+            }
+            .sheet(isPresented: $showingNotificationPreferences) {
+                NavigationStack {
+                    NotificationPreferencesView()
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showingNotificationPreferences = false } } }
+                        .environmentObject(appSession)
+                }
+            }
+            .sheet(isPresented: $showingSystemStatus) {
+                NavigationStack {
+                    SystemStatusView()
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showingSystemStatus = false } } }
+                        .environmentObject(appSession)
+                }
+            }
+        }
+
+    }
+
+    private var realtimeSummary: String {
+        let provider = settingsManager.realtimeProvider.trimmingCharacters(in: .whitespacesAndNewlines)
+        let voice = settingsManager.realtimeVoice.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if provider.isEmpty && voice.isEmpty {
+            return "Configure"
+        }
+
+        if voice.isEmpty {
+            return provider
+        }
+
+        if provider.isEmpty {
+            return voice
+        }
+
+        return "\(provider) · \(voice)"
+    }
+}
+
+private struct AuthorizationSessionsView: View {
+    let authService: AuthService
+
+    @State private var sessions: [AuthorizationSessionSummary] = []
+    @State private var isLoading = true
+    @State private var errorMessage: String?
+    @State private var showRevokeAllConfirmation = false
+
+    var body: some View {
+        List {
+            if isLoading {
+                HStack {
+                    Spacer()
+                    ProgressView()
+                    Spacer()
+                }
+            } else if sessions.isEmpty {
+                ContentUnavailableView(
+                    "No Active Sessions",
+                    systemImage: "person.crop.circle.badge.checkmark",
+                    description: Text("No signed-in devices are available.")
+                )
+            } else {
+                Section("SIGNED-IN DEVICES") {
+                    ForEach(sessions) { session in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(session.clientLabel)
+                                    .font(.headline)
+                                if session.current {
+                                    Text("This device")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                            }
+                            Text("Last active \(formatted(session.lastUsedAt))")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            Text("Authenticated with \(session.authenticationLabel)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text("Expires \(formatted(session.expiresAt))")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            if !session.current {
+                                Button("Revoke", role: .destructive) {
+                                    Task { await revoke(session) }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section {
+                    Button("Sign Out Other Devices", role: .destructive) {
+                        Task { await revokeOthers() }
+                    }
+                    Button("Sign Out Everywhere", role: .destructive) {
+                        showRevokeAllConfirmation = true
+                    }
+                } footer: {
+                    Text("Signing out everywhere requires an elevated sign-in and also signs out this device.")
+                }
+            }
+        }
+        .gaiaReadableListContent()
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("Signed-in Devices")
+        .refreshable { await load() }
+        .task { await load() }
+        .alert("Unable to Update Sessions", isPresented: errorBinding) {
+            Button("OK", role: .cancel) { errorMessage = nil }
+        } message: {
+            Text(errorMessage ?? "Please try again.")
+        }
+        .confirmationDialog(
+            "Sign out everywhere?",
+            isPresented: $showRevokeAllConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Sign Out Everywhere", role: .destructive) {
+                Task { await revokeAll() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Every active GAIA session will be revoked, including this device.")
+        }
+    }
+
+    private var errorBinding: Binding<Bool> {
+        Binding(
+            get: { errorMessage != nil },
+            set: { if !$0 { errorMessage = nil } }
+        )
+    }
+
+    private func load() async {
+        isLoading = sessions.isEmpty
+        defer { isLoading = false }
+        do {
+            sessions = try await authService.accountAccess.listAuthorizationSessions()
+        } catch {
+            errorMessage = "Signed-in devices could not be loaded."
+        }
+    }
+
+    private func revoke(_ session: AuthorizationSessionSummary) async {
+        do {
+            try await authService.accountAccess.revokeAuthorizationSession(session.id)
+            sessions.removeAll { $0.id == session.id }
+        } catch {
+            errorMessage = "That session could not be revoked."
+        }
+    }
+
+    private func revokeOthers() async {
+        do {
+            _ = try await authService.accountAccess.revokeOtherAuthorizationSessions()
+            await load()
+        } catch {
+            errorMessage = "Other sessions could not be revoked."
+        }
+    }
+
+    private func revokeAll() async {
+        do {
+            _ = try await authService.revokeAllAuthorizationSessions()
+            sessions = []
+        } catch {
+            errorMessage = "All sessions could not be revoked. A stronger sign-in may be required."
+        }
+    }
+
+    private func formatted(_ value: String) -> String {
+        guard let date = ISO8601DateFormatter().date(from: value) else {
+            return value
+        }
+        return date.formatted(date: .abbreviated, time: .shortened)
+    }
+}
+
+private struct RealtimeSettingsView: View {
+    let services: ServiceBundle
+
+    @EnvironmentObject private var settingsManager: SettingsManager
+    @Environment(\.dismiss) private var dismiss
+    @State private var providers: [RealtimeProviderInfo] = []
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+    @State private var showingVoiceInstructionsEditor = false
+
+    private var enabledProviders: [RealtimeProviderInfo] {
+        let filtered = providers.filter(\.enabled)
+        return filtered.isEmpty ? providers : filtered
+    }
+
+    private var selectedProvider: RealtimeProviderInfo? {
+        enabledProviders.first(where: { $0.name == settingsManager.realtimeProvider }) ?? enabledProviders.first
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                if enabledProviders.isEmpty {
+                    if isLoading {
+                        HStack(spacing: 12) {
+                            ProgressView()
+                            Text("Loading realtime providers...")
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(errorMessage ?? "Realtime providers are unavailable right now.")
+                                .foregroundStyle(.secondary)
+                            Button("Retry") {
+                                Task { await loadProviders(forceRefresh: true) }
+                            }
+                        }
+                    }
+                } else {
+                    Picker("Provider", selection: Binding(
+                        get: { settingsManager.realtimeProvider },
+                        set: { settingsManager.selectRealtimeProvider($0, from: enabledProviders) }
+                    )) {
+                        ForEach(enabledProviders, id: \.name) { provider in
+                            Text(provider.name.uppercased()).tag(provider.name)
+                        }
+                    }
+
+                    LabeledContent("Model") {
+                        Text(selectedProvider?.defaultModel ?? "Unavailable")
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.trailing)
+                    }
+
+                    Picker("Voice", selection: Binding(
+                        get: { settingsManager.realtimeVoice },
+                        set: { settingsManager.realtimeVoice = $0 }
+                    )) {
+                        ForEach(selectedProvider?.voices ?? []) { voice in
+                            Text(voiceLabel(for: voice)).tag(voice.id)
+                        }
+                    }
+                }
+            } header: {
+                Text("VOICE CALL")
+            } footer: {
+                Text("Provider and voice selection apply to voice calls. The realtime model stays on the provider default for now.")
+            }
+
+            Section {
+                Toggle(
+                    "Apply main custom instructions to realtime voice sessions",
+                    isOn: $settingsManager.realtimeUseCustomInstructions
+                )
+
+                Button {
+                    showingVoiceInstructionsEditor = true
+                } label: {
+                    HStack {
+                        GaiaDetailLabel(title: "Voice Style Override", value: voiceInstructionsSummary)
+                        Image(systemName: "chevron.right")
+                            .font(.footnote)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } header: {
+                Text("INSTRUCTIONS")
+            } footer: {
+                Text("Voice style instructions are added only during realtime calls, so you can guide spoken tone and pacing without changing normal chat behavior.")
+            }
+
+            Section {
+                Toggle(
+                    "Use enabled tools in realtime voice sessions",
+                    isOn: $settingsManager.realtimeUseSelectedTools
+                )
+
+                LabeledContent("Enabled Tools") {
+                    Text("\(settingsManager.selectedToolNames.count)")
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("TOOLS")
+            } footer: {
+                Text("Manage the actual enabled tool list in Chat settings. This switch only decides whether realtime calls reuse that global tool selection.")
+            }
+        }
+        .gaiaReadableListContent()
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("Realtime Settings")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Done") {
+                    dismiss()
+                }
+            }
+        }
+        .task {
+            await loadProviders(forceRefresh: false)
+        }
+        .sheet(isPresented: $showingVoiceInstructionsEditor) {
+            NavigationStack {
+                RealtimeVoiceInstructionsEditorView(
+                    initialInstructions: settingsManager.realtimeVoiceInstructions
+                ) { nextValue in
+                    settingsManager.realtimeVoiceInstructions = nextValue
+                    showingVoiceInstructionsEditor = false
+                } onCancel: {
+                    showingVoiceInstructionsEditor = false
+                }
+            }
+        }
+    }
+
+    private var voiceInstructionsSummary: String {
+        let trimmed = settingsManager.realtimeVoiceInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Optional" : "Configured"
+    }
+
+    private func voiceLabel(for voice: RealtimeVoiceInfo) -> String {
+        if let tone = voice.tone, !tone.isEmpty {
+            return "\(voice.displayName) - \(tone)"
+        }
+
+        return voice.displayName
+    }
+
+    private func loadProviders(forceRefresh: Bool) async {
+        if !forceRefresh && !providers.isEmpty {
+            settingsManager.reconcileRealtimeSelection(with: enabledProviders)
+            return
+        }
+
+        isLoading = true
+        errorMessage = nil
+
+        defer {
+            isLoading = false
+        }
+
+        do {
+            let response = try await services.realtimeService.listProviders()
+            providers = response.providers
+            settingsManager.reconcileRealtimeSelection(with: enabledProviders)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private struct RealtimeVoiceInstructionsEditorView: View {
+    @State private var instructions: String
+    let onSave: (String) -> Void
+    let onCancel: () -> Void
+
+    init(initialInstructions: String, onSave: @escaping (String) -> Void, onCancel: @escaping () -> Void) {
+        self._instructions = State(initialValue: initialInstructions)
+        self.onSave = onSave
+        self.onCancel = onCancel
+    }
+
+    var body: some View {
+        VStack {
+            TextEditor(text: $instructions)
+                .padding()
+            Spacer()
+        }
+        .gaiaReadableContent()
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("Voice Instructions")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("Cancel") {
+                    onCancel()
+                }
+            }
+
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Save") {
+                    onSave(instructions)
+                }
+            }
+        }
+    }
+}
+//
+//#Preview {
+//    SettingsView()
+//        .environmentObject(SettingsManager())
+//}

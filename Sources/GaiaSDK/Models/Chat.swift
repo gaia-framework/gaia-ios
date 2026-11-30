@@ -1,0 +1,199 @@
+import Foundation
+
+public struct Chat: Identifiable, Codable, Sendable {
+    public var id: String
+    public let title: String
+    public let model: String
+    public let createdAt: String?
+    public let lastActivityAt: String?
+    public let lastActivityType: String?
+    public let summaryVersion: Int?
+    public let lastReadMessageSequence: Int?
+    public let latestMessageSequence: Int?
+    public let hasUnread: Bool?
+    public let userId: String?
+    public private(set) var instructions: String?
+    public private(set) var includesInstructions: Bool
+    // Instruction details may be older than the latest metadata-only summary.
+    public private(set) var instructionsVersion: Int?
+    public let assistantId: String?
+    public let source: String?
+    public let sourceConversationId: String?
+    public let tools: [ToolReference]?
+    public let delegation: DelegationSettings?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case title
+        case model
+        case createdAt
+        case lastActivityAt
+        case lastActivityType
+        case summaryVersion
+        case lastReadMessageSequence
+        case latestMessageSequence
+        case hasUnread
+        case userId
+        case instructions
+        case assistantId
+        case source
+        case sourceConversationId
+        case tools
+        case delegation
+        case timestamp
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.title = try container.decode(String.self, forKey: .title)
+        self.model = try container.decode(String.self, forKey: .model)
+        self.createdAt =
+            try container.decodeIfPresent(String.self, forKey: .createdAt)
+            ?? container.decodeIfPresent(String.self, forKey: .timestamp)
+        self.lastActivityAt =
+            try container.decodeIfPresent(String.self, forKey: .lastActivityAt)
+            ?? container.decodeIfPresent(String.self, forKey: .timestamp)
+        self.lastActivityType = try container.decodeIfPresent(String.self, forKey: .lastActivityType)
+        self.summaryVersion = try Self.decodeFlexibleIntIfPresent(from: container, forKey: .summaryVersion)
+        self.lastReadMessageSequence = try Self.decodeFlexibleIntIfPresent(
+            from: container, forKey: .lastReadMessageSequence)
+        self.latestMessageSequence = try Self.decodeFlexibleIntIfPresent(
+            from: container, forKey: .latestMessageSequence)
+        self.hasUnread = try container.decodeIfPresent(Bool.self, forKey: .hasUnread)
+        self.userId = try container.decodeIfPresent(String.self, forKey: .userId)
+        self.includesInstructions = container.contains(.instructions)
+        self.instructions = try container.decodeIfPresent(String.self, forKey: .instructions)
+        self.instructionsVersion = includesInstructions ? summaryVersion : nil
+        self.assistantId = try container.decodeIfPresent(String.self, forKey: .assistantId)
+        self.source = try container.decodeIfPresent(String.self, forKey: .source)
+        self.sourceConversationId = try container.decodeIfPresent(String.self, forKey: .sourceConversationId)
+        self.tools = try container.decodeIfPresent([ToolReference].self, forKey: .tools)
+        self.delegation = try container.decodeIfPresent(DelegationSettings.self, forKey: .delegation)
+    }
+
+    public init(
+        id: String,
+        title: String,
+        model: String,
+        createdAt: String? = nil,
+        lastActivityAt: String? = nil,
+        lastActivityType: String? = nil,
+        summaryVersion: Int? = nil,
+        lastReadMessageSequence: Int? = nil,
+        latestMessageSequence: Int? = nil,
+        hasUnread: Bool? = nil,
+        userId: String? = nil,
+        instructions: String? = nil,
+        includesInstructions: Bool = true,
+        instructionsVersion: Int? = nil,
+        assistantId: String? = nil,
+        source: String? = nil,
+        sourceConversationId: String? = nil,
+        tools: [ToolReference]? = nil,
+        delegation: DelegationSettings? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.model = model
+        self.createdAt = createdAt
+        self.lastActivityAt = lastActivityAt
+        self.lastActivityType = lastActivityType
+        self.summaryVersion = summaryVersion
+        self.lastReadMessageSequence = lastReadMessageSequence
+        self.latestMessageSequence = latestMessageSequence
+        self.hasUnread = hasUnread
+        self.userId = userId
+        self.includesInstructions = includesInstructions
+        self.instructions = instructions
+        self.instructionsVersion = includesInstructions ? instructionsVersion ?? summaryVersion : nil
+        self.assistantId = assistantId
+        self.source = source
+        self.sourceConversationId = sourceConversationId
+        self.tools = tools
+        self.delegation = delegation
+    }
+
+    public func preservingOmittedInstructions(from current: Chat?) -> Chat {
+        guard !includesInstructions, let current, current.id == id else { return self }
+        var result = self
+        result.instructions = current.instructions
+        result.includesInstructions = current.includesInstructions
+        result.instructionsVersion = current.instructionsVersion
+        return result
+    }
+
+    public func mergingHydratedInstructions(from detail: Chat) -> Chat {
+        guard id == detail.id, detail.includesInstructions else { return self }
+        let hasNewerInstructions: Bool
+        if let currentVersion = instructionsVersion, let incomingVersion = detail.instructionsVersion {
+            hasNewerInstructions = incomingVersion > currentVersion
+        } else {
+            hasNewerInstructions = false
+        }
+        guard !includesInstructions || hasNewerInstructions else { return self }
+        var result = self
+        result.instructions = detail.instructions
+        result.includesInstructions = true
+        result.instructionsVersion = detail.instructionsVersion
+        return result
+    }
+
+    public var activityDate: Date? {
+        Self.dateFormatter.date(from: lastActivityAt ?? createdAt ?? "")
+    }
+
+    public var createdDate: Date? {
+        Self.dateFormatter.date(from: createdAt ?? "")
+    }
+
+    private static let dateFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(title, forKey: .title)
+        try container.encode(model, forKey: .model)
+        try container.encodeIfPresent(createdAt, forKey: .createdAt)
+        try container.encodeIfPresent(lastActivityAt, forKey: .lastActivityAt)
+        try container.encodeIfPresent(lastActivityType, forKey: .lastActivityType)
+        try container.encodeIfPresent(summaryVersion, forKey: .summaryVersion)
+        try container.encodeIfPresent(lastReadMessageSequence, forKey: .lastReadMessageSequence)
+        try container.encodeIfPresent(latestMessageSequence, forKey: .latestMessageSequence)
+        try container.encodeIfPresent(hasUnread, forKey: .hasUnread)
+        try container.encodeIfPresent(userId, forKey: .userId)
+        if includesInstructions { try container.encode(instructions, forKey: .instructions) }
+        try container.encodeIfPresent(assistantId, forKey: .assistantId)
+        try container.encodeIfPresent(source, forKey: .source)
+        try container.encodeIfPresent(sourceConversationId, forKey: .sourceConversationId)
+        try container.encodeIfPresent(tools, forKey: .tools)
+        try container.encodeIfPresent(delegation, forKey: .delegation)
+    }
+
+    private static func decodeFlexibleIntIfPresent(
+        from container: KeyedDecodingContainer<CodingKeys>,
+        forKey key: CodingKeys
+    ) throws -> Int? {
+        if !(container.contains(key)), true {
+            return nil
+        }
+
+        if try container.decodeNil(forKey: key) {
+            return nil
+        }
+
+        if let intValue = try? container.decode(Int.self, forKey: key) {
+            return intValue
+        }
+
+        if let stringValue = try? container.decode(String.self, forKey: key) {
+            return Int(stringValue)
+        }
+
+        return nil
+    }
+}

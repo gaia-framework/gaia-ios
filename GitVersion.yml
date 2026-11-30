@@ -1,0 +1,15 @@
+workflow: GitFlow/v1
+tag-prefix: '^[vV]?'
+update-build-number: false
+branches:
+  main:
+    regex: ^(main|master)$
+    mode: ContinuousDeployment
+  develop:
+    label: alpha
+  release:
+    label: beta
+    source-branches: [develop, main]
+  hotfix:
+    label: beta
+    source-branches: [main]

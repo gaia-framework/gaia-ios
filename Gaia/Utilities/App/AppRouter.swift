@@ -1,0 +1,196 @@
+import Foundation
+
+@MainActor
+class AppRouter: ObservableObject {
+    nonisolated static let pendingShortcutActionKey = "gaia.pendingShortcutAction"
+
+    enum ShortcutAction: String {
+        case voiceCall
+        case newChat
+        case cameraChat
+    }
+
+    struct NewChatRequest: Equatable {
+        let id: UUID
+        let opensCamera: Bool
+    }
+
+    @Published var currentScreen: AppScreen = .launching
+    @Published var activeConversationDestination: ConversationDestination?
+    @Published var voiceCallRequestId: UUID?
+    @Published var newChatRequest: NewChatRequest?
+    @Published var connectedDevicesRequestId: UUID?
+    @Published var integrationRefreshToken = UUID()
+    @Published var googleIntegrationCallback: URL?
+    @Published var microsoftIntegrationCallback: URL?
+
+    private var pushObserverToken: NSObjectProtocol?
+
+    struct ConversationDestination: Hashable, Identifiable {
+        let id: String
+        let runId: String?
+        let approvalRequestId: String?
+    }
+
+    enum AppScreen {
+        case launching
+        case login
+        case home
+    }
+
+    init() {
+        pushObserverToken = NotificationCenter.default.addObserver(
+            forName: .gaiaPushNotificationOpened,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let self else { return }
+            Task { @MainActor in
+                self.handlePushNotificationOpen(notification.userInfo)
+            }
+        }
+    }
+
+    deinit {
+        if let pushObserverToken {
+            NotificationCenter.default.removeObserver(pushObserverToken)
+        }
+    }
+
+    /// Handles deep links from native shortcuts, notifications, and account linking.
+    func handleDeepLink(url: URL) {
+        print("Handling deep link path: \(url.scheme ?? "unknown")://\(url.host ?? "unknown")\(url.path)")
+        if GoogleIntegrationCallback.isEndpoint(url) {
+            if GoogleIntegrationCallback.hasGoogleFields(url) {
+                if MicrosoftIntegrationCallback.transactionId(url) != nil { microsoftIntegrationCallback = url }
+                else if GoogleIntegrationCallback.transactionId(url) != nil { googleIntegrationCallback = url }
+                else { return }
+            }
+            integrationRefreshToken = UUID()
+            return
+        }
+
+        if url.scheme == "gaiaai" && url.host == "connected-devices" {
+            requestConnectedDevices()
+            return
+        }
+
+        if url.scheme == "gaiaai" && url.host == "voice-call" {
+            requestVoiceCall()
+            return
+        }
+
+        if url.scheme == "gaiaai" && url.host == "new-chat" {
+            requestNewChat(opensCamera: false)
+            return
+        }
+
+        if url.scheme == "gaiaai" && url.host == "camera-chat" {
+            requestNewChat(opensCamera: true)
+            return
+        }
+
+        if let destination = conversationDestination(from: url) {
+            openConversation(destination)
+        }
+    }
+
+    /// Navigate to the Home screen
+    func navigateToHome() {
+        currentScreen = .home
+    }
+
+    func navigateToLogin() {
+        currentScreen = .login
+    }
+
+    @discardableResult
+    func consumePendingShortcutAction() -> Bool {
+        guard currentScreen == .home,
+              let rawAction = UserDefaults.standard.string(forKey: Self.pendingShortcutActionKey) else {
+            return false
+        }
+
+        UserDefaults.standard.removeObject(forKey: Self.pendingShortcutActionKey)
+
+        switch ShortcutAction(rawValue: rawAction) {
+        case .voiceCall:
+            requestVoiceCall()
+        case .newChat:
+            requestNewChat(opensCamera: false)
+        case .cameraChat:
+            requestNewChat(opensCamera: true)
+        case nil:
+            break
+        }
+
+        return true
+    }
+
+    func consumeActiveConversationDestination() -> ConversationDestination? {
+        let destination = activeConversationDestination
+        activeConversationDestination = nil
+        return destination
+    }
+
+    private func handlePushNotificationOpen(_ userInfo: [AnyHashable: Any]?) {
+        if let rawURL = userInfo?[PushNotificationManager.notificationURLUserInfoKey] as? String,
+           let url = resolvedURL(from: rawURL),
+           let destination = conversationDestination(from: url) {
+            openConversation(destination)
+        }
+    }
+
+    func openConversation(_ destination: ConversationDestination) {
+        activeConversationDestination = destination
+    }
+
+    private func requestVoiceCall() {
+        voiceCallRequestId = UUID()
+    }
+
+    private func requestNewChat(opensCamera: Bool) {
+        newChatRequest = NewChatRequest(id: UUID(), opensCamera: opensCamera)
+    }
+
+    func requestConnectedDevices() {
+        connectedDevicesRequestId = UUID()
+    }
+
+    private func resolvedURL(from rawValue: String) -> URL? {
+        if let url = URL(string: rawValue), url.scheme != nil {
+            return url
+        }
+
+        let trimmedBaseURL = AppConfig.baseURL
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !trimmedBaseURL.isEmpty else {
+            return URL(string: rawValue)
+        }
+
+        return URL(string: trimmedBaseURL + rawValue)
+    }
+
+    private func conversationId(from url: URL) -> String? {
+        let pathComponents = url.path.split(separator: "/")
+        if let index = pathComponents.firstIndex(of: "conversations"), pathComponents.indices.contains(index + 1) {
+            return String(pathComponents[index + 1])
+        }
+
+        return nil
+    }
+
+    private func conversationDestination(from url: URL) -> ConversationDestination? {
+        guard let conversationId = conversationId(from: url) else {
+            return nil
+        }
+
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+
+        return ConversationDestination(
+            id: conversationId,
+            runId: components?.queryItems?.first(where: { $0.name == "runId" })?.value,
+            approvalRequestId: components?.queryItems?.first(where: { $0.name == "approvalRequestId" })?.value
+        )
+    }
+}

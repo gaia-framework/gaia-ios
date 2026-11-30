@@ -1,0 +1,78 @@
+import GaiaSDK
+import Foundation
+
+struct VoiceClipUpdate: Sendable {
+    static let notification = Notification.Name("gaia.voice.clip.updated")
+    let sessionId: String
+    let entryId: String
+}
+
+enum VoiceConnectionState: String, Sendable { case idle, connecting, active, recovering, closing, closed, failed }
+
+/// Saved typed messages remain separate from provider transcript evidence.
+struct VoiceTypedInput: Sendable, Equatable {
+    let messageId: String
+    let text: String
+    let imageMediaIds: [String]
+    let afterCaptionId: String?
+}
+
+struct VoiceCaptionRow: Identifiable, Sendable {
+    let id: String
+    let speaker: String
+    let text: String
+
+    init(_ caption: VoiceCaption) {
+        id = caption.id; speaker = caption.speaker; text = caption.text
+    }
+
+    init(_ input: VoiceTypedInput) {
+        id = "typed:\(input.messageId)"; speaker = "user"
+        let images = input.imageMediaIds.count
+        let label = images == 1 ? "1 image attached" : "\(images) images attached"
+        text = images == 0 ? input.text : [input.text, label].filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+}
+
+struct LiveVoiceState: Sendable {
+    var connection: VoiceConnectionState = .idle
+    var sessionId: String?
+    var conversationId: String?
+    var epoch = 0
+    var generation = 0
+    var muted = false
+    var outputMuted = false
+    var recordingAllowed = false
+    var recordingActive = false
+    var recordingStatus = "off"
+    var recordingWarning: String?
+    var restoredContext = false
+    var duration: TimeInterval = 0
+    var captions: [VoiceCaption] = []
+    var typedInputs: [VoiceTypedInput] = []
+    var recordings: [VoiceRecording] = []
+    var taskRunIds: [String] = []
+    var error: String?
+    var pendingText = false
+    var usageSeconds: Double?
+    var usageComplete = false
+    var inputLevel: Float = 0
+    var outputLevel: Float = 0
+}
+
+extension LiveVoiceState {
+    var captionRows: [VoiceCaptionRow] {
+        let anchored = Dictionary(grouping: typedInputs, by: \.afterCaptionId)
+        var rows = (anchored[nil] ?? []).map(VoiceCaptionRow.init)
+        for caption in captions {
+            rows.append(VoiceCaptionRow(caption))
+            rows.append(contentsOf: (anchored[caption.id] ?? []).map(VoiceCaptionRow.init))
+        }
+        let ids = Set(captions.map(\.id))
+        rows.append(contentsOf: typedInputs.filter {
+            guard let anchor = $0.afterCaptionId else { return false }
+            return !ids.contains(anchor)
+        }.map(VoiceCaptionRow.init))
+        return rows
+    }
+}

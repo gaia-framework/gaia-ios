@@ -1,0 +1,551 @@
+import GaiaSDK
+import Foundation
+import XCTest
+@testable import Gaia
+
+final class LiveVoiceTests: XCTestCase {
+    func testStandaloneCallPersistsExplicitDelegationChoiceAndTaskSettings() async throws {
+        for enabled in [false, true] {
+            let service = VoiceConversationFixture()
+            let configuration = try standaloneConfiguration(delegation: DelegationSettings(enabled: enabled))
+            let chat = try await configuration.resolveConversation(using: service)
+            XCTAssertEqual(service.created.count, 1)
+            XCTAssertTrue(service.fetched.isEmpty)
+            XCTAssertEqual(chat.delegation?.enabled, enabled)
+            XCTAssertEqual(chat.model, "openai/gpt-6.1-sol")
+            XCTAssertEqual(chat.instructions, "Keep replies concise.")
+            XCTAssertNil(chat.assistantId)
+        }
+    }
+
+    func testInlineCallKeepsExistingConversationDelegationEvenWithDifferentSetupChoice() async throws {
+        let service = VoiceConversationFixture()
+        service.existing = Chat(id: "existing", title: "Existing", model: "chat-model",
+                                assistantId: "assistant", delegation: DelegationSettings(enabled: false))
+        var configuration = try standaloneConfiguration(delegation: DelegationSettings(enabled: true))
+        configuration = VoiceCallConfiguration(model: configuration.model, voice: configuration.voice,
+            conversationId: "existing", reasoningModel: configuration.reasoningModel,
+            instructions: configuration.instructions, delegation: configuration.delegation)
+        let chat = try await configuration.resolveConversation(using: service)
+        XCTAssertEqual(service.fetched, ["existing"])
+        XCTAssertTrue(service.created.isEmpty)
+        XCTAssertEqual(chat.delegation?.enabled, false)
+        XCTAssertEqual(chat.assistantId, "assistant")
+        XCTAssertEqual(chat.model, "chat-model")
+    }
+
+    func testUnspecifiedCallDelegationPreservesServerDefaultAndCreationFailurePropagates() async throws {
+        let service = VoiceConversationFixture()
+        let configuration = try standaloneConfiguration(delegation: nil)
+        let chat = try await configuration.resolveConversation(using: service)
+        XCTAssertNil(chat.delegation)
+        service.failCreation = true
+        do {
+            _ = try await configuration.resolveConversation(using: service)
+            XCTFail("Creation failure must stop setup instead of starting an unconfigured call")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .cannotConnectToHost)
+        }
+    }
+
+    private func standaloneConfiguration(delegation: DelegationSettings?) throws -> VoiceCallConfiguration {
+        let json = #"{"id":"openai:gpt-live-1","displayName":"GPT Live 1","provider":"openai","providerModel":"gpt-live-1","runtime":"live","protocolVersion":1,"websocketRoute":"/live","voices":[{"id":"marin","displayName":"Marin"}],"defaultVoice":"marin","audio":{"encoding":"pcm16le","sampleRate":24000,"channels":1},"capabilities":{"continuousAudio":true,"delegatedWork":true,"textContext":true,"assistantRecording":true,"fullCallRecording":false},"availability":{"configured":true,"access":"unverified"}}"#
+        let model = try JSONDecoder().decode(VoiceModel.self, from: Data(json.utf8))
+        return VoiceCallConfiguration(model: model, voice: "marin", conversationId: nil,
+            reasoningModel: "openai/gpt-6.1-sol", instructions: "Keep replies concise.", delegation: delegation)
+    }
+
+    func testEstablishedRoomLossKeepsRtcAndOnlyStartupCanUseAdvertisedFallback() {
+        let enabled = VoiceAppTransports(supported: ["websocket", "webrtc"], preferred: "webrtc", websocketFallbackEnabled: true)
+        XCTAssertFalse(enabled.permitsFallback(startupFailure: false))
+        XCTAssertTrue(enabled.permitsFallback(startupFailure: true))
+        XCTAssertFalse(VoiceAppTransports(supported: ["webrtc"], preferred: "webrtc", websocketFallbackEnabled: true).permitsFallback(startupFailure: true))
+        XCTAssertFalse(VoiceAppTransports(supported: ["websocket", "webrtc"], preferred: "webrtc", websocketFallbackEnabled: false).permitsFallback(startupFailure: true))
+    }
+
+    func testRecoveryWaitsForAnUnexpiredOwnerEvenWhenTheSessionIsDisconnected() throws {
+        let session = try recoverySession(status: "disconnected", lease: 2_000)
+        XCTAssertEqual(session.recoveryAdmission(sessionId: "call", conversationId: "chat", modelId: "openai:gpt-live-1", voice: "marin", nowMs: 1_000), .waiting)
+        XCTAssertEqual(session.recoveryAdmission(sessionId: "call", conversationId: "chat", modelId: "openai:gpt-live-1", voice: "marin", nowMs: 2_000), .available)
+    }
+
+    func testRecoveryRejectsEndedOrMismatchedSessionInsteadOfCreatingAnotherCall() throws {
+        for status in ["connecting", "active", "closing", "disconnected", "closed"] {
+            let session = try recoverySession(status: status, lease: 0)
+            XCTAssertEqual(session.recoveryAdmission(sessionId: "call", conversationId: "chat", modelId: "openai:gpt-live-1", voice: "marin", nowMs: 1_000), status == "closed" ? .unavailable : .available)
+            XCTAssertEqual(session.recoveryAdmission(sessionId: "other", conversationId: "chat", modelId: "openai:gpt-live-1", voice: "marin", nowMs: 1_000), .unavailable)
+            XCTAssertEqual(session.recoveryAdmission(sessionId: "call", conversationId: "other", modelId: "openai:gpt-live-1", voice: "marin", nowMs: 1_000), .unavailable)
+            XCTAssertEqual(session.recoveryAdmission(sessionId: "call", conversationId: "chat", modelId: "other", voice: "marin", nowMs: 1_000), .unavailable)
+            XCTAssertEqual(session.recoveryAdmission(sessionId: "call", conversationId: "chat", modelId: "openai:gpt-live-1", voice: "other", nowMs: 1_000), .unavailable)
+        }
+    }
+
+    func testOlderSnapshotsWithoutLeaseRemainDecodable() throws {
+        let session = try recoverySession(status: "disconnected", lease: nil)
+        XCTAssertNil(session.leaseExpiresAt)
+        XCTAssertEqual(session.recoveryAdmission(sessionId: "call", conversationId: "chat", modelId: "openai:gpt-live-1", voice: "marin", nowMs: 1_000), .available)
+    }
+
+    private func recoverySession(status: String, lease: Double?) throws -> VoiceSessionSnapshot.Session {
+        let owner = lease.map { ",\"leaseExpiresAt\":\($0)" } ?? ""
+        let payload = Data(#"{"sessionId":"call","conversationId":"chat","modelId":"openai:gpt-live-1","voice":"marin","epoch":2,"generation":2,"status":"\#(status)","usageComplete":false,"recordingStatus":"off"\#(owner)}"#.utf8)
+        return try JSONDecoder().decode(VoiceSessionSnapshot.Session.self, from: payload)
+    }
+
+    func testCallHistoryDecodesAudioOnlySessionsWithoutInventingCaptionEntries() throws {
+        let payload = Data(#"{"sessions":[{"sessionId":"silent","conversationId":"chat","modelId":"openai:gpt-live-1","voice":"marin","status":"closed","startedAt":1789110000123,"updatedAt":1789110001123,"recordingStatus":"available"}],"nextCursor":"silent"}"#.utf8)
+        let page = try JSONDecoder().decode(VoiceSessionPage.self, from: payload)
+        XCTAssertEqual(page.sessions.first?.id, "silent")
+        XCTAssertEqual(page.sessions.first?.startedAt, 1789110000123)
+        XCTAssertEqual(page.nextCursor, "silent")
+        let empty = try JSONDecoder().decode(VoiceSessionPage.self, from: Data(#"{"sessions":[]}"#.utf8))
+        XCTAssertNil(empty.nextCursor)
+    }
+
+    func testImageInputCarriesMediaIdentityAndCommandCorrelationWithoutImageBytes() throws {
+        var codec = LiveVoiceProtocol()
+        _ = try codec.accept(event("voice.session.ready", sequence: 1))
+        let bytes = try codec.command("voice.input.text", payload: [
+            "text": .string("Read the image"), "imageMediaIds": .array([.string("gaia-media")])
+        ], id: "image-command")
+        let command = try JSONDecoder().decode([String: JSONValue].self, from: bytes)
+        XCTAssertEqual(command["payload"]?.objectValue?["imageMediaIds"], .array([.string("gaia-media")]))
+        XCTAssertEqual(command["id"], .string("image-command"))
+        XCTAssertEqual(command["epoch"], .number(1))
+        XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains("data:image"))
+    }
+
+    func testLocalMuteDiscardsBufferedAndLateMicrophoneData() throws {
+        let input = LiveMicrophoneBuffer()
+        input.start(muted: false)
+        let old = try XCTUnwrap(input.token)
+        try input.append(Data(repeating: 7, count: 1_920), token: old, level: 1)
+        input.setMuted(true)
+        try input.append(Data(repeating: 9, count: 1_920), token: old, level: 1)
+        XCTAssertEqual(input.takeChunk(), Data(repeating: 0, count: 1_920))
+        XCTAssertEqual(input.inputLevel, 0)
+        input.setMuted(false)
+        try input.append(Data(repeating: 9, count: 1_920), token: old, level: 1)
+        XCTAssertEqual(input.takeChunk(), Data(repeating: 0, count: 1_920))
+        try input.append(Data(repeating: 3, count: 1_920), token: XCTUnwrap(input.token), level: 1)
+        XCTAssertEqual(input.takeChunk(), Data(repeating: 3, count: 1_920))
+        input.stop()
+        XCTAssertNil(input.takeChunk())
+    }
+
+    func testNativeTapBatchAndPacingRemainderStayWithinCaptureBound() throws {
+        let input = LiveMicrophoneBuffer()
+        input.start(muted: false)
+        let token = try XCTUnwrap(input.token)
+        // Actual failing simulator batch: 1,472 queued samples plus 2,464 converted samples.
+        let remainder = Data(repeating: 7, count: 2_944)
+        let nativeTap = Data(repeating: 9, count: 4_928)
+        try input.append(remainder, token: token, level: 0.5)
+        try input.append(nativeTap, token: token, level: 0.5)
+        var delivered = Data()
+        for _ in 0..<4 { delivered.append(try XCTUnwrap(input.takeChunk())) }
+        XCTAssertEqual(delivered, (remainder + nativeTap).prefix(7_680))
+        XCTAssertEqual(input.inputLevel, 0.5)
+        input.setMuted(true)
+        XCTAssertEqual(input.takeChunk(), Data(repeating: 0, count: 1_920))
+    }
+
+    func testMicrophoneBacklogRemainsBounded() throws {
+        let input = LiveMicrophoneBuffer()
+        input.start(muted: false)
+        let token = try XCTUnwrap(input.token)
+        try input.append(Data(repeating: 0, count: 9_600), token: token, level: 0)
+        XCTAssertThrowsError(try input.append(Data([0, 0]), token: token, level: 0))
+        XCTAssertEqual(input.takeChunk(), Data(repeating: 0, count: 1_920))
+    }
+
+    func testSharedAudioFrameGoldenAndCompleteSamples() throws {
+        let frame = VoiceAudioFrame(sequence: 7, sampleOffset: 960, capturedAtMs: 40, pcm: Data([0, 128, 255, 127]))
+        let bytes = try frame.encoded()
+        XCTAssertEqual(bytes.map { String(format: "%02x", $0) }.joined(),
+            "4741495601002000070000000000000000008e400000000000004440040000000080ff7f")
+        XCTAssertEqual(try VoiceAudioFrame.decode(bytes), frame)
+        XCTAssertThrowsError(try VoiceAudioFrame(sequence: 0, sampleOffset: 0, capturedAtMs: 0, pcm: Data([1])).encoded())
+        XCTAssertThrowsError(try VoiceAudioFrame(sequence: 0, sampleOffset: 0, capturedAtMs: .nan, pcm: Data([0, 0])).encoded())
+        var malformed = bytes
+        malformed[5] = 1
+        XCTAssertThrowsError(try VoiceAudioFrame.decode(malformed))
+        XCTAssertThrowsError(try VoiceAudioFrame.decode(Data(bytes.dropLast())))
+    }
+
+    func testStartupRequiresReadyAndFencesOldConnections() throws {
+        var codec = LiveVoiceProtocol()
+        XCTAssertNil(try codec.accept(event("voice.audio.delta", sequence: 0)))
+        XCTAssertThrowsError(try codec.audio(Data([0, 0]), capturedAtMs: 0))
+        XCTAssertNotNil(try codec.accept(event("voice.session.ready", sequence: 1)))
+        XCTAssertNil(try codec.accept(event("voice.session.ready", sequence: 2)))
+        XCTAssertNil(try codec.accept(event("voice.audio.delta", sequence: 3, generation: 2)))
+        XCTAssertNotNil(try codec.accept(event("voice.audio.delta", sequence: 3)))
+        XCTAssertNil(try codec.accept(event("voice.audio.delta", sequence: 3)))
+        XCTAssertNotNil(try codec.accept(event("future.extension", sequence: 4)))
+        XCTAssertThrowsError(try codec.accept(event("voice.audio.delta", sequence: 5, version: 2)))
+    }
+
+    func testNestedPayloadCommandCorrelationAndAudioOffsets() throws {
+        var codec = LiveVoiceProtocol()
+        _ = try codec.accept(event("voice.session.ready", sequence: 1))
+        let accepted = try XCTUnwrap(codec.accept(event("voice.command.accepted", sequence: 2,
+            commandId: "typed-1", payload: ["accepted": .bool(true)])))
+        XCTAssertEqual(accepted.commandId, "typed-1")
+        XCTAssertEqual(accepted.payload["accepted"], .bool(true))
+        let command = try JSONDecoder().decode([String: JSONValue].self,
+            from: codec.command("voice.input.text", payload: ["text": .string("hello")], id: "typed-1"))
+        XCTAssertEqual(command["id"], .string("typed-1"))
+        XCTAssertEqual(command["sessionId"], .string("session"))
+        XCTAssertEqual(command["payload"]?.objectValue?["text"], .string("hello"))
+        let first = try VoiceAudioFrame.decode(codec.audio(Data(repeating: 0, count: 1_920), capturedAtMs: 0))
+        let second = try VoiceAudioFrame.decode(codec.audio(Data(repeating: 0, count: 1_920), capturedAtMs: 40))
+        XCTAssertEqual(first.sampleOffset, 0)
+        XCTAssertEqual(second.sampleOffset, 960)
+        XCTAssertEqual(second.sequence, 1)
+        XCTAssertThrowsError(try codec.command("voice.input.text", payload: ["text": .string(String(repeating: "\n", count: 12_000))]))
+    }
+
+    func testCaptionRevisionsKeepOverlapAndStableRows() {
+        func caption(_ id: String, _ speaker: String, _ index: Int, _ revision: Int, _ text: String) -> VoiceCaption {
+            VoiceCaption(id: id, messageId: "message-\(id)", sessionId: "session", epoch: 1, speaker: speaker,
+                index: index, revision: revision, text: text, startMs: 100, endMs: 300, partial: true)
+        }
+        let input = caption("user", "user", 0, 1, " wait")
+        let output = caption("assistant", "assistant", 1, 1, "Hello")
+        let revised = caption("user", "user", 0, 3, " wait  please")
+        let result = VoiceCaption.merge([input, output], [revised, input])
+        XCTAssertEqual(result.map(\.id), ["user", "assistant"])
+        XCTAssertEqual(result.map(\.text), [" wait  please", "Hello"])
+        XCTAssertEqual(result[0].messageId, input.messageId)
+    }
+
+    func testCaptionReplayAndSnapshotDoNotDuplicateCanonicalEntries() throws {
+        func event(_ id: String, revision: Int, index: Int, text: String) throws -> LiveVoiceEnvelope {
+            let entry = VoiceCaption(id: id, messageId: "message-\(id)", sessionId: "session", epoch: 1,
+                speaker: "assistant", index: index, revision: revision, text: text,
+                startMs: Double(index * 5_000), endMs: Double(index * 5_000 + 1_000), partial: false)
+            let payload = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(entry))
+            let data = try JSONEncoder().encode(JSONValue.object([
+                "version": .number(1), "type": .string("conversation.entry.updated"),
+                "sessionId": .string("session"), "epoch": .number(1), "generation": .number(1),
+                "sequence": .number(Double(revision)), "payload": .object(["entry": payload])
+            ]))
+            return try JSONDecoder().decode(LiveVoiceEnvelope.self, from: data)
+        }
+        var state = LiveVoiceState()
+        state.sessionId = "session"
+        let first = try event("first", revision: 2, index: 0, text: "Copper lantern ready.")
+        try LiveVoiceProjection.apply(first, to: &state)
+        try LiveVoiceProjection.apply(first, to: &state)
+        // Equal words from a distinct backend entry must not be silently discarded.
+        try LiveVoiceProjection.apply(event("second", revision: 3, index: 1, text: "Copper lantern ready."), to: &state)
+        let saved = state.captions
+        try LiveVoiceProjection.apply(event("first", revision: 1, index: 0, text: "Copper"), to: &state)
+        let entries = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(saved))
+        let snapshotData = try JSONEncoder().encode(JSONValue.object([
+            "session": .object(["sessionId": .string("session"), "conversationId": .string("chat"),
+                "modelId": .string("openai:gpt-live-1"), "voice": .string("marin"),
+                "epoch": .number(1), "generation": .number(1), "status": .string("closed"),
+                "usageComplete": .bool(true), "recordingStatus": .string("ready")]),
+            "entries": entries, "recordings": .array([]), "tasks": .array([])
+        ]))
+        let snapshot = try JSONDecoder().decode(VoiceSessionSnapshot.self, from: snapshotData)
+        LiveVoiceProjection.restore(snapshot, recordings: [], to: &state)
+        LiveVoiceProjection.restore(snapshot, recordings: [], to: &state)
+        XCTAssertEqual(state.captions.map(\.id), ["first", "second"])
+        XCTAssertEqual(state.captions.map(\.text), ["Copper lantern ready.", "Copper lantern ready."])
+        XCTAssertEqual(state.captions.map(\.revision), [2, 3])
+    }
+
+    func testRuntimeRoutingNeverUsesModelNameSubstrings() throws {
+        let objectCatalog = #"{"name":"google","enabled":true,"defaultModel":"gemini-live","models":[{"id":"gemini-live","displayName":"Gemini"}],"defaultVoice":"voice","voices":[]}"#
+        XCTAssertEqual(try JSONDecoder().decode(RealtimeProviderInfo.self, from: Data(objectCatalog.utf8)).models, ["gemini-live"])
+        let legacy = RealtimeProviderInfo(name: "google", enabled: true, defaultModel: "gemini-live",
+            models: ["gemini-live", "gpt-live-looking-name"], defaultVoice: "voice", voices: [])
+        for model in VoiceModel.legacy(legacy) {
+            XCTAssertTrue(model.compatible)
+            XCTAssertFalse(model.isLive)
+            XCTAssertEqual(model.websocketRoute, "/realtime")
+        }
+        let json = #"{"id":"openai:gpt-live-1","displayName":"GPT Live 1","provider":"openai","providerModel":"gpt-live-1","runtime":"live","protocolVersion":1,"websocketRoute":"/live","voices":[{"id":"marin","displayName":"Marin"}],"defaultVoice":"marin","audio":{"encoding":"pcm16le","sampleRate":24000,"channels":1},"capabilities":{"continuousAudio":true,"delegatedWork":true,"textContext":true,"assistantRecording":true,"fullCallRecording":false},"availability":{"configured":true,"access":"unverified"}}"#
+        let model = try JSONDecoder().decode(VoiceModel.self, from: Data(json.utf8))
+        XCTAssertTrue(model.isLive && model.compatible)
+        for names in [nil, [], ["memory"]] as [[String]?] {
+            let bytes = try LiveVoiceProtocol().configure(model: model, conversationId: "conversation", voice: "marin",
+                recoverSessionId: nil, toolNames: names, voiceInstructions: "Speak Spanish.")
+            let command = try JSONDecoder().decode([String: JSONValue].self, from: bytes)
+            XCTAssertEqual(command["payload"]?.objectValue?["voiceInstructions"], .string("Speak Spanish."))
+            XCTAssertEqual(command["payload"]?.objectValue?["tools"],
+                names.map { .array($0.map { .object(["name": .string($0)]) }) })
+        }
+        for recovery in [nil, "previous-call"] as [String?] {
+            for enabled in [false, true] {
+                let codec = LiveVoiceProtocol(conversationId: "conversation", recoverSessionId: recovery,
+                    supportsRtc: true, supportsSubagents: enabled)
+                let bytes = try codec.configure(model: model, conversationId: "conversation", voice: "marin", recoverSessionId: recovery)
+                let command = try JSONDecoder().decode([String: JSONValue].self, from: bytes)
+                let capabilities = command["payload"]?.objectValue?["clientCapabilities"]?.objectValue
+                XCTAssertEqual(capabilities?["subagents"], enabled ? .bool(true) : nil)
+                XCTAssertEqual(capabilities?["transports"], .array([.string("webrtc"), .string("websocket")]))
+            }
+        }
+        XCTAssertThrowsError(try LiveVoiceProtocol().configure(model: model, conversationId: "conversation", voice: "marin",
+            recoverSessionId: nil, toolNames: ["memory", "memory"]))
+        XCTAssertThrowsError(try LiveVoiceProtocol().configure(model: model, conversationId: "conversation", voice: "marin",
+            recoverSessionId: nil, voiceInstructions: String(repeating: "x", count: 8_001)))
+        XCTAssertFalse(model.capabilities.fullCallRecording)
+        let incompatible = try JSONDecoder().decode(VoiceModel.self, from: Data(json.replacingOccurrences(of: "24000", with: "16000").utf8))
+        XCTAssertFalse(incompatible.compatible)
+        XCTAssertThrowsError(try LiveVoiceProtocol().configure(model: incompatible, conversationId: "conversation", voice: "marin", recoverSessionId: nil))
+    }
+
+    func testMediaAdmissionDoesNotEnableInputAndFencesStaleGrants() throws {
+        var codec = LiveVoiceProtocol(conversationId: "conversation", supportsRtc: true)
+        let grant: [String: JSONValue] = ["grant": .object([
+            "transport": .string("webrtc"), "mediaGeneration": .number(1), "url": .string("wss://rtc.example"),
+            "token": .string("fixture"), "room": .string("room"), "identity": .string("client"),
+            "assistantIdentity": .string("worker"), "assistantTrack": .string("assistant"), "microphoneTrack": .string("microphone")
+        ])]
+        XCTAssertNotNil(try codec.accept(event("voice.session.media", sequence: 2, payload: grant)))
+        XCTAssertEqual(codec.sessionId, "session")
+        XCTAssertThrowsError(try codec.audio(Data([0, 0]), capturedAtMs: 0))
+        XCTAssertThrowsError(try codec.command("voice.input.text"))
+        XCTAssertNoThrow(try codec.command("voice.media.ready", payload: ["mediaGeneration": .number(1)]))
+        var newer = grant["grant"]!.objectValue!
+        newer["mediaGeneration"] = .number(2)
+        XCTAssertNil(try codec.accept(event("voice.session.media", sequence: 1, payload: ["grant": .object(newer)])))
+        XCTAssertEqual(codec.mediaGeneration, 1)
+        XCTAssertNotNil(try codec.accept(event("voice.session.ready", sequence: 3)))
+        XCTAssertThrowsError(try codec.audio(Data([0, 0]), capturedAtMs: 0))
+        XCTAssertNoThrow(try codec.command("voice.input.text", payload: ["text": .string("hello")]))
+        var websocket = LiveVoiceProtocol()
+        XCTAssertThrowsError(try websocket.accept(event("voice.session.media", sequence: 1, payload: grant)))
+        var foreign = LiveVoiceProtocol(conversationId: "elsewhere", supportsRtc: true)
+        XCTAssertThrowsError(try foreign.accept(event("voice.session.media", sequence: 1, payload: grant)))
+        XCTAssertNil(foreign.sessionId)
+    }
+
+    func testOriginalReplayFencesOwnershipAndRevisionWithoutSynthesisFallback() throws {
+        func clip(_ revision: String, status: String = "partial", media: String = #""media-id""#) throws -> VoiceEntryReplay {
+            let json = """
+            {"sessionId":"session","entryId":"entry","scope":"message","revision":\(revision),"status":"\(status)","mediaId":\(media)}
+            """
+            return try JSONDecoder().decode(VoiceEntryReplay.self, from: Data(json.utf8))
+        }
+        let partial = try clip("3")
+        XCTAssertEqual(try partial.disposition(session: "session", entry: "entry", minimumRevision: 2),
+                       .ready(mediaId: "media-id", partial: true))
+        XCTAssertThrowsError(try partial.disposition(session: "another", entry: "entry", minimumRevision: 2))
+        XCTAssertThrowsError(try partial.disposition(session: "session", entry: "another", minimumRevision: 2))
+        XCTAssertThrowsError(try partial.disposition(session: "session", entry: "entry", minimumRevision: 4))
+        for revision in ["null", "-1"] {
+            XCTAssertThrowsError(try clip(revision).disposition(session: "session", entry: "entry", minimumRevision: -1))
+        }
+        XCTAssertEqual(try clip("4", status: "preparing", media: "null")
+            .disposition(session: "session", entry: "entry", minimumRevision: 3), .preparing(revision: 4))
+        XCTAssertEqual(try clip("4", status: "available", media: "null")
+            .disposition(session: "session", entry: "entry", minimumRevision: 3), .unavailable(disabled: false))
+        XCTAssertEqual(try clip("4", status: "disabled", media: "null")
+            .disposition(session: "session", entry: "entry", minimumRevision: 3), .unavailable(disabled: true))
+    }
+
+    func testQueuedMicrophonePacketCannotEscapeMuteOrCallTeardown() throws {
+        let microphone = LiveMicrophoneBuffer()
+        microphone.start(muted: false)
+        let bytes = Data(repeating: 42, count: 1_920)
+        try microphone.append(bytes, token: XCTUnwrap(microphone.token), level: 1)
+        let captured = try XCTUnwrap(microphone.takePacket())
+        XCTAssertEqual(microphone.authorize(captured.pcm, token: captured.token), bytes)
+        microphone.setMuted(true)
+        XCTAssertEqual(microphone.authorize(captured.pcm, token: captured.token), Data(repeating: 0, count: bytes.count))
+        microphone.setMuted(false)
+        XCTAssertEqual(microphone.authorize(captured.pcm, token: captured.token), Data(repeating: 0, count: bytes.count))
+        microphone.stop()
+        XCTAssertNil(microphone.authorize(captured.pcm, token: captured.token))
+    }
+
+    func testLateRecordingStatusCannotReactivateEndedCapture() throws {
+        let update = try JSONDecoder().decode(LiveVoiceEnvelope.self, from:
+            event("voice.recording.updated", sequence: 1,
+                  payload: ["fullCallActive": .bool(true), "status": .string("finalizing")]))
+        for connection: VoiceConnectionState in [.idle, .connecting, .active, .recovering, .closing, .closed, .failed] {
+            var state = LiveVoiceState()
+            state.connection = connection
+            try LiveVoiceProjection.apply(update, to: &state)
+            XCTAssertEqual(state.recordingActive, connection == .active)
+            XCTAssertEqual(state.recordingStatus, "finalizing")
+        }
+    }
+
+    func testReadyRestoresSameCallRecordingOptIn() {
+        var state = LiveVoiceState()
+        LiveVoiceProjection.readyRecording(allowed: true, active: true, to: &state)
+        XCTAssertTrue(state.recordingAllowed)
+        XCTAssertTrue(state.recordingActive)
+        XCTAssertEqual(state.recordingStatus, "active")
+    }
+
+    func testFreshReadyDoesNotInventRecordingConsent() {
+        var state = LiveVoiceState()
+        LiveVoiceProjection.readyRecording(allowed: true, active: false, to: &state)
+        XCTAssertTrue(state.recordingAllowed)
+        XCTAssertFalse(state.recordingActive)
+        XCTAssertEqual(state.recordingStatus, "off")
+    }
+
+    func testMissingRtcReceiverUsesFiniteRecoveryBudget() {
+        var health = VoiceRtcReceiverHealth()
+        XCTAssertEqual(health.observe(present: false, now: 0), .waiting)
+        XCTAssertEqual(health.observe(present: false, now: 24.99), .waiting)
+        XCTAssertEqual(health.observe(present: false, now: 25), .lost)
+    }
+
+    func testQuietRtcReceiverRemainsReady() {
+        var health = VoiceRtcReceiverHealth()
+        XCTAssertEqual(health.observe(present: true, now: 0), .ready)
+        XCTAssertEqual(health.observe(present: true, now: 900), .ready)
+    }
+
+    func testRestoredRtcReceiverStartsAFreshMissingBudget() {
+        var health = VoiceRtcReceiverHealth()
+        XCTAssertEqual(health.observe(present: false, now: 0), .waiting)
+        XCTAssertEqual(health.observe(present: true, now: 20), .ready)
+        XCTAssertEqual(health.observe(present: false, now: 30), .waiting)
+        XCTAssertEqual(health.observe(present: false, now: 54), .waiting)
+        XCTAssertEqual(health.observe(present: false, now: 55), .lost)
+    }
+
+    func testSavedTypedCaptionKeepsMessageIdentityAndPositionWithoutChangingSpeechEvidence() throws {
+        var state = LiveVoiceState()
+        state.sessionId = "session"; state.conversationId = "conversation"; state.epoch = 1; state.generation = 1
+        state.pendingText = true
+        let payload: [String: JSONValue] = ["messageId": .string("typed-message"), "role": .string("user"),
+            "provenance": .string("typed"), "content": .array([.object(["type": .string("text"), "text": .string("My correction")])])]
+        let saved = try JSONDecoder().decode(LiveVoiceEnvelope.self, from: event("message.persisted", sequence: 2, payload: payload))
+        try LiveVoiceProjection.apply(saved, to: &state)
+        state.captions = [VoiceCaption(id: "spoken", messageId: "spoken-message", sessionId: "session", epoch: 1,
+            speaker: "assistant", index: 9, revision: 3, text: "Answer", startMs: 100, endMs: 300, partial: false)]
+        try LiveVoiceProjection.apply(saved, to: &state)
+        XCTAssertEqual(state.captionRows.map(\.id), ["typed:typed-message", "spoken"])
+        XCTAssertEqual(state.typedInputs.count, 1)
+        XCTAssertEqual(state.typedInputs.first?.messageId, "typed-message")
+        XCTAssertTrue(state.pendingText, "Only command acknowledgment clears pending input")
+        XCTAssertEqual(state.captions.first?.index, 9)
+        XCTAssertEqual(state.captions.first?.revision, 3)
+    }
+
+    func testTypedImageOnlyCaptionKeepsDistinctMediaIdentities() throws {
+        var state = LiveVoiceState()
+        state.sessionId = "session"; state.conversationId = "conversation"; state.epoch = 1; state.generation = 1
+        let payload: [String: JSONValue] = ["messageId": .string("images"), "role": .string("user"),
+            "provenance": .string("typed"), "content": .array(["one", "two", "one"].map {
+                .object(["type": .string("image"), "mediaId": .string($0)])
+            })]
+        let saved = try JSONDecoder().decode(LiveVoiceEnvelope.self, from: event("message.persisted", sequence: 2, payload: payload))
+        try LiveVoiceProjection.apply(saved, to: &state)
+        XCTAssertEqual(state.typedInputs.first?.imageMediaIds, ["one", "two"])
+        XCTAssertEqual(state.captionRows.first?.text, "2 images attached")
+        XCTAssertEqual(state.captionRows.first?.speaker, "user")
+        XCTAssertTrue(state.captions.isEmpty, "Typed images do not invent speech evidence")
+    }
+
+    func testTypedCaptionRejectsForeignIdentityAndNonTypedMessages() throws {
+        var state = LiveVoiceState()
+        state.sessionId = "session"; state.conversationId = "conversation"; state.epoch = 1; state.generation = 1
+        let payload: [String: JSONValue] = ["messageId": .string("message"), "role": .string("user"),
+            "provenance": .string("typed"), "content": .array([.object(["type": .string("text"), "text": .string("Input")])])]
+        for envelope in [
+            LiveVoiceEnvelope(version: 1, type: "message.persisted", sessionId: "other", conversationId: "conversation",
+                epoch: 1, generation: 1, sequence: 2, commandId: nil, payload: payload),
+            LiveVoiceEnvelope(version: 1, type: "message.persisted", sessionId: "session", conversationId: "other",
+                epoch: 1, generation: 1, sequence: 2, commandId: nil, payload: payload),
+            LiveVoiceEnvelope(version: 1, type: "message.persisted", sessionId: "session", conversationId: "conversation",
+                epoch: 2, generation: 1, sequence: 2, commandId: nil, payload: payload),
+            LiveVoiceEnvelope(version: 1, type: "message.persisted", sessionId: "session", conversationId: "conversation",
+                epoch: 1, generation: 2, sequence: 2, commandId: nil, payload: payload)
+        ] { try LiveVoiceProjection.apply(envelope, to: &state) }
+        for invalid in [payload.merging(["role": .string("assistant")]) { _, new in new },
+                        payload.merging(["provenance": .string("voice")]) { _, new in new },
+                        payload.merging(["content": .array([])]) { _, new in new }] {
+            try LiveVoiceProjection.apply(JSONDecoder().decode(LiveVoiceEnvelope.self,
+                from: event("message.persisted", sequence: 3, payload: invalid)), to: &state)
+        }
+        XCTAssertTrue(state.typedInputs.isEmpty)
+        XCTAssertTrue(state.captionRows.isEmpty)
+    }
+
+    func testRecordingLossRemainsVisibleAfterLaterSegmentAndOffUpdates() throws {
+        var state = LiveVoiceState(connection: .active)
+        state.recordingActive = true
+        for status in ["partial", "available", "off"] {
+            let update = try JSONDecoder().decode(LiveVoiceEnvelope.self, from:
+                event("voice.recording.updated", sequence: 1,
+                      payload: ["fullCallActive": .bool(false), "status": .string(status)]))
+            try LiveVoiceProjection.apply(update, to: &state)
+            XCTAssertFalse(state.recordingActive)
+            XCTAssertNotNil(state.recordingWarning)
+        }
+        var newCall = LiveVoiceState(connection: .active)
+        let healthy = try JSONDecoder().decode(LiveVoiceEnvelope.self, from:
+            event("voice.recording.updated", sequence: 1,
+                  payload: ["fullCallActive": .bool(true), "status": .string("active")]))
+        try LiveVoiceProjection.apply(healthy, to: &newCall)
+        XCTAssertTrue(newCall.recordingActive)
+        XCTAssertNil(newCall.recordingWarning)
+    }
+
+    func testOutputAudioRejectsUnrepresentableAndInvalidSequences() throws {
+        for number in [Double(Int.max), Double.greatestFiniteMagnitude, -1, 0.5] {
+            let bytes = try event("voice.audio.delta", sequence: 1, payload: [
+                "audioSequence": .number(number), "sampleRate": .number(24_000), "audio": .string("AAA=")
+            ])
+            let envelope = try JSONDecoder().decode(LiveVoiceEnvelope.self, from: bytes)
+            XCTAssertThrowsError(try envelope.decodeOutputAudio()) { error in
+                XCTAssertEqual(error as? VoiceProtocolError, .malformed)
+            }
+        }
+    }
+
+    func testOutputAudioPreservesValidSequenceAndPcm() throws {
+        let pcm = Data([0, 0, 255, 127])
+        for number in [0, 1, 9_007_199_254_740_991] as [Double] {
+            let bytes = try event("voice.audio.delta", sequence: 1, payload: [
+                "audioSequence": .number(number), "sampleRate": .number(24_000),
+                "audio": .string(pcm.base64EncodedString())
+            ])
+            let envelope = try JSONDecoder().decode(LiveVoiceEnvelope.self, from: bytes)
+            let output = try envelope.decodeOutputAudio()
+            XCTAssertEqual(Double(output.sequence), number)
+            XCTAssertEqual(output.pcm, pcm)
+        }
+    }
+
+    private func event(_ type: String, sequence: Int, generation: Int = 1, version: Int = 1,
+                       commandId: String? = nil, payload: [String: JSONValue] = [:]) throws -> Data {
+        try JSONEncoder().encode(LiveVoiceEnvelope(version: version, type: type, sessionId: "session",
+            conversationId: "conversation", epoch: 1, generation: generation, sequence: sequence,
+            commandId: commandId, payload: payload))
+    }
+}
+
+private final class VoiceConversationFixture: VoiceConversationServing {
+    var existing = Chat(id: "existing", title: "Existing", model: "model")
+    var fetched: [String] = []
+    var created: [Chat] = []
+    var failCreation = false
+
+    func fetchChat(chatId: String) async throws -> Chat {
+        fetched.append(chatId)
+        return existing
+    }
+
+    func createConversation(title: String, model: String, instructions: String?,
+                            assistantId: String?, delegation: DelegationSettings?) async throws -> Chat {
+        if failCreation { throw URLError(.cannotConnectToHost) }
+        let chat = Chat(id: "new", title: title, model: model, instructions: instructions,
+                        assistantId: assistantId, delegation: delegation)
+        created.append(chat)
+        return chat
+    }
+}

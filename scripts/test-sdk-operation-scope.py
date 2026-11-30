@@ -1,0 +1,35 @@
+"""Exercise the Swift catalog's audience boundary as backend routes evolve."""
+from pathlib import Path
+import runpy
+import unittest
+
+generator = runpy.run_path(str(Path(__file__).with_name("generate-sdk-operations.py")))
+
+
+def item(name, tags, security, status="200"):
+    return {"get": {"operationId": name, "tags": tags, "summary": name,
+                    "security": security, "responses": {status: {}}}}
+
+
+class ScopeTests(unittest.TestCase):
+    def test_only_standalone_user_credentials_are_eligible(self):
+        paths = {f"/api/v1/{name}": item(name, ["Authentication"], [])
+                 for name in generator["PUBLIC"]}
+        human = [{"bearerAuth": []}]
+        paths.update({
+            "/api/v1/allowed": item("ownedResource", ["Computers"], human),
+            "/api/v1/admin/allowed": item("adminPath", ["Computers"], human),
+            "/api/v1/machines": item("mixedAdmin", ["Machine administration", "Computers"], human),
+            "/api/v1/code-reviews/admin/repositories": item("codeReviewAdmin", ["Code review"], human),
+            "/api/v1/oauth/operation-authorizations": item("oauthStartOperationAuthorization", ["OAuth"], human),
+            "/api/v1/worker": item("workerPair", ["Computers"], [{"bearerAuth": [], "workerAuth": []}]),
+            "/api/v1/browser": item("redirectOnly", ["Integrations"], human, "302"),
+        })
+        output = generator["generate"]({"paths": paths})
+        self.assertIn("static var ownedResource:", output)
+        for name in ("adminPath", "mixedAdmin", "codeReviewAdmin", "oauthStartOperationAuthorization", "workerPair", "redirectOnly"):
+            self.assertNotIn(name, output)
+
+
+if __name__ == "__main__":
+    unittest.main()

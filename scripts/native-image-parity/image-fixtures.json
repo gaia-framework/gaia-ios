@@ -1,0 +1,29 @@
+{
+  "description": "Shared synthetic 2x2 image fixtures: orange, transparent blue, half-alpha red, opaque white. JPEG is opaque. No provider calls.",
+  "images": [
+    {
+      "format": "png",
+      "mime": "image/png",
+      "width": 2,
+      "height": 2,
+      "alpha": true,
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAFUlEQVQImWP438DwnwGKGv7///8fAEZWCPmkAn2oAAAAAElFTkSuQmCC"
+    },
+    {
+      "format": "jpeg",
+      "mime": "image/jpeg",
+      "width": 2,
+      "height": 2,
+      "alpha": false,
+      "base64": "/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAACAAIDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAcEAABBQEBAQAAAAAAAAAAAAABAgMEBQYAESH/xAAUAQEAAAAAAAAAAAAAAAAAAAAD/8QAGREAAQUAAAAAAAAAAAAAAAAAAAECAzNx/9oADAMBAAIRAxEAPwCxYTC5Gyw+dnWOWoZc2TXR3n5D9ey4464ppJUtSin1SiSSSfpJ5znHFW3EFnsdqn//2Q=="
+    },
+    {
+      "format": "webp",
+      "mime": "image/webp",
+      "width": 2,
+      "height": 2,
+      "alpha": true,
+      "base64": "UklGRjQAAABXRUJQVlA4TCcAAAAvAUAAEB8gECA4d25j/gUERf6PJiAhPJflAvirQihI24BF3Y3of+QA"
+    }
+  ]
+}

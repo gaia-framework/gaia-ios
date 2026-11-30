@@ -1,0 +1,5 @@
+// Shared defaults. Local signing settings apply to Debug and Release.
+GAIA_APP_BUNDLE_ID = com.gaiaframework.gaia
+CODE_SIGN_ENTITLEMENTS = Gaia/Gaia.entitlements
+
+#include? "Signing.local.xcconfig"

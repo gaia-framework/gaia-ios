@@ -2,13 +2,13 @@
 
 ## Make a change
 
-1. Start a topic branch from the current `main`. External contributors can push that branch to their own fork and open a pull request against `gaia-framework/gaia-ios:main`.
+1. Start a feature or documentation branch from the current `develop`. External contributors can push that branch to their own fork and open a pull request against `gaia-framework/gaia-ios:develop`.
 2. Follow [Run the app](README.md#run-the-app) for simulator setup. For a device build, use the ignored local signing configuration described in [Deployment Configuration](README.md#deployment-configuration).
 3. Put reusable API models and transport changes in [GaiaSDK](Sources/GaiaSDK). Keep SwiftUI, device permissions, and app session management in [Gaia](Gaia). If a change affects a backend contract, identify the compatible server version or capability in the PR.
 4. Run the relevant [local checks](README.md#test-your-changes). For SDK changes, run the package tests and standalone consumer check. For app changes, use the Xcode validation script. For UI changes, describe which device layouts you checked. Use disposable accounts for live tests and remove private server addresses, account details, and credentials from shared logs and screenshots.
 5. Open a PR describing the behavior change and what you tested. Update the relevant [developer guide](docs/README.md) when setup or usage changes.
 
-Ordinary feature and documentation PRs target `main`. Merging one does not publish a release.
+Feature and documentation PRs target `develop`, where changes are integrated and tested. Stable releases land on `main`.
 
 ## Choose which version to change
 
@@ -20,10 +20,11 @@ Ordinary feature and documentation PRs target `main`. Merging one does not publi
 
 ## Cut a release
 
-1. In the organization repository, create `release/X.Y.Z` from the revision to ship, or `hotfix/X.Y.Z` from `main` for a patch. For the first release, the import on `main` is a valid starting point. Include a release preparation commit so there is a change to merge. A separate `develop` branch is optional.
+1. In the organization repository, branch `release/X.Y.Z` from the tested `develop` revision you want to ship. For an urgent patch to the shipped version, branch `hotfix/X.Y.Z` from `main`. Make any release-specific fixes and version updates on that branch.
 2. Check the app version/build and SDK version, then push the branch. The [release workflow](.github/workflows/apple-release.yml) rehearses release planning. When an SDK candidate is due, it tests the package and external consumer and publishes a tag such as `0.8.0-rc.7`.
 3. Open a PR from that same repository branch into `main`. Let the release and Xcode checks finish. Use **Create a merge commit** so the planner can verify the reviewed branch as the second parent. Squash and rebase merges do not preserve that parent. Leave CI enabled for release commits and merges.
 4. After the merge, check the release workflow and GitHub Releases. The workflow creates the overall `apple-vX.Y.Z` tag and GitHub Release, records the app version/build and SDK version, and creates the plain SwiftPM tag when due. The first release needs no existing tags. A later app-only release reuses the stable SDK tag.
-5. If distributing a signed app, archive and distribute it separately with Xcode. The GitHub workflow publishes Git tags and release notes. It does not upload a binary to TestFlight or the App Store.
+5. Merge `main` back into `develop` after a release or hotfix so the next cycle includes the shipped fixes and version updates. Preserve the merge history for GitVersion.
+6. If distributing a signed app, archive and distribute it separately with Xcode. The GitHub workflow publishes Git tags and release notes. It does not upload a binary to TestFlight or the App Store.
 
 See [SDK versions and publishing](docs/swift-sdk.md#versions-and-publishing) for the package consumer’s view.

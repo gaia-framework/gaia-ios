@@ -4,7 +4,13 @@ The Apple app and external Swift clients use the same source package. The packag
 
 ## Use it
 
-In Xcode, use **File → Add Package Dependencies** and select this checkout with **Add Local**. For a released version, enter the repository’s Git URL and select the SDK version. Add the GaiaSDK product to your target. In another Swift package, use a local path dependency during development or a versioned URL dependency after the first SDK tag exists.
+In Xcode, choose **File → Add Package Dependencies**, enter `https://github.com/gaia-framework/gaia-ios.git`, and add the **GaiaSDK** product to your target. Choose **Exact Version** and enter `0.8.0` to use the first stable SDK. For local development, choose **Add Local** and select the checkout instead.
+
+In a Swift package manifest, add the dependency below and include `.product(name: "GaiaSDK", package: "gaia-ios")` in the dependencies of the target that imports it.
+
+```swift
+.package(url: "https://github.com/gaia-framework/gaia-ios.git", exact: "0.8.0")
+```
 
 ```swift
 import Foundation

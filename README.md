@@ -44,6 +44,10 @@ bash scripts/validate-connected-devices-macos.sh
 
 **Live tests are opt-in.** For Runs, Projects, and Tasks, sign in on a disposable QA deployment and set `GAIA_LIVE_TEST_API_URL` in the Xcode test environment to the exact discovered HTTPS **API** address, including its port and path. Enable the relevant suite flag, such as `GAIA_PROJECTS_LIVE=1` or `GAIA_TASKS_LIVE=1`. These suites can create and delete QA data. They skip when the flag or matching server selection is missing. For device-specific setup, see [browser returns](docs/self-hosted-server.md#browser-returns) and [how to verify a reply alert](docs/self-hosted-server.md#verify-a-reply-alert).
 
+## Contributing
+
+See the [contributor guide](CONTRIBUTING.md) for pull requests, version changes, and the release process.
+
 ## Documentation
 
 Start with the [documentation index](docs/README.md) for setup, the Swift SDK, MCP connections, connected devices, voice, and chat tools.

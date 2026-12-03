@@ -4,6 +4,13 @@ GAIA is a SwiftUI client for your own GAIA server. Use it on iPhone, iPad, or an
 
 This repository contains the Apple app and **GaiaSDK**, the Swift package the app uses to talk to GAIA. To sign in, you need a running GAIA Framework deployment with a website, an API, and an account on that deployment. You can build the app and run the default tests before you have a server.
 
+## iPhone demo
+
+<a href="docs/iphone-demo.md">
+  <img src="docs/media/iphone-demo-cover.jpg" width="560" alt="GAIA on iPhone showing the plan for a five-minute demo"><br>
+  Watch the walkthrough (1:08)
+</a>
+
 ## Run the app
 
 1. On a Mac, install Xcode and an iOS Simulator runtime. The app targets iOS and iPadOS **18.6 or later**. The [build workflow](.github/workflows/objective-c-xcode.yml) records the Xcode version used in CI.

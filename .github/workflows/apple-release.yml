@@ -110,7 +110,7 @@ jobs:
         with:
           tag: ${{ env.PLATFORM_TAG }}
           commit: ${{ env.REVISION }}
-          name: GAIA Apple ${{ env.PLATFORM_TAG }}
+          name: GAIA Apple ${{ needs.plan.outputs.platform }}
           body: |
             | Component | Version in this release | Change since previous Apple release |
             | --- | --- | --- |

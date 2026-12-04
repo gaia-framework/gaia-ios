@@ -657,6 +657,7 @@ public struct RunContentItem: Codable, Equatable, Sendable {
 }
 
 public struct CreateRunRequest: Codable, Sendable {
+    public var imageEditSelection: ImageEditSelection?
     public let conversationId: String
     public let content: [RunContentItem]
     public let model: String?
@@ -683,7 +684,8 @@ public struct CreateRunRequest: Codable, Sendable {
         providerStreamingEnabled: Bool?,
         computerId: String? = nil,
         workspaceIds: [String]? = nil,
-        execution: RunExecutionSettings? = nil
+        execution: RunExecutionSettings? = nil,
+        imageEditSelection: ImageEditSelection? = nil
     ) {
         self.conversationId = conversationId
         self.content = content
@@ -694,6 +696,32 @@ public struct CreateRunRequest: Codable, Sendable {
         self.computerId = computerId
         self.workspaceIds = workspaceIds
         self.execution = execution
+        self.imageEditSelection = imageEditSelection
+    }
+}
+
+/// A painted edit is bound to an owned mask, its first source image, and the chosen editor.
+public struct ImageEditSelection: Codable, Equatable, Sendable {
+    public let model: String
+    public let maskMediaId: String
+    public let maskSourceMediaId: String
+
+    public init(model: String, maskMediaId: String, maskSourceMediaId: String) {
+        self.model = model
+        self.maskMediaId = maskMediaId
+        self.maskSourceMediaId = maskSourceMediaId
+    }
+}
+
+public struct SentImageSelection: Codable, Equatable, Sendable {
+    public let maskMediaId: String
+    public let maskUrl: String?
+    public let maskUrlExpiresAt: String?
+
+    public init(maskMediaId: String, maskUrl: String? = nil, maskUrlExpiresAt: String? = nil) {
+        self.maskMediaId = maskMediaId
+        self.maskUrl = maskUrl
+        self.maskUrlExpiresAt = maskUrlExpiresAt
     }
 }
 
@@ -777,6 +805,7 @@ public struct RunDTO: Codable, Identifiable, Sendable {
 
 /// A GAIA-owned reference, not a provider continuation ID. Delivery metadata is ephemeral.
 public struct SavedImageReference: Codable, Equatable, Identifiable, Sendable {
+    public var editSelection: SentImageSelection?
     public let mediaId: String
     public var url: String?
     public var fileName: String?
@@ -786,9 +815,11 @@ public struct SavedImageReference: Codable, Equatable, Identifiable, Sendable {
     public var id: String { mediaId }
     public var runContent: RunContentItem { RunContentItem(type: "image", mediaId: mediaId) }
     public var messageContent: MessageContentItem {
-        MessageContentItem(
+        var item = MessageContentItem(
             type: "image", text: nil, url: url, mediaId: mediaId,
             fileName: fileName, mimeType: mimeType, fileSize: fileSize, urlExpiresAt: urlExpiresAt)
+        item.editSelection = editSelection
+        return item
     }
 
     public init(
@@ -809,6 +840,7 @@ public struct SavedImageReference: Codable, Equatable, Identifiable, Sendable {
         self.init(
             mediaId: id, url: item.url, fileName: item.fileName, mimeType: item.mimeType,
             fileSize: item.fileSize, urlExpiresAt: item.urlExpiresAt)
+        self.editSelection = item.editSelection
     }
 }
 
@@ -854,6 +886,8 @@ public struct NativeImageEditingCapabilities: Decodable, Sendable {
     public let models: [Editor]?
     public let limits: Limits?
     public struct Editor: Decodable, Sendable {
+        public let supportsMask: Bool?
+        public var maxInputImages: Int? = nil
         public let id: String
         public let displayName: String?
         public let sizes: [String]?
@@ -863,15 +897,18 @@ public struct NativeImageEditingCapabilities: Decodable, Sendable {
             id: String,
             displayName: String?,
             sizes: [String]?,
-            capabilities: NativeImageModelCapabilities?
+            capabilities: NativeImageModelCapabilities?, supportsMask: Bool? = nil
         ) {
             self.id = id
             self.displayName = displayName
             self.sizes = sizes
             self.capabilities = capabilities
+            self.supportsMask = supportsMask
         }
     }
     public struct Limits: Decodable, Sendable {
+        public var maxInputPixels: Int? = nil
+        public var maxInputBytes: Int? = nil
         public let maxInputImages: Int?
         public init(maxInputImages: Int?) {
             self.maxInputImages = maxInputImages

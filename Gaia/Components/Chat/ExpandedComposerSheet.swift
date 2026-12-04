@@ -18,10 +18,11 @@ struct ExpandedComposerSheet: View {
     var computerName: String? = nil
     var computerIssue: ComputerSelectionIssue? = nil
     var onChooseComputer: (() -> Void)? = nil
-    var savedImages: [SavedImageReference] = []
+    @ObservedObject var chat: ChatViewModel
+    let allowsPainting: Bool
     var imageService: MediaLibraryService? = nil
     var imageGuidance: String = ""
-    var onRemoveSavedImage: ((SavedImageReference) -> Void)? = nil
+
 
     var body: some View {
         NavigationStack {
@@ -29,20 +30,26 @@ struct ExpandedComposerSheet: View {
                 if let computerName, let computerIssue, let onChooseComputer {
                     ComputerSelectionWarning(name: computerName, issue: computerIssue, choose: onChooseComputer)
                 }
-                if !savedImages.isEmpty {
+                if !chat.savedImageReferences.isEmpty {
                     ScrollView(.horizontal) {
                         HStack(alignment: .top, spacing: 12) {
-                            ForEach(savedImages) { reference in
+                            ForEach(chat.savedImageReferences) { reference in
                                 VStack {
-                                    SavedImageView(reference: reference, service: imageService, showActions: false, maximumHeight: 72)
+                                    SavedImageView(reference: chat.composerPreview(reference), service: imageService,
+                                                   showActions: false, maximumHeight: 72, showsSentSelection: true)
                                         .frame(width: 72)
-                                    Button("Remove") { onRemoveSavedImage?(reference) }.frame(minHeight: 44)
+                                    Button("Remove") { chat.removeSavedImage(reference) }.frame(minHeight: 44)
                                         .accessibilityLabel("Remove selected image")
                                 }
                             }
                         }
                     }
                     Text(imageGuidance).font(.caption).foregroundStyle(.secondary)
+                    if allowsPainting, let imageService {
+                        PaintedSelectionControls(chat: chat, service: imageService)
+                    } else if chat.paintedDraft != nil {
+                        VoicePaintedSelectionNotice(chat: chat)
+                    }
                 }
                 if !selectedImages.isEmpty {
                     ImageRow(images: $selectedImages)

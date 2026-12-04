@@ -3,6 +3,7 @@ import XCTest
 #if canImport(UIKit)
 import UIKit
 import ImageIO
+import SwiftUI
 #endif
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -3437,6 +3438,53 @@ final class RunDiscoveryServiceTests: ConfiguredServerTestCase {
 
 #if canImport(UIKit)
 final class NativeImageOriginalFixtureTests: XCTestCase {
+    @MainActor
+    func testFreeZoomSurvivesTheEditorSwitchToLandscapeControls() async throws {
+        let fixture = try XCTUnwrap(try fixtures().first { $0.mime == "image/png" })
+        let original = try OriginalNativeImage.validated(data: XCTUnwrap(Data(base64Encoded: fixture.base64)),
+                                                        mimeType: fixture.mime, fileName: nil)
+        let client = APIClient(configuration: .init(baseURL: "https://fixture.invalid", apiVersion: "v1", apiKey: ""))
+        let service = MediaLibraryService(apiClient: client, imageLoader: { _ in original })
+        let editor = PaintedImageEditor(source: .init(mediaId: "fixture"), service: service,
+                                        editorID: "fixture", limits: nil, draft: nil) { _ in }
+        let host = UIHostingController(rootView: editor)
+        let container = UIViewController()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = container
+        window.isHidden = false
+        defer { window.isHidden = true }
+        container.addChild(host)
+        container.view.addSubview(host.view)
+        host.didMove(toParent: container)
+
+        func canvas(in view: UIView) -> UIScrollView? {
+            if let scroll = view as? UIScrollView, scroll.maximumZoomScale > 1 { return scroll }
+            return view.subviews.lazy.compactMap { canvas(in: $0) }.first
+        }
+        func resize(to size: CGSize) async throws -> UIScrollView {
+            host.view.frame = CGRect(origin: .zero, size: size)
+            for _ in 0..<100 {
+                host.view.layoutIfNeeded()
+                if let scroll = canvas(in: host.view), scroll.bounds.height > 100,
+                   (scroll.bounds.width > scroll.bounds.height) == (size.width > size.height) {
+                    return scroll
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTFail("The editor did not lay out its image canvas at \(size)")
+            return try XCTUnwrap(canvas(in: host.view))
+        }
+        let portrait = CGSize(width: 390, height: 800)
+        let scroll = try await resize(to: portrait)
+        // Set a free zoom level between presets, as a pinch does.
+        scroll.setZoomScale(2.65, animated: false)
+        let landscapeCanvas = try await resize(to: CGSize(width: 780, height: 375))
+        XCTAssertEqual(landscapeCanvas.zoomScale, 2.65, accuracy: 0.01)
+        let portraitCanvas = try await resize(to: portrait)
+        XCTAssertEqual(portraitCanvas.zoomScale, 2.65, accuracy: 0.01)
+    }
+
     @MainActor
     func testSentMaskHighlightsTheUprightRegionOfAnExifRotatedJPEG() throws {
         let raw = try XCTUnwrap(CGContext(data: nil, width: 40, height: 80, bitsPerComponent: 8, bytesPerRow: 40,

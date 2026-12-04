@@ -155,7 +155,19 @@ struct SavedImageView: View {
                     NativeZoomImage(image: bitmap).ignoresSafeArea(edges: .bottom).navigationTitle("Image").navigationBarTitleDisplayMode(.inline)
                         .toolbar {
                             if selectedBitmap != nil {
-                                ToolbarItem(placement: .bottomBar) { Toggle("Show painted selection", isOn: $showPaint) }
+                                ToolbarItem(placement: .bottomBar) {
+                                    Button {
+                                        showPaint.toggle()
+                                    } label: {
+                                        HStack {
+                                            Image(systemName: showPaint ? "photo" : "paintbrush")
+                                            Text(showPaint ? "View original" : "Show selection")
+                                        }
+                                        .foregroundStyle(.primary)
+                                    }
+                                    .accessibilityLabel(showPaint ? "View original" : "Show selection")
+                                    .accessibilityValue(showPaint ? "Painted selection visible" : "Original image visible")
+                                }
                             }
                             ToolbarItem(placement: .confirmationAction) { Button("Done") { showingViewer = false } }
                         }

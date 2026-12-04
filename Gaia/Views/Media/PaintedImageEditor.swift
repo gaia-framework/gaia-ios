@@ -144,8 +144,8 @@ struct PaintedImageEditor: View {
     @State private var image: UIImage?
     @State private var size: CGSize = .zero
     private let originalStrokes: [PaintedStroke]
-    @State private var strokes: [PaintedStroke]
-    @State private var undone: [PaintedStroke] = []
+    @StateObject private var history: PaintedStrokeHistory
+    private var strokes: [PaintedStroke] { history.strokes }
     @State private var confirmingDiscard = false
     @State private var tool = PaintTool.brush
     @State private var zoom = PaintZoomRequest()
@@ -164,7 +164,7 @@ struct PaintedImageEditor: View {
         self.limits = limits
         self.onApply = onApply
         originalStrokes = draft?.strokes ?? []
-        _strokes = State(initialValue: originalStrokes)
+        _history = StateObject(wrappedValue: PaintedStrokeHistory(strokes: draft?.strokes ?? []))
     }
 
     var body: some View {
@@ -172,21 +172,22 @@ struct PaintedImageEditor: View {
             Group {
                 if let image {
                     GeometryReader { geometry in
-                        if geometry.size.height < 420 && geometry.size.width > geometry.size.height {
-                            HStack(spacing: 16) {
-                                canvas(image)
+                        let wideWindow = geometry.size.width >= 740 && geometry.size.width > geometry.size.height * 1.15
+                        let sideBySide = wideWindow || (geometry.size.height < 420 && geometry.size.width > geometry.size.height)
+                        let layout = sideBySide ? AnyLayout(HStackLayout(spacing: 16)) : AnyLayout(VStackLayout(spacing: 12))
+                        layout {
+                            canvas(image)
+                            if sideBySide {
                                 ScrollView { controls }
                                     .frame(width: min(270, geometry.size.width * 0.41))
-                            }
-                        } else {
-                            VStack(spacing: 12) {
-                                canvas(image)
+                            } else {
                                 ViewThatFits(in: .vertical) {
                                     controls.fixedSize(horizontal: false, vertical: true)
                                     ScrollView { controls }
                                 }
                                 .frame(maxHeight: geometry.size.height * 0.48)
                                 .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: 620)
                             }
                         }
                     }
@@ -210,10 +211,17 @@ struct PaintedImageEditor: View {
             .interactiveDismissDisabled(hasChanges || saving)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
+                    Button {
                         saveTask?.cancel()
                         if hasChanges { confirmingDiscard = true } else { dismiss() }
+                    } label: {
+                        if dynamicType.isAccessibilitySize {
+                            Image(systemName: "xmark")
+                        } else {
+                            Text("Cancel")
+                        }
                     }
+                    .accessibilityLabel("Cancel")
                     .confirmationDialog("Discard changes to the selection?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
                         Button("Discard Changes", role: .destructive) {
                             dismiss()
@@ -222,9 +230,16 @@ struct PaintedImageEditor: View {
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(saving ? "Saving…" : "Use selection") {
+                    Button {
                         if hasChanges { save() } else { dismiss() }
+                    } label: {
+                        if dynamicType.isAccessibilitySize {
+                            if saving { ProgressView() } else { Image(systemName: "checkmark") }
+                        } else {
+                            Text(saving ? "Saving…" : "Use selection")
+                        }
                     }
+                    .accessibilityLabel(saving ? "Saving…" : "Use selection")
                     .disabled(image == nil || !strokes.contains(where: { !$0.erases }) || saving)
                 }
             }
@@ -243,19 +258,19 @@ struct PaintedImageEditor: View {
                     self.error = error.localizedDescription
                 }
             }
+            .onChange(of: strokes) { error = nil }
             .onDisappear { saveTask?.cancel() }
         }
+        .presentationSizing(.page)
     }
 
     private var hasChanges: Bool { strokes != originalStrokes }
 
     private func canvas(_ image: UIImage) -> some View {
         PaintedImageSurface(image: image, strokes: strokes, diameter: diameter,
-                            tool: tool, showSelection: showSelection, zoom: zoom) { stroke in
-            strokes.append(stroke)
-            undone.removeAll()
-            error = nil
-        }
+                            tool: tool, showSelection: showSelection, zoom: zoom,
+                            strokeUndoManager: showSelection && !saving ? history.manager : nil,
+                            onStroke: history.add)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(uiColor: .secondarySystemBackground))
         .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -330,29 +345,23 @@ struct PaintedImageEditor: View {
     }
 
     @ViewBuilder private var historyButtons: some View {
-        Button {
-            if let stroke = strokes.popLast() { undone.append(stroke); error = nil }
-        } label: {
+        Button { history.manager.undo() } label: {
             Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .accessibilityLabel("Undo last stroke")
-        .keyboardShortcut("z", modifiers: .command)
-        .disabled(strokes.isEmpty || !showSelection)
-        Button {
-            if let stroke = undone.popLast() { strokes.append(stroke); error = nil }
-        } label: {
+        .disabled(!history.manager.canUndo || !showSelection)
+        Button { history.manager.redo() } label: {
             Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .accessibilityLabel("Redo last stroke")
-        .keyboardShortcut("z", modifiers: [.command, .shift])
-        .disabled(undone.isEmpty || !showSelection)
+        .disabled(!history.manager.canRedo || !showSelection)
     }
 
     private var compareButton: some View {
         Button {
             showSelection.toggle()
         } label: {
-            Label(showSelection ? "View original" : "Show selection", systemImage: showSelection ? "eye" : "eye.slash")
+            Label(showSelection ? "View original" : "Show selection", systemImage: showSelection ? "photo" : "paintbrush")
                 .font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(minHeight: 44)
@@ -386,6 +395,35 @@ struct PaintedImageEditor: View {
     }
 }
 
+@MainActor
+private final class PaintedStrokeHistory: ObservableObject {
+    @Published private(set) var strokes: [PaintedStroke] = []
+    let manager = UndoManager()
+
+    init(strokes: [PaintedStroke]) {
+        manager.groupsByEvent = false
+        strokes.forEach(add)
+    }
+
+    func add(_ stroke: PaintedStroke) {
+        manager.beginUndoGrouping()
+        append(stroke)
+        manager.endUndoGrouping()
+    }
+
+    private func append(_ stroke: PaintedStroke) {
+        strokes.append(stroke)
+        manager.registerUndo(withTarget: self) { $0.removeLast() }
+        manager.setActionName(String(localized: "Stroke"))
+    }
+
+    private func removeLast() {
+        guard let stroke = strokes.popLast() else { return }
+        manager.registerUndo(withTarget: self) { $0.append(stroke) }
+        manager.setActionName(String(localized: "Stroke"))
+    }
+}
+
 private struct PaintedImageSurface: UIViewRepresentable {
     let image: UIImage
     let strokes: [PaintedStroke]
@@ -393,19 +431,24 @@ private struct PaintedImageSurface: UIViewRepresentable {
     let tool: PaintTool
     let showSelection: Bool
     let zoom: PaintZoomRequest
+    let strokeUndoManager: UndoManager?
     let onStroke: (PaintedStroke) -> Void
 
     func makeUIView(context: Context) -> PaintScrollView { PaintScrollView(image: image) }
     func updateUIView(_ view: PaintScrollView, context: Context) {
+        view.strokeUndoManager = strokeUndoManager
         view.canvas.strokes = strokes
         view.canvas.diameter = diameter
         view.canvas.erasing = tool == .erase
         let navigating = tool == .move || !showSelection
         view.canvas.isUserInteractionEnabled = !navigating
         view.panGestureRecognizer.minimumNumberOfTouches = navigating ? 1 : 2
-        view.applyZoom(zoom)
+        view.requestZoom(zoom)
         view.canvas.isHidden = !showSelection
-        view.canvas.onStroke = onStroke
+        view.canvas.onStroke = { [weak view] stroke in
+            view?.becomeFirstResponder()
+            onStroke(stroke)
+        }
         view.canvas.setNeedsDisplay()
     }
 }
@@ -414,7 +457,17 @@ private final class PaintScrollView: UIScrollView, UIScrollViewDelegate {
     let artwork = UIImageView()
     let canvas = PaintOverlay(frame: .zero)
     private var previousSize: CGSize = .zero
+    private var zoomRequest = PaintZoomRequest()
     private var appliedZoomRevision = 0
+
+    var strokeUndoManager: UndoManager?
+    override var undoManager: UndoManager? { strokeUndoManager }
+    override var canBecomeFirstResponder: Bool { true }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { becomeFirstResponder() }
+    }
 
     init(image: UIImage) {
         super.init(frame: .zero)
@@ -431,11 +484,20 @@ private final class PaintScrollView: UIScrollView, UIScrollViewDelegate {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func applyZoom(_ request: PaintZoomRequest) {
+    func requestZoom(_ request: PaintZoomRequest) {
+        guard request.revision != zoomRequest.revision else { return }
+        zoomRequest = request
+        setNeedsLayout()
+    }
+
+    private func applyZoom(_ request: PaintZoomRequest) {
         guard request.revision != appliedZoomRevision else { return }
         appliedZoomRevision = request.revision
         if request.scale == 1 {
-            setZoomScale(1, animated: !UIAccessibility.isReduceMotionEnabled)
+            setZoomScale(minimumZoomScale, animated: false)
+            let insets = centeringInsets
+            contentInset = insets
+            setContentOffset(CGPoint(x: -insets.left, y: -insets.top), animated: false)
         } else {
             let center = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: artwork)
             let size = CGSize(width: bounds.width / request.scale, height: bounds.height / request.scale)
@@ -463,9 +525,8 @@ private final class PaintScrollView: UIScrollView, UIScrollViewDelegate {
             contentSize = artwork.bounds.size
             if oldZoom > 1 { setZoomScale(oldZoom, animated: false) }
         }
-        let left = max(0, (bounds.width - artwork.frame.width) / 2)
-        let top = max(0, (bounds.height - artwork.frame.height) / 2)
-        let insets = UIEdgeInsets(top: top, left: left, bottom: top, right: left)
+        let insets = centeringInsets
+        let left = insets.left, top = insets.top
         if contentInset != insets { contentInset = insets }
         var offset = CGPoint(x: left > 0 ? -left : contentOffset.x, y: top > 0 ? -top : contentOffset.y)
         if let center = resizedCenter {
@@ -473,7 +534,18 @@ private final class PaintScrollView: UIScrollView, UIScrollViewDelegate {
             offset.y = min(max(-top, center.y * contentSize.height - bounds.height / 2), max(-top, contentSize.height - bounds.height + top))
         }
         if contentOffset != offset { contentOffset = offset }
+        applyZoom(zoomRequest)
     }
+    private var centeringInsets: UIEdgeInsets {
+        let left = max(0, (bounds.width - artwork.frame.width) / 2)
+        let top = max(0, (bounds.height - artwork.frame.height) / 2)
+        return UIEdgeInsets(top: top, left: left, bottom: top, right: left)
+    }
+
+    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+        setNeedsLayout()
+    }
+
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { artwork }
 }
 

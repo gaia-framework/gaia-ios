@@ -22,4 +22,16 @@ open class MediaClient: @unchecked Sendable {
     public func editingCapabilities() async throws -> NativeImageEditingCapabilities {
         try await apiClient.requestJSON("/images/edits/capabilities")
     }
+
+    public func uploadEditMask(sourceMediaId: String, png: Data) async throws -> String {
+        struct MaskReceipt: Decodable { let mediaId: String }
+        let receipt: MaskReceipt = try await apiClient.requestJSON(GaiaOperation.uploadImageEditMask.path, method: .POST,
+            payload: ["maskSourceMediaId": sourceMediaId, "dataUrl": "data:image/png;base64," + png.base64EncodedString()])
+        return receipt.mediaId
+    }
+
+    /// An original or a private mask can be downloaded by its owner even after its delivery URL expires.
+    public func downloadImage(id: String) async throws -> Data {
+        try await apiClient.perform(.downloadMediaImage(id: id)).0
+    }
 }

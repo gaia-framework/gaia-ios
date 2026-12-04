@@ -19,6 +19,17 @@ enum NativeImageToolPolicy {
     }
 }
 
+struct PaintedStroke: Equatable {
+    var points: [CGPoint]  // Normalized, relative to the upright source.
+    let diameter: CGFloat // Fraction of the shorter edge.
+    let erases: Bool
+}
+
+struct PaintedImageDraft {
+    var selection: ImageEditSelection
+    let strokes: [PaintedStroke]
+}
+
 struct IdentifiableModel: Identifiable {
     let id: String
     let model: Model

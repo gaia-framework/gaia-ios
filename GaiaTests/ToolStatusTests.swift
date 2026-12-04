@@ -3,6 +3,7 @@ import XCTest
 #if canImport(UIKit)
 import UIKit
 import ImageIO
+import SwiftUI
 #endif
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -900,6 +901,59 @@ final class ToolStatusViewModelTests: ConfiguredServerTestCase {
         XCTAssertEqual(model.savedImageReferences.map(\.mediaId), ["a", "c", "d"])
         XCTAssertTrue(model.selectedImages.isEmpty)
     }
+
+    func testPaintedSelectionStaysWithItsFirstImage() async throws {
+        let model = ChatViewModel(runsService: ToolStatusRunStub(), id: "painted-selection", runStateDefaults: nil)
+        let first = SavedImageReference(mediaId: "first"), other = SavedImageReference(mediaId: "reference")
+        model.useImageForEdit(first)
+        model.useImageForEdit(other)
+        model.paintedDraft = PaintedImageDraft(selection: .init(model: "editor", maskMediaId: "mask", maskSourceMediaId: first.mediaId),
+                                              strokes: [])
+        XCTAssertEqual(model.composerPreview(first).editSelection?.maskMediaId, "mask")
+        XCTAssertNil(model.composerPreview(other).editSelection)
+        model.removeSavedImage(other)
+        XCTAssertNotNil(model.paintedDraft)
+        model.removeSavedImage(first)
+        XCTAssertNil(model.paintedDraft)
+        model.useImageForEdit(first)
+        XCTAssertNil(model.composerPreview(first).editSelection)
+    }
+
+    func testPaintedEditorEligibilityUsesCurrentChatModelAndEveryInputLimit() async throws {
+        var multiImage = NativeImageEditingCapabilities.Editor(id: "multi", displayName: nil, sizes: nil,
+                                                         capabilities: nil, supportsMask: true)
+        multiImage.maxInputImages = 4
+        let single = NativeImageEditingCapabilities.Editor(id: "single", displayName: nil, sizes: nil,
+                                                          capabilities: nil, supportsMask: true)
+        let wholeImage = NativeImageEditingCapabilities.Editor(id: "whole", displayName: nil, sizes: nil,
+                                                              capabilities: nil, supportsMask: false)
+        let chat = Model(id: "chat", name: "Chat", provider: "demo", supportsTools: true)
+        func editors(_ count: Int, limit: Int, model: Model?, tool: Bool = true) -> [String] {
+            let capabilities = NativeImageEditingCapabilities(enabled: true, defaultModel: nil,
+                models: [multiImage, single, wholeImage], limits: .init(maxInputImages: limit))
+            return ChatViewModel.compatiblePaintedEditors(capabilities: capabilities, inputCount: count,
+                                                          chatModel: model, toolEnabled: tool).map(\.id)
+        }
+        XCTAssertEqual(editors(1, limit: 4, model: chat), ["multi", "single"])
+        XCTAssertEqual(editors(2, limit: 4, model: chat), ["multi"])
+        XCTAssertTrue(editors(2, limit: 1, model: chat).isEmpty)
+        XCTAssertTrue(editors(0, limit: 4, model: chat).isEmpty)
+        XCTAssertTrue(editors(1, limit: 4, model: nil).isEmpty)
+        XCTAssertTrue(editors(1, limit: 4, model: chat, tool: false).isEmpty)
+        let direct = Model(id: "direct", name: "Direct", provider: "demo",
+                           supportsTools: true, supportsConversationalImageEditing: true)
+        XCTAssertTrue(editors(1, limit: 4, model: direct).isEmpty)
+    }
+
+    func testUnresolvedAssistantCannotInheritGlobalImageTool() async throws {
+        let model = ChatViewModel(runsService: ToolStatusRunStub(), id: "conversation")
+        XCTAssertTrue(model.imageEditToolSelected(["edit_image"]))
+        await model.syncAssistantContext(conversationAssistantId: "unavailable")
+        XCTAssertFalse(model.imageEditToolSelected(["edit_image"]))
+        await model.syncAssistantContext(conversationAssistantId: nil)
+        XCTAssertTrue(model.imageEditToolSelected(["edit_image"]))
+    }
+
     func testHeldApprovalResponseCancelledAcrossNavigationClearsNoticeOnMatchingRecovery() async throws {
         let service = ToolStatusRunStub()
         service.recoveries = [.success(toolSnapshot(approval: populatedToolApproval("a"),
@@ -3384,6 +3438,96 @@ final class RunDiscoveryServiceTests: ConfiguredServerTestCase {
 
 #if canImport(UIKit)
 final class NativeImageOriginalFixtureTests: XCTestCase {
+    @MainActor
+    func testFreeZoomSurvivesTheEditorSwitchToLandscapeControls() async throws {
+        let fixture = try XCTUnwrap(try fixtures().first { $0.mime == "image/png" })
+        let original = try OriginalNativeImage.validated(data: XCTUnwrap(Data(base64Encoded: fixture.base64)),
+                                                        mimeType: fixture.mime, fileName: nil)
+        let client = APIClient(configuration: .init(baseURL: "https://fixture.invalid", apiVersion: "v1", apiKey: ""))
+        let service = MediaLibraryService(apiClient: client, imageLoader: { _ in original })
+        let editor = PaintedImageEditor(source: .init(mediaId: "fixture"), service: service,
+                                        editorID: "fixture", limits: nil, draft: nil) { _ in }
+        let host = UIHostingController(rootView: editor)
+        let container = UIViewController()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = container
+        window.isHidden = false
+        defer { window.isHidden = true }
+        container.addChild(host)
+        container.view.addSubview(host.view)
+        host.didMove(toParent: container)
+
+        func canvas(in view: UIView) -> UIScrollView? {
+            if let scroll = view as? UIScrollView, scroll.maximumZoomScale > 1 { return scroll }
+            return view.subviews.lazy.compactMap { canvas(in: $0) }.first
+        }
+        func resize(to size: CGSize) async throws -> UIScrollView {
+            host.view.frame = CGRect(origin: .zero, size: size)
+            for _ in 0..<100 {
+                host.view.layoutIfNeeded()
+                if let scroll = canvas(in: host.view), scroll.bounds.height > 100,
+                   (scroll.bounds.width > scroll.bounds.height) == (size.width > size.height) {
+                    return scroll
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTFail("The editor did not lay out its image canvas at \(size)")
+            return try XCTUnwrap(canvas(in: host.view))
+        }
+        let portrait = CGSize(width: 390, height: 800)
+        let scroll = try await resize(to: portrait)
+        // Set a free zoom level between presets, as a pinch does.
+        scroll.setZoomScale(2.65, animated: false)
+        let landscapeCanvas = try await resize(to: CGSize(width: 780, height: 375))
+        XCTAssertEqual(landscapeCanvas.zoomScale, 2.65, accuracy: 0.01)
+        let portraitCanvas = try await resize(to: portrait)
+        XCTAssertEqual(portraitCanvas.zoomScale, 2.65, accuracy: 0.01)
+    }
+
+    @MainActor
+    func testSentMaskHighlightsTheUprightRegionOfAnExifRotatedJPEG() throws {
+        let raw = try XCTUnwrap(CGContext(data: nil, width: 40, height: 80, bitsPerComponent: 8, bytesPerRow: 40,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        raw.setFillColor(gray: 0, alpha: 1)
+        raw.fill(CGRect(x: 0, y: 0, width: 40, height: 80))
+        let data = NSMutableData()
+        let writer = try XCTUnwrap(CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(writer, try XCTUnwrap(raw.makeImage()), [kCGImagePropertyOrientation: 6] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(writer))
+        let original = try OriginalNativeImage.validated(data: data as Data, mimeType: "image/jpeg", fileName: nil)
+        let size = try PaintedMaskRaster.displayedSize(original)
+        XCTAssertEqual(size, CGSize(width: 80, height: 40))
+
+        let dot = PaintedStroke(points: [CGPoint(x: 0.25, y: 0.25)], diameter: 0.3, erases: false)
+        let png = try PaintedMaskRaster.png(strokes: [dot], size: size, pixelLimit: 3200)
+        let mask = try OriginalNativeImage.validated(data: png, mimeType: "image/png", fileName: nil)
+        let overlay = try SavedImageView.paintedPreview(original.preview(), mask: mask.preview())
+        let rgb = try XCTUnwrap(CGContext(data: nil, width: 80, height: 40, bitsPerComponent: 8, bytesPerRow: 80 * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
+        rgb.draw(overlay, in: CGRect(origin: .zero, size: size))
+        let pixels = try XCTUnwrap(rgb.data).assumingMemoryBound(to: UInt8.self)
+        XCTAssertGreaterThan(pixels[(10 * 80 + 20) * 4 + 2], 32)
+        XCTAssertLessThan(pixels[(30 * 80 + 20) * 4 + 2], 8)
+    }
+
+    func testPaintedMaskMatchesTopLeftCoordinatesAndErases() throws {
+        let a = PaintedStroke(points: [CGPoint(x: 0.25, y: 0.25), CGPoint(x: 0.75, y: 0.25)], diameter: 0.25, erases: false)
+        let b = PaintedStroke(points: [CGPoint(x: 0.75, y: 0.25)], diameter: 0.3, erases: true)
+        let data = try PaintedMaskRaster.png(strokes: [a,b], size: CGSize(width: 80, height: 40), pixelLimit: 3200)
+        let image = try XCTUnwrap(UIImage(data: data)?.cgImage)
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: 80, height: 40, bitsPerComponent: 8, bytesPerRow: 80,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: 80, height: 40))
+        let pixels = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
+        XCTAssertEqual(pixels[10 * 80 + 20], 255)
+        XCTAssertEqual(pixels[10 * 80 + 60], 0)
+        XCTAssertEqual(pixels[30 * 80 + 20], 0)
+        XCTAssertThrowsError(try PaintedMaskRaster.png(strokes: [], size: CGSize(width: 80, height: 40), pixelLimit: 3200))
+        XCTAssertThrowsError(try PaintedMaskRaster.png(strokes: [a], size: CGSize(width: 80, height: 40), pixelLimit: 3100))
+    }
+
     private struct Fixtures: Decodable { let images: [Fixture] }
     private struct Fixture: Decodable {
         let format: String

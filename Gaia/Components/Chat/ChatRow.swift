@@ -314,7 +314,7 @@ struct ChatRow: View {
                 Spacer()
                 VStack(alignment: .trailing) {
                     ForEach(message.content.compactMap(SavedImageReference.init), id: \.mediaId) { reference in
-                        SavedImageView(reference: reference, service: imageService, showActions: false, maximumHeight: 125)
+                        SavedImageView(reference: reference, service: imageService, showActions: false, maximumHeight: 125, showsSentSelection: true)
                     }
                     if !message.images.isEmpty {
                         GeometryReader { geometry in

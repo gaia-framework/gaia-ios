@@ -72,11 +72,13 @@ struct MessageInput: View {
                     Text(viewModel.imageEditingGuidance(settings: settingsManager)).font(.caption).foregroundStyle(.secondary)
                     if voiceInput == nil {
                         PaintedSelectionControls(chat: viewModel, service: services.mediaLibraryService)
+                    } else if viewModel.paintedDraft != nil {
+                        VoicePaintedSelectionNotice(chat: viewModel)
                     }
                     HStack {
                         Button("Image tool settings") { isShowingImageToolSettings = true }
-                        if viewModel.imageDiscoveryFailed {
-                            Button("Retry") { Task { await viewModel.loadImageCapabilities() } }
+                        if viewModel.imageDiscoveryFailed || viewModel.paintedToolDiscoveryFailed {
+                            Button("Retry") { Task { await viewModel.loadImageCapabilities(revalidatePaintedTools: true) } }
                         }
                     }
                     .font(.caption).frame(minHeight: 44)
@@ -129,11 +131,10 @@ struct MessageInput: View {
                     computerName: viewModel.computerName,
                     computerIssue: voiceInput == nil ? viewModel.computerSelectionIssue : nil,
                     onChooseComputer: voiceInput == nil && !viewModel.isStartingRun ? { choosingExpandedComputer = true } : nil,
-                    savedImages: viewModel.savedImageReferences,
+                    chat: viewModel,
+                    allowsPainting: voiceInput == nil,
                     imageService: services.mediaLibraryService,
-                    imageGuidance: viewModel.imageEditingGuidance(settings: settingsManager),
-                    onRemoveSavedImage: viewModel.removeSavedImage,
-                    paintedChat: voiceInput == nil ? viewModel : nil
+                    imageGuidance: viewModel.imageEditingGuidance(settings: settingsManager)
                 )
                 .sheet(isPresented: $choosingExpandedComputer) { computerPicker }
             }
@@ -152,6 +153,12 @@ struct MessageInput: View {
                         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { isShowingImageToolSettings = false } } }
                 }
             }
+            .task(id: viewModel.savedImageReferences.isEmpty) {
+                if !viewModel.savedImageReferences.isEmpty && appSession.availableTools.isEmpty {
+                    await viewModel.refreshPaintedToolRegistry()
+                }
+            }
+            .onReceive(appSession.$availableTools) { viewModel.updateImageToolRegistry($0) }
             .onChange(of: viewModel.imageSelectionVersion) { _, _ in isComposerFocused = true }
             .sheet(item: $selectedAssistantDetails) { assistant in
                 NavigationStack {
@@ -407,7 +414,7 @@ struct MessageInput: View {
 
             if showsClearAction {
                 Button {
-                    viewModel.clearDraftAssistant()
+                    viewModel.clearDraftAssistant(defaultModel: settingsManager.selectedModel)
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 14, weight: .semibold))
@@ -435,7 +442,7 @@ struct MessageInput: View {
             } else {
                 if viewModel.activeAssistant != nil {
                     Button("Use No Assistant") {
-                        viewModel.clearDraftAssistant()
+                        viewModel.clearDraftAssistant(defaultModel: settingsManager.selectedModel)
                         isShowingAssistantPicker = false
                     }
                 }
@@ -669,22 +676,37 @@ struct MessageInput: View {
             return
         }
 
-        if let previewActivity = viewModel.previewLocalUserActivity(draftText: composerText) {
-            appSession.recordLocalUserMessage(previewActivity)
-        }
-
         let submittedText = composerText
         let painted = viewModel.paintedDraft != nil
+        let previewActivity = viewModel.previewLocalUserActivity(draftText: submittedText)
+        if !painted, let previewActivity { appSession.recordLocalUserMessage(previewActivity) }
         viewModel.sendMessage(
             draftText: submittedText,
             instructions: instructions,
             settings: settingsManager,
-            onPaintedRunAccepted: { if composerText == submittedText { composerText = "" } },
+            onPaintedRunAccepted: {
+                if let previewActivity { appSession.recordLocalUserMessage(previewActivity) }
+                if composerText == submittedText { composerText = "" }
+            },
             onLocalUserActivity: { activity in
                 appSession.recordLocalUserMessage(activity)
             }
         )
 
         if !painted { composerText = "" }
+    }
+}
+
+
+struct VoicePaintedSelectionNotice: View {
+    let chat: ChatViewModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Painted selections are available in text chat. Clear the selection to send the whole image in voice.")
+                .font(.caption).foregroundStyle(.secondary)
+            Button("Clear selection") { chat.paintedDraft = nil }
+                .font(.caption).frame(minHeight: 44)
+        }
     }
 }

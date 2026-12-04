@@ -917,6 +917,42 @@ final class ToolStatusViewModelTests: ConfiguredServerTestCase {
         model.useImageForEdit(first)
         XCTAssertNil(model.composerPreview(first).editSelection)
     }
+
+    func testPaintedEditorEligibilityUsesCurrentChatModelAndEveryInputLimit() async throws {
+        var multiImage = NativeImageEditingCapabilities.Editor(id: "multi", displayName: nil, sizes: nil,
+                                                         capabilities: nil, supportsMask: true)
+        multiImage.maxInputImages = 4
+        let single = NativeImageEditingCapabilities.Editor(id: "single", displayName: nil, sizes: nil,
+                                                          capabilities: nil, supportsMask: true)
+        let wholeImage = NativeImageEditingCapabilities.Editor(id: "whole", displayName: nil, sizes: nil,
+                                                              capabilities: nil, supportsMask: false)
+        let chat = Model(id: "chat", name: "Chat", provider: "demo", supportsTools: true)
+        func editors(_ count: Int, limit: Int, model: Model?, tool: Bool = true) -> [String] {
+            let capabilities = NativeImageEditingCapabilities(enabled: true, defaultModel: nil,
+                models: [multiImage, single, wholeImage], limits: .init(maxInputImages: limit))
+            return ChatViewModel.compatiblePaintedEditors(capabilities: capabilities, inputCount: count,
+                                                          chatModel: model, toolEnabled: tool).map(\.id)
+        }
+        XCTAssertEqual(editors(1, limit: 4, model: chat), ["multi", "single"])
+        XCTAssertEqual(editors(2, limit: 4, model: chat), ["multi"])
+        XCTAssertTrue(editors(2, limit: 1, model: chat).isEmpty)
+        XCTAssertTrue(editors(0, limit: 4, model: chat).isEmpty)
+        XCTAssertTrue(editors(1, limit: 4, model: nil).isEmpty)
+        XCTAssertTrue(editors(1, limit: 4, model: chat, tool: false).isEmpty)
+        let direct = Model(id: "direct", name: "Direct", provider: "demo",
+                           supportsTools: true, supportsConversationalImageEditing: true)
+        XCTAssertTrue(editors(1, limit: 4, model: direct).isEmpty)
+    }
+
+    func testUnresolvedAssistantCannotInheritGlobalImageTool() async throws {
+        let model = ChatViewModel(runsService: ToolStatusRunStub(), id: "conversation")
+        XCTAssertTrue(model.imageEditToolSelected(["edit_image"]))
+        await model.syncAssistantContext(conversationAssistantId: "unavailable")
+        XCTAssertFalse(model.imageEditToolSelected(["edit_image"]))
+        await model.syncAssistantContext(conversationAssistantId: nil)
+        XCTAssertTrue(model.imageEditToolSelected(["edit_image"]))
+    }
+
     func testHeldApprovalResponseCancelledAcrossNavigationClearsNoticeOnMatchingRecovery() async throws {
         let service = ToolStatusRunStub()
         service.recoveries = [.success(toolSnapshot(approval: populatedToolApproval("a"),
@@ -3401,6 +3437,33 @@ final class RunDiscoveryServiceTests: ConfiguredServerTestCase {
 
 #if canImport(UIKit)
 final class NativeImageOriginalFixtureTests: XCTestCase {
+    @MainActor
+    func testSentMaskHighlightsTheUprightRegionOfAnExifRotatedJPEG() throws {
+        let raw = try XCTUnwrap(CGContext(data: nil, width: 40, height: 80, bitsPerComponent: 8, bytesPerRow: 40,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        raw.setFillColor(gray: 0, alpha: 1)
+        raw.fill(CGRect(x: 0, y: 0, width: 40, height: 80))
+        let data = NSMutableData()
+        let writer = try XCTUnwrap(CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(writer, try XCTUnwrap(raw.makeImage()), [kCGImagePropertyOrientation: 6] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(writer))
+        let original = try OriginalNativeImage.validated(data: data as Data, mimeType: "image/jpeg", fileName: nil)
+        let size = try PaintedMaskRaster.displayedSize(original)
+        XCTAssertEqual(size, CGSize(width: 80, height: 40))
+
+        let dot = PaintedStroke(points: [CGPoint(x: 0.25, y: 0.25)], diameter: 0.3, erases: false)
+        let png = try PaintedMaskRaster.png(strokes: [dot], size: size, pixelLimit: 3200)
+        let mask = try OriginalNativeImage.validated(data: png, mimeType: "image/png", fileName: nil)
+        let overlay = try SavedImageView.paintedPreview(original.preview(), mask: mask.preview())
+        let rgb = try XCTUnwrap(CGContext(data: nil, width: 80, height: 40, bitsPerComponent: 8, bytesPerRow: 80 * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
+        rgb.draw(overlay, in: CGRect(origin: .zero, size: size))
+        let pixels = try XCTUnwrap(rgb.data).assumingMemoryBound(to: UInt8.self)
+        XCTAssertGreaterThan(pixels[(10 * 80 + 20) * 4 + 2], 32)
+        XCTAssertLessThan(pixels[(30 * 80 + 20) * 4 + 2], 8)
+    }
+
     func testPaintedMaskMatchesTopLeftCoordinatesAndErases() throws {
         let a = PaintedStroke(points: [CGPoint(x: 0.25, y: 0.25), CGPoint(x: 0.75, y: 0.25)], diameter: 0.25, erases: false)
         let b = PaintedStroke(points: [CGPoint(x: 0.75, y: 0.25)], diameter: 0.3, erases: true)

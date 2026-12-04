@@ -19,7 +19,7 @@ enum NativeImageToolPolicy {
     }
 }
 
-struct PaintedStroke {
+struct PaintedStroke: Equatable {
     var points: [CGPoint]  // Normalized, relative to the upright source.
     let diameter: CGFloat // Fraction of the shorter edge.
     let erases: Bool

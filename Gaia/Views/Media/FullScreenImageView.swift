@@ -61,7 +61,8 @@ struct SavedImageView: View {
     @State private var loadAttempt = 0
 
     private var maskID: String? { showsSentSelection ? reference.editSelection?.maskMediaId : nil }
-    private var visibleBitmap: UIImage? { (showPaint ? selectedBitmap : nil) ?? bitmap }
+    private var thumbnail: UIImage? { selectedBitmap ?? bitmap }
+    private nonisolated static let previewContext = CIContext(options: [.cacheIntermediates: false])
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -88,8 +89,11 @@ struct SavedImageView: View {
                 .aspectRatio(1, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             } else {
-                if let bitmap = visibleBitmap {
-                    Button { showingViewer = true } label: {
+                if let bitmap = thumbnail {
+                    Button {
+                        showPaint = true
+                        showingViewer = true
+                    } label: {
                         Image(uiImage: bitmap).resizable().scaledToFit().frame(maxWidth: 560, maxHeight: maximumHeight, alignment: .leading).clipShape(RoundedRectangle(cornerRadius: 12))
                     }
                     .buttonStyle(.plain).accessibilityLabel("Enlarge image")
@@ -119,6 +123,7 @@ struct SavedImageView: View {
         .task(id: "\(reference.mediaId):\(maskID ?? ""):\(loadAttempt)") {
             let key = "\(reference.mediaId):\(maskID ?? ""):\(loadAttempt)"
             guard loadedKey != key else { return }
+            loadedKey = nil
             bitmap = nil; selectedBitmap = nil; unavailable = false; selectionUnavailable = false; showPaint = true
             do {
                 guard let service else { throw NativeImageError.unavailable }
@@ -130,19 +135,23 @@ struct SavedImageView: View {
                 if let maskID {
                     do {
                         let bytes = try await service.downloadImage(id: maskID)
-                        let mask = try OriginalNativeImage.validated(data: bytes, mimeType: "image/png", fileName: nil)
-                        let tinted = try Self.paintedPreview(preview, mask: mask.preview())
+                        let tinted = try await Self.loadPaintedPreview(preview, maskData: bytes)
                         try Task.checkCancellation()
                         selectedBitmap = UIImage(cgImage: tinted)
-                    } catch is CancellationError { return } catch { selectionUnavailable = true }
+                    } catch {
+                        guard !Task.isCancelled, !(error is CancellationError) else { return }
+                        selectionUnavailable = true
+                    }
                 }
                 if !Task.isCancelled { loadedKey = key }
-            } catch is CancellationError { }
-            catch { unavailable = true }
+            } catch {
+                guard !Task.isCancelled, !(error is CancellationError) else { return }
+                unavailable = true
+            }
         }
         .fullScreenCover(isPresented: $showingViewer) {
             NavigationStack {
-                if let bitmap = visibleBitmap {
+                if let bitmap = showPaint ? thumbnail : bitmap {
                     NativeZoomImage(image: bitmap).ignoresSafeArea(edges: .bottom).navigationTitle("Image").navigationBarTitleDisplayMode(.inline)
                         .toolbar {
                             if selectedBitmap != nil {
@@ -166,13 +175,19 @@ struct SavedImageView: View {
         .onDisappear { exportTask?.cancel(); exportTask = nil }
     }
 
-    static func paintedPreview(_ source: CGImage, mask: CGImage) throws -> CGImage {
+    private nonisolated static func loadPaintedPreview(_ source: CGImage, maskData: Data) async throws -> CGImage {
+        try Task.checkCancellation()
+        let mask = try OriginalNativeImage.validated(data: maskData, mimeType: "image/png", fileName: nil)
+        return try paintedPreview(source, mask: mask.preview())
+    }
+
+    nonisolated static func paintedPreview(_ source: CGImage, mask: CGImage) throws -> CGImage {
         guard source.width == mask.width, source.height == mask.height else { throw NativeImageError.invalid }
         let base = CIImage(cgImage: source)
         let tint = CIImage(color: CIColor(red: 0, green: 0.72, blue: 1, alpha: 0.5)).cropped(to: base.extent)
         let result = tint.composited(over: base).applyingFilter("CIBlendWithMask",
             parameters: [kCIInputBackgroundImageKey: base, kCIInputMaskImageKey: CIImage(cgImage: mask)])
-        guard let image = CIContext().createCGImage(result, from: base.extent) else { throw NativeImageError.invalid }
+        guard let image = previewContext.createCGImage(result, from: base.extent) else { throw NativeImageError.invalid }
         return image
     }
 

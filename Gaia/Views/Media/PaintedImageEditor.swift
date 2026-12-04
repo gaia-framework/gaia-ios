@@ -20,12 +20,10 @@ struct PaintedSelectionControls: View {
     var body: some View {
         if let source = chat.savedImageReferences.first, let id = editorID {
             VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Button(chat.paintedDraft != nil ? "Edit selection" : (chat.savedImageReferences.count + chat.selectedImages.count > 1 ? "Select area on first image" : "Select area")) {
-                        showingEditor = true
-                    }.disabled(!editors.contains { $0.id == id })
-                    if chat.paintedDraft != nil { Button("Clear selection") { chat.paintedDraft = nil } }
-                }.frame(minHeight: 44)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { selectionActions(editorID: id) }
+                    VStack(alignment: .leading, spacing: 4) { selectionActions(editorID: id) }
+                }
                 if let draft = chat.paintedDraft {
                     Picker("Image editor", selection: Binding(get: { draft.selection.model }, set: { selected in
                         chat.paintedDraft = PaintedImageDraft(selection: .init(model: selected, maskMediaId: draft.selection.maskMediaId,
@@ -45,7 +43,24 @@ struct PaintedSelectionControls: View {
                                    draft: chat.paintedDraft) { draft in
                     if chat.savedImageReferences.first?.mediaId == source.mediaId { chat.paintedDraft = draft }
                 }
+                .id(source.mediaId)
             }
+        }
+    }
+
+    @ViewBuilder private func selectionActions(editorID: String) -> some View {
+        let multipleImages = chat.savedImageReferences.count + chat.selectedImages.count > 1
+        let title: LocalizedStringKey = chat.paintedDraft != nil ? "Edit selection" : (multipleImages ? "Select area on first image" : "Select area")
+        Button {
+            showingEditor = true
+        } label: {
+            Label(title, systemImage: "paintbrush")
+        }
+        .buttonStyle(.bordered)
+        .disabled(!editors.contains { $0.id == editorID })
+        if chat.paintedDraft != nil {
+            Button("Clear selection") { chat.paintedDraft = nil }
+                .accessibilityHint("Use the whole image for the edit.")
         }
     }
 }
@@ -111,6 +126,13 @@ private enum PaintedEditError: LocalizedError {
     }
 }
 
+private enum PaintTool { case brush, erase, move }
+
+private struct PaintZoomRequest {
+    var scale: CGFloat = 1
+    var revision = 0
+}
+
 struct PaintedImageEditor: View {
     let source: SavedImageReference
     let service: MediaLibraryService
@@ -118,10 +140,15 @@ struct PaintedImageEditor: View {
     let limits: NativeImageEditingCapabilities.Limits?
     let onApply: (PaintedImageDraft) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicType
     @State private var image: UIImage?
     @State private var size: CGSize = .zero
+    private let originalStrokes: [PaintedStroke]
     @State private var strokes: [PaintedStroke]
-    @State private var erasing = false
+    @State private var undone: [PaintedStroke] = []
+    @State private var confirmingDiscard = false
+    @State private var tool = PaintTool.brush
+    @State private var zoom = PaintZoomRequest()
     @State private var showSelection = true
     @State private var diameter = 0.055
     @State private var error: String?
@@ -136,55 +163,69 @@ struct PaintedImageEditor: View {
         self.editorID = editorID
         self.limits = limits
         self.onApply = onApply
-        _strokes = State(initialValue: draft?.strokes ?? [])
+        originalStrokes = draft?.strokes ?? []
+        _strokes = State(initialValue: originalStrokes)
     }
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 10) {
+            Group {
                 if let image {
-                    PaintedImageSurface(image: image, strokes: strokes, diameter: diameter,
-                        erasing: erasing, showSelection: showSelection, onStroke: { strokes.append($0) })
-                        .accessibilityLabel("Image selection canvas")
-                        .accessibilityHint("Paint with one finger. Pinch to zoom or use two fingers to pan.")
-                        .background(Color(uiColor: .secondarySystemBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                    HStack {
-                        Picker("Tool", selection: $erasing) {
-                            Text("Brush").tag(false)
-                            Text("Erase").tag(true)
-                        }.pickerStyle(.segmented)
-                        Button { _ = strokes.popLast() } label: { Image(systemName: "arrow.uturn.backward") }
-                            .disabled(strokes.isEmpty).accessibilityLabel("Undo last stroke").frame(minWidth: 44, minHeight: 44)
-                        Button { showSelection.toggle() } label: { Image(systemName: showSelection ? "eye" : "eye.slash") }
-                            .accessibilityLabel(showSelection ? "Hide selection" : "Show selection").frame(minWidth: 44, minHeight: 44)
+                    GeometryReader { geometry in
+                        if geometry.size.height < 420 && geometry.size.width > geometry.size.height {
+                            HStack(spacing: 16) {
+                                canvas(image)
+                                ScrollView { controls }
+                                    .frame(width: min(270, geometry.size.width * 0.41))
+                            }
+                        } else {
+                            VStack(spacing: 12) {
+                                canvas(image)
+                                ViewThatFits(in: .vertical) {
+                                    controls.fixedSize(horizontal: false, vertical: true)
+                                    ScrollView { controls }
+                                }
+                                .frame(maxHeight: geometry.size.height * 0.48)
+                                .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
                     }
-                    HStack {
-                        Text("Brush size").font(.subheadline)
-                        Slider(value: $diameter, in: 0.005...0.25)
-                            .accessibilityLabel("Brush size").accessibilityValue("\(Int(diameter * 100)) percent")
+                } else if let error {
+                    ContentUnavailableView {
+                        Label("Couldn’t open image", systemImage: "photo")
+                    } description: {
+                        Text(error)
+                    } actions: {
+                        Button("Try Again") { attempt += 1 }
+                            .buttonStyle(.bordered)
                     }
-                    Text("Pinch to zoom. Paint each area you want to change, including reflections.")
-                        .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
-                    if editorID.hasPrefix("openai/") {
-                        Text(guidedEditHint).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                } else if error == nil {
-                    Spacer(); ProgressView("Loading original…"); Spacer()
-                }
-                if let error {
-                    Text(error).font(.callout).foregroundStyle(.red)
-                    if image == nil { Button("Retry") { attempt += 1 } }
+                } else {
+                    ProgressView("Loading original…")
                 }
             }
-            .disabled(saving)
             .padding()
-            .navigationTitle("Select area").navigationBarTitleDisplayMode(.inline)
+            .disabled(saving)
+            .navigationTitle("Select area")
+            .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(hasChanges || saving)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { saveTask?.cancel(); dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        saveTask?.cancel()
+                        if hasChanges { confirmingDiscard = true } else { dismiss() }
+                    }
+                    .confirmationDialog("Discard changes to the selection?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
+                        Button("Discard Changes", role: .destructive) {
+                            dismiss()
+                        }
+                        Button("Keep Editing", role: .cancel) {}
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(saving ? "Saving…" : "Use selection") { save() }
-                        .disabled(image == nil || strokes.isEmpty || saving)
+                    Button(saving ? "Saving…" : "Use selection") {
+                        if hasChanges { save() } else { dismiss() }
+                    }
+                    .disabled(image == nil || !strokes.contains(where: { !$0.erases }) || saving)
                 }
             }
             .task(id: attempt) {
@@ -197,10 +238,126 @@ struct PaintedImageEditor: View {
                     let preview = try original.preview(maximumDimension: 1600)
                     try Task.checkCancellation()
                     size = displayed; image = UIImage(cgImage: preview)
-                } catch is CancellationError {} catch { self.error = error.localizedDescription }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    self.error = error.localizedDescription
+                }
             }
             .onDisappear { saveTask?.cancel() }
         }
+    }
+
+    private var hasChanges: Bool { strokes != originalStrokes }
+
+    private func canvas(_ image: UIImage) -> some View {
+        PaintedImageSurface(image: image, strokes: strokes, diameter: diameter,
+                            tool: tool, showSelection: showSelection, zoom: zoom) { stroke in
+            strokes.append(stroke)
+            undone.removeAll()
+            error = nil
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(uiColor: .secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Selection tool", selection: $tool) {
+                Label("Brush", systemImage: "paintbrush").tag(PaintTool.brush)
+                Label("Erase", systemImage: "eraser").tag(PaintTool.erase)
+                if UIDevice.current.userInterfaceIdiom == .pad || ProcessInfo.processInfo.isiOSAppOnMac {
+                    Label("Move", systemImage: "hand.draw").tag(PaintTool.move)
+                }
+            }
+            .pickerStyle(.segmented)
+            .disabled(!showSelection)
+
+            let sizeLayout = dynamicType.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                : AnyLayout(HStackLayout(spacing: 10))
+            sizeLayout {
+                Text(tool == .erase ? "Eraser size" : "Brush size").font(.subheadline)
+                Slider(value: $diameter, in: 0.005...0.25)
+                    .accessibilityLabel(tool == .erase ? "Eraser size" : "Brush size")
+                    .accessibilityValue(diameter.formatted(.percent.precision(.fractionLength(0...1))))
+                Text(diameter, format: .percent.precision(.fractionLength(0...1)))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .disabled(!showSelection || tool == .move)
+
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) { historyButtons; zoomMenu; Spacer(minLength: 0); compareButton.fixedSize() }
+                VStack(alignment: .leading, spacing: 0) { HStack { historyButtons; zoomMenu }; compareButton }
+            }
+            Text(gestureHint)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if editorID.hasPrefix("openai/") {
+                Text(guidedEditHint).font(.caption).foregroundStyle(.secondary)
+            }
+            if let error {
+                Label(error, systemImage: "exclamationmark.circle")
+                    .font(.callout)
+                    .foregroundStyle(.red)
+            }
+        }
+    }
+
+    private var gestureHint: LocalizedStringKey {
+        if !showSelection { return "Viewing the original. Show the selection to keep painting." }
+        if tool == .move { return "Drag to move around the zoomed image." }
+        if ProcessInfo.processInfo.isiOSAppOnMac { return "Drag to paint. Choose Move to pan the zoomed image." }
+        return "Paint with one finger. Use two fingers to zoom or move the image."
+    }
+
+    private var zoomMenu: some View {
+        Menu {
+            Button("Fit image") { requestZoom(1) }
+            Button("2×") { requestZoom(2) }
+            Button("4×") { requestZoom(4) }
+            Button("8×") { requestZoom(8) }
+        } label: {
+            Image(systemName: "magnifyingglass").frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Zoom")
+    }
+
+    private func requestZoom(_ scale: CGFloat) {
+        zoom = PaintZoomRequest(scale: scale, revision: zoom.revision + 1)
+    }
+
+    @ViewBuilder private var historyButtons: some View {
+        Button {
+            if let stroke = strokes.popLast() { undone.append(stroke); error = nil }
+        } label: {
+            Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Undo last stroke")
+        .keyboardShortcut("z", modifiers: .command)
+        .disabled(strokes.isEmpty || !showSelection)
+        Button {
+            if let stroke = undone.popLast() { strokes.append(stroke); error = nil }
+        } label: {
+            Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Redo last stroke")
+        .keyboardShortcut("z", modifiers: [.command, .shift])
+        .disabled(undone.isEmpty || !showSelection)
+    }
+
+    private var compareButton: some View {
+        Button {
+            showSelection.toggle()
+        } label: {
+            Label(showSelection ? "View original" : "Show selection", systemImage: showSelection ? "eye" : "eye.slash")
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: 44)
+        }
+        .disabled(strokes.isEmpty && showSelection)
     }
 
     private func save() {
@@ -221,7 +378,10 @@ struct PaintedImageEditor: View {
                 onApply(PaintedImageDraft(selection: ImageEditSelection(model: editorID, maskMediaId: maskID,
                     maskSourceMediaId: source.mediaId), strokes: submitted))
                 dismiss()
-            } catch is CancellationError {} catch { self.error = error.localizedDescription }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.error = error.localizedDescription
+            }
         }
     }
 }
@@ -230,15 +390,20 @@ private struct PaintedImageSurface: UIViewRepresentable {
     let image: UIImage
     let strokes: [PaintedStroke]
     let diameter: CGFloat
-    let erasing: Bool
+    let tool: PaintTool
     let showSelection: Bool
+    let zoom: PaintZoomRequest
     let onStroke: (PaintedStroke) -> Void
 
     func makeUIView(context: Context) -> PaintScrollView { PaintScrollView(image: image) }
     func updateUIView(_ view: PaintScrollView, context: Context) {
         view.canvas.strokes = strokes
         view.canvas.diameter = diameter
-        view.canvas.erasing = erasing
+        view.canvas.erasing = tool == .erase
+        let navigating = tool == .move || !showSelection
+        view.canvas.isUserInteractionEnabled = !navigating
+        view.panGestureRecognizer.minimumNumberOfTouches = navigating ? 1 : 2
+        view.applyZoom(zoom)
         view.canvas.isHidden = !showSelection
         view.canvas.onStroke = onStroke
         view.canvas.setNeedsDisplay()
@@ -249,6 +414,7 @@ private final class PaintScrollView: UIScrollView, UIScrollViewDelegate {
     let artwork = UIImageView()
     let canvas = PaintOverlay(frame: .zero)
     private var previousSize: CGSize = .zero
+    private var appliedZoomRevision = 0
 
     init(image: UIImage) {
         super.init(frame: .zero)
@@ -259,27 +425,53 @@ private final class PaintScrollView: UIScrollView, UIScrollViewDelegate {
         delegate = self
         minimumZoomScale = 1; maximumZoomScale = 8
         panGestureRecognizer.minimumNumberOfTouches = 2
+        panGestureRecognizer.allowedScrollTypesMask = .all
         showsHorizontalScrollIndicator = false; showsVerticalScrollIndicator = false
         contentInsetAdjustmentBehavior = .never
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    func applyZoom(_ request: PaintZoomRequest) {
+        guard request.revision != appliedZoomRevision else { return }
+        appliedZoomRevision = request.revision
+        if request.scale == 1 {
+            setZoomScale(1, animated: !UIAccessibility.isReduceMotionEnabled)
+        } else {
+            let center = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: artwork)
+            let size = CGSize(width: bounds.width / request.scale, height: bounds.height / request.scale)
+            zoom(to: CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2,
+                            width: size.width, height: size.height), animated: !UIAccessibility.isReduceMotionEnabled)
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         guard bounds.size != .zero, let image = artwork.image else { return }
+        var resizedCenter: CGPoint?
         if previousSize != bounds.size {
+            let oldZoom = zoomScale
+            if previousSize != .zero && oldZoom > 1 {
+                let oldCenter = CGPoint(x: contentOffset.x + previousSize.width / 2, y: contentOffset.y + previousSize.height / 2)
+                let point = convert(oldCenter, to: artwork)
+                resizedCenter = CGPoint(x: point.x / artwork.bounds.width, y: point.y / artwork.bounds.height)
+            }
             previousSize = bounds.size
             setZoomScale(1, animated: false)
             let scale = min(bounds.width / image.size.width, bounds.height / image.size.height)
             artwork.frame = CGRect(origin: .zero, size: CGSize(width: image.size.width * scale, height: image.size.height * scale))
             canvas.frame = artwork.bounds
             contentSize = artwork.bounds.size
+            if oldZoom > 1 { setZoomScale(oldZoom, animated: false) }
         }
         let left = max(0, (bounds.width - artwork.frame.width) / 2)
         let top = max(0, (bounds.height - artwork.frame.height) / 2)
         let insets = UIEdgeInsets(top: top, left: left, bottom: top, right: left)
         if contentInset != insets { contentInset = insets }
-        let offset = CGPoint(x: left > 0 ? -left : contentOffset.x, y: top > 0 ? -top : contentOffset.y)
+        var offset = CGPoint(x: left > 0 ? -left : contentOffset.x, y: top > 0 ? -top : contentOffset.y)
+        if let center = resizedCenter {
+            offset.x = min(max(-left, center.x * contentSize.width - bounds.width / 2), max(-left, contentSize.width - bounds.width + left))
+            offset.y = min(max(-top, center.y * contentSize.height - bounds.height / 2), max(-top, contentSize.height - bounds.height + top))
+        }
         if contentOffset != offset { contentOffset = offset }
     }
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { artwork }
@@ -295,6 +487,10 @@ private final class PaintOverlay: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         isOpaque = false; backgroundColor = .clear; contentMode = .redraw
+        isAccessibilityElement = true
+        accessibilityLabel = String(localized: "Image selection canvas")
+        accessibilityHint = String(localized: "Paint with one finger. Use two fingers to zoom or move the image.")
+        accessibilityTraits = [.image, .allowsDirectInteraction]
         let drag = UIPanGestureRecognizer(target: self, action: #selector(paint(_:)))
         drag.minimumNumberOfTouches = 1; drag.maximumNumberOfTouches = 1
         let tap = UITapGestureRecognizer(target: self, action: #selector(dot(_:)))

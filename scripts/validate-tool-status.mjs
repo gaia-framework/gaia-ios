@@ -109,7 +109,9 @@ final class ComputersService {
  func preference(_ id: String?, conversation: String?) async throws {}
  func checkAuthority() throws {}
 }
+final class ToolService { func listTools() async throws -> [ToolInfo] { [] } }
 struct ServiceBundle {
+ var toolService: ToolService? { nil }
  var computers: ComputersService? { nil }
  let runsService: RunsService; let authService: AuthService; let speechService: SpeechService
  let conversationService: ConversationService; let messageService: MessageService; let assistantService: AssistantService

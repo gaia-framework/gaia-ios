@@ -61,7 +61,8 @@ struct MessageInput: View {
                         HStack(alignment: .top, spacing: 12) {
                             ForEach(viewModel.savedImageReferences) { reference in
                                 VStack(spacing: 4) {
-                                    SavedImageView(reference: reference, service: services.mediaLibraryService, showActions: false, maximumHeight: 72).frame(width: 72)
+                                    SavedImageView(reference: viewModel.composerPreview(reference), service: services.mediaLibraryService,
+                                                   showActions: false, maximumHeight: 72, showsSentSelection: true).frame(width: 72)
                                     Button { viewModel.removeSavedImage(reference) } label: { Label("Remove", systemImage: "xmark.circle") }
                                         .font(.caption).frame(minHeight: 44).accessibilityLabel("Remove selected image")
                                 }
@@ -69,6 +70,9 @@ struct MessageInput: View {
                         }
                     }
                     Text(viewModel.imageEditingGuidance(settings: settingsManager)).font(.caption).foregroundStyle(.secondary)
+                    if voiceInput == nil {
+                        PaintedSelectionControls(chat: viewModel, service: services.mediaLibraryService)
+                    }
                     HStack {
                         Button("Image tool settings") { isShowingImageToolSettings = true }
                         if viewModel.imageDiscoveryFailed {
@@ -128,7 +132,8 @@ struct MessageInput: View {
                     savedImages: viewModel.savedImageReferences,
                     imageService: services.mediaLibraryService,
                     imageGuidance: viewModel.imageEditingGuidance(settings: settingsManager),
-                    onRemoveSavedImage: viewModel.removeSavedImage
+                    onRemoveSavedImage: viewModel.removeSavedImage,
+                    paintedChat: voiceInput == nil ? viewModel : nil
                 )
                 .sheet(isPresented: $choosingExpandedComputer) { computerPicker }
             }
@@ -580,6 +585,10 @@ struct MessageInput: View {
     }
 
     private var canSendMessage: Bool {
+        if let draft = viewModel.paintedDraft {
+            guard voiceInput == nil, !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  viewModel.paintedEditors(settings: settingsManager).contains(where: { $0.id == draft.selection.model }) else { return false }
+        }
         guard voiceInput != nil || viewModel.computerSelectionIssue == nil else { return false }
         return !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !viewModel.selectedImages.isEmpty || !viewModel.savedImageReferences.isEmpty
     }
@@ -664,15 +673,18 @@ struct MessageInput: View {
             appSession.recordLocalUserMessage(previewActivity)
         }
 
+        let submittedText = composerText
+        let painted = viewModel.paintedDraft != nil
         viewModel.sendMessage(
-            draftText: composerText,
+            draftText: submittedText,
             instructions: instructions,
             settings: settingsManager,
+            onPaintedRunAccepted: { if composerText == submittedText { composerText = "" } },
             onLocalUserActivity: { activity in
                 appSession.recordLocalUserMessage(activity)
             }
         )
 
-        composerText = ""
+        if !painted { composerText = "" }
     }
 }

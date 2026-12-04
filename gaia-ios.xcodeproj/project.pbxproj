@@ -83,6 +83,7 @@
 		5A5629F02BF9B89D0008B12C /* ChatSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A5629EF2BF9B89D0008B12C /* ChatSettingsView.swift */; };
 		5A5A00B92C4AE2E2006224AC /* Message.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A5A00B82C4AE2E2006224AC /* Message.swift */; };
 		5A5A00BB2C4AF333006224AC /* FullScreenImageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A5A00BA2C4AF333006224AC /* FullScreenImageView.swift */; };
+		C92900000000000000000001 /* PaintedImageEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = C92900000000000000000002 /* PaintedImageEditor.swift */; };
 		5A5A00BD2C4B7865006224AC /* MessageService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A5A00BC2C4B7865006224AC /* MessageService.swift */; };
 		5A5A00BF2C4B7F26006224AC /* InstructionsEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A5A00BE2C4B7F26006224AC /* InstructionsEditorView.swift */; };
 		5A6083942C01A3530056F03D /* CameraPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A6083932C01A3530056F03D /* CameraPicker.swift */; };
@@ -333,6 +334,7 @@
 		5A5629EF2BF9B89D0008B12C /* ChatSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatSettingsView.swift; sourceTree = "<group>"; };
 		5A5A00B82C4AE2E2006224AC /* Message.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Message.swift; sourceTree = "<group>"; };
 		5A5A00BA2C4AF333006224AC /* FullScreenImageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FullScreenImageView.swift; sourceTree = "<group>"; };
+		C92900000000000000000002 /* PaintedImageEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaintedImageEditor.swift; sourceTree = "<group>"; };
 		5A5A00BC2C4B7865006224AC /* MessageService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageService.swift; sourceTree = "<group>"; };
 		5A5A00BE2C4B7F26006224AC /* InstructionsEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstructionsEditorView.swift; sourceTree = "<group>"; };
 		5A6083932C01A3530056F03D /* CameraPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraPicker.swift; sourceTree = "<group>"; };
@@ -713,6 +715,7 @@
 			isa = PBXGroup;
 			children = (
 				5A5A00BA2C4AF333006224AC /* FullScreenImageView.swift */,
+				C92900000000000000000002 /* PaintedImageEditor.swift */,
 				5A6A079F2BFD92C800141AAC /* ImagesView.swift */,
 				5BD200042F50000100000004 /* MediaLibraryView.swift */,
 			);
@@ -1464,6 +1467,7 @@
 				5A79706F2C056FB200A78A02 /* SettingsManager.swift in Sources */,
 				5A676B442C06C9B8005F1B53 /* SettingsItemView.swift in Sources */,
 				5A5A00BB2C4AF333006224AC /* FullScreenImageView.swift in Sources */,
+				C92900000000000000000001 /* PaintedImageEditor.swift in Sources */,
 				5A5629DA2BF9A8940008B12C /* ModalView.swift in Sources */,
 				5A5629C62BF9A1850008B12C /* ChatMessage.swift in Sources */,
 				34EA27DBF1294B02835FB154 /* SubagentModels.swift in Sources */,

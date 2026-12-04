@@ -229,6 +229,7 @@ public struct MessageVoiceMetadata: Codable, Equatable, Sendable {
 }
 
 public struct MessageContentItem: Codable, Equatable, Sendable {
+    public var editSelection: SentImageSelection?
     public var type: String
     public var text: String?
     public var url: String?
@@ -309,7 +310,7 @@ public struct MessageContentItem: Codable, Equatable, Sendable {
         case key
         case blobKey
         case mimeType
-        case mediaId, fileName, fileSize, urlExpiresAt
+        case mediaId, fileName, fileSize, urlExpiresAt, editSelection
     }
 
     public init(
@@ -362,6 +363,7 @@ public struct MessageContentItem: Codable, Equatable, Sendable {
         mimeType = try container.decodeIfPresent(String.self, forKey: .mimeType)
         fileSize = try container.decodeIfPresent(Int.self, forKey: .fileSize)
         urlExpiresAt = try container.decodeIfPresent(String.self, forKey: .urlExpiresAt)
+        editSelection = try container.decodeIfPresent(SentImageSelection.self, forKey: .editSelection)
 
         if let directURL = try container.decodeIfPresent(String.self, forKey: .url) {
             url = directURL
@@ -394,6 +396,7 @@ public struct MessageContentItem: Codable, Equatable, Sendable {
         try container.encodeIfPresent(mimeType, forKey: .mimeType)
         try container.encodeIfPresent(fileSize, forKey: .fileSize)
         try container.encodeIfPresent(urlExpiresAt, forKey: .urlExpiresAt)
+        try container.encodeIfPresent(editSelection, forKey: .editSelection)
     }
 }
 

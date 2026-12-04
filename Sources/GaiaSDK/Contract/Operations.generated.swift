@@ -1053,6 +1053,9 @@ public extension GaiaOperation {
         Self(.PUT, "/tasks/\(try segment(taskId))", access: .bearerOrKey)
     }
 
+    /// Save a painted region for an owned source image
+    static var uploadImageEditMask: Self { Self(.POST, "/images/edits/masks", access: .bearerOrKey) }
+
     /// Upload an original for durable backend extraction and indexing
     static var uploadKnowledgeDocument: Self { Self(.POST, "/embeddings/documents", access: .bearerOrKey) }
 

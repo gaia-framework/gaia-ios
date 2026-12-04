@@ -2,6 +2,7 @@ import GaiaSDK
 import Foundation
 
 struct SendRunChatMessageOptions: Sendable {
+    var imageEditSelection: ImageEditSelection?
     let model: String?
     let images: [RunContentItem]
     let instructions: String?
@@ -17,10 +18,12 @@ struct SendRunChatMessageOptions: Sendable {
         tools: [String] = [],
         providerStreamingEnabled: Bool? = nil,
         computerId: String? = nil,
-        workspaceIds: [String]? = nil
+        workspaceIds: [String]? = nil,
+        imageEditSelection: ImageEditSelection? = nil
     ) {
         self.computerId = computerId
         self.workspaceIds = workspaceIds
+        self.imageEditSelection = imageEditSelection
         self.model = model
         self.images = images
         self.instructions = instructions
@@ -88,7 +91,8 @@ final class RunsService: RunsClient, RunServing, RunStatusServing, @unchecked Se
             model: options.model,
             instructions: options.instructions,
             tools: options.tools.isEmpty ? nil : options.tools.map { ToolReference(name: $0) },
-            providerStreamingEnabled: options.providerStreamingEnabled
+            providerStreamingEnabled: options.providerStreamingEnabled,
+            imageEditSelection: options.imageEditSelection
         )
         request.place(on: options.computerId, retaining: options.workspaceIds)
         let run = try await createRun(request)

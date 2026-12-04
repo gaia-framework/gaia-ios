@@ -1,4 +1,5 @@
 import GaiaSDK
+import CoreImage
 import SwiftUI
 import UIKit
 
@@ -44,7 +45,12 @@ struct SavedImageView: View {
     var showActions = true
     var maximumHeight: CGFloat = 440
     var squarePreview = false
+    var showsSentSelection = false
     @State private var bitmap: UIImage?
+    @State private var selectedBitmap: UIImage?
+    @State private var selectionUnavailable = false
+    @State private var showPaint = true
+    @State private var loadedKey: String?
     @State private var unavailable = false
     @State private var showingViewer = false
     @State private var export: NativeImageExport?
@@ -52,8 +58,10 @@ struct SavedImageView: View {
     @State private var exportTask: Task<Void, Never>?
     @State private var isExporting = false
     @State private var exportError = false
-    @State private var displayedMediaId: String?
     @State private var loadAttempt = 0
+
+    private var maskID: String? { showsSentSelection ? reference.editSelection?.maskMediaId : nil }
+    private var visibleBitmap: UIImage? { (showPaint ? selectedBitmap : nil) ?? bitmap }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -80,7 +88,7 @@ struct SavedImageView: View {
                 .aspectRatio(1, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             } else {
-                if let bitmap {
+                if let bitmap = visibleBitmap {
                     Button { showingViewer = true } label: {
                         Image(uiImage: bitmap).resizable().scaledToFit().frame(maxWidth: 560, maxHeight: maximumHeight, alignment: .leading).clipShape(RoundedRectangle(cornerRadius: 12))
                     }
@@ -92,6 +100,13 @@ struct SavedImageView: View {
                     ProgressView("Loading image…").frame(minHeight: min(maximumHeight, 100)).accessibilityLabel("Loading image")
                 }
             }
+            if maskID != nil {
+                if selectionUnavailable {
+                    Button("Retry loading selection") { loadAttempt += 1 }.font(.caption)
+                } else {
+                    Label("Painted selection", systemImage: "paintbrush.pointed").font(.caption).foregroundStyle(.secondary)
+                }
+            }
             if showActions {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 12) { actions }
@@ -101,9 +116,10 @@ struct SavedImageView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: "\(reference.mediaId):\(loadAttempt)") {
-            guard bitmap == nil || displayedMediaId != reference.mediaId else { return }
-            bitmap = nil; unavailable = false; displayedMediaId = reference.mediaId
+        .task(id: "\(reference.mediaId):\(maskID ?? ""):\(loadAttempt)") {
+            let key = "\(reference.mediaId):\(maskID ?? ""):\(loadAttempt)"
+            guard loadedKey != key else { return }
+            bitmap = nil; selectedBitmap = nil; unavailable = false; selectionUnavailable = false; showPaint = true
             do {
                 guard let service else { throw NativeImageError.unavailable }
                 let original = try await service.originalImage(id: reference.mediaId)
@@ -111,13 +127,30 @@ struct SavedImageView: View {
                 try Task.checkCancellation()
                 bitmap = UIImage(cgImage: preview)
                 unavailable = false
+                if let maskID {
+                    do {
+                        let bytes = try await service.downloadImage(id: maskID)
+                        let mask = try OriginalNativeImage.validated(data: bytes, mimeType: "image/png", fileName: nil)
+                        let tinted = try Self.paintedPreview(preview, mask: mask.preview())
+                        try Task.checkCancellation()
+                        selectedBitmap = UIImage(cgImage: tinted)
+                    } catch is CancellationError { return } catch { selectionUnavailable = true }
+                }
+                if !Task.isCancelled { loadedKey = key }
             } catch is CancellationError { }
             catch { unavailable = true }
         }
         .fullScreenCover(isPresented: $showingViewer) {
             NavigationStack {
-                if let bitmap { NativeZoomImage(image: bitmap).ignoresSafeArea(edges: .bottom).navigationTitle("Image").navigationBarTitleDisplayMode(.inline)
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showingViewer = false } } } }
+                if let bitmap = visibleBitmap {
+                    NativeZoomImage(image: bitmap).ignoresSafeArea(edges: .bottom).navigationTitle("Image").navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            if selectedBitmap != nil {
+                                ToolbarItem(placement: .bottomBar) { Toggle("Show painted selection", isOn: $showPaint) }
+                            }
+                            ToolbarItem(placement: .confirmationAction) { Button("Done") { showingViewer = false } }
+                        }
+                }
             }
         }
         .sheet(item: $export, onDismiss: {
@@ -131,6 +164,16 @@ struct SavedImageView: View {
             Button("OK", role: .cancel) { }
         } message: { Text("The original image could not be prepared. No image was regenerated or converted.") }
         .onDisappear { exportTask?.cancel(); exportTask = nil }
+    }
+
+    static func paintedPreview(_ source: CGImage, mask: CGImage) throws -> CGImage {
+        guard source.width == mask.width, source.height == mask.height else { throw NativeImageError.invalid }
+        let base = CIImage(cgImage: source)
+        let tint = CIImage(color: CIColor(red: 0, green: 0.72, blue: 1, alpha: 0.5)).cropped(to: base.extent)
+        let result = tint.composited(over: base).applyingFilter("CIBlendWithMask",
+            parameters: [kCIInputBackgroundImageKey: base, kCIInputMaskImageKey: CIImage(cgImage: mask)])
+        guard let image = CIContext().createCGImage(result, from: base.extent) else { throw NativeImageError.invalid }
+        return image
     }
 
     @ViewBuilder private var actions: some View {

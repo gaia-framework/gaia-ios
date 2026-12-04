@@ -23,6 +23,7 @@ class ChatViewModel: ObservableObject {
     @Published var errorMessage: String?
     @Published var selectedImages: [UIImage] = []
     @Published private(set) var savedImageReferences: [SavedImageReference] = []
+    @Published var paintedDraft: PaintedImageDraft?
     @Published private(set) var imageSelectionVersion = 0
     @Published private(set) var imageCapabilities: NativeImageEditingCapabilities?
     @Published private(set) var imageDiscoveryFailed = false
@@ -45,11 +46,36 @@ class ChatViewModel: ObservableObject {
     func useImageForEdit(_ reference: SavedImageReference) {
         guard !savedImageReferences.contains(where: { $0.mediaId == reference.mediaId }) else { imageSelectionVersion += 1; return }
         guard savedImageReferences.count < savedImageLimit else { errorMessage = "Select up to \(savedImageLimit) saved images."; return }
-        savedImageReferences.append(reference)
+        var original = reference
+        original.editSelection = nil
+        savedImageReferences.append(original)
         imageSelectionVersion += 1
     }
 
-    func removeSavedImage(_ reference: SavedImageReference) { savedImageReferences.removeAll { $0.mediaId == reference.mediaId } }
+    func removeSavedImage(_ reference: SavedImageReference) {
+        if paintedDraft?.selection.maskSourceMediaId == reference.mediaId { paintedDraft = nil }
+        savedImageReferences.removeAll { $0.mediaId == reference.mediaId }
+    }
+
+    func composerPreview(_ reference: SavedImageReference) -> SavedImageReference {
+        var copy = reference
+        if let selection = paintedDraft?.selection, selection.maskSourceMediaId == reference.mediaId {
+            copy.editSelection = SentImageSelection(maskMediaId: selection.maskMediaId)
+        }
+        return copy
+    }
+
+    func paintedEditors(settings: SettingsManager) -> [NativeImageEditingCapabilities.Editor] {
+        let allowed = (activeAssistant ?? draftAssistant).map { $0.tools?.contains(where: { $0.name == "edit_image" }) == true }
+            ?? settings.selectedToolNames.contains("edit_image")
+        guard !imageDiscoveryFailed, let capabilities = imageCapabilities, capabilities.enabled,
+              let chatModel = imageChatModels.first(where: { $0.id == selectedModel })?.model,
+              chatModel.supportsTools == true, chatModel.supportsConversationalImageEditing != true,
+              allowed else { return [] }
+        let count = savedImageReferences.count + selectedImages.count
+        guard count <= savedImageLimit else { return [] }
+        return capabilities.models?.filter { $0.supportsMask == true && count <= ($0.maxInputImages ?? 1) } ?? []
+    }
 
     func imageEditingGuidance(settings: SettingsManager) -> String {
         let model = imageChatModels.first { $0.id == selectedModel }?.model
@@ -848,12 +874,24 @@ class ChatViewModel: ObservableObject {
         draftText: String,
         instructions: String?,
         settings: SettingsManager,
+        onPaintedRunAccepted: (() -> Void)? = nil,
         onLocalUserActivity: ((LocalConversationActivity) -> Void)? = nil
     ) {
         let normalizedDraftText = draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : draftText
 
         guard !normalizedDraftText.isEmpty || !selectedImages.isEmpty || !savedImageReferences.isEmpty else { return }
         guard savedImageReferences.count <= savedImageLimit else { errorMessage = "Remove extra saved images before sending."; return }
+        let selection = paintedDraft?.selection
+        let base64Images = selectedImages.compactMap { convertImageToBase64($0) }
+        if let selection {
+            guard !normalizedDraftText.isEmpty,
+                  base64Images.count == selectedImages.count,
+                  savedImageReferences.first?.mediaId == selection.maskSourceMediaId,
+                  paintedEditors(settings: settings).contains(where: { $0.id == selection.model }) else {
+                errorMessage = "Describe the edit and choose a compatible image editor, or clear the painted selection."
+                return
+            }
+        }
         guard isObservingChat, !isStartingRun, !isRecoveringRun, activeRunId == nil, pendingApproval == nil else { return }
         guard delegationPolicyReady, chatId.map({ !DelegationWriteState.isPending(chatId: $0) }) ?? true else {
             delegationPolicyReady = false
@@ -873,16 +911,21 @@ class ChatViewModel: ObservableObject {
         reasoningText = ""
         
         var chatMessage = ChatMessage(message: userMessage, isUser: true, images: imagesToProcess)
-        chatMessage.content.append(contentsOf: savedImages.map(\.messageContent))
+        var localContent = savedImages.map(\.messageContent)
+        if let selection { localContent[0].editSelection = SentImageSelection(maskMediaId: selection.maskMediaId) }
+        chatMessage.content.append(contentsOf: localContent)
         messages.append(chatMessage)
         
-        let base64Images = selectedImages.compactMap { convertImageToBase64($0) }
-        selectedImages.removeAll()
-        savedImageReferences.removeAll()
+        if selection == nil {
+            selectedImages.removeAll()
+            savedImageReferences.removeAll()
+        }
         
         let generation = beginRunObservation()
         runTask = Task {
             defer { if generation == runGeneration { runTask = nil } }
+            var paintedRunAccepted = false
+            let placeholderId = UUID().uuidString
             do {
                 var localConversationTitle = String(userMessage.prefix(20))
                 var localConversationCreatedAt: String?
@@ -938,22 +981,48 @@ class ChatViewModel: ObservableObject {
                     selectionRevision = UUID()
                     needsComputerPreferenceSave = false
                 }
-                let placeholderId = UUID().uuidString
+                if let selection {
+                    guard let latest = try await imageMediaService?.editingCapabilities(), latest.enabled,
+                          latest.models?.contains(where: { $0.id == selection.model && $0.supportsMask == true
+                              && savedImages.count + base64Images.count <= ($0.maxInputImages ?? 1) }) == true else {
+                        throw NSError(domain: "GAIAPaintedEdits", code: 1,
+                            userInfo: [NSLocalizedDescriptionKey: "The selected image editor is no longer available. Your draft was kept."])
+                    }
+                    guard acceptsRunUpdate(generation, conversationId: chatId) else { return }
+                }
                 messages.append(ChatMessage(id: placeholderId, message: "", isUser: false, content: [], isPending: true))
+                let attached = base64Images.map { RunContentItem(type: $0["type"] ?? "image", text: nil, url: $0["url"]) }
+                let saved = savedImages.map(\.runContent)
+                var handlers = makeRunStreamHandlers(placeholderId: placeholderId, conversationId: chatId)
+                if let selection {
+                    let handleCreated = handlers.onRunCreated
+                    handlers.onRunCreated = { [weak self] runId, conversationId in
+                        await handleCreated?(runId, conversationId)
+                        guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
+                        paintedRunAccepted = true
+                        if self.paintedDraft?.selection == selection {
+                            self.paintedDraft = nil
+                            self.selectedImages.removeAll { item in imagesToProcess.contains { $0 === item } }
+                            savedImages.forEach(self.removeSavedImage)
+                            onPaintedRunAccepted?()
+                        }
+                    }
+                }
 
                 let streamResponse = try await runsService?.sendMessageWithRunStream(
                     message: userMessage,
                     conversationId: chatId,
                     options: SendRunChatMessageOptions(
                         model: selectedModel,
-                        images: base64Images.map { RunContentItem(type: $0["type"] ?? "image", text: nil, url: $0["url"]) } + savedImages.map(\.runContent),
+                        images: selection == nil ? attached + saved : saved + attached,
                         instructions: instructions,
                         tools: activeAssistant == nil ? imageSafeTools(settings.selectedToolNames) : [],
                         providerStreamingEnabled: settings.providerStreamingEnabled,
                         computerId: runComputerId,
-                        workspaceIds: runWorkspaceId.map { [$0] }
+                        workspaceIds: runWorkspaceId.map { [$0] },
+                        imageEditSelection: selection
                     ),
-                    handlers: makeRunStreamHandlers(placeholderId: placeholderId, conversationId: chatId)
+                    handlers: handlers
                 )
 
                 guard acceptsRunUpdate(generation, conversationId: chatId) else { return }
@@ -966,6 +1035,10 @@ class ChatViewModel: ObservableObject {
                 guard isObservingChat, generation == runGeneration, !Task.isCancelled else { return }
                 self.isStartingRun = false
                 self.errorMessage = error.localizedDescription
+                if selection != nil && !paintedRunAccepted {
+                    messages.removeAll { $0.id == chatMessage.id || $0.id == placeholderId }
+                    return
+                }
                 print("Error sending message: \(error.localizedDescription)")
                 if let lastAssistantIndex = self.messages.lastIndex(where: { !$0.isUser }) {
                     self.messages[lastAssistantIndex].isPending = false

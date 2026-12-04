@@ -22,6 +22,7 @@ struct ExpandedComposerSheet: View {
     var imageService: MediaLibraryService? = nil
     var imageGuidance: String = ""
     var onRemoveSavedImage: ((SavedImageReference) -> Void)? = nil
+    var paintedChat: ChatViewModel? = nil
 
     var body: some View {
         NavigationStack {
@@ -34,7 +35,8 @@ struct ExpandedComposerSheet: View {
                         HStack(alignment: .top, spacing: 12) {
                             ForEach(savedImages) { reference in
                                 VStack {
-                                    SavedImageView(reference: reference, service: imageService, showActions: false, maximumHeight: 72)
+                                    SavedImageView(reference: paintedChat?.composerPreview(reference) ?? reference, service: imageService,
+                                                   showActions: false, maximumHeight: 72, showsSentSelection: true)
                                         .frame(width: 72)
                                     Button("Remove") { onRemoveSavedImage?(reference) }.frame(minHeight: 44)
                                         .accessibilityLabel("Remove selected image")
@@ -43,6 +45,7 @@ struct ExpandedComposerSheet: View {
                         }
                     }
                     Text(imageGuidance).font(.caption).foregroundStyle(.secondary)
+                    if let paintedChat, let imageService { PaintedSelectionControls(chat: paintedChat, service: imageService) }
                 }
                 if !selectedImages.isEmpty {
                     ImageRow(images: $selectedImages)

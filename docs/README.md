@@ -13,3 +13,9 @@ If you just cloned the repository, start with [Run the app](../README.md#run-the
 | Understand the progress shown in a conversation | [Chat Runs, recovery, and tool approvals](tool-status.md) |
 | Work on projects, scheduled tasks, or remote desktops | [Projects, tasks, and Computers](workspace.md) |
 | Build and test changes locally | [Developer test commands](../README.md#test-your-changes) |
+
+### Paint an area for an image edit
+
+Choose **Use for edit** on a saved Library image or a generated image in chat. Enable **Image Editing** for the chat or assistant and choose a tool-capable chat model. When the server advertises an editor with painted-mask support, the first saved image offers **Select area**. Additional images are references.
+
+Paint with one finger. Pinch to zoom, drag with two fingers to pan, and use **Erase** or **Undo** to refine the area. Tap **Use selection**, choose an image editor, describe the change, then send and review the tool approval. GPT Image can also change details outside your selection. Tap the sent image to compare the painted area with the original. For a whole-image edit, send the saved reference without a selection.

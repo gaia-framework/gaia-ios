@@ -12,21 +12,6 @@ import FoundationNetworking
 private let savedWebSourcesJSON = #"{"version":1,"entries":[{"sourceRef":"other","toolInvocationId":"search","url":"https://other.example/page","title":"Other page","observedKind":"search_result","observedAt":"2026-10-20T12:00:00Z","citedInAnswer":false},{"sourceRef":"cited","toolInvocationId":"open","url":"https://cited.example/page","faviconUrl":"https://icons.example.com/cited.png?v=3","title":"<script>alert(1)</script> [literal](javascript:bad)","observedKind":"extracted_page","observedAt":"2026-10-20T12:00:01Z","citedInAnswer":true}]}"#
 
 final class ToolStatusMergeTests: XCTestCase {
-    func testPaintedMaskMatchesTopLeftCoordinatesAndErases() throws {
-        let a = PaintedStroke(points: [CGPoint(x: 0.25, y: 0.25), CGPoint(x: 0.75, y: 0.25)], diameter: 0.25, erases: false)
-        let b = PaintedStroke(points: [CGPoint(x: 0.75, y: 0.25)], diameter: 0.3, erases: true)
-        let data = try PaintedMaskRaster.png(strokes: [a,b], size: CGSize(width: 80, height: 40), pixelLimit: 3200)
-        let image = try XCTUnwrap(UIImage(data: data)?.cgImage)
-        let ctx = try XCTUnwrap(CGContext(data: nil, width: 80, height: 40, bitsPerComponent: 8, bytesPerRow: 80,
-            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: 80, height: 40))
-        let pixels = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
-        XCTAssertEqual(pixels[10 * 80 + 20], 255)
-        XCTAssertEqual(pixels[10 * 80 + 60], 0)
-        XCTAssertEqual(pixels[30 * 80 + 20], 0)
-        XCTAssertThrowsError(try PaintedMaskRaster.png(strokes: [], size: CGSize(width: 80, height: 40), pixelLimit: 3200))
-        XCTAssertThrowsError(try PaintedMaskRaster.png(strokes: [a], size: CGSize(width: 80, height: 40), pixelLimit: 3100))
-    }
     func testApprovalEnvelopeRejectsUnknownCallsAndPreservesValidGenericTools() {
         let generic = toolApproval("a").gatedToolCalls[0]
         let missingName = RunApprovalGatedToolCall(
@@ -914,6 +899,23 @@ final class ToolStatusViewModelTests: ConfiguredServerTestCase {
         model.removeSavedImage(reference("b"))
         XCTAssertEqual(model.savedImageReferences.map(\.mediaId), ["a", "c", "d"])
         XCTAssertTrue(model.selectedImages.isEmpty)
+    }
+
+    func testPaintedSelectionStaysWithItsFirstImage() async throws {
+        let model = ChatViewModel(runsService: ToolStatusRunStub(), id: "painted-selection", runStateDefaults: nil)
+        let first = SavedImageReference(mediaId: "first"), other = SavedImageReference(mediaId: "reference")
+        model.useImageForEdit(first)
+        model.useImageForEdit(other)
+        model.paintedDraft = PaintedImageDraft(selection: .init(model: "editor", maskMediaId: "mask", maskSourceMediaId: first.mediaId),
+                                              strokes: [])
+        XCTAssertEqual(model.composerPreview(first).editSelection?.maskMediaId, "mask")
+        XCTAssertNil(model.composerPreview(other).editSelection)
+        model.removeSavedImage(other)
+        XCTAssertNotNil(model.paintedDraft)
+        model.removeSavedImage(first)
+        XCTAssertNil(model.paintedDraft)
+        model.useImageForEdit(first)
+        XCTAssertNil(model.composerPreview(first).editSelection)
     }
     func testHeldApprovalResponseCancelledAcrossNavigationClearsNoticeOnMatchingRecovery() async throws {
         let service = ToolStatusRunStub()
@@ -3399,6 +3401,22 @@ final class RunDiscoveryServiceTests: ConfiguredServerTestCase {
 
 #if canImport(UIKit)
 final class NativeImageOriginalFixtureTests: XCTestCase {
+    func testPaintedMaskMatchesTopLeftCoordinatesAndErases() throws {
+        let a = PaintedStroke(points: [CGPoint(x: 0.25, y: 0.25), CGPoint(x: 0.75, y: 0.25)], diameter: 0.25, erases: false)
+        let b = PaintedStroke(points: [CGPoint(x: 0.75, y: 0.25)], diameter: 0.3, erases: true)
+        let data = try PaintedMaskRaster.png(strokes: [a,b], size: CGSize(width: 80, height: 40), pixelLimit: 3200)
+        let image = try XCTUnwrap(UIImage(data: data)?.cgImage)
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: 80, height: 40, bitsPerComponent: 8, bytesPerRow: 80,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: 80, height: 40))
+        let pixels = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
+        XCTAssertEqual(pixels[10 * 80 + 20], 255)
+        XCTAssertEqual(pixels[10 * 80 + 60], 0)
+        XCTAssertEqual(pixels[30 * 80 + 20], 0)
+        XCTAssertThrowsError(try PaintedMaskRaster.png(strokes: [], size: CGSize(width: 80, height: 40), pixelLimit: 3200))
+        XCTAssertThrowsError(try PaintedMaskRaster.png(strokes: [a], size: CGSize(width: 80, height: 40), pixelLimit: 3100))
+    }
+
     private struct Fixtures: Decodable { let images: [Fixture] }
     private struct Fixture: Decodable {
         let format: String

@@ -49,7 +49,7 @@ try {
                       'ViewModels/Chat/ChatViewModel', 'ViewModels/Chat/ConversationRunsViewModel', 'Models/Chat/RunStatusPresentation',
                       'Components/Chat/RunStatusRow', 'Utilities/App/SettingsManager', 'Components/Chat/ChatRow', 'Views/Chat/ChatView',
                       'Components/Chat/SubagentViews', 'Components/Chat/SubagentWorkerView', 'Components/Chat/SubagentRows', 'Components/Realtime/LiveCallDetails', 'Components/Realtime/VoiceActivityView',
-                      'Views/Media/FullScreenImageView', 'Views/Media/MediaLibraryView', 'Services/Content/MediaLibraryService', 'Components/Chat/MessageInput', 'Components/Chat/ExpandedComposerSheet']) {
+                      'Views/Media/FullScreenImageView', 'Views/Media/MediaLibraryView', 'Views/Media/PaintedImageEditor', 'Services/Content/MediaLibraryService', 'Components/Chat/MessageInput', 'Components/Chat/ExpandedComposerSheet']) {
     writeFileSync(join(temporary, 'native', `${file.split('/').at(-1)}.swift`), read(`Gaia/${file}.swift`));
   }
   writeFileSync(join(temporary, 'RunModels.swift'), read('Gaia/Models/Chat/RunModels.swift').split('enum UserEventPayloadMapper')[0] + sdk('Models/RunModels').split('struct NotificationChannelPreference:')[0]);
@@ -92,13 +92,18 @@ extension Notification.Name {
  static let gaiaAuthorizationChanged = Notification.Name("gaia.authorization.changed")
 }
 @propertyWrapper struct Published<Value> { var wrappedValue: Value; init(wrappedValue: Value) { self.wrappedValue = wrappedValue } }
-struct UIImage: Equatable { init?(data: Data) { return nil }; func jpegData(compressionQuality: Double) -> Data? { nil } }
+final class UIImage: Equatable {
+    init?(data: Data) { return nil }
+    static func == (lhs: UIImage, rhs: UIImage) -> Bool { lhs === rhs }
+    func jpegData(compressionQuality: Double) -> Data? { nil }
+}
 final class AudioService { static let shared = AudioService(); func playAudio(from: Data) {}; func stopAudio() {} }
 @MainActor enum VoiceSessionManager { static var hasActiveCall = false }
 @MainActor final class VoiceRecordingPlayer { static func stopCurrent() {} }
 enum AppConfig { static let accountStoragePrefix: String? = "portable." }
-struct ComputerInventory { var defaultComputerId: String?; var conversationComputerId: String?; var computers: [Computer] }
-struct Computer { let id: String; let name: String }
+struct ComputerInventory { var defaultComputerId: String?; var conversationComputerId: String?; var computers: [ExecutionComputer] }
+struct ExecutionComputer { let id: String; let name: String; let selectable: Bool }
+struct ComputerSelectionIssue { let computer: ExecutionComputer? }
 final class ComputersService {
  func inventory(conversation: String?) async throws -> ComputerInventory { fatalError("Not exercised") }
  func preference(_ id: String?, conversation: String?) async throws {}

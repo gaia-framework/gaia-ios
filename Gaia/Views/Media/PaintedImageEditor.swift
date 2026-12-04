@@ -3,16 +3,7 @@ import ImageIO
 import SwiftUI
 import UIKit
 
-struct PaintedStroke {
-    var points: [CGPoint]  // Normalized, relative to the upright source.
-    let diameter: CGFloat // Fraction of the shorter edge.
-    let erases: Bool
-}
-
-struct PaintedImageDraft {
-    var selection: ImageEditSelection
-    let strokes: [PaintedStroke]
-}
+private let guidedEditHint: LocalizedStringKey = "GPT Image uses your selection as guidance and may also change details outside it."
 
 struct PaintedSelectionControls: View {
     @ObservedObject var chat: ChatViewModel
@@ -44,7 +35,7 @@ struct PaintedSelectionControls: View {
                         ForEach(editors, id: \.id) { editor in Text(editor.displayName ?? editor.id).tag(editor.id) }
                     }.pickerStyle(.menu)
                     if id.hasPrefix("openai/") {
-                        Text("GPT Image uses your selection as guidance and may also change details outside it.").font(.caption).foregroundStyle(.secondary)
+                        Text(guidedEditHint).font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -175,6 +166,9 @@ struct PaintedImageEditor: View {
                     }
                     Text("Pinch to zoom. Paint each area you want to change, including reflections.")
                         .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                    if editorID.hasPrefix("openai/") {
+                        Text(guidedEditHint).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 } else if error == nil {
                     Spacer(); ProgressView("Loading original…"); Spacer()
                 }
@@ -285,6 +279,8 @@ private final class PaintScrollView: UIScrollView, UIScrollViewDelegate {
         let top = max(0, (bounds.height - artwork.frame.height) / 2)
         let insets = UIEdgeInsets(top: top, left: left, bottom: top, right: left)
         if contentInset != insets { contentInset = insets }
+        let offset = CGPoint(x: left > 0 ? -left : contentOffset.x, y: top > 0 ? -top : contentOffset.y)
+        if contentOffset != offset { contentOffset = offset }
     }
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { artwork }
 }

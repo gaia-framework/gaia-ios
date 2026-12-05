@@ -1,6 +1,7 @@
 import GaiaSDK
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct ExpandedComposerSheet: View {
     @Environment(\.dismiss) private var dismiss
@@ -9,6 +10,7 @@ struct ExpandedComposerSheet: View {
     @Binding var isShowingPhotoPicker: Bool
     @Binding var isShowingCamera: Bool
 
+    @State private var choosingVideo = false
     let activeRunId: String?
     let isStartingRun: Bool
     let canSendMessage: Bool
@@ -30,6 +32,7 @@ struct ExpandedComposerSheet: View {
                 if let computerName, let computerIssue, let onChooseComputer {
                     ComputerSelectionWarning(name: computerName, issue: computerIssue, choose: onChooseComputer)
                 }
+                VideoDraftRow(chat: chat)
                 if !chat.savedImageReferences.isEmpty {
                     ScrollView(.horizontal) {
                         HStack(alignment: .top, spacing: 12) {
@@ -70,12 +73,14 @@ struct ExpandedComposerSheet: View {
                         onCamera: {
                             isShowingCamera = true
                         },
+                        onVideo: allowsPainting && chat.supportsVideo ? { choosingVideo = true } : nil,
                         onDraftText: onDraftText,
                         computerName: computerName,
                         onChooseComputer: onChooseComputer
                     ) {
                         expandedComposerAttachmentVisual
                     }
+                    .videoImporter(isPresented: $choosingVideo, chat: chat)
 
                     Spacer()
 
@@ -175,9 +180,35 @@ struct ExpandedComposerSheet: View {
     }
 }
 
+extension View {
+    func videoImporter(isPresented: Binding<Bool>, chat: ChatViewModel) -> some View {
+        fileImporter(isPresented: isPresented, allowedContentTypes: [.mpeg4Movie]) { result in
+            switch result {
+            case .success(let url): Task { await chat.importVideo(url) }
+            case .failure(let error): chat.errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
+struct VideoDraftRow: View {
+    @ObservedObject var chat: ChatViewModel
+    var body: some View {
+        ForEach(chat.videos) { clip in
+            HStack {
+                Label(clip.name, systemImage: "film").lineLimit(1)
+                Button("Remove") { chat.videos.removeAll { $0.id == clip.id } }
+                    .accessibilityLabel("Remove " + clip.name)
+            }
+        }
+        if let issue = chat.videoIssue { Label(issue, systemImage: "exclamationmark.circle").font(.caption) }
+    }
+}
+
 struct ComposerAttachmentMenuButton<Visual: View>: View {
     let onPhotoLibrary: () -> Void
     let onCamera: () -> Void
+    var onVideo: (() -> Void)? = nil
     var onDraftText: (() -> Void)? = nil
     var computerName: String? = nil
     var onChooseComputer: (() -> Void)? = nil
@@ -192,6 +223,7 @@ struct ComposerAttachmentMenuButton<Visual: View>: View {
                 if let onDraftText {
                     Button("Draft text message", systemImage: "message", action: onDraftText)
                 }
+                if let onVideo { Button("Attach MP4", systemImage: "film", action: onVideo) }
                 Button("Take Photo", systemImage: "camera") {
                     onCamera()
                 }

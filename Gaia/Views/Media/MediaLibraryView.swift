@@ -709,7 +709,7 @@ private struct MediaDetailSheet: View {
     }
 }
 
-private struct MediaPlaybackSheet: View {
+struct MediaPlaybackSheet: View {
     let prepare: () async throws -> URL
     @StateObject private var model = MediaPlaybackModel()
     @Environment(\.dismiss) private var dismiss

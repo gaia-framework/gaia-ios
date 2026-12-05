@@ -520,6 +520,8 @@ struct ChatRow: View {
             if let reference = SavedImageReference(item) {
                 SavedImageView(reference: reference, service: imageService, onUseForEdit: onUseForEdit)
             }
+        case "video":
+            ChatVideoAttachment(item: item, service: imageService)
         case "audio":
             if message.voiceSessionId == nil || message.voice?.kind == "task_result", let mediaId = item.mediaId, let imageService {
                 SavedVoiceAudio(mediaId: mediaId, service: imageService, enabled: audioPlaybackAllowed)
@@ -551,6 +553,21 @@ struct ChatRow: View {
 
     private func reasoningOrdinal(for index: Int) -> Int {
         renderableContentItems[0...index].filter { $0.type == "reasoning_text" }.count
+    }
+
+    private struct ChatVideoAttachment: View {
+        let item: MessageContentItem
+        let service: MediaLibraryService?
+        @State private var playing = false
+        var body: some View {
+            Button { playing = true } label: { Label(item.fileName ?? "Play video", systemImage: "play.rectangle") }
+                .disabled(item.mediaId == nil || service == nil)
+                .sheet(isPresented: $playing) {
+                    if let id = item.mediaId, let service {
+                        MediaPlaybackSheet { try await MediaLibraryViewModel.prepareFileDownload(id: id, service: service) }
+                    }
+                }
+        }
     }
 
     private func stableContentKey(for item: MessageContentItem, fallbackIndex: Int) -> String {

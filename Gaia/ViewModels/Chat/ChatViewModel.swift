@@ -21,6 +21,40 @@ class ChatViewModel: ObservableObject {
     @Published var isLoading: Bool = false
     @Published var chatResponse: String?
     @Published var errorMessage: String?
+    struct VideoAttachment: Identifiable {
+        let id = UUID()
+        let name: String
+        let data: Data
+    }
+    @Published var videos: [VideoAttachment] = []
+    var supportsVideo: Bool { imageChatModels.first { $0.id == selectedModel }?.model.inputModalities?.contains("video") == true }
+    var videoIssue: String? {
+        guard !videos.isEmpty else { return nil }
+        if !supportsVideo { return "Choose a video-capable model or remove the video to send." }
+        if paintedDraft != nil { return "Clear the painted selection or remove the video." }
+        if videos.count + selectedImages.count + savedImageReferences.count > 5 { return "Select up to five attachments." }
+        return nil
+    }
+    func importVideo(_ url: URL) async {
+        let limit = 18 * 1024 * 1024
+        do {
+            let data = try await Task.detached {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                let file = try FileHandle(forReadingFrom: url)
+                defer { try? file.close() }
+                return try file.read(upToCount: limit + 1) ?? Data()
+            }.value
+            guard !data.isEmpty, data.count + videos.reduce(0, { $0 + $1.data.count }) <= limit else {
+                errorMessage = "Choose a nonempty MP4. Video messages allow up to 18 MiB of attachments."; return
+            }
+            guard videos.count + selectedImages.count + savedImageReferences.count < 5 else {
+                errorMessage = "Select up to five attachments."; return
+            }
+            videos.append(VideoAttachment(name: url.lastPathComponent, data: data))
+        } catch { errorMessage = error.localizedDescription }
+    }
+
     @Published var selectedImages: [UIImage] = []
     @Published private(set) var savedImageReferences: [SavedImageReference] = []
     @Published var paintedDraft: PaintedImageDraft?
@@ -88,7 +122,7 @@ class ChatViewModel: ObservableObject {
     }
 
     private func paintedEditors(settings: SettingsManager, inputCount: Int) -> [NativeImageEditingCapabilities.Editor] {
-        guard !imageDiscoveryFailed, imageToolRegistered else { return [] }
+        guard videos.isEmpty, !imageDiscoveryFailed, imageToolRegistered else { return [] }
         return Self.compatiblePaintedEditors(capabilities: imageCapabilities, inputCount: inputCount,
                                              chatModel: imageChatModels.first { $0.id == selectedModel }?.model,
                                              toolEnabled: imageEditToolSelected(settings.selectedToolNames))
@@ -928,10 +962,19 @@ class ChatViewModel: ObservableObject {
         guard isObservingChat, !isStartingRun, !isRecoveringRun, activeRunId == nil, pendingApproval == nil else { return }
         let normalizedDraftText = draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : draftText
 
-        guard !normalizedDraftText.isEmpty || !selectedImages.isEmpty || !savedImageReferences.isEmpty else { return }
+        guard !normalizedDraftText.isEmpty || !selectedImages.isEmpty || !savedImageReferences.isEmpty || !videos.isEmpty else { return }
+        if let videoIssue { errorMessage = videoIssue; return }
         guard savedImageReferences.count <= savedImageLimit else { errorMessage = "Remove extra saved images before sending."; return }
         let selection = paintedDraft?.selection
         let base64Images = selectedImages.compactMap { convertImageToBase64($0) }
+        let clips = videos
+        if !clips.isEmpty {
+            let imageChars = base64Images.reduce(0) { $0 + ($1["url"]?.split(separator: ",", maxSplits: 1).last?.count ?? 0) }
+            guard base64Images.count == selectedImages.count,
+                  imageChars + clips.reduce(0, { $0 + (($1.data.count + 2) / 3) * 4 }) <= 24 * 1024 * 1024 else {
+                errorMessage = "Video messages allow up to 18 MiB of attachments."; return
+            }
+        }
         if let selection {
             guard !normalizedDraftText.isEmpty,
                   base64Images.count == selectedImages.count,
@@ -962,9 +1005,10 @@ class ChatViewModel: ObservableObject {
         var localContent = savedImages.map(\.messageContent)
         if let selection { localContent[0].editSelection = SentImageSelection(maskMediaId: selection.maskMediaId) }
         chatMessage.content.append(contentsOf: localContent)
+        chatMessage.content += clips.map { MessageContentItem(type: "video", text: nil, url: nil, fileName: $0.name, mimeType: "video/mp4", fileSize: $0.data.count) }
         messages.append(chatMessage)
         
-        if selection == nil {
+        if selection == nil && clips.isEmpty {
             selectedImages.removeAll()
             savedImageReferences.removeAll()
         }
@@ -975,7 +1019,7 @@ class ChatViewModel: ObservableObject {
             let placeholderId = UUID().uuidString
             defer {
                 if generation == runGeneration { runTask = nil }
-                if selection != nil && !paintedRunAccepted {
+                if (selection != nil || !clips.isEmpty) && !paintedRunAccepted {
                     messages.removeAll { $0.id == chatMessage.id || $0.id == placeholderId }
                 }
             }
@@ -1051,6 +1095,19 @@ class ChatViewModel: ObservableObject {
                 let attached = base64Images.map { RunContentItem(type: $0["type"] ?? "image", text: nil, url: $0["url"]) }
                 let saved = savedImages.map(\.runContent)
                 var handlers = makeRunStreamHandlers(placeholderId: placeholderId, conversationId: chatId)
+                if !clips.isEmpty {
+                    let previous = handlers.onRunCreated
+                    handlers.onRunCreated = { [weak self] runId, conversationId in
+                        await previous?(runId, conversationId)
+                        guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
+                        paintedRunAccepted = true
+                        let ids = Set(clips.map(\.id))
+                        self.videos.removeAll { ids.contains($0.id) }
+                        self.selectedImages.removeAll { item in imagesToProcess.contains { $0 === item } }
+                        savedImages.forEach(self.removeSavedImage)
+                        onPaintedRunAccepted?()
+                    }
+                }
                 if let selection {
                     let handleCreated = handlers.onRunCreated
                     handlers.onRunCreated = { [weak self] runId, conversationId in
@@ -1075,7 +1132,9 @@ class ChatViewModel: ObservableObject {
                     conversationId: chatId,
                     options: SendRunChatMessageOptions(
                         model: selectedModel,
-                        images: selection == nil ? attached + saved : saved + attached,
+                        images: (selection == nil ? attached + saved : saved + attached) + clips.map {
+                            RunContentItem(type: "video", text: nil, url: "data:video/mp4;base64," + $0.data.base64EncodedString())
+                        },
                         instructions: instructions,
                         tools: activeAssistant == nil ? imageSafeTools(settings.selectedToolNames) : [],
                         providerStreamingEnabled: settings.providerStreamingEnabled,

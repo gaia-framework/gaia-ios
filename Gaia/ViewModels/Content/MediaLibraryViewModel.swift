@@ -58,7 +58,11 @@ final class MediaLibraryViewModel: ObservableObject {
             try Task.checkCancellation()
             return try NativeImageExports.write(original)
         }
-        let currentItem = try await mediaLibraryService.getMedia(id: item.id)
+        return try await Self.prepareFileDownload(id: item.id, service: mediaLibraryService)
+    }
+
+    static func prepareFileDownload(id: String, service: MediaLibraryService) async throws -> URL {
+        let currentItem = try await service.getMedia(id: id)
         guard let sourceURL = currentItem.temporaryURLValue else { throw NetworkError.invalidURL }
         let (temporaryFileURL, response) = try await URLSession.shared.download(from: sourceURL)
         guard let httpResponse = response as? HTTPURLResponse, (200..<300).contains(httpResponse.statusCode) else {
@@ -69,7 +73,7 @@ final class MediaLibraryViewModel: ObservableObject {
         let fileManager = FileManager.default
         let documentsDirectory = fileManager.temporaryDirectory
         let fileExtension = currentItem.format ?? inferredPathExtension(from: sourceURL, type: currentItem.type)
-        let destinationURL = documentsDirectory.appendingPathComponent("media-\(item.id).\(fileExtension)")
+        let destinationURL = documentsDirectory.appendingPathComponent("media-\(currentItem.id).\(fileExtension)")
 
         if fileManager.fileExists(atPath: destinationURL.path) {
             try fileManager.removeItem(at: destinationURL)
@@ -79,7 +83,7 @@ final class MediaLibraryViewModel: ObservableObject {
         return destinationURL
     }
 
-    private func inferredPathExtension(from url: URL, type: MediaType) -> String {
+    private static func inferredPathExtension(from url: URL, type: MediaType) -> String {
         let pathExtension = url.pathExtension
         if !pathExtension.isEmpty {
             return pathExtension

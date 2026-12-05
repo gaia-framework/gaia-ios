@@ -86,6 +86,7 @@ enum ChatContentVisibility {
                 return item.functionName != "submit_tool_approval_decision"
                     && (tools || !ImageResultProjection.images(item).isEmpty || item.hasPendingToolApproval)
             case "image": return SavedImageReference(item) != nil
+            case "video": return item.mediaId != nil || item.fileName != nil
             case "audio": return audio && item.mediaId?.isEmpty == false
             case "text": return hasText(item)
             default: return false

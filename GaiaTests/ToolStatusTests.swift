@@ -937,6 +937,21 @@ final class ToolStatusViewModelTests: ConfiguredServerTestCase {
         XCTAssertFalse(model.isRestoringInitialRun)
     }
 
+    func testPhotoPickerImageDeclaresItsEncodedFormat() throws {
+        let original = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { context in
+            UIColor.green.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        }
+        let png = try XCTUnwrap(original.pngData())
+        let picked = try XCTUnwrap(UIImage(data: png))
+        let attachment = try XCTUnwrap(ChatViewModel.imageAttachment(picked))
+        XCTAssertEqual(attachment.type, "image")
+        let parts = try XCTUnwrap(attachment.url).components(separatedBy: ",")
+        XCTAssertEqual(parts.first, "data:image/jpeg;base64")
+        let data = try XCTUnwrap(Data(base64Encoded: try XCTUnwrap(parts.last)))
+        XCTAssertEqual(Array(data.prefix(3)), [0xff, 0xd8, 0xff])
+    }
+
     func testSavedImageSelectionIsOrderedBoundedAndDoesNotChangeModelOrFreshPhotos() async throws {
         let service = ToolStatusRunStub()
         let model = ChatViewModel(runsService: service, id: "image-selection", runStateDefaults: nil)

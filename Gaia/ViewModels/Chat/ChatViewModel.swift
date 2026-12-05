@@ -995,18 +995,20 @@ class ChatViewModel: ObservableObject {
         if let videoIssue { errorMessage = videoIssue; return }
         guard savedImageReferences.count <= savedImageLimit else { errorMessage = "Remove extra saved images before sending."; return }
         let selection = paintedDraft?.selection
-        let base64Images = selectedImages.compactMap { convertImageToBase64($0) }
+        let attached = selectedImages.compactMap(Self.imageAttachment)
+        guard attached.count == selectedImages.count else {
+            errorMessage = "Couldn’t prepare the photo. Remove it and try again."
+            return
+        }
         let clips = videos
         if !clips.isEmpty {
-            let imageChars = base64Images.reduce(0) { $0 + ($1["url"]?.split(separator: ",", maxSplits: 1).last?.count ?? 0) }
-            guard base64Images.count == selectedImages.count,
-                  imageChars + clips.reduce(0, { $0 + (($1.data.count + 2) / 3) * 4 }) <= 24 * 1024 * 1024 else {
+            let imageChars = attached.reduce(0) { $0 + ($1.url?.split(separator: ",", maxSplits: 1).last?.count ?? 0) }
+            guard imageChars + clips.reduce(0, { $0 + (($1.data.count + 2) / 3) * 4 }) <= 24 * 1024 * 1024 else {
                 errorMessage = "Video messages allow up to 18 MiB of attachments."; return
             }
         }
         if let selection {
             guard !normalizedDraftText.isEmpty,
-                  base64Images.count == selectedImages.count,
                   savedImageReferences.first?.mediaId == selection.maskSourceMediaId,
                   paintedEditors(settings: settings).contains(where: { $0.id == selection.model }) else {
                 errorMessage = "Describe the edit and choose a compatible image editor, or clear the painted selection."
@@ -1114,14 +1116,13 @@ class ChatViewModel: ObservableObject {
                     imageCapabilities = latest
                     guard paintedDraft?.selection == selection,
                           savedImageReferences == savedImages, selectedImages.elementsEqual(imagesToProcess, by: { $0 === $1 }),
-                          paintedEditors(settings: settings, inputCount: savedImages.count + base64Images.count)
+                          paintedEditors(settings: settings, inputCount: savedImages.count + attached.count)
                             .contains(where: { $0.id == selection.model }) else {
                         throw NSError(domain: "GAIAPaintedEdits", code: 1,
                             userInfo: [NSLocalizedDescriptionKey: "The selected images or available editors changed. Review your draft and try again."])
                     }
                 }
                 messages.append(ChatMessage(id: placeholderId, message: "", isUser: false, content: [], isPending: true))
-                let attached = base64Images.map { RunContentItem(type: $0["type"] ?? "image", text: nil, url: $0["url"]) }
                 let saved = savedImages.map(\.runContent)
                 var handlers = makeRunStreamHandlers(placeholderId: placeholderId, conversationId: chatId)
                 if !clips.isEmpty {
@@ -1421,10 +1422,9 @@ class ChatViewModel: ObservableObject {
         }
     }
     
-    private func convertImageToBase64(_ image: UIImage) -> [String: String]? {
+    static func imageAttachment(_ image: UIImage) -> RunContentItem? {
         guard let imageData = image.jpegData(compressionQuality: 0.8) else { return nil }
-        let base64String = imageData.base64EncodedString()
-        return ["type": "image", "url": base64String]
+        return RunContentItem(type: "image", text: nil, url: "data:image/jpeg;base64," + imageData.base64EncodedString())
     }
 
     private func updateMessage(id: String, mutate: (inout ChatMessage) -> Void) {

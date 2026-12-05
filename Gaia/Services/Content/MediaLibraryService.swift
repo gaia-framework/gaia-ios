@@ -13,6 +13,8 @@ final class MediaLibraryService: MediaClient, @unchecked Sendable {
         super.init(apiClient: apiClient)
     }
 
+    var authorizationGeneration: UUID { apiClient.authorizationGeneration }
+
     @MainActor private var imageReads: [String: ImageRead] = [:]
     @MainActor private var pendingImageReads: [String] = []
     private struct ImageRead {

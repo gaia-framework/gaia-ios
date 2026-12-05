@@ -10,6 +10,21 @@ private final class BackendFixture: URLProtocol {
         let status: Int
         let body: String
         switch (request.httpMethod, request.value(forHTTPHeaderField: "Authorization"), url.path) {
+        case ("PATCH", "Bearer fixture", "/api/v1/conversations/model-fixture/model"):
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+            var data = request.httpBody ?? Data()
+            if let stream = request.httpBodyStream {
+                stream.open()
+                defer { stream.close() }
+                var buffer = [UInt8](repeating: 0, count: 256)
+                while true {
+                    let count = stream.read(&buffer, maxLength: buffer.count)
+                    if count <= 0 { break }
+                    data.append(contentsOf: buffer.prefix(count))
+                }
+            }
+            XCTAssertEqual(try? JSONDecoder().decode([String: String].self, from: data), ["model": "provider/chosen"])
+            (status, body) = (200, #"{"message":"Conversation model updated successfully"}"#)
         case ("POST", "Bearer fixture", "/api/v1/embeddings"):
             (status, body) = (201, #"{"embeddings":[{"id":"v","text":"hello","embedding":[0.1],"dimension":1.5,"createdAt":"2026-11-29T00:00:00Z","updatedAt":"2026-11-29T00:00:00Z"}]}"#)
         case ("POST", "Bearer fixture", "/api/v1/embeddings/search"):
@@ -95,6 +110,10 @@ final class GaiaSDKTests: XCTestCase {
         XCTAssertEqual(head.method, .HEAD)
         XCTAssertEqual(head.path, "/embeddings/documents/a%3F%20b%23c/content")
         XCTAssertThrowsError(try GaiaOperation.headKnowledgeDocument(id: "../other"))
+    }
+
+    func testUpdatingChatModelPatchesOnlyTheModel() async throws {
+        try await client().conversations.updateChatModel(chatId: "model-fixture", model: "provider/chosen")
     }
 
     func testContractCredentialAlternatives() async throws {

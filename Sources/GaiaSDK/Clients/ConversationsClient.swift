@@ -43,6 +43,12 @@ open class ConversationsClient: @unchecked Sendable {
         )
     }
 
+    public func updateChatModel(chatId: String, model: String) async throws {
+        _ = try await apiClient.perform(.updateConversationModel(conversationId: chatId),
+                                        headers: ["Content-Type": "application/json"],
+                                        body: apiClient.encode(["model": model]))
+    }
+
     public func updateChatInstructions(chatId: String, instructions: String) async throws {
         _ = try await apiClient.request(
             "/conversations/\(chatId)/instructions",

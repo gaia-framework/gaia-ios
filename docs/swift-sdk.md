@@ -2,6 +2,8 @@
 
 The Apple app and external Swift clients use the same source package. The package product and import are both `GaiaSDK`. It supports iOS 18.6 and macOS 14 or later and has no third-party dependencies. The app uses a local package reference to the repository root so a change to an API contract and its consumer can be reviewed in one pull request.
 
+The language-model catalog requests the expanded v1 representation. Check `model.inputModalities?.contains("video") == true` before offering MP4 input. Older servers can return ordinary JSON and omit the modality. In the app, choose **+ → Attach MP4** to add a clip from Files when the model accepts video. In a chat without an assigned assistant, use **Choose model** in the same menu or open **Chat settings → Model**. Switching to a text-only model keeps the prompt and clip in the composer. Switch back to a video-capable model or remove the clip to send.
+
 ## Use it
 
 In Xcode, choose **File → Add Package Dependencies**, enter `https://github.com/gaia-framework/gaia-ios.git`, and add the **GaiaSDK** product to your target. Choose **Exact Version** and enter `0.8.0` to use the first stable SDK. For local development, choose **Add Local** and select the checkout instead.

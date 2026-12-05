@@ -571,7 +571,7 @@ private struct MediaDetailSheet: View {
     let onClose: () -> Void
     let onPrepareDownload: () async throws -> URL
     let onDelete: () async throws -> Void
-    var imageService: MediaLibraryService? = nil
+    let imageService: MediaLibraryService
     var onUseForEdit: (() -> Void)? = nil
 
     @State private var imageViewerContext: MediaImageViewerContext?
@@ -615,7 +615,9 @@ private struct MediaDetailSheet: View {
             ActivityViewController(items: [item.url])
         }
         .sheet(isPresented: $isShowingPlayback) {
-            MediaPlaybackSheet(prepare: onPrepareDownload)
+            MediaPlaybackSheet {
+                try await MediaLibraryViewModel.prepareVideoPlayback(id: item.id, service: imageService)
+            }
         }
         .alert("Delete Media", isPresented: $isShowingDeleteConfirmation) {
             Button("Delete", role: .destructive) {
@@ -709,8 +711,10 @@ private struct MediaDetailSheet: View {
     }
 }
 
-private struct MediaPlaybackSheet: View {
+struct MediaPlaybackSheet: View {
+    var title = "Recording"
     let prepare: () async throws -> URL
+    @State private var attempt = 0
     @StateObject private var model = MediaPlaybackModel()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -720,15 +724,19 @@ private struct MediaPlaybackSheet: View {
             ZStack {
                 Color.black
                 VideoPlayer(player: model.player)
-                if model.isLoading { ProgressView("Loading recording...").tint(.white).foregroundStyle(.white) }
+                if model.isLoading { ProgressView("Loading video…").tint(.white).foregroundStyle(.white) }
                 if let message = model.errorMessage {
-                    Text(message).foregroundStyle(.white).padding().background(.black.opacity(0.8))
+                    VStack(spacing: 12) {
+                        Text(message).foregroundStyle(.white)
+                        Button("Retry") { attempt += 1 }.buttonStyle(.borderedProminent)
+                    }
+                    .padding().background(.black.opacity(0.8))
                 }
             }
-            .navigationTitle("Recording")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
-            .task {
+            .task(id: attempt) {
                 model.setActive(scenePhase == .active)
                 await model.load(prepare: prepare)
             }

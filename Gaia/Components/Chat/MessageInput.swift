@@ -18,6 +18,8 @@ struct MessageInput: View {
     @FocusState private var isComposerFocused: Bool
     @State private var textDraft: TextMessageDraft?
     @State private var draftAfterCollapse: TextMessageDraft?
+    @State private var choosingVideo = false
+    @State private var choosingModel = false
     @State private var choosingComputer = false
     @State private var choosingExpandedComputer = false
     @State private var isShowingExpandedComposer = false
@@ -53,6 +55,7 @@ struct MessageInput: View {
             if voiceInput == nil, let name = viewModel.computerName, let issue = viewModel.computerSelectionIssue {
                 ComputerSelectionWarning(name: name, issue: issue) { choosingComputer = true }
             }
+            VideoDraftRow(chat: viewModel, isVoiceInput: voiceInput != nil) { choosingModel = true }
             if let voiceInputError { Text(voiceInputError).font(.caption).foregroundStyle(.red) }
             if !viewModel.savedImageReferences.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -138,6 +141,8 @@ struct MessageInput: View {
                 )
                 .sheet(isPresented: $choosingExpandedComputer) { computerPicker }
             }
+            .videoImporter(isPresented: $choosingVideo, chat: viewModel)
+            .sheet(isPresented: $choosingModel) { ChatModelPicker(chat: viewModel) }
             .sheet(isPresented: $choosingComputer) { computerPicker }
             .sheet(item: $textDraft) { draft in
                 TextMessageDraftSheet(draft: draft) { composerText = "" }
@@ -227,6 +232,9 @@ struct MessageInput: View {
             onCamera: {
                 isShowingCamera = true
             },
+            onChooseModel: voiceInput == nil && viewModel.canChangeChatModel ? { choosingModel = true } : nil,
+            onVideo: voiceInput == nil && viewModel.supportsVideo ? { choosingVideo = true } : nil,
+            isImportingVideo: viewModel.isImportingVideo,
             onDraftText: allowsTextDraft ? openTextDraft : nil,
             computerName: viewModel.computerName,
             onChooseComputer: voiceInput == nil && !viewModel.isStartingRun ? { choosingComputer = true } : nil
@@ -592,12 +600,13 @@ struct MessageInput: View {
     }
 
     private var canSendMessage: Bool {
+        guard !viewModel.isChangingChatModel, !viewModel.isImportingVideo, viewModel.videoIssue == nil, voiceInput == nil || viewModel.videos.isEmpty else { return false }
         if let draft = viewModel.paintedDraft {
             guard voiceInput == nil, !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   viewModel.paintedEditors(settings: settingsManager).contains(where: { $0.id == draft.selection.model }) else { return false }
         }
         guard voiceInput != nil || viewModel.computerSelectionIssue == nil else { return false }
-        return !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !viewModel.selectedImages.isEmpty || !viewModel.savedImageReferences.isEmpty
+        return !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !viewModel.selectedImages.isEmpty || !viewModel.savedImageReferences.isEmpty || !viewModel.videos.isEmpty
     }
 
     private var primaryButtonForeground: Color {
@@ -626,7 +635,7 @@ struct MessageInput: View {
 
     private var allowsTextDraft: Bool {
         UIDevice.current.userInterfaceIdiom == .phone && voiceInput == nil && !isAwaitingApproval &&
-            viewModel.selectedImages.isEmpty && viewModel.savedImageReferences.isEmpty
+            !viewModel.isImportingVideo && viewModel.videos.isEmpty && viewModel.selectedImages.isEmpty && viewModel.savedImageReferences.isEmpty
     }
 
     private func openTextDraft() {
@@ -677,15 +686,11 @@ struct MessageInput: View {
         }
 
         let submittedText = composerText
-        let painted = viewModel.paintedDraft != nil
-        let previewActivity = viewModel.previewLocalUserActivity(draftText: submittedText)
-        if !painted, let previewActivity { appSession.recordLocalUserMessage(previewActivity) }
         viewModel.sendMessage(
             draftText: submittedText,
             instructions: instructions,
             settings: settingsManager,
-            onPaintedRunAccepted: {
-                if let previewActivity { appSession.recordLocalUserMessage(previewActivity) }
+            onConsumeDraft: {
                 if composerText == submittedText { composerText = "" }
             },
             onLocalUserActivity: { activity in
@@ -693,7 +698,6 @@ struct MessageInput: View {
             }
         )
 
-        if !painted { composerText = "" }
     }
 }
 

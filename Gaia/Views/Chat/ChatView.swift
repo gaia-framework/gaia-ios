@@ -226,10 +226,8 @@ struct ChatView: View {
                     await viewModel.syncAssistantContext(conversationAssistantId: assistantId)
                 }
             }
-            .onChange(of: currentConversationModel) { _, model in
-                if let model {
-                    viewModel.setModel(model: model)
-                }
+            .onChange(of: currentConversation.map(ChatViewModel.ConversationModelSnapshot.init)) { _, snapshot in
+                if let snapshot { viewModel.observeConversationModel(snapshot) }
             }
             .onChange(of: settingsManager.showIntermediateMessages) { _, isEnabled in
                 viewModel.setShowIntermediateMessages(isEnabled)
@@ -369,6 +367,7 @@ struct ChatView: View {
         if viewModel.currentChatId == nil {
             NavigationStack {
                 Form {
+                    ChatModelSettingsSection(chat: viewModel)
                     Section {
                         if viewModel.draftAssistant == nil {
                             Toggle("Allow subagents", isOn: $viewModel.draftDelegationEnabled)
@@ -392,13 +391,13 @@ struct ChatView: View {
             }
         } else {
             ChatSettingsView(
+                chat: viewModel,
                 viewModel: ChatSettingsViewModel(
                     services: services,
                     chatId: viewModel.currentChatId,
                     initialChat: currentConversation,
                     initialAssistant: viewModel.activeAssistant
                 ),
-                services: services,
                 openSubagents: {
                     guard let conversationId = viewModel.currentChatId else { return }
                     pendingSubagentSelection = SubagentInspectionSelection(conversationId: conversationId)
@@ -520,7 +519,11 @@ struct ChatView: View {
         viewModel.setDraftAssistant(draftAssistant)
         viewModel.loadIfNeeded()
         viewModel.refreshPendingRunStateIfNeeded()
-        viewModel.setModel(model: currentConversationModel ?? draftAssistant?.model ?? settingsManager.selectedModel)
+        if let currentConversation {
+            viewModel.observeConversationModel(.init(currentConversation))
+        } else {
+            viewModel.setDraftModelIfNeeded(settingsManager.selectedModel)
+        }
         appSession.setActiveConversation(viewModel.currentChatId)
 
         Task {
@@ -1251,7 +1254,7 @@ struct ChatView: View {
 
             viewModel.resetRealtimeSessionState()
             inlineVoiceCallManager.start(conversationId: conversationId,
-                reasoningModel: currentConversationModel ?? settingsManager.selectedModel,
+                reasoningModel: viewModel.selectedModel,
                 instructions: inlineVoiceCallManager.model?.isLive == true ? resolvedInstructions : settingsManager.resolvedRealtimeInstructions(),
                 toolNames: settingsManager.realtimeUseSelectedTools ? settingsManager.selectedToolNames : nil,
                 handlers: makeRealtimeChatEventHandlers())
@@ -1404,10 +1407,6 @@ struct ChatView: View {
 
     private var currentConversationAssistantId: String? {
         currentConversation?.assistantId
-    }
-
-    private var currentConversationModel: String? {
-        currentConversation?.model
     }
 
     private var currentConversation: Chat? {

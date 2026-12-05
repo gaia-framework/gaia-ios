@@ -3,21 +3,17 @@ import SwiftUI
 
 struct ChatSettingsView: View {
     @Environment(\.presentationMode) var presentationMode
-    @State private var showingModelSelection = false
+    @ObservedObject var chat: ChatViewModel
     @State private var showingInstructionsEditor = false
     @StateObject var viewModel: ChatSettingsViewModel
     @EnvironmentObject var settingsManager: SettingsManager
     
-    let services: ServiceBundle
     var openSubagents: (() -> Void)? = nil
 
     var body: some View {
         NavigationStack {
             Form {
-                Section(header: Text("MODEL")) {
-                    Text(viewModel.selectedModel)
-                        .foregroundStyle(.secondary)
-                }
+                ChatModelSettingsSection(chat: chat)
 
                 if let assistant = viewModel.assistant {
                     Section(header: Text("ASSISTANT"), footer: Text("This conversation is linked to an assistant, so runs inherit that assistant's defaults unless explicitly overridden.")) {
@@ -127,12 +123,6 @@ struct ChatSettingsView: View {
             .gaiaReadableListContent()
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationBarTitle("Chat Settings", displayMode: .inline)
-            .sheet(isPresented: $showingModelSelection) {
-                NavigationStack {
-                    ModelSelectionView(showingModelSelection: $showingModelSelection, services: services)
-                        .environmentObject(viewModel) // Or pass relevant environment object if needed
-                }
-            }
             .sheet(isPresented: $showingInstructionsEditor) {
                 NavigationStack {
                     InstructionsEditorView(
@@ -163,3 +153,30 @@ struct ChatSettingsView: View {
 //        ChatSettingsView(viewModel: ChatSettingsViewModel(chatId: "1"))
 //    }
 //}
+
+
+struct ChatModelSettingsSection: View {
+    @ObservedObject var chat: ChatViewModel
+    @State private var choosingModel = false
+
+    var body: some View {
+        Section("Model") {
+            if chat.canChangeChatModel {
+                Button { choosingModel = true } label: {
+                    HStack {
+                        Text(chat.selectedModel)
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Image(systemName: "chevron.up.chevron.down")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityLabel("Choose model")
+                .accessibilityValue(chat.selectedModel)
+            } else {
+                Text(chat.selectedModel).foregroundStyle(.secondary)
+            }
+        }
+        .sheet(isPresented: $choosingModel) { ChatModelPicker(chat: chat) }
+    }
+}

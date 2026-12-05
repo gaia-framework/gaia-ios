@@ -679,6 +679,55 @@ final class ToolStatusMergeTests: XCTestCase {
 
 @MainActor
 final class ToolStatusViewModelTests: ConfiguredServerTestCase {
+    private let modelChoices = ["old", "new"].map { Model(id: $0, name: $0, provider: "fixture") }
+
+    func testChatModelSelectionPersistsOnlyForWritableUnboundChats() async throws {
+        let draft = ChatViewModel(runsService: ToolStatusRunStub(), id: nil, chatModels: modelChoices)
+        draft.setDraftModelIfNeeded("old")
+        let changedDraft = await draft.chooseChatModel("new")
+        XCTAssertTrue(changedDraft)
+        draft.setDraftModelIfNeeded("old")
+        XCTAssertEqual(draft.selectedModel, "new")
+        let unknown = await draft.chooseChatModel("not-in-discovery")
+        XCTAssertFalse(unknown)
+
+        let session = URLSessionConfiguration.ephemeral
+        session.protocolClasses = [ChatModelUpdateTransport.self]
+        let api = GaiaClient(endpoint: URL(string: "https://model.test/api/v1")!,
+                             session: URLSession(configuration: session)) { _ in "fixture" }
+        let chat = ChatViewModel(runsService: ToolStatusRunStub(), id: "chat", conversations: api.conversations, chatModels: modelChoices)
+        func observe(_ id: String, version: Int, assistant: String? = nil) {
+            chat.observeConversationModel(.init(.init(id: "chat", title: "Chat", model: id, summaryVersion: version, assistantId: assistant)))
+        }
+        XCTAssertFalse(chat.canChangeChatModel)
+        observe("old", version: 1)
+        let saved = await chat.chooseChatModel("new")
+        XCTAssertTrue(saved)
+        observe("old", version: 1)
+        XCTAssertEqual(chat.selectedModel, "new", "A stale pre-write summary must not revert the selection.")
+        observe("new", version: 2)
+        observe("old", version: 1)
+        XCTAssertEqual(chat.selectedModel, "new")
+        observe("old", version: 3, assistant: "bound")
+        XCTAssertEqual(chat.selectedModel, "old")
+        XCTAssertFalse(chat.canChangeChatModel)
+        let changedBound = await chat.chooseChatModel("new")
+        XCTAssertFalse(changedBound)
+    }
+
+    func testRejectedChatModelChangeKeepsThePersistedModel() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ChatModelUpdateTransport.self]
+        let api = GaiaClient(endpoint: URL(string: "https://model.test/api/v1")!,
+                             session: URLSession(configuration: config)) { _ in "fixture" }
+        let chat = ChatViewModel(runsService: ToolStatusRunStub(), id: "reject", conversations: api.conversations, chatModels: modelChoices)
+        chat.observeConversationModel(.init(.init(id: "reject", title: "Chat", model: "old")))
+        let saved = await chat.chooseChatModel("new")
+        XCTAssertFalse(saved)
+        XCTAssertEqual(chat.selectedModel, "old")
+        XCTAssertTrue(chat.canChangeChatModel)
+    }
+
     func testRealtimeCompletionWithoutSavedIdPreservesItsExistingSourceBinding() async throws {
         let sources = try JSONDecoder().decode(MessageWebSources.self, from: Data(savedWebSourcesJSON.utf8))
         let emptySources = MessageWebSources(version: 1, entries: [])
@@ -1412,11 +1461,11 @@ final class ToolStatusViewModelTests: ConfiguredServerTestCase {
         XCTAssertEqual(service.submissions, 1)
         service.recoveries = [.success(toolSnapshot(approval: toolApproval("a")))]
         model.refreshPendingRunStateIfNeeded()
-        try await waitFor { service.recoveries.isEmpty }
+        try await waitFor { service.recoveries.isEmpty && !model.isRecoveringRun }
         XCTAssertNil(model.pendingApproval)
         service.recoveries = [.success(toolSnapshot(approval: toolApproval("b")))]
         model.refreshPendingRunStateIfNeeded()
-        try await waitFor { model.pendingApproval?.approvalRequestId == "b" }
+        try await waitFor { model.pendingApproval?.approvalRequestId == "b" && !model.isRecoveringRun }
     }
 
     func testUncertainSubmissionRecoversBeforeExplicitRetry() async throws {
@@ -1688,7 +1737,7 @@ final class ToolStatusViewModelTests: ConfiguredServerTestCase {
         tool.displayArguments = .string("sanitized args")
         model.messages = [ChatMessage(id: "original", message: "", isUser: false, content: [textItem("before"), tool])]
         model.loadIfNeeded()
-        try await waitFor { model.messages.last?.isRunCancelled == true }
+        try await waitFor { model.messages.last?.isRunCancelled == true && !model.isRecoveringRun }
         XCTAssertEqual(model.messages.count, 2)
         XCTAssertEqual(model.messages[0].id, "original")
         XCTAssertEqual(model.messages[0].toolInvocationItems.first?.status, "executing")
@@ -2464,6 +2513,23 @@ enum CalendarPreviewFixture {
 }
 
 @MainActor
+private final class ChatModelUpdateTransport: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else { return XCTFail("Missing model request URL") }
+        XCTAssertEqual(request.httpMethod, "PATCH")
+        let status = url.path == "/api/v1/conversations/chat/model" ? 200 : 409
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data("{}".utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
 private final class ToolStatusRunStub: RunServing {
     var activeRuns: [Result<RunDTO?, Error>] = []
     var discoveryConversations: [String] = []

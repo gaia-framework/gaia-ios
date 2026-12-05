@@ -27,6 +27,7 @@ class ChatViewModel: ObservableObject {
         let data: Data
     }
     @Published var videos: [VideoAttachment] = []
+    @Published private(set) var isImportingVideo = false
     var supportsVideo: Bool { imageChatModels.first { $0.id == selectedModel }?.model.inputModalities?.contains("video") == true }
     var videoIssue: String? {
         guard !videos.isEmpty else { return nil }
@@ -36,6 +37,11 @@ class ChatViewModel: ObservableObject {
         return nil
     }
     func importVideo(_ url: URL) async {
+        guard !isImportingVideo else { return }
+        let generation = viewGeneration
+        let conversation = chatId
+        isImportingVideo = true
+        defer { isImportingVideo = false }
         let limit = 18 * 1024 * 1024
         do {
             let data = try await Task.detached {
@@ -45,6 +51,7 @@ class ChatViewModel: ObservableObject {
                 defer { try? file.close() }
                 return try file.read(upToCount: limit + 1) ?? Data()
             }.value
+            guard isObservingChat, generation == viewGeneration, conversation == chatId else { return }
             guard !data.isEmpty, data.count + videos.reduce(0, { $0 + $1.data.count }) <= limit else {
                 errorMessage = "Choose a nonempty MP4. Video messages allow up to 18 MiB of attachments."; return
             }
@@ -52,7 +59,9 @@ class ChatViewModel: ObservableObject {
                 errorMessage = "Select up to five attachments."; return
             }
             videos.append(VideoAttachment(name: url.lastPathComponent, data: data))
-        } catch { errorMessage = error.localizedDescription }
+        } catch {
+            if isObservingChat, generation == viewGeneration, conversation == chatId { errorMessage = error.localizedDescription }
+        }
     }
 
     @Published var selectedImages: [UIImage] = []
@@ -165,6 +174,17 @@ class ChatViewModel: ObservableObject {
                                                discoveryFailed: imageDiscoveryFailed, assistantBound: currentAssistantContextId != nil)
     }
     @Published var selectedModel: String = SettingsManager.preferredDefaultModel
+    @Published private(set) var isChangingChatModel = false
+    @Published private(set) var chatModelChangeError: String?
+    @Published private var observedModel: ConversationModelSnapshot?
+    private var awaitingModelEchoAfter: ConversationModelSnapshot?
+    private var choseDraftModel = false
+
+    var canChangeChatModel: Bool {
+        isObservingChat && !isChangingChatModel && !isStartingRun && !isRecoveringRun
+            && activeRunId == nil && pendingApproval == nil && currentAssistantContextId == nil
+            && (chatId == nil || (observedModel?.id == chatId && observedModel?.assistantId == nil))
+    }
     @Published var isPlayingAudio: Bool = false
     @Published private(set) var readAloudMessageId: String?
     @Published private(set) var isPreparingReadAloud = false
@@ -212,7 +232,7 @@ class ChatViewModel: ObservableObject {
     private let runStateDefaults: UserDefaults?
     private var authService: AuthService?
     private var speechService: SpeechService?
-    private var conversationService: ConversationService?
+    private var conversationService: ConversationsClient?
     private var messageService: MessageService?
     private var assistantService: AssistantService?
     var audioService = AudioService.shared
@@ -310,9 +330,12 @@ class ChatViewModel: ObservableObject {
             .assign(to: &$isPlayingAudio)
     }
 
-    init(runsService: any RunServing, id: String, pendingRunId: String? = nil, runStateDefaults: UserDefaults? = nil,
+    init(runsService: any RunServing, id: String?, pendingRunId: String? = nil, runStateDefaults: UserDefaults? = nil,
+         conversations: ConversationsClient? = nil, chatModels: [Model] = [],
          approvalRefreshDelay: (@Sendable () async throws -> Void)? = nil) {
         self.runsService = runsService
+        self.conversationService = conversations
+        self.imageChatModels = chatModels.map(IdentifiableModel.init(model:))
         self.chatId = id
         self.initialPendingRunId = pendingRunId
         self.runStateDefaults = runStatePrefix == nil ? nil : runStateDefaults
@@ -337,6 +360,7 @@ class ChatViewModel: ObservableObject {
                     enabled = try await assistantService.getAssistant(id: assistantId).delegation?.enabled ?? false
                 } else { enabled = false }
                 guard expected == viewGeneration, chatId == expectedChat else { return }
+                observeConversationModel(.init(chat))
                 resolvedDelegationEnabled = enabled
                 DelegationWriteState.clear(chatId: id)
             } else if expectedChat == nil, let assistantId {
@@ -361,6 +385,7 @@ class ChatViewModel: ObservableObject {
 
     func suspendChatObservation() {
         isObservingChat = false
+        isChangingChatModel = false
         cancellingRunId = nil
         viewGeneration = UUID()
         runGeneration = UUID()
@@ -408,6 +433,7 @@ class ChatViewModel: ObservableObject {
         lastResolvedAssistantId = assistant?.id
 
         if let assistant {
+            choseDraftModel = false
             selectedModel = assistant.model
         }
     }
@@ -420,6 +446,7 @@ class ChatViewModel: ObservableObject {
         draftAssistant = nil
         activeAssistant = nil
         lastResolvedAssistantId = nil
+        choseDraftModel = false
         selectedModel = defaultModel
         delegationPolicyReady = true
     }
@@ -959,7 +986,9 @@ class ChatViewModel: ObservableObject {
         onPaintedRunAccepted: (() -> Void)? = nil,
         onLocalUserActivity: ((LocalConversationActivity) -> Void)? = nil
     ) {
-        guard isObservingChat, !isStartingRun, !isRecoveringRun, activeRunId == nil, pendingApproval == nil else { return }
+        guard isObservingChat, !isStartingRun, !isRecoveringRun, !isChangingChatModel,
+              activeRunId == nil, pendingApproval == nil else { return }
+        guard !isImportingVideo else { return }
         let normalizedDraftText = draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : draftText
 
         guard !normalizedDraftText.isEmpty || !selectedImages.isEmpty || !savedImageReferences.isEmpty || !videos.isEmpty else { return }
@@ -1149,6 +1178,10 @@ class ChatViewModel: ObservableObject {
                 if let streamResponse {
                     retainedWorkspaceId = nil
                     handleStreamCompletion(streamResponse, placeholderId: placeholderId, conversationId: chatId)
+                    if !clips.isEmpty && paintedRunAccepted && streamResponse.finalStatus == .completed {
+                        // The persisted user message carries the media ID needed to play the clip.
+                        try? await refreshMessages(chatId: chatId, requiringRunGeneration: generation)
+                    }
                 }
 
             } catch {
@@ -1515,7 +1548,7 @@ class ChatViewModel: ObservableObject {
         return snapshot.status
     }
 
-    private func refreshMessages(chatId: String) async throws {
+    private func refreshMessages(chatId: String, requiringRunGeneration: UUID? = nil) async throws {
         guard let messageService else {
             return
         }
@@ -1523,6 +1556,7 @@ class ChatViewModel: ObservableObject {
         let generation = viewGeneration
         let fetchedMessages = try await messageService.fetchMessages(chatId: chatId, includeIntermediate: true)
         guard isObservingChat, generation == viewGeneration, self.chatId == chatId else { return }
+        if let requiringRunGeneration, requiringRunGeneration != runGeneration { return }
         let mappedMessages = fetchedMessages.map { ChatMessage(apiMessage: $0) }
         self.messages = mergedMessagesPreservingLiveState(mappedMessages)
         self.latestLoadedPersistedSequence = fetchedMessages.compactMap(\ .sequence).max()
@@ -2626,8 +2660,65 @@ class ChatViewModel: ObservableObject {
         }
     }
 
-    func setModel(model: String) {
-        self.selectedModel = model
+    struct ConversationModelSnapshot: Equatable {
+        let id: String
+        let model: String
+        let assistantId: String?
+        let version: Int?
+
+        init(_ chat: Chat) {
+            id = chat.id
+            model = chat.model
+            assistantId = chat.assistantId
+            version = chat.summaryVersion
+        }
+    }
+
+    func observeConversationModel(_ incoming: ConversationModelSnapshot) {
+        guard incoming.id == chatId else { return }
+        if let version = observedModel?.version, let next = incoming.version, next < version { return }
+        if let previous = awaitingModelEchoAfter, incoming.model != selectedModel {
+            // A snapshot started before the PATCH can still come back after its response.
+            if incoming == previous { return }
+            if let old = previous.version, let next = incoming.version, next <= old { return }
+        }
+        observedModel = incoming
+        if !isChangingChatModel {
+            awaitingModelEchoAfter = nil
+            selectedModel = incoming.model
+        }
+    }
+
+    func setDraftModelIfNeeded(_ defaultModel: String) {
+        if chatId == nil, draftAssistant == nil, !choseDraftModel { selectedModel = defaultModel }
+    }
+
+    @discardableResult
+    func chooseChatModel(_ id: String) async -> Bool {
+        chatModelChangeError = nil
+        guard canChangeChatModel, imageChatModels.contains(where: { $0.id == id }) else { return false }
+        guard id != selectedModel else { return true }
+        guard let chatId else {
+            selectedModel = id
+            choseDraftModel = true
+            return true
+        }
+        guard let conversationService, let previous = observedModel else { return false }
+        let generation = viewGeneration
+        isChangingChatModel = true
+        defer { if viewGeneration == generation { isChangingChatModel = false } }
+        do {
+            try await conversationService.updateChatModel(chatId: chatId, model: id)
+            guard viewGeneration == generation, self.chatId == chatId else { return false }
+            awaitingModelEchoAfter = observedModel?.model == id ? nil : previous
+            selectedModel = id
+            return true
+        } catch {
+            guard viewGeneration == generation, self.chatId == chatId else { return false }
+            selectedModel = observedModel?.model ?? previous.model
+            chatModelChangeError = "Couldn’t save the model for this chat. Try again."
+            return false
+        }
     }
 
     func previewLocalUserActivity(draftText: String) -> LocalConversationActivity? {

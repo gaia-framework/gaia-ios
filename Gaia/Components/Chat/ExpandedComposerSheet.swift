@@ -11,6 +11,7 @@ struct ExpandedComposerSheet: View {
     @Binding var isShowingCamera: Bool
 
     @State private var choosingVideo = false
+    @State private var choosingModel = false
     let activeRunId: String?
     let isStartingRun: Bool
     let canSendMessage: Bool
@@ -32,7 +33,7 @@ struct ExpandedComposerSheet: View {
                 if let computerName, let computerIssue, let onChooseComputer {
                     ComputerSelectionWarning(name: computerName, issue: computerIssue, choose: onChooseComputer)
                 }
-                VideoDraftRow(chat: chat)
+                VideoDraftRow(chat: chat, isVoiceInput: !allowsPainting) { choosingModel = true }
                 if !chat.savedImageReferences.isEmpty {
                     ScrollView(.horizontal) {
                         HStack(alignment: .top, spacing: 12) {
@@ -73,6 +74,7 @@ struct ExpandedComposerSheet: View {
                         onCamera: {
                             isShowingCamera = true
                         },
+                        onChooseModel: allowsPainting && chat.canChangeChatModel ? { choosingModel = true } : nil,
                         onVideo: allowsPainting && chat.supportsVideo ? { choosingVideo = true } : nil,
                         onDraftText: onDraftText,
                         computerName: computerName,
@@ -134,6 +136,7 @@ struct ExpandedComposerSheet: View {
                 }
             }
         }
+        .sheet(isPresented: $choosingModel) { ChatModelPicker(chat: chat) }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
     }
@@ -185,7 +188,10 @@ extension View {
         fileImporter(isPresented: isPresented, allowedContentTypes: [.mpeg4Movie]) { result in
             switch result {
             case .success(let url): Task { await chat.importVideo(url) }
-            case .failure(let error): chat.errorMessage = error.localizedDescription
+            case .failure(let error):
+                if (error as? CocoaError)?.code != .userCancelled {
+                    chat.errorMessage = error.localizedDescription
+                }
             }
         }
     }
@@ -193,21 +199,126 @@ extension View {
 
 struct VideoDraftRow: View {
     @ObservedObject var chat: ChatViewModel
+    let isVoiceInput: Bool
+    let chooseModel: () -> Void
+
     var body: some View {
-        ForEach(chat.videos) { clip in
-            HStack {
-                Label(clip.name, systemImage: "film").lineLimit(1)
-                Button("Remove") { chat.videos.removeAll { $0.id == clip.id } }
-                    .accessibilityLabel("Remove " + clip.name)
-            }
+        if chat.isImportingVideo {
+            ProgressView("Adding video…").font(.footnote)
         }
-        if let issue = chat.videoIssue { Label(issue, systemImage: "exclamationmark.circle").font(.caption) }
+        if !chat.videos.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(chat.videos) { clip in
+                            HStack(spacing: 8) {
+                                Image(systemName: "film").foregroundStyle(.secondary).accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(clip.name).font(.subheadline.weight(.medium))
+                                        .lineLimit(1).truncationMode(.middle)
+                                    Text(Int64(clip.data.count).formatted(.byteCount(style: .file)))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: 200, alignment: .leading)
+                                Button {
+                                    chat.videos.removeAll { $0.id == clip.id }
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(.secondary)
+                                        .frame(minWidth: 44, minHeight: 44)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Remove " + clip.name)
+                            }
+                            .padding(.leading, 12)
+                            .background(Color(uiColor: .secondarySystemBackground),
+                                        in: RoundedRectangle(cornerRadius: 12))
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+
+                if let issue = isVoiceInput ? "Remove the video to send a voice message." : chat.videoIssue {
+                    Label {
+                        Text(issue).fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                    .font(.footnote)
+                    if !isVoiceInput && !chat.supportsVideo && chat.canChangeChatModel {
+                        Button("Choose model", action: chooseModel)
+                            .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+struct ChatModelPicker: View {
+    @ObservedObject var chat: ChatViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+
+    private var matches: [IdentifiableModel] {
+        chat.imageChatModels.filter { item in
+            search.isEmpty || item.id.localizedCaseInsensitiveContains(search)
+                || item.model.name.localizedCaseInsensitiveContains(search)
+                || item.model.provider.localizedCaseInsensitiveContains(search)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let error = chat.chatModelChangeError {
+                    Text(error).foregroundStyle(.secondary)
+                }
+                if chat.imageChatModels.isEmpty {
+                    Button("Reload models") { Task { await chat.loadImageCapabilities() } }
+                } else if matches.isEmpty {
+                    ContentUnavailableView.search(text: search)
+                } else {
+                    ForEach(matches) { item in
+                        Button {
+                            Task {
+                                if await chat.chooseChatModel(item.id) { dismiss() }
+                            }
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(item.model.name).foregroundStyle(.primary)
+                                    Text(item.id).font(.caption).foregroundStyle(.secondary)
+                                    if item.model.inputModalities?.contains("video") == true {
+                                        Label("Accepts video", systemImage: "film").font(.caption)
+                                    }
+                                }
+                                Spacer(minLength: 8)
+                                if chat.selectedModel == item.id {
+                                    Image(systemName: "checkmark").accessibilityHidden(true)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .accessibilityAddTraits(chat.selectedModel == item.id ? .isSelected : [])
+                        .disabled(!chat.canChangeChatModel)
+                    }
+                }
+            }
+            .gaiaReadableListContent()
+            .searchable(text: $search, prompt: "Search models")
+            .navigationTitle("Choose model")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+        }
     }
 }
 
 struct ComposerAttachmentMenuButton<Visual: View>: View {
     let onPhotoLibrary: () -> Void
     let onCamera: () -> Void
+    var onChooseModel: (() -> Void)? = nil
     var onVideo: (() -> Void)? = nil
     var onDraftText: (() -> Void)? = nil
     var computerName: String? = nil
@@ -220,6 +331,7 @@ struct ComposerAttachmentMenuButton<Visual: View>: View {
                 if let onChooseComputer {
                     Button(computerName.map { "Computer · " + $0 } ?? "Choose a Computer", systemImage: "desktopcomputer", action: onChooseComputer)
                 }
+                if let onChooseModel { Button("Choose model", systemImage: "cpu", action: onChooseModel) }
                 if let onDraftText {
                     Button("Draft text message", systemImage: "message", action: onDraftText)
                 }

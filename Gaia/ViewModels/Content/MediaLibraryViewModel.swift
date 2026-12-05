@@ -128,7 +128,7 @@ final class MediaPlaybackModel: ObservableObject {
                     if status == .readyToPlay { self.isLoading = false }
                     if status == .failed {
                         self.isLoading = false
-                        self.errorMessage = "This recording could not be played. Close the player, refresh the Media Library, and try again."
+                        self.errorMessage = "This video could not be played."
                         self.player.pause()
                     }
                 }
@@ -138,7 +138,7 @@ final class MediaPlaybackModel: ObservableObject {
         } catch {
             guard current == generation, !Task.isCancelled else { return }
             isLoading = false
-            errorMessage = "Could not load this recording. Refresh the Media Library and try again."
+            errorMessage = "Could not load this video."
         }
     }
 

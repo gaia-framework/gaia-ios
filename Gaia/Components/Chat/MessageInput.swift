@@ -19,6 +19,7 @@ struct MessageInput: View {
     @State private var textDraft: TextMessageDraft?
     @State private var draftAfterCollapse: TextMessageDraft?
     @State private var choosingVideo = false
+    @State private var choosingModel = false
     @State private var choosingComputer = false
     @State private var choosingExpandedComputer = false
     @State private var isShowingExpandedComposer = false
@@ -54,7 +55,7 @@ struct MessageInput: View {
             if voiceInput == nil, let name = viewModel.computerName, let issue = viewModel.computerSelectionIssue {
                 ComputerSelectionWarning(name: name, issue: issue) { choosingComputer = true }
             }
-            VideoDraftRow(chat: viewModel)
+            VideoDraftRow(chat: viewModel, isVoiceInput: voiceInput != nil) { choosingModel = true }
             if let voiceInputError { Text(voiceInputError).font(.caption).foregroundStyle(.red) }
             if !viewModel.savedImageReferences.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -141,6 +142,7 @@ struct MessageInput: View {
                 .sheet(isPresented: $choosingExpandedComputer) { computerPicker }
             }
             .videoImporter(isPresented: $choosingVideo, chat: viewModel)
+            .sheet(isPresented: $choosingModel) { ChatModelPicker(chat: viewModel) }
             .sheet(isPresented: $choosingComputer) { computerPicker }
             .sheet(item: $textDraft) { draft in
                 TextMessageDraftSheet(draft: draft) { composerText = "" }
@@ -230,6 +232,7 @@ struct MessageInput: View {
             onCamera: {
                 isShowingCamera = true
             },
+            onChooseModel: voiceInput == nil && viewModel.canChangeChatModel ? { choosingModel = true } : nil,
             onVideo: voiceInput == nil && viewModel.supportsVideo ? { choosingVideo = true } : nil,
             onDraftText: allowsTextDraft ? openTextDraft : nil,
             computerName: viewModel.computerName,
@@ -596,7 +599,7 @@ struct MessageInput: View {
     }
 
     private var canSendMessage: Bool {
-        guard viewModel.videoIssue == nil, voiceInput == nil || viewModel.videos.isEmpty else { return false }
+        guard !viewModel.isChangingChatModel, !viewModel.isImportingVideo, viewModel.videoIssue == nil, voiceInput == nil || viewModel.videos.isEmpty else { return false }
         if let draft = viewModel.paintedDraft {
             guard voiceInput == nil, !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   viewModel.paintedEditors(settings: settingsManager).contains(where: { $0.id == draft.selection.model }) else { return false }

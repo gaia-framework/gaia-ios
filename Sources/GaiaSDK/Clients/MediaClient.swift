@@ -12,7 +12,7 @@ open class MediaClient: @unchecked Sendable {
     }
 
     public func getMedia(id: String) async throws -> MediaItem {
-        try await apiClient.requestJSON("/media/\(id)")
+        try await apiClient.requestJSON(GaiaOperation.getMedia(id: id).path)
     }
 
     public func deleteMedia(id: String) async throws {

@@ -113,7 +113,7 @@ final class ProjectMarinTests: XCTestCase {
             let canonical = try await store.hydrateConversation(chat.id, using: services.conversationService,
                                                                authority: OAuthCredentialState.shared.snapshot().authority)
             let model = ChatViewModel(services: services, id: chat.id)
-            model.setModel(model: canonical.model)
+            model.observeConversationModel(.init(canonical))
             await model.syncAssistantContext(conversationAssistantId: canonical.assistantId)
             XCTAssertEqual(store.conversations.first?.id, chat.id)
             XCTAssertEqual(model.selectedModel, saved.model)

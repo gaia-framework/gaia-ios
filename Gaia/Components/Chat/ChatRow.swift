@@ -313,6 +313,9 @@ struct ChatRow: View {
             if message.isUser {
                 Spacer()
                 VStack(alignment: .trailing) {
+                    ForEach(renderableContentEntries.filter { $0.item.type == "video" }) { entry in
+                        ChatVideoAttachment(item: entry.item, service: imageService)
+                    }
                     ForEach(message.content.compactMap(SavedImageReference.init), id: \.mediaId) { reference in
                         SavedImageView(reference: reference, service: imageService, showActions: false, maximumHeight: 125, showsSentSelection: true)
                     }
@@ -345,18 +348,20 @@ struct ChatRow: View {
                         .frame(height: imageSize * CGFloat((message.images.count + 1) / 2)) // Adjust height based on number of images
                         .padding(.bottom, gridSpacing)
                     }
-                    Markdown(message.message)
-                        .markdownImageProvider(CustomImageProvider { url in
-                        })
-                        .padding(10)
-                        .foregroundColor(.primary)
-                        .background(userBubbleColor)
-                        .cornerRadius(15)
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 15).stroke(Color.accentColor.opacity(highlightInstruction ? 0.7 : 0), lineWidth: 1)
-                        }
-                        .frame(maxWidth: 560, alignment: .trailing)
-                        .textSelection(.enabled)
+                    if !message.message.isEmpty {
+                        Markdown(message.message)
+                            .markdownImageProvider(CustomImageProvider { url in
+                            })
+                            .padding(10)
+                            .foregroundColor(.primary)
+                            .background(userBubbleColor)
+                            .cornerRadius(15)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 15).stroke(Color.accentColor.opacity(highlightInstruction ? 0.7 : 0), lineWidth: 1)
+                            }
+                            .frame(maxWidth: 560, alignment: .trailing)
+                            .textSelection(.enabled)
+                    }
                 }
             } else {
                 if shouldCollapseTaskResult {
@@ -520,6 +525,8 @@ struct ChatRow: View {
             if let reference = SavedImageReference(item) {
                 SavedImageView(reference: reference, service: imageService, onUseForEdit: onUseForEdit)
             }
+        case "video":
+            ChatVideoAttachment(item: item, service: imageService)
         case "audio":
             if message.voiceSessionId == nil || message.voice?.kind == "task_result", let mediaId = item.mediaId, let imageService {
                 SavedVoiceAudio(mediaId: mediaId, service: imageService, enabled: audioPlaybackAllowed)
@@ -551,6 +558,39 @@ struct ChatRow: View {
 
     private func reasoningOrdinal(for index: Int) -> Int {
         renderableContentItems[0...index].filter { $0.type == "reasoning_text" }.count
+    }
+
+    private struct ChatVideoAttachment: View {
+        let item: MessageContentItem
+        let service: MediaLibraryService?
+        @State private var playing = false
+        private var name: String {
+            guard let name = item.fileName, !name.isEmpty,
+                  name.range(of: #"^[0-9]+-[a-f0-9]{64}\.mp4$"#, options: .regularExpression) == nil else {
+                return "Video attachment"
+            }
+            return name
+        }
+
+        var body: some View {
+            if let id = item.mediaId, !id.isEmpty, let service {
+                Button { playing = true } label: {
+                    Label(name, systemImage: "play.rectangle.fill")
+                        .lineLimit(2).frame(minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("Play " + name)
+                .accessibilityIdentifier("chat.video.play")
+                .sheet(isPresented: $playing) {
+                    MediaPlaybackSheet(title: name) {
+                        try await MediaLibraryViewModel.prepareVideoPlayback(id: id, service: service)
+                    }
+                }
+            } else {
+                Label(name, systemImage: "film")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
     }
 
     private func stableContentKey(for item: MessageContentItem, fallbackIndex: Int) -> String {

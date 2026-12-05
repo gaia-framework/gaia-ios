@@ -4,7 +4,6 @@ import SwiftUI
 
 @MainActor final class ChatSettingsViewModel: ObservableObject {
     @Published var chatId: String?
-    @Published var selectedModel = ""
     @Published var instructions = ""
     @Published var assistant: Assistant?
     @Published private(set) var assistantId: String?
@@ -33,7 +32,6 @@ import SwiftUI
         self.chatId = chatId
         self.conversations = conversations
         self.assistants = assistants
-        selectedModel = initialChat?.model ?? ""
         instructions = initialChat?.instructions ?? ""
         assistant = initialAssistant
         delegation = initialChat?.delegation
@@ -61,7 +59,6 @@ import SwiftUI
                 guard inherited?.id == assistantId else { throw NetworkError.invalidResponse }
             }
             guard revision == expected, chatId == id, !Task.isCancelled else { return }
-            selectedModel = chat.model
             instructions = chat.instructions ?? ""
             delegation = chat.delegation
             assistantId = chat.assistantId

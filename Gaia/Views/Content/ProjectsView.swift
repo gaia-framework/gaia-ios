@@ -426,7 +426,7 @@ struct ProjectChatDestination: View {
             let context = try appSession.beginConversationLoad(chatID, authority: authority)
             let chat = try await appSession.hydrateConversation(chatID, using: services.conversationService, authority: authority)
             let model = ChatViewModel(services: services, id: chatID)
-            model.setModel(model: chat.model)
+            model.observeConversationModel(.init(chat))
             await model.syncAssistantContext(conversationAssistantId: chat.assistantId)
             try appSession.validateConversationLoad(context)
             if let assistantID = chat.assistantId, !assistantID.isEmpty, model.activeAssistant?.id != assistantID {

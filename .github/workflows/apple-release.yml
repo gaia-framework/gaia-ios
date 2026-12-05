@@ -120,59 +120,9 @@ jobs:
           skipIfReleaseExists: true
 
   sync-develop:
-    name: Sync published release into develop
-    needs: [plan, release]
+    needs: release
     if: github.event_name == 'pull_request' && github.event.pull_request.merged
-    runs-on: ubuntu-24.04
-    concurrency:
-      group: sync-develop-${{ needs.plan.outputs.platform }}
-      cancel-in-progress: false
     permissions:
       contents: write
       pull-requests: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      REVISION: ${{ github.event.pull_request.merge_commit_sha }}
-      TAG: apple-v${{ needs.plan.outputs.platform }}
-
-    steps:
-      - name: Open or reuse the release sync PR
-        shell: bash
-        run: |
-          set -euo pipefail
-          ahead=$(gh api "repos/$GH_REPO/compare/develop...$REVISION" --jq .ahead_by)
-          if [[ "$ahead" == 0 ]]; then
-            echo "develop already contains $TAG."
-            exit 0
-          fi
-
-          branch="sync/$TAG"
-          head_sha=$(gh api "repos/$GH_REPO/git/matching-refs/heads/$branch" |
-            jq -r --arg ref "refs/heads/$branch" '.[] | select(.ref == $ref) | .object.sha')
-          if [[ -z "$head_sha" ]]; then
-            gh api --method POST "repos/$GH_REPO/git/refs" --silent \
-              -f "ref=refs/heads/$branch" -f "sha=$REVISION"
-          else
-            # A maintainer may have resolved conflicts on this branch between runs.
-            behind=$(gh api "repos/$GH_REPO/compare/$REVISION...$head_sha" --jq .behind_by)
-            if [[ "$behind" != 0 ]]; then
-              echo "::error::$branch does not contain the published commit $REVISION."
-              exit 1
-            fi
-          fi
-
-          pr=$(gh api --method GET "repos/$GH_REPO/pulls" -f state=open -f base=develop \
-            -f "head=$GITHUB_REPOSITORY_OWNER:$branch" --jq '.[0].html_url // empty')
-          if [[ -z "$pr" ]]; then
-            pr=$(gh pr create --base develop --head "$branch" --title "Sync $TAG into develop" \
-              --body "Bring release commit $REVISION into develop. Select **Approve workflows to run** if prompted. Resolve any conflicts on \`$branch\`.")
-          fi
-
-          echo "Sync PR: $pr" >> "$GITHUB_STEP_SUMMARY"
-          info=$(gh pr view "$pr" --json autoMergeRequest,headRefOid,mergeable)
-          if [[ $(jq -r .mergeable <<< "$info") == CONFLICTING ]]; then
-            echo "::notice::Resolve conflicts on $branch and enable auto-merge on $pr."
-          elif [[ $(jq -r .autoMergeRequest <<< "$info") == null ]]; then
-            gh pr merge "$pr" --merge --auto --match-head-commit "$(jq -r .headRefOid <<< "$info")"
-          fi
+    uses: gaia-framework/.github/.github/workflows/sync-release.yml@66e45b91257aa3bbf0b8c35f3366330efc283ef1

@@ -2545,6 +2545,7 @@ private final class ChatModelUpdateTransport: URLProtocol {
     override func stopLoading() {}
 }
 
+@MainActor
 private final class ToolStatusRunStub: RunServing {
     var activeRuns: [Result<RunDTO?, Error>] = []
     var discoveryConversations: [String] = []

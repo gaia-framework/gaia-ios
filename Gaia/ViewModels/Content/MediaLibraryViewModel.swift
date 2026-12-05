@@ -58,47 +58,80 @@ final class MediaLibraryViewModel: ObservableObject {
             try Task.checkCancellation()
             return try NativeImageExports.write(original)
         }
-        return try await Self.prepareFileDownload(id: item.id, service: mediaLibraryService)
+        return try await Self.prepareFileDownload(id: item.id, type: item.type, service: mediaLibraryService, forPlayback: false)
     }
 
-    static func prepareFileDownload(id: String, service: MediaLibraryService) async throws -> URL {
-        let currentItem = try await service.getMedia(id: id)
-        guard let sourceURL = currentItem.temporaryURLValue else { throw NetworkError.invalidURL }
-        let (temporaryFileURL, response) = try await URLSession.shared.download(from: sourceURL)
-        guard let httpResponse = response as? HTTPURLResponse, (200..<300).contains(httpResponse.statusCode) else {
-            try? FileManager.default.removeItem(at: temporaryFileURL)
+    static func prepareVideoPlayback(id: String, service: MediaLibraryService) async throws -> URL {
+        try await prepareFileDownload(id: id, type: .video, service: service, forPlayback: true)
+    }
+
+    private static let downloadSession = URLSession(configuration: GaiaNetworkSession.isolatedConfiguration)
+
+    private static func prepareFileDownload(id: String, type: MediaType, service: MediaLibraryService, forPlayback: Bool) async throws -> URL {
+        let authority = service.authorizationGeneration
+        let item = try await service.getMedia(id: id)
+        let source = try deliveryURL(for: item, expectedID: id, expectedType: type)
+        let (download, response) = try await downloadSession.download(from: source)
+        defer { try? FileManager.default.removeItem(at: download) }
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw NetworkError.invalidResponse
         }
         try Task.checkCancellation()
+        guard authority == service.authorizationGeneration else { throw CancellationError() }
+
+        let ext = downloadExtension(for: item, source: source)
+        if forPlayback { return try MediaPlaybackFiles.store(download, extension: ext) }
         let fileManager = FileManager.default
-        let documentsDirectory = fileManager.temporaryDirectory
-        let fileExtension = currentItem.format ?? inferredPathExtension(from: sourceURL, type: currentItem.type)
-        let destinationURL = documentsDirectory.appendingPathComponent("media-\(currentItem.id).\(fileExtension)")
-
-        if fileManager.fileExists(atPath: destinationURL.path) {
-            try fileManager.removeItem(at: destinationURL)
-        }
-
-        try fileManager.moveItem(at: temporaryFileURL, to: destinationURL)
-        return destinationURL
+        let safeID = id.range(of: #"^[a-zA-Z0-9_-]{1,128}$"#, options: .regularExpression) == nil ? UUID().uuidString : id
+        let destination = fileManager.temporaryDirectory.appendingPathComponent("media-\(safeID)").appendingPathExtension(ext)
+        if fileManager.fileExists(atPath: destination.path) { try fileManager.removeItem(at: destination) }
+        try fileManager.moveItem(at: download, to: destination)
+        return destination
     }
 
-    private static func inferredPathExtension(from url: URL, type: MediaType) -> String {
-        let pathExtension = url.pathExtension
-        if !pathExtension.isEmpty {
-            return pathExtension
-        }
+    static func deliveryURL(for item: MediaItem, expectedID: String, expectedType: MediaType) throws -> URL {
+        guard item.id == expectedID, item.type == expectedType else { throw NetworkError.invalidResponse }
+        guard let url = item.temporaryURLValue, let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
+              url.scheme == "https" || (url.scheme == "http" && ["localhost", "127.0.0.1", "[::1]"].contains(host))
+        else { throw NetworkError.invalidURL }
+        return url
+    }
 
-        switch type {
-        case .image:
-            return "png"
-        case .audio:
-            return "mp3"
-        case .video:
-            return "mp4"
-        case .document, .file:
-            return "txt"
+    static func downloadExtension(for item: MediaItem, source: URL) -> String {
+        for ext in [item.format, source.pathExtension].compactMap({ $0 }) {
+            if ext.range(of: #"^[a-zA-Z0-9]{1,12}$"#, options: .regularExpression) != nil { return ext }
         }
+        switch item.type {
+        case .image: return "png"
+        case .audio: return "mp3"
+        case .video: return "mp4"
+        case .document, .file: return "txt"
+        }
+    }
+}
+
+/// Each player owns a different file, including when two windows open the same clip.
+enum MediaPlaybackFiles {
+    private static var directory: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("gaia-video-playback", isDirectory: true)
+    }
+
+    static func store(_ download: URL, extension fileExtension: String) throws -> URL {
+        let manager = FileManager.default
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent(UUID().uuidString).appendingPathExtension(fileExtension)
+        try manager.moveItem(at: download, to: url)
+        return url
+    }
+
+    static func clear() {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    static func remove(_ url: URL) {
+        guard url.isFileURL, url.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL,
+              UUID(uuidString: url.deletingPathExtension().lastPathComponent) != nil else { return }
+        try? FileManager.default.removeItem(at: url)
     }
 }
 
@@ -110,6 +143,7 @@ final class MediaPlaybackModel: ObservableObject {
     private var generation = UUID()
     private var observation: AnyCancellable?
     private var playbackAllowed = true
+    private var preparedFile: URL?
 
     func load(prepare: () async throws -> URL) async {
         close()
@@ -118,9 +152,13 @@ final class MediaPlaybackModel: ObservableObject {
         errorMessage = nil
         do {
             let url = try await prepare()
-            try Task.checkCancellation()
-            guard current == generation else { return }
+            guard !Task.isCancelled, current == generation else {
+                MediaPlaybackFiles.remove(url)
+                if current == generation { isLoading = false }
+                return
+            }
             guard url.isFileURL else { throw NetworkError.invalidURL }
+            preparedFile = url
             let item = AVPlayerItem(url: url)
             observation = item.publisher(for: \.status).sink { [weak self, weak item] status in
                 Task { @MainActor [weak self, weak item] in
@@ -154,6 +192,8 @@ final class MediaPlaybackModel: ObservableObject {
         observation = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
+        if let preparedFile { MediaPlaybackFiles.remove(preparedFile) }
+        preparedFile = nil
         isLoading = false
     }
 }

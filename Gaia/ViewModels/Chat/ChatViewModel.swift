@@ -335,6 +335,7 @@ class ChatViewModel: ObservableObject {
          approvalRefreshDelay: (@Sendable () async throws -> Void)? = nil) {
         self.runsService = runsService
         self.conversationService = conversations
+        self.messageService = conversations
         self.imageChatModels = chatModels.map(IdentifiableModel.init(model:))
         self.chatId = id
         self.initialPendingRunId = pendingRunId
@@ -983,7 +984,7 @@ class ChatViewModel: ObservableObject {
         draftText: String,
         instructions: String?,
         settings: SettingsManager,
-        onPaintedRunAccepted: (() -> Void)? = nil,
+        onConsumeDraft: (() -> Void)? = nil,
         onLocalUserActivity: ((LocalConversationActivity) -> Void)? = nil
     ) {
         guard isObservingChat, !isStartingRun, !isRecoveringRun, !isChangingChatModel,
@@ -1025,10 +1026,14 @@ class ChatViewModel: ObservableObject {
         let explicitComputerId = computerId
         let runComputerId = effectiveComputerId
         let runWorkspaceId = retainedWorkspaceId
+        let runModel = selectedModel
+        let runTools = currentAssistantContextId == nil ? imageSafeTools(settings.selectedToolNames) : []
         let userMessage = normalizedDraftText
         let imagesToProcess = selectedImages
         let savedImages = savedImageReferences
-        let hadExistingConversation = (chatId != nil)
+        let hadExistingConversation = chatId != nil
+        let waitForReceipt = selection != nil || !clips.isEmpty
+        let title = userMessage.isEmpty ? (clips.isEmpty ? "Image attachment" : "Video attachment") : String(userMessage.prefix(20))
         isStartingRun = true
         reasoningText = ""
         
@@ -1039,23 +1044,27 @@ class ChatViewModel: ObservableObject {
         chatMessage.content += clips.map { MessageContentItem(type: "video", text: nil, url: nil, fileName: $0.name, mimeType: "video/mp4", fileSize: $0.data.count) }
         messages.append(chatMessage)
         
-        if selection == nil && clips.isEmpty {
+        if !waitForReceipt {
             selectedImages.removeAll()
             savedImageReferences.removeAll()
+            if let chatId {
+                emitLocalUserActivity(conversationId: chatId, title: title, createdAt: nil, onLocalUserActivity: onLocalUserActivity)
+            }
+            onConsumeDraft?()
         }
         
         let generation = beginRunObservation()
         runTask = Task {
-            var paintedRunAccepted = false
+            var runAccepted = false
             let placeholderId = UUID().uuidString
             defer {
                 if generation == runGeneration { runTask = nil }
-                if (selection != nil || !clips.isEmpty) && !paintedRunAccepted {
+                if waitForReceipt && !runAccepted {
                     messages.removeAll { $0.id == chatMessage.id || $0.id == placeholderId }
                 }
             }
             do {
-                var localConversationTitle = String(userMessage.prefix(20))
+                var localConversationTitle = title
                 var localConversationCreatedAt: String?
                 let selectedAssistant = draftAssistant
 
@@ -1073,7 +1082,7 @@ class ChatViewModel: ObservableObject {
                     let title = localConversationTitle
                     let newChat = try await conversationService?.createConversation(
                         title: title,
-                        model: selectedModel,
+                        model: runModel,
                         instructions: instructions,
                         assistantId: selectedAssistant?.id,
                         delegation: selectedAssistant == nil ? DelegationSettings(enabled: draftDelegationEnabled) : nil
@@ -1082,6 +1091,7 @@ class ChatViewModel: ObservableObject {
                     localConversationTitle = newChat?.title ?? title
                     localConversationCreatedAt = newChat?.createdAt
                     self.chatId = newChat?.id
+                    if let newChat { observeConversationModel(.init(newChat)) }
                     self.resolvedDelegationEnabled = newChat?.delegation?.enabled ?? selectedAssistant?.delegation?.enabled ?? draftDelegationEnabled
                     self.pendingConversationAssistantId = newChat?.assistantId ?? selectedAssistant?.id
                     self.draftAssistant = nil
@@ -1093,7 +1103,7 @@ class ChatViewModel: ObservableObject {
                     return
                 }
 
-                if !hadExistingConversation && selection == nil {
+                if !hadExistingConversation && !waitForReceipt {
                     emitLocalUserActivity(
                         conversationId: chatId,
                         title: localConversationTitle,
@@ -1125,35 +1135,26 @@ class ChatViewModel: ObservableObject {
                 messages.append(ChatMessage(id: placeholderId, message: "", isUser: false, content: [], isPending: true))
                 let saved = savedImages.map(\.runContent)
                 var handlers = makeRunStreamHandlers(placeholderId: placeholderId, conversationId: chatId)
-                if !clips.isEmpty {
-                    let previous = handlers.onRunCreated
-                    handlers.onRunCreated = { [weak self] runId, conversationId in
-                        await previous?(runId, conversationId)
-                        guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
-                        paintedRunAccepted = true
-                        let ids = Set(clips.map(\.id))
-                        self.videos.removeAll { ids.contains($0.id) }
+                if waitForReceipt {
+                    let handleCreated = handlers.onRunCreated
+                    handlers.onRunCreated = { [weak self] receipt in
+                        await handleCreated?(receipt)
+                        guard let self, self.acceptsRunUpdate(generation, conversationId: receipt.conversationId) else { return }
+                        runAccepted = true
+                        if !clips.isEmpty {
+                            self.loadSentVideoMessage(localID: chatMessage.id, receipt: receipt)
+                            let ids = Set(clips.map(\.id))
+                            self.videos.removeAll { ids.contains($0.id) }
+                        }
+                        self.emitLocalUserActivity(conversationId: chatId, title: localConversationTitle,
+                                                   createdAt: localConversationCreatedAt, onLocalUserActivity: onLocalUserActivity)
+                        if let selection {
+                            guard self.paintedDraft?.selection == selection else { return }
+                            self.paintedDraft = nil
+                        }
                         self.selectedImages.removeAll { item in imagesToProcess.contains { $0 === item } }
                         savedImages.forEach(self.removeSavedImage)
-                        onPaintedRunAccepted?()
-                    }
-                }
-                if let selection {
-                    let handleCreated = handlers.onRunCreated
-                    handlers.onRunCreated = { [weak self] runId, conversationId in
-                        await handleCreated?(runId, conversationId)
-                        guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
-                        paintedRunAccepted = true
-                        if !hadExistingConversation {
-                            self.emitLocalUserActivity(conversationId: chatId, title: localConversationTitle,
-                                                       createdAt: localConversationCreatedAt, onLocalUserActivity: onLocalUserActivity)
-                        }
-                        if self.paintedDraft?.selection == selection {
-                            self.paintedDraft = nil
-                            self.selectedImages.removeAll { item in imagesToProcess.contains { $0 === item } }
-                            savedImages.forEach(self.removeSavedImage)
-                            onPaintedRunAccepted?()
-                        }
+                        onConsumeDraft?()
                     }
                 }
 
@@ -1161,12 +1162,12 @@ class ChatViewModel: ObservableObject {
                     message: userMessage,
                     conversationId: chatId,
                     options: SendRunChatMessageOptions(
-                        model: selectedModel,
+                        model: runModel,
                         images: (selection == nil ? attached + saved : saved + attached) + clips.map {
                             RunContentItem(type: "video", text: nil, url: "data:video/mp4;base64," + $0.data.base64EncodedString())
                         },
                         instructions: instructions,
-                        tools: activeAssistant == nil ? imageSafeTools(settings.selectedToolNames) : [],
+                        tools: runTools,
                         providerStreamingEnabled: settings.providerStreamingEnabled,
                         computerId: runComputerId,
                         workspaceIds: runWorkspaceId.map { [$0] },
@@ -1179,7 +1180,8 @@ class ChatViewModel: ObservableObject {
                 if let streamResponse {
                     retainedWorkspaceId = nil
                     handleStreamCompletion(streamResponse, placeholderId: placeholderId, conversationId: chatId)
-                    if !clips.isEmpty && paintedRunAccepted && streamResponse.finalStatus == .completed {
+                    if !clips.isEmpty && runAccepted && streamResponse.finalStatus == .completed,
+                       messages.contains(where: { $0.id == chatMessage.id }) {
                         // The persisted user message carries the media ID needed to play the clip.
                         try? await refreshMessages(chatId: chatId, requiringRunGeneration: generation)
                     }
@@ -1189,7 +1191,7 @@ class ChatViewModel: ObservableObject {
                 guard isObservingChat, generation == runGeneration, !Task.isCancelled else { return }
                 self.isStartingRun = false
                 self.errorMessage = error.localizedDescription
-                if selection != nil && !paintedRunAccepted { return }
+                if waitForReceipt && !runAccepted { return }
                 print("Error sending message: \(error.localizedDescription)")
                 if let lastAssistantIndex = self.messages.lastIndex(where: { !$0.isUser }) {
                     self.messages[lastAssistantIndex].isPending = false
@@ -1546,6 +1548,23 @@ class ChatViewModel: ObservableObject {
         guard acceptsRunUpdate(generation, conversationId: conversationId) else { return nil }
         handleStreamCompletion(recovered, placeholderId: continuationId, conversationId: conversationId)
         return snapshot.status
+    }
+
+    func loadSentVideoMessage(localID: String, receipt: CreateRunResponse) {
+        guard let messageService, let triggerID = receipt.triggerMessageId, !triggerID.isEmpty,
+              isObservingChat, receipt.conversationId == chatId else { return }
+        let generation = viewGeneration
+        // Fetch the saved media IDs without delaying or replacing the assistant's live stream.
+        Task { [weak self] in
+            let history = try? await messageService.fetchMessages(chatId: receipt.conversationId)
+            guard let self, self.isObservingChat, self.viewGeneration == generation,
+                  self.chatId == receipt.conversationId,
+                  let saved = history?.first(where: { $0.id == triggerID && $0.role == "user" }),
+                  saved.content.contains(where: { $0.type == "video" && $0.mediaId?.isEmpty == false }),
+                  let index = self.messages.firstIndex(where: { $0.id == localID && $0.isUser })
+            else { return }
+            self.messages[index] = ChatMessage(apiMessage: saved)
+        }
     }
 
     private func refreshMessages(chatId: String, requiringRunGeneration: UUID? = nil) async throws {
@@ -2235,11 +2254,13 @@ class ChatViewModel: ObservableObject {
         let generation = runGeneration
         var placeholderId = initialPlaceholderId
         return RunStreamHandlers(
-            onRunCreated: { [weak self] runId, createdConversationId in
-                guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
+            onRunCreated: { [weak self] receipt in
+                guard let self, receipt.conversationId == conversationId,
+                      self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
+                let runId = receipt.runId
                 self.activeRunId = runId
                 self.isStartingRun = false
-                self.persistPendingRun(runId: runId, conversationId: createdConversationId)
+                self.persistPendingRun(runId: runId, conversationId: conversationId)
                 self.updateMessage(id: placeholderId) { message in
                     message.runId = runId
                     message.isPending = true
@@ -2710,7 +2731,11 @@ class ChatViewModel: ObservableObject {
         do {
             try await conversationService.updateChatModel(chatId: chatId, model: id)
             guard viewGeneration == generation, self.chatId == chatId else { return false }
-            awaitingModelEchoAfter = observedModel?.model == id ? nil : previous
+            guard let current = observedModel, current.assistantId == nil else {
+                selectedModel = observedModel?.model ?? previous.model
+                return false
+            }
+            awaitingModelEchoAfter = current.model == id ? nil : current
             selectedModel = id
             return true
         } catch {
@@ -2719,25 +2744,6 @@ class ChatViewModel: ObservableObject {
             chatModelChangeError = "Couldn’t save the model for this chat. Try again."
             return false
         }
-    }
-
-    func previewLocalUserActivity(draftText: String) -> LocalConversationActivity? {
-        let normalizedDraftText = draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : draftText
-
-        guard let chatId,
-              !normalizedDraftText.isEmpty || !selectedImages.isEmpty else {
-            return nil
-        }
-
-        let activityAt = Self.localActivityTimestampFormatter.string(from: Date())
-        return LocalConversationActivity(
-            conversationId: chatId,
-            title: String(normalizedDraftText.prefix(20)),
-            model: selectedModel,
-            activityAt: activityAt,
-            createdAt: nil,
-            assistantId: currentAssistantContextId
-        )
     }
 
     private func emitLocalUserActivity(

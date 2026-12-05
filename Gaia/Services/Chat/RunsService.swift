@@ -33,7 +33,7 @@ struct SendRunChatMessageOptions: Sendable {
 }
 
 struct RunStreamHandlers {
-    var onRunCreated: (@MainActor (String, String) async -> Void)?
+    var onRunCreated: (@MainActor (CreateRunResponse) async -> Void)?
     var onMessageDelta: (@MainActor (String, RunContentItem?) async -> Void)?
     var onIntermediateMessageDelta: (@MainActor (String, RunContentItem?) async -> Void)?
     var onReasoningDelta: (@MainActor (String) async -> Void)?
@@ -103,7 +103,7 @@ final class RunsService: RunsClient, RunServing, RunStatusServing, @unchecked Se
             "status": run.status.rawValue,
         ])
 
-        await handlers.onRunCreated?(run.runId, conversationId)
+        await handlers.onRunCreated?(run)
 
         let stream = try await streamRunWithFallback(runId: run.runId, handlers: handlers)
         let finalStatus = finalStreamStatus(from: stream, fallbackStatus: .failed)
@@ -596,7 +596,7 @@ final class RunsService: RunsClient, RunServing, RunStatusServing, @unchecked Se
     }
 
     private func buildContent(message: String, images: [RunContentItem]) -> [RunContentItem] {
-        [RunContentItem(type: "text", text: message, url: nil)] + images
+        message.isEmpty && !images.isEmpty ? images : [RunContentItem(type: "text", text: message, url: nil)] + images
     }
 
 

@@ -583,7 +583,7 @@ struct ChatRow: View {
                 .accessibilityIdentifier("chat.video.play")
                 .sheet(isPresented: $playing) {
                     MediaPlaybackSheet(title: name) {
-                        try await MediaLibraryViewModel.prepareFileDownload(id: id, service: service)
+                        try await MediaLibraryViewModel.prepareVideoPlayback(id: id, service: service)
                     }
                 }
             } else {

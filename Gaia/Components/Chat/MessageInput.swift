@@ -234,6 +234,7 @@ struct MessageInput: View {
             },
             onChooseModel: voiceInput == nil && viewModel.canChangeChatModel ? { choosingModel = true } : nil,
             onVideo: voiceInput == nil && viewModel.supportsVideo ? { choosingVideo = true } : nil,
+            isImportingVideo: viewModel.isImportingVideo,
             onDraftText: allowsTextDraft ? openTextDraft : nil,
             computerName: viewModel.computerName,
             onChooseComputer: voiceInput == nil && !viewModel.isStartingRun ? { choosingComputer = true } : nil
@@ -634,7 +635,7 @@ struct MessageInput: View {
 
     private var allowsTextDraft: Bool {
         UIDevice.current.userInterfaceIdiom == .phone && voiceInput == nil && !isAwaitingApproval &&
-            viewModel.videos.isEmpty && viewModel.selectedImages.isEmpty && viewModel.savedImageReferences.isEmpty
+            !viewModel.isImportingVideo && viewModel.videos.isEmpty && viewModel.selectedImages.isEmpty && viewModel.savedImageReferences.isEmpty
     }
 
     private func openTextDraft() {
@@ -685,15 +686,11 @@ struct MessageInput: View {
         }
 
         let submittedText = composerText
-        let painted = viewModel.paintedDraft != nil || !viewModel.videos.isEmpty
-        let previewActivity = viewModel.previewLocalUserActivity(draftText: submittedText)
-        if !painted, let previewActivity { appSession.recordLocalUserMessage(previewActivity) }
         viewModel.sendMessage(
             draftText: submittedText,
             instructions: instructions,
             settings: settingsManager,
-            onPaintedRunAccepted: {
-                if let previewActivity { appSession.recordLocalUserMessage(previewActivity) }
+            onConsumeDraft: {
                 if composerText == submittedText { composerText = "" }
             },
             onLocalUserActivity: { activity in
@@ -701,7 +698,6 @@ struct MessageInput: View {
             }
         )
 
-        if !painted { composerText = "" }
     }
 }
 

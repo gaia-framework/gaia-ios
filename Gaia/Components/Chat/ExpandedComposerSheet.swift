@@ -76,6 +76,7 @@ struct ExpandedComposerSheet: View {
                         },
                         onChooseModel: allowsPainting && chat.canChangeChatModel ? { choosingModel = true } : nil,
                         onVideo: allowsPainting && chat.supportsVideo ? { choosingVideo = true } : nil,
+                        isImportingVideo: chat.isImportingVideo,
                         onDraftText: onDraftText,
                         computerName: computerName,
                         onChooseComputer: onChooseComputer
@@ -320,6 +321,7 @@ struct ComposerAttachmentMenuButton<Visual: View>: View {
     let onCamera: () -> Void
     var onChooseModel: (() -> Void)? = nil
     var onVideo: (() -> Void)? = nil
+    var isImportingVideo = false
     var onDraftText: (() -> Void)? = nil
     var computerName: String? = nil
     var onChooseComputer: (() -> Void)? = nil
@@ -335,7 +337,10 @@ struct ComposerAttachmentMenuButton<Visual: View>: View {
                 if let onDraftText {
                     Button("Draft text message", systemImage: "message", action: onDraftText)
                 }
-                if let onVideo { Button("Attach MP4", systemImage: "film", action: onVideo) }
+                if let onVideo {
+                    Button("Attach MP4", systemImage: "film", action: onVideo)
+                        .disabled(isImportingVideo)
+                }
                 Button("Take Photo", systemImage: "camera") {
                     onCamera()
                 }

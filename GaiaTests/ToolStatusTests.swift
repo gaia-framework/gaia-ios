@@ -701,11 +701,13 @@ final class ToolStatusViewModelTests: ConfiguredServerTestCase {
         }
         XCTAssertFalse(chat.canChangeChatModel)
         observe("old", version: 1)
+        ChatModelUpdateTransport.beforeSuccessfulReply = { observe("old", version: 2) }
+        defer { ChatModelUpdateTransport.beforeSuccessfulReply = nil }
         let saved = await chat.chooseChatModel("new")
         XCTAssertTrue(saved)
-        observe("old", version: 1)
-        XCTAssertEqual(chat.selectedModel, "new", "A stale pre-write summary must not revert the selection.")
-        observe("new", version: 2)
+        observe("old", version: 2)
+        XCTAssertEqual(chat.selectedModel, "new", "Replaying a summary observed during the write must not revert the selection.")
+        observe("new", version: 3)
         observe("old", version: 1)
         XCTAssertEqual(chat.selectedModel, "new")
         observe("old", version: 3, assistant: "bound")
@@ -713,6 +715,43 @@ final class ToolStatusViewModelTests: ConfiguredServerTestCase {
         XCTAssertFalse(chat.canChangeChatModel)
         let changedBound = await chat.chooseChatModel("new")
         XCTAssertFalse(changedBound)
+    }
+
+    func testPhotoEncodingFailureKeepsTheDraftAndDoesNotRecordActivity() {
+        let model = ChatViewModel(runsService: ToolStatusRunStub(), id: "chat")
+        model.selectedImages = [UIImage()]
+        var draft = "Describe this photo"
+        model.sendMessage(draftText: draft, instructions: nil, settings: SettingsManager(),
+                          onConsumeDraft: { draft = "" },
+                          onLocalUserActivity: { _ in XCTFail("No message was submitted") })
+        XCTAssertEqual(draft, "Describe this photo")
+        XCTAssertEqual(model.selectedImages.count, 1)
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertTrue(model.messages.isEmpty)
+    }
+
+    func testRejectedVideoOnlySendKeepsDraftAndDoesNotRecordActivity() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [VideoDraftConversationTransport.self]
+        let api = GaiaClient(endpoint: URL(string: "https://video.test/api/v1")!,
+                             session: URLSession(configuration: configuration)) { _ in "fixture" }
+        let videoModel = Model(id: "video", name: "Video", provider: "fixture", inputModalities: ["video"])
+        let stub = ToolStatusRunStub()
+        let model = ChatViewModel(runsService: stub, id: nil, conversations: api.conversations, chatModels: [videoModel])
+        model.setDraftModelIfNeeded("video")
+        let clip = ChatViewModel.VideoAttachment(name: "sample.mp4", data: Data([0, 1]))
+        model.videos = [clip]
+        model.sendMessage(draftText: "", instructions: nil, settings: SettingsManager(),
+                          onConsumeDraft: { XCTFail("Rejected video draft was cleared") },
+                          onLocalUserActivity: { _ in XCTFail("Rejected video was recorded as a sent message") })
+        let settled = expectation(description: "run submission settled")
+        let observation = model.$isStartingRun.first(where: { !$0 }).sink { _ in settled.fulfill() }
+        await fulfillment(of: [settled], timeout: 5)
+        observation.cancel()
+        XCTAssertEqual(stub.newRuns, 1)
+        XCTAssertEqual(model.videos.map(\.id), [clip.id])
+        XCTAssertTrue(model.canChangeChatModel)
+        XCTAssertTrue(model.messages.isEmpty)
     }
 
     func testRejectedChatModelChangeKeepsThePersistedModel() async throws {
@@ -935,6 +974,34 @@ final class ToolStatusViewModelTests: ConfiguredServerTestCase {
         service.finishDiscovery(nil)
         try await waitFor { !model.isRecoveringRun }
         XCTAssertFalse(model.isRestoringInitialRun)
+    }
+
+    func testAcceptedClipBecomesPlayableWhileTheAssistantIsStillRunning() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RunDiscoveryURLProtocol.self]
+        RunDiscoveryURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/v1/conversations/chat/messages")
+            return (200, Data(#"""
+            [
+              {"id":"older","role":"user","content":[{"type":"video","mediaId":"older-clip"}]},
+              {"id":"trigger","role":"user","content":[{"type":"video","mediaId":"saved-clip"}]}
+            ]
+            """#.utf8))
+        }
+        defer { RunDiscoveryURLProtocol.handler = nil }
+        let api = GaiaClient(endpoint: URL(string: "https://model.test/api/v1")!,
+                             session: URLSession(configuration: config)) { _ in "fixture" }
+        let chat = ChatViewModel(runsService: ToolStatusRunStub(), id: "chat", conversations: api.conversations)
+        let pending = ChatMessage(id: "stream", message: "Working", isUser: false, isPending: true)
+        chat.activeRunId = "run"
+        chat.messages = [ChatMessage(id: "local", message: "", isUser: true), pending]
+        chat.loadSentVideoMessage(localID: "local", receipt: .init(runId: "run", conversationId: "chat",
+                                                                  triggerMessageId: "trigger", status: .running))
+        try await waitFor { chat.messages.first?.id == "trigger" }
+        XCTAssertEqual(chat.messages.first?.content.first?.mediaId, "saved-clip")
+        XCTAssertEqual(chat.messages.count, 2)
+        XCTAssertEqual(chat.messages.last, pending)
+        XCTAssertEqual(chat.activeRunId, "run")
     }
 
     func testPhotoPickerImageDeclaresItsEncodedFormat() throws {
@@ -2528,7 +2595,28 @@ enum CalendarPreviewFixture {
 }
 
 @MainActor
+private final class VideoDraftConversationTransport: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url else { return XCTFail("Missing conversation URL") }
+        XCTAssertEqual(url.path, "/api/v1/conversations")
+        XCTAssertEqual(request.httpMethod, "POST")
+        let input = request.httpBodyStream ?? InputStream(data: request.httpBody ?? Data())
+        input.open()
+        defer { input.close() }
+        let body = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any]
+        XCTAssertEqual(body?["title"] as? String, "Video attachment")
+        let response = HTTPURLResponse(url: url, statusCode: 201, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(#"{"id":"chat","title":"Video attachment","model":"video"}"#.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() { }
+}
+
 private final class ChatModelUpdateTransport: URLProtocol {
+    @MainActor static var beforeSuccessfulReply: (() -> Void)?
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
@@ -2537,9 +2625,12 @@ private final class ChatModelUpdateTransport: URLProtocol {
         XCTAssertEqual(request.httpMethod, "PATCH")
         let status = url.path == "/api/v1/conversations/chat/model" ? 200 : 409
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data("{}".utf8))
-        client?.urlProtocolDidFinishLoading(self)
+        Task { @MainActor in
+            if status == 200 { Self.beforeSuccessfulReply?() }
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data("{}".utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
     }
 
     override func stopLoading() {}

@@ -571,7 +571,7 @@ private struct MediaDetailSheet: View {
     let onClose: () -> Void
     let onPrepareDownload: () async throws -> URL
     let onDelete: () async throws -> Void
-    var imageService: MediaLibraryService? = nil
+    let imageService: MediaLibraryService
     var onUseForEdit: (() -> Void)? = nil
 
     @State private var imageViewerContext: MediaImageViewerContext?
@@ -615,7 +615,9 @@ private struct MediaDetailSheet: View {
             ActivityViewController(items: [item.url])
         }
         .sheet(isPresented: $isShowingPlayback) {
-            MediaPlaybackSheet(prepare: onPrepareDownload)
+            MediaPlaybackSheet {
+                try await MediaLibraryViewModel.prepareVideoPlayback(id: item.id, service: imageService)
+            }
         }
         .alert("Delete Media", isPresented: $isShowingDeleteConfirmation) {
             Button("Delete", role: .destructive) {

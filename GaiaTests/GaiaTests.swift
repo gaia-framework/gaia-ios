@@ -1101,6 +1101,66 @@ final class ConnectedDeviceHTTPTests: ConfiguredServerTestCase {
 
 @MainActor
 final class MediaPlaybackTests: XCTestCase {
+    private func downloadedFile() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data([1, 2, 3]).write(to: url)
+        return url
+    }
+
+    func testPlaybackCopiesAreIndependentAndExportIsNotRemoved() async throws {
+        let first = try MediaPlaybackFiles.store(downloadedFile(), extension: "mp4")
+        let second = try MediaPlaybackFiles.store(downloadedFile(), extension: "mp4")
+        let export = try downloadedFile()
+        defer {
+            MediaPlaybackFiles.remove(first)
+            MediaPlaybackFiles.remove(second)
+            try? FileManager.default.removeItem(at: export)
+        }
+        XCTAssertNotEqual(first, second)
+        let model = MediaPlaybackModel()
+        await model.load { first }
+        await model.load { second }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: first.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: second.path))
+        await model.load { export }
+        model.close()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: second.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: export.path))
+    }
+
+    func testLateOrCancelledPlaybackDeletesOnlyItsOwnDownload() async throws {
+        let model = MediaPlaybackModel()
+        let stale = try MediaPlaybackFiles.store(downloadedFile(), extension: "mp4")
+        await model.load {
+            model.close()
+            return stale
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
+        let cancelled = try MediaPlaybackFiles.store(downloadedFile(), extension: "mp4")
+        await Task { @MainActor in
+            await model.load {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return cancelled
+            }
+        }.value
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cancelled.path))
+        XCTAssertNil(model.player.currentItem)
+        XCTAssertFalse(model.isLoading)
+    }
+
+    func testVideoMetadataMatchesRequestedItemAndUsesSafeFileExtension() throws {
+        let json = #"{"id":"video","type":"video","format":"bad/extension","signedUrl":"https://storage.example.test/file","origin":"conversation_attachment","createdAt":"2026-01-01T00:00:00Z"}"#
+        let item = try JSONDecoder().decode(MediaItem.self, from: Data(json.utf8))
+        let url = try MediaLibraryViewModel.deliveryURL(for: item, expectedID: "video", expectedType: .video)
+        XCTAssertEqual(MediaLibraryViewModel.downloadExtension(for: item, source: url), "mp4")
+        XCTAssertThrowsError(try MediaLibraryViewModel.deliveryURL(for: item, expectedID: "other", expectedType: .video))
+        XCTAssertThrowsError(try MediaLibraryViewModel.deliveryURL(for: item, expectedID: "video", expectedType: .image))
+
+        let loopbackJSON = json.replacingOccurrences(of: "https://storage.example.test", with: "http://127.0.0.1:8080")
+        let local = try JSONDecoder().decode(MediaItem.self, from: Data(loopbackJSON.utf8))
+        XCTAssertEqual(try MediaLibraryViewModel.deliveryURL(for: local, expectedID: "video", expectedType: .video).host, "127.0.0.1")
+    }
+
     func testPlaybackUsesLocalDownloadAndReleasesItemOnClose() async throws {
         let model = MediaPlaybackModel()
         await model.load { URL(fileURLWithPath: "/tmp/gaia-player-test.mp4") }

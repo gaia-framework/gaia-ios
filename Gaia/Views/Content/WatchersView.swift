@@ -445,17 +445,22 @@ private struct WatcherEditorView: View {
                         Text("Calendar schedule").tag(WatcherScheduleDraft.Choice.calendar)
                     }
                     if schedule.choice == .custom {
-                        LabeledContent("Interval in seconds") {
+                        LabeledContent {
                             TextField("Interval in seconds", text: $schedule.customSeconds)
                                 .multilineTextAlignment(.trailing).keyboardType(.numberPad)
                                 .accessibilityLabel("Interval in seconds")
+                        } label: {
+                            Text("Interval in seconds").accessibilityHidden(true)
                         }
                     } else if schedule.choice == .calendar {
                         TextField("Cron expression", text: $schedule.cron)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        LabeledContent("Time zone") {
+                        LabeledContent {
                             TextField("Time zone", text: $schedule.timeZone)
                                 .multilineTextAlignment(.trailing).textInputAutocapitalization(.never).autocorrectionDisabled()
+                                .accessibilityLabel("Time zone")
+                        } label: {
+                            Text("Time zone").accessibilityHidden(true)
                         }
                     }
                     Toggle("Keep watching after a match", isOn: $ongoing)

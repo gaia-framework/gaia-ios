@@ -198,7 +198,7 @@ private struct WatcherArgumentFields: View {
                         ForEach(options, id: \.self) { Text($0).tag($0) }
                     }
                 } else {
-                    LabeledContent(label) {
+                    LabeledContent {
                         if type == "integer" || type == "number" {
                             WatcherNumberField(label: label, value: binding)
                         } else {
@@ -206,6 +206,8 @@ private struct WatcherArgumentFields: View {
                                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                                 .accessibilityLabel(label)
                         }
+                    } label: {
+                        Text(label).accessibilityHidden(true)
                     }
                     .multilineTextAlignment(.trailing)
                 }

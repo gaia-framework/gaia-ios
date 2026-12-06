@@ -143,7 +143,7 @@ private struct WatcherArgumentFields: View {
                 let field = properties[key]?.objectValue ?? [:]
                 let type = field["type"]?.stringValue ?? "string"
                 let label = "\(key) (\(required.contains(key) ? "required" : "optional"))"
-                let binding = binding(key, type: type)
+                let binding = argumentBinding(key, type: type)
                 if let options = type == "boolean" ? ["true", "false"] : field["enum"]?.arrayValue?.compactMap(\.stringValue) {
                     Picker(label, selection: binding) {
                         Text(required.contains(key) ? "Choose a value" : "Use tool default").tag("")
@@ -175,7 +175,7 @@ private struct WatcherArgumentFields: View {
         }
     }
 
-    private func binding(_ key: String, type: String) -> Binding<String> {
+    private func argumentBinding(_ key: String, type: String) -> Binding<String> {
         Binding {
             guard let value = values?[key] else { return "" }
             if let string = value.stringValue { return string }

@@ -249,21 +249,24 @@ private struct WatcherArgumentFields: View {
 struct WatcherLabeledInput<Content: View>: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let label: String
+    let stacked: Bool
     let input: Content
 
-    init(_ label: String, @ViewBuilder input: () -> Content) {
+    init(_ label: String, stacked: Bool = false, @ViewBuilder input: () -> Content) {
         self.label = label
+        self.stacked = stacked
         self.input = input()
     }
 
     var body: some View {
-        let layout = typeSize.isAccessibilitySize
+        let vertical = stacked || typeSize.isAccessibilitySize
+        let layout = vertical
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
         layout {
             Text(label).fixedSize(horizontal: false, vertical: true).accessibilityHidden(true)
             input
-                .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
+                .multilineTextAlignment(vertical ? .leading : .trailing)
                 .accessibilityLabel(label)
         }
     }

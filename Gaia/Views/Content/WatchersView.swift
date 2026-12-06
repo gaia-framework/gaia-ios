@@ -5,6 +5,26 @@ private func watcherTime(_ timestamp: String) -> String {
     ScheduledTaskFormatting.date(timestamp)?.formatted(date: .abbreviated, time: .shortened) ?? timestamp
 }
 
+private extension WatcherCheck {
+    var outcomeTitle: String {
+        switch decision {
+        case "notify": "Match found"
+        case "quiet": "Quiet check"
+        case "insufficient_evidence": "Not enough information"
+        default: (decision ?? status).replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+
+    var deliveryDescription: String? {
+        switch deliveryStatus {
+        case nil: nil
+        case "delivered": "Delivered"
+        case "dispatching": "Delivery in progress"
+        case let status?: "Delivery \(status.replacingOccurrences(of: "_", with: " "))"
+        }
+    }
+}
+
 struct WatchersView: View {
     let service: WatchersService
     let tools: ToolService
@@ -203,10 +223,10 @@ private struct WatcherDetailView: View {
                     else if checks.isEmpty { Text("No checks recorded yet.").foregroundStyle(.secondary) }
                     ForEach(checks) { check in
                         VStack(alignment: .leading, spacing: 5) {
-                            Text((check.decision ?? check.status).replacingOccurrences(of: "_", with: " ").capitalized).font(.headline)
+                            Text(check.outcomeTitle).font(.headline)
                             Text(watcherTime(check.scheduledAt)).font(.caption).foregroundStyle(.secondary)
                             if let summary = check.summary { Text(summary) }
-                            if let delivery = check.deliveryStatus { Text("Delivery · \(delivery)") }
+                            if let delivery = check.deliveryDescription { Text(delivery).font(.subheadline) }
                             if let start = check.gapStartedAt, let end = check.gapEndedAt {
                                 Text("Observation gap from \(watcherTime(start)) to \(watcherTime(end))").font(.caption)
                             }
@@ -452,8 +472,12 @@ private struct WatcherEditorView: View {
                     Text("Edits keep this watcher completed.").foregroundStyle(.secondary)
                 }
                 Section {
-                    TextField("Name", text: $name)
-                    TextField("What should GAIA watch for?", text: $instruction, axis: .vertical)
+                    WatcherLabeledInput("Name", stacked: true) {
+                        TextField("Optional", text: $name)
+                    }
+                    WatcherLabeledInput("Condition", stacked: true) {
+                        TextField("What should GAIA watch for?", text: $instruction, axis: .vertical)
+                    }
                 }
                 Section("Observation") {
                     sourcePicker
@@ -502,8 +526,10 @@ private struct WatcherEditorView: View {
                         .disabled(target.isWatchAgain)
                         .accessibilityHint("The first check records the starting value without sending an alert.")
                     Toggle("Start a Run on match", isOn: $settings.run)
-                    if settings.run || !settings.lookups.isEmpty {
-                        TextField("Conversation ID", text: $settings.conversation).disabled(original != nil)
+                    if settings.run || !settings.lookups.isEmpty || target.seed?.conversationId?.isEmpty == false {
+                        WatcherLabeledInput("Conversation ID", stacked: true) {
+                            TextField("Conversation ID", text: $settings.conversation).disabled(original != nil)
+                        }
                     }
                     TextField("Lookup functions, comma-separated", text: $settings.lookups)
                     if settings.run { TextField("Action functions, comma-separated", text: $settings.actions) }

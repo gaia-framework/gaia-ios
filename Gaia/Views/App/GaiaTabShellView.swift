@@ -379,7 +379,7 @@ struct GaiaTabShellView: View {
                 case .projectChat(let id, let authority):
                     ProjectChatDestination(services: services, chatID: id, authority: authority)
                 case .watchers(let id):
-                    WatchersView(service: services.watchersService, initialID: id)
+                    WatchersView(service: services.watchersService, tools: services.toolService, devices: services.connectedDeviceService, initialID: id)
                 case .tasks:
                     ScheduledTasksView(services: services)
                 case .notifications:

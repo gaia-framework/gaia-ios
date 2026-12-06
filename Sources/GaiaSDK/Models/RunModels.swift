@@ -740,6 +740,9 @@ public struct CreateRunResponse: Codable, Sendable {
 }
 
 public struct RunDTO: Codable, Identifiable, Sendable {
+    public var origin: String? = nil
+    public var watcherId: String? = nil
+    public var watcherCheckId: String? = nil
     public var subagentId: String? = nil
     public var parentRunId: String? = nil
     public var rootRunId: String? = nil
@@ -1320,8 +1323,10 @@ public struct GetRealtimeProvidersResponse: Codable, Sendable {
 public struct ToolFunction: Codable, Sendable {
     public let name: String
     public let description: String?
+    public let parameters: [String: JSONValue]?
 
-    public init(name: String, description: String?) {
+    public init(name: String, description: String?, parameters: [String: JSONValue]? = nil) {
+        self.parameters = parameters
         self.name = name
         self.description = description
     }

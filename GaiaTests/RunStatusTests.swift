@@ -3,6 +3,15 @@ import XCTest
 @testable import Gaia
 
 final class RunStatusPresentationTests: XCTestCase {
+    func testWatcherRunProvenanceAndFunctionCatalogSchema() throws {
+        let run = try JSONDecoder().decode(RunDTO.self, from: Data(#"{"id":"r","conversationId":"c","status":"completed","origin":"watcher","watcherId":"w","watcherCheckId":"check"}"#.utf8))
+        XCTAssertEqual(run.origin, "watcher")
+        XCTAssertEqual(run.watcherId, "w")
+        XCTAssertEqual(run.watcherCheckId, "check")
+        let function = try JSONDecoder().decode(ToolFunction.self, from: Data(#"{"name":"inventory","parameters":{"type":"object","properties":{"sku":{"type":"string"}},"required":["sku"]}}"#.utf8))
+        XCTAssertEqual(function.parameters?["required"], .array([.string("sku")]))
+    }
+
     func testAllRunStatusesAndDetailsHaveTruthfulLabels() throws {
         for (status, label) in [(RunStatus.queued, "Queued"), (.running, "Running"), (.completed, "Completed"),
                                 (.failed, "Failed"), (.cancelled, "Cancelled")] {

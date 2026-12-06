@@ -12,6 +12,8 @@ struct WatchersView: View {
     }
 
     let service: WatchersService
+    let tools: ToolService
+    let devices: ConnectedDeviceService
     var initialID: String? = nil
     @State private var openedInitial = false
     @State private var items: [Watcher] = []
@@ -67,7 +69,7 @@ struct WatchersView: View {
                 .disabled(busy)
         }
         .sheet(item: $editor) { target in
-            WatcherEditorView(original: target.original) { body in
+            WatcherEditorView(original: target.original, tools: tools, devices: devices) { body in
                 guard current else { throw CancellationError() }
                 try await service.save(id: target.original?.id, body: body)
                 await refresh()
@@ -264,6 +266,8 @@ private struct MatchSettings {
 }
 
 private struct WatcherEditorView: View {
+    let tools: ToolService
+    let devices: ConnectedDeviceService
     let original: Watcher?
     let save: ([String: JSONValue]) async throws -> Void
     @Environment(\.dismiss) private var dismiss
@@ -274,15 +278,18 @@ private struct WatcherEditorView: View {
     @State private var device: String
     @State private var stream: String
     @State private var arguments: String
+    @State private var requiredKeys: [String] = []
     @State private var interval: String
     @State private var settings: MatchSettings
     @State private var ongoing: Bool
     @State private var busy = false
     @State private var error: String?
 
-    init(original: Watcher?, save: @escaping ([String: JSONValue]) async throws -> Void) {
+    init(original: Watcher?, tools: ToolService, devices: ConnectedDeviceService, save: @escaping ([String: JSONValue]) async throws -> Void) {
         self.original = original
         self.save = save
+        self.tools = tools
+        self.devices = devices
         let observation = original?.observe ?? [:]
         _name = State(initialValue: original?.name ?? "")
         _instruction = State(initialValue: original?.instruction ?? "")
@@ -312,15 +319,15 @@ private struct WatcherEditorView: View {
                 Section("Observation") {
                     Picker("Source", selection: $event) { Text("Tool").tag(false); Text("Device event").tag(true) }
                         .pickerStyle(.segmented)
-                    TextField(event ? "Event name" : "Function name", text: $source).textInputAutocapitalization(.never)
-                    if event {
-                        TextField("Device ID", text: $device).textInputAutocapitalization(.never)
-                        TextField("Stream key (optional)", text: $stream).textInputAutocapitalization(.never)
-                    } else {
-                        TextField("Function arguments (JSON)", text: $arguments, axis: .vertical)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    }
+                        .onChange(of: event) { _, isEvent in
+                            source = ""
+                            stream = ""
+                            arguments = "{}"
+                            interval = isEvent ? "" : "300"
+                        }
                 }
+                WatcherSourceFields(tools: tools, devices: devices, event: event, source: $source,
+                                    deviceID: $device, stream: $stream, arguments: $arguments, requiredKeys: $requiredKeys)
                 Section {
                     TextField("Interval in seconds", text: $interval).keyboardType(.numberPad)
                     Toggle("Keep watching after a match", isOn: $ongoing)
@@ -379,6 +386,9 @@ private struct WatcherEditorView: View {
                 observed["function"] = .string(trim(source))
                 guard let args = try? JSONDecoder().decode([String: JSONValue].self, from: Data(arguments.utf8)) else {
                     throw ScheduledTaskFailure.validation("Enter a JSON object for function arguments.")
+                }
+                if let missing = requiredKeys.first(where: { args[$0] == nil }) {
+                    throw ScheduledTaskFailure.validation("Enter a value for \(missing).")
                 }
                 observed["arguments"] = .object(args)
             }

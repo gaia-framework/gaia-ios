@@ -599,6 +599,24 @@ final class WatcherArgumentValidationTests: XCTestCase {
 
 
 final class WatcherMatchSettingsTests: XCTestCase {
+    func testWatchAgainSeedsFromCompletedWatcherAndCreatesWithoutItsIdentity() throws {
+        let json = #"{"id":"original","name":"Playlist","status":"completed","instruction":"New tracks","observe":{"kind":"tool","function":"get_playlist_items","arguments":{"playlistId":"abc"}},"repeat":"once","firstCheck":"evaluate","conversationId":"chat","model":"selected"}"#
+        let watcher = try JSONDecoder().decode(Watcher.self, from: Data(json.utf8))
+        let target = WatcherEditorTarget.again(watcher)
+        XCTAssertNil(target.original)
+        XCTAssertEqual(target.seed?.observe, watcher.observe)
+        XCTAssertEqual(WatcherEditorTarget.edit(watcher).original?.id, watcher.id)
+
+        var settings = WatcherMatchSettings(target.seed)
+        settings.baseline = target.isWatchAgain
+        var body: [String: JSONValue] = [:]
+        try settings.apply(to: &body, original: target.original)
+        XCTAssertEqual(body["firstCheck"], .string("baseline"))
+        XCTAssertEqual(body["conversationId"], .string("chat"))
+        XCTAssertEqual(body["model"], .string("selected"))
+        XCTAssertEqual(watcher.firstCheck, "evaluate")
+    }
+
     func testExplicitQuietFirstCheckPersistsForAnOngoingCondition() throws {
         var settings = WatcherMatchSettings(nil)
         settings.baseline = true

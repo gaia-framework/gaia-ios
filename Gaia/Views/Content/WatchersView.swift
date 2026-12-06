@@ -6,11 +6,6 @@ private func watcherTime(_ timestamp: String) -> String {
 }
 
 struct WatchersView: View {
-    private struct Editor: Identifiable {
-        let id = UUID()
-        let original: Watcher?
-    }
-
     let service: WatchersService
     let tools: ToolService
     let devices: ConnectedDeviceService
@@ -20,9 +15,9 @@ struct WatchersView: View {
     @State private var linkedFlowPresented = false
     @State private var items: [Watcher] = []
     @State private var search = ""
-    @State private var editor: Editor?
+    @State private var editor: WatcherEditorTarget?
     @State private var detail: Watcher?
-    @State private var pendingEditor: Watcher?
+    @State private var pendingEditor: WatcherEditorTarget?
     @State private var pendingDeletion: Watcher?
     @State private var deletion: Watcher?
     @State private var error: String?
@@ -73,11 +68,11 @@ struct WatchersView: View {
         .refreshable { await refresh() }
         .task { await refresh() }
         .toolbar {
-            Button { editor = Editor(original: nil) } label: { Label("New watcher", systemImage: "plus") }
+            Button { editor = .new } label: { Label("New watcher", systemImage: "plus") }
                 .disabled(busy)
         }
         .sheet(item: $editor, onDismiss: finishLinkedFlow) { target in
-            WatcherEditorView(original: target.original, tools: tools, devices: devices) { body in
+            WatcherEditorView(target: target, tools: tools, devices: devices) { body in
                 guard current else { throw CancellationError() }
                 try await service.save(id: target.original?.id, body: body)
                 await refresh()
@@ -85,7 +80,7 @@ struct WatchersView: View {
         }
         .sheet(item: $detail, onDismiss: {
             if let pendingEditor {
-                editor = Editor(original: pendingEditor)
+                editor = pendingEditor
                 self.pendingEditor = nil
             } else if let pendingDeletion {
                 deletion = pendingDeletion
@@ -96,8 +91,8 @@ struct WatchersView: View {
         }) { watcher in
             WatcherDetailView(initialWatcher: watcher, service: service, didRefresh: { refreshed in
                 if let index = items.firstIndex(where: { $0.id == refreshed.id }) { items[index] = refreshed }
-            }, edit: { latest in
-                pendingEditor = latest
+            }, edit: { target in
+                pendingEditor = target
                 detail = nil
             }, operate: { latest, action in
                 if action == .delete {
@@ -181,7 +176,7 @@ private struct WatcherDetailView: View {
     let service: WatchersService
     @EnvironmentObject private var router: AppRouter
     let didRefresh: (Watcher) -> Void
-    let edit: (Watcher) -> Void
+    let edit: (WatcherEditorTarget) -> Void
     let operate: (Watcher, WatchersService.Operation) async -> Bool
     @Environment(\.dismiss) private var dismiss
     @State private var refreshedWatcher: Watcher?
@@ -226,7 +221,10 @@ private struct WatcherDetailView: View {
                             router.requestConnectedDevices()
                         }
                     } else {
-                        Button("Edit watcher") { edit(watcher) }
+                        if watcher.status == "completed" {
+                            Button("Watch again") { edit(.again(watcher)) }
+                        }
+                        Button("Edit watcher") { edit(.edit(watcher)) }
                     }
                     if watcher.status != "completed" {
                         Button(watcher.status == "active" ? "Pause" : "Resume") {
@@ -372,10 +370,40 @@ struct WatcherScheduleDraft: Equatable {
     }
 }
 
+enum WatcherEditorTarget: Identifiable {
+    case new, edit(Watcher), again(Watcher)
+
+    var seed: Watcher? {
+        switch self {
+        case .new: nil
+        case .edit(let watcher), .again(let watcher): watcher
+        }
+    }
+
+    var original: Watcher? {
+        if case .edit(let watcher) = self { watcher } else { nil }
+    }
+
+    var isWatchAgain: Bool {
+        if case .again = self { true } else { false }
+    }
+
+    var title: String {
+        switch self {
+        case .new: "New watcher"
+        case .edit: "Edit watcher"
+        case .again: "Watch again"
+        }
+    }
+
+    var id: String { title + (seed?.id ?? "") }
+}
+
 private struct WatcherEditorView: View {
     let tools: ToolService
     let devices: ConnectedDeviceService
-    let original: Watcher?
+    let target: WatcherEditorTarget
+    private var original: Watcher? { target.original }
     let save: ([String: JSONValue]) async throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
@@ -393,29 +421,34 @@ private struct WatcherEditorView: View {
     @State private var busy = false
     @State private var error: String?
 
-    init(original: Watcher?, tools: ToolService, devices: ConnectedDeviceService, save: @escaping ([String: JSONValue]) async throws -> Void) {
-        self.original = original
+    init(target: WatcherEditorTarget, tools: ToolService, devices: ConnectedDeviceService, save: @escaping ([String: JSONValue]) async throws -> Void) {
+        self.target = target
+        let seed = target.seed
         self.save = save
         self.tools = tools
         self.devices = devices
-        let observation = original?.observe ?? [:]
-        _name = State(initialValue: original?.name ?? "")
-        _instruction = State(initialValue: original?.instruction ?? "")
+        let observation = seed?.observe ?? [:]
+        _name = State(initialValue: seed?.name ?? "")
+        _instruction = State(initialValue: seed?.instruction ?? "")
         _event = State(initialValue: observation["kind"]?.stringValue == "device_event")
         _source = State(initialValue: observation["function"]?.stringValue ?? observation["eventType"]?.stringValue ?? "")
         _device = State(initialValue: observation["deviceId"]?.stringValue ?? "")
         _stream = State(initialValue: observation["streamKey"]?.stringValue ?? "")
         let data = try? JSONEncoder().encode(observation["arguments"] ?? .object([:]))
         _arguments = State(initialValue: data.flatMap { String(data: $0, encoding: .utf8) } ?? "{}")
-        _settings = State(initialValue: WatcherMatchSettings(original))
-        _schedule = State(initialValue: WatcherScheduleDraft(schedule: original?.schedule, event: observation["kind"]?.stringValue == "device_event"))
-        _ongoing = State(initialValue: original?.repeatMode != "once")
+        var initialSettings = WatcherMatchSettings(seed)
+        if target.isWatchAgain { initialSettings.baseline = true }
+        _settings = State(initialValue: initialSettings)
+        _schedule = State(initialValue: WatcherScheduleDraft(schedule: seed?.schedule, event: observation["kind"]?.stringValue == "device_event"))
+        _ongoing = State(initialValue: seed?.repeatMode != "once")
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                if original?.status == "completed" {
+                if target.isWatchAgain {
+                    Text("The new watcher starts with a quiet baseline. The original keeps its history.").foregroundStyle(.secondary)
+                } else if original?.status == "completed" {
                     Text("Edits keep this watcher completed.").foregroundStyle(.secondary)
                 }
                 Section {
@@ -464,8 +497,9 @@ private struct WatcherEditorView: View {
                         Text("When it starts matching").tag("transition")
                         Text("New matching items").tag("new_match")
                     }
-                    .onChange(of: settings.behavior) { _, value in settings.baseline = value != "condition" }
+                    .onChange(of: settings.behavior) { _, value in settings.baseline = target.isWatchAgain || value != "condition" }
                     Toggle("Use the first check as a baseline", isOn: $settings.baseline)
+                        .disabled(target.isWatchAgain)
                         .accessibilityHint("The first check records the starting value without sending an alert.")
                     Toggle("Start a Run on match", isOn: $settings.run)
                     if settings.run || !settings.lookups.isEmpty {
@@ -484,11 +518,13 @@ private struct WatcherEditorView: View {
             .alert("Couldn’t save watcher", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(error ?? "") }
-            .navigationTitle(original == nil ? "New watcher" : "Edit watcher")
+            .navigationTitle(target.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
-                ToolbarItem(placement: .confirmationAction) { Button("Save") { Task { await submit() } }.disabled(busy) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(target.isWatchAgain ? "Create watcher" : "Save") { Task { await submit() } }.disabled(busy)
+                }
             }
             .interactiveDismissDisabled(busy)
         }

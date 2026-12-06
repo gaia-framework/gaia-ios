@@ -174,15 +174,15 @@ private struct WatcherDetailView: View {
                     }
                 }
                 Section {
-                    if watcher.status != "completed" {
-                        if watcher.observe["kind"]?.stringValue == "device_rule" {
-                            Button("Open device rules") {
-                                dismiss()
-                                router.requestConnectedDevices()
-                            }
-                        } else {
-                            Button("Edit watcher", action: edit)
+                    if watcher.observe["kind"]?.stringValue == "device_rule" {
+                        Button("Open device rules") {
+                            dismiss()
+                            router.requestConnectedDevices()
                         }
+                    } else {
+                        Button("Edit watcher", action: edit)
+                    }
+                    if watcher.status != "completed" {
                         Button(watcher.status == "active" ? "Pause" : "Resume") {
                             Task { await operate(watcher.status == "active" ? .pause : .resume) }
                         }
@@ -312,6 +312,9 @@ private struct WatcherEditorView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if original?.status == "completed" {
+                    Text("Edits keep this watcher completed.").foregroundStyle(.secondary)
+                }
                 Section {
                     TextField("Name", text: $name)
                     TextField("What should GAIA watch for?", text: $instruction, axis: .vertical)

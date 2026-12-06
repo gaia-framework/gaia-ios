@@ -44,7 +44,7 @@ struct WatcherSourceFields: View {
                 Text("Leave blank for all streams of this event. For example, bench follows the Pi workbench sensor.")
                     .font(.footnote).foregroundStyle(.secondary)
             } else {
-                picker("Function", id: source, options: functions.map { SourceOption(id: $0.name, label: $0.name) }) { value in
+                picker("Function", id: source, options: functions.map { SourceOption(id: $0.name, label: $0.name, detail: $0.description) }) { value in
                     if source != value { source = value; arguments = "{}" }
                 }
                 if let description = function?.description { Text(description).font(.footnote).foregroundStyle(.secondary) }
@@ -87,6 +87,7 @@ struct WatcherSourceFields: View {
 private struct SourceOption: Identifiable {
     let id: String
     let label: String
+    var detail: String? = nil
 }
 
 private struct SourceList: View {
@@ -98,14 +99,24 @@ private struct SourceList: View {
     @State private var search = ""
 
     var body: some View {
-        let matches = options.filter { search.isEmpty || $0.label.localizedCaseInsensitiveContains(search) || $0.id.localizedCaseInsensitiveContains(search) }
+        let matches = options.filter { option in
+            search.isEmpty || option.label.localizedCaseInsensitiveContains(search)
+                || option.id.localizedCaseInsensitiveContains(search)
+                || option.detail?.localizedCaseInsensitiveContains(search) == true
+        }
         List(matches) { option in
             Button {
                 choose(option.id)
                 dismiss()
             } label: {
                 HStack {
-                    Text(option.label)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(option.label)
+                        if let detail = option.detail, !detail.isEmpty {
+                            Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                    }
+                    .multilineTextAlignment(.leading)
                     Spacer()
                     if option.id == selected { Image(systemName: "checkmark") }
                 }

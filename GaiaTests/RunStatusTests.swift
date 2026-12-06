@@ -563,3 +563,90 @@ final class RunStatusLayoutTests: XCTestCase {
     }
 }
 #endif
+
+final class WatcherArgumentValidationTests: XCTestCase {
+    private let schema: [String: JSONValue] = [
+        "required": .array([.string("location")]),
+        "properties": .object([
+            "location": .object(["type": .string("string")]),
+            "unit": .object(["type": .string("string"), "enum": .array([.string("Fahrenheit"), .string("Celsius")])]),
+            "count": .object(["type": .string("integer")])
+        ])
+    ]
+
+    func testRequiredArgumentsRejectNullPlaceholderAndAcceptAbsentOptionalValue() {
+        XCTAssertNotNil(WatcherArguments.validationMessage(for: [:], schema: schema))
+        XCTAssertNotNil(WatcherArguments.validationMessage(for: ["location": .null], schema: schema))
+        XCTAssertNil(WatcherArguments.validationMessage(for: ["location": .string("Oslo")], schema: schema))
+    }
+
+    func testTypedAndEnumeratedFieldsValidateUserEditedJSON() {
+        let location = JSONValue.string("Oslo")
+        XCTAssertNil(WatcherArguments.validationMessage(for: ["location": location, "unit": .string("Fahrenheit"), "count": .number(2)], schema: schema))
+        XCTAssertNotNil(WatcherArguments.validationMessage(for: ["location": location, "unit": .string("unadvertised")], schema: schema))
+        XCTAssertNotNil(WatcherArguments.validationMessage(for: ["location": location, "count": .number(2.5)], schema: schema))
+        XCTAssertNotNil(WatcherArguments.validationMessage(for: ["location": location, "count": .string("-")], schema: schema))
+    }
+
+    func testPreservesExtendedSchemaTypesForServerValidation() {
+        let nullable: [String: JSONValue] = [
+            "required": .array([.string("note")]),
+            "properties": .object(["note": .object(["type": .array([.string("string"), .string("null")])])])
+        ]
+        XCTAssertNil(WatcherArguments.validationMessage(for: ["note": .null], schema: nullable))
+    }
+}
+
+
+final class WatcherMatchSettingsTests: XCTestCase {
+    func testExplicitQuietFirstCheckPersistsForAnOngoingCondition() throws {
+        var settings = WatcherMatchSettings(nil)
+        settings.baseline = true
+        var body: [String: JSONValue] = [:]
+        try settings.apply(to: &body, original: nil)
+        XCTAssertEqual(body["firstCheck"], .string("baseline"))
+    }
+
+    func testChangingMatchPolicyIncludesExplicitEvaluationOverride() throws {
+        var settings = WatcherMatchSettings(nil)
+        settings.behavior = "transition"
+        settings.baseline = false
+        var body: [String: JSONValue] = [:]
+        try settings.apply(to: &body, original: nil)
+        XCTAssertEqual(body["matchBehavior"], .string("transition"))
+        XCTAssertEqual(body["firstCheck"], .string("evaluate"))
+    }
+}
+
+final class WatcherScheduleDraftTests: XCTestCase {
+    func testToolDefaultsToFiveMinutesAndEventDefaultsToEveryEvent() throws {
+        let tool = WatcherScheduleDraft(schedule: nil, event: false)
+        XCTAssertEqual(tool.choice, .interval(300))
+        XCTAssertEqual(try tool.value(), .object(["intervalSeconds": .number(300)]))
+        let event = WatcherScheduleDraft(schedule: nil, event: true)
+        XCTAssertEqual(event.choice, .eachEvent)
+        XCTAssertNil(try event.value())
+    }
+
+    func testCustomIntervalsRoundTripAndRespectServerBounds() throws {
+        let stored: [String: JSONValue] = ["intervalSeconds": .number(47)]
+        var draft = WatcherScheduleDraft(schedule: stored, event: false)
+        XCTAssertEqual(draft.choice, .custom)
+        XCTAssertEqual(try draft.value(), .object(stored))
+        for value in ["0", "31536001", "5.5"] {
+            draft.customSeconds = value
+            XCTAssertThrowsError(try draft.value())
+        }
+    }
+
+    func testCalendarRoundTripAndSwitchingModesUsesOnlyNewSchedule() throws {
+        let stored: [String: JSONValue] = ["recurrenceRule": .string("0 9 * * 1"), "timezone": .string("UTC")]
+        var draft = WatcherScheduleDraft(schedule: stored, event: true)
+        XCTAssertEqual(draft.choice, .calendar)
+        XCTAssertEqual(try draft.value(), .object(stored))
+        draft.choice = .interval(3_600)
+        XCTAssertEqual(try draft.value(), .object(["intervalSeconds": .number(3_600)]))
+        draft.choice = .eachEvent
+        XCTAssertNil(try draft.value())
+    }
+}

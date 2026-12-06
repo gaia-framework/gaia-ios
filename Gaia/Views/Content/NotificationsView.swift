@@ -36,6 +36,7 @@ struct NotificationsView: View {
     @EnvironmentObject private var appRouter: AppRouter
     let services: ServiceBundle
     @State private var selectedConversation: ConversationDestination?
+    @State private var selectedWatcherID: String?
     @State private var presentedWebDestination: WebDestination?
     @State private var selectedFilter: Filter = .inbox
     @State private var isSwitchingFilter = false
@@ -179,6 +180,15 @@ struct NotificationsView: View {
             ChatView(
                 viewModel: ChatViewModel(services: services, id: destination.id, pendingRunId: destination.runId),
                 services: services
+            )
+        }
+        .navigationDestination(item: $selectedWatcherID) { id in
+            WatchersView(
+                service: services.watchersService,
+                tools: services.toolService,
+                devices: services.connectedDeviceService,
+                initialID: id,
+                onCloseLinkedWatcher: { selectedWatcherID = nil }
             )
         }
         .sheet(item: $presentedWebDestination) { destination in
@@ -346,7 +356,7 @@ struct NotificationsView: View {
                 case .conversation(destination: let destination, label: _):
                     selectedConversation = destination
                 case .watcher(let id, _):
-                    appRouter.watcherRequest = id
+                    selectedWatcherID = id
                 case .connectedDevices:
                     appRouter.requestConnectedDevices()
                 case .web(let url, _):
@@ -491,6 +501,8 @@ struct NotificationsView: View {
         switch action.type {
         case "open_conversation":
             return "Open conversation"
+        case "open_watcher":
+            return "Open watcher"
         case "open_settings":
             return "Open settings"
         default:

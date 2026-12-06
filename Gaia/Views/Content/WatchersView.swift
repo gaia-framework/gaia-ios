@@ -15,7 +15,9 @@ struct WatchersView: View {
     let tools: ToolService
     let devices: ConnectedDeviceService
     var initialID: String? = nil
+    var onCloseLinkedWatcher: (() -> Void)? = nil
     @State private var openedInitial = false
+    @State private var linkedFlowPresented = false
     @State private var items: [Watcher] = []
     @State private var search = ""
     @State private var editor: Editor?
@@ -56,10 +58,16 @@ struct WatchersView: View {
                         if let next = watcher.nextCheckAt {
                             Text("Next check \(watcherTime(next))").font(.caption).foregroundStyle(.secondary)
                         }
-                    }.padding(.vertical, 4)
+                    }
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .accessibilityElement(children: .combine)
                 }.buttonStyle(.plain)
             }
         }
+        .gaiaReadableListContent()
+        .gaiaLibraryTitleDisplayMode()
         .navigationTitle("Watchers")
         .searchable(text: $search, prompt: "Search watchers")
         .refreshable { await refresh() }
@@ -68,7 +76,7 @@ struct WatchersView: View {
             Button { editor = Editor(original: nil) } label: { Label("New watcher", systemImage: "plus") }
                 .disabled(busy)
         }
-        .sheet(item: $editor) { target in
+        .sheet(item: $editor, onDismiss: finishLinkedFlow) { target in
             WatcherEditorView(original: target.original, tools: tools, devices: devices) { body in
                 guard current else { throw CancellationError() }
                 try await service.save(id: target.original?.id, body: body)
@@ -79,25 +87,40 @@ struct WatchersView: View {
             if let pendingEditor {
                 editor = Editor(original: pendingEditor)
                 self.pendingEditor = nil
-            }
-            if let pendingDeletion {
+            } else if let pendingDeletion {
                 deletion = pendingDeletion
                 self.pendingDeletion = nil
+            } else {
+                finishLinkedFlow()
             }
         }) { watcher in
-            WatcherDetailView(watcher: watcher, service: service, edit: {
-                pendingEditor = watcher
+            WatcherDetailView(initialWatcher: watcher, service: service, didRefresh: { refreshed in
+                if let index = items.firstIndex(where: { $0.id == refreshed.id }) { items[index] = refreshed }
+            }, edit: { latest in
+                pendingEditor = latest
                 detail = nil
-            }, operate: { action in
-                if action == .delete { pendingDeletion = watcher }
-                detail = nil
-                if action != .delete { await operate(watcher, action) }
+            }, operate: { latest, action in
+                if action == .delete {
+                    pendingDeletion = latest
+                    detail = nil
+                    return true
+                }
+                return await operate(latest, action)
             })
         }
         .alert("Delete watcher?", isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }), presenting: deletion) { watcher in
-            Button("Delete", role: .destructive) { Task { await operate(watcher, .delete) } }
-            Button("Keep watcher", role: .cancel) {}
+            Button("Delete", role: .destructive) {
+                Task { if await operate(watcher, .delete) { finishLinkedFlow() } }
+            }
+            Button("Keep watcher", role: .cancel) { finishLinkedFlow() }
         } message: { watcher in Text("Delete \(watcher.title) and its check history?") }
+    }
+
+    private func finishLinkedFlow() {
+        if linkedFlowPresented {
+            linkedFlowPresented = false
+            onCloseLinkedWatcher?()
+        }
     }
 
     private var current: Bool { authority == OAuthCredentialState.shared.snapshot().authority && !Task.isCancelled }
@@ -110,11 +133,26 @@ struct WatchersView: View {
             let result = try await service.list()
             guard current, request == generation else { return }
             items = result
-            if !openedInitial, let initialID, let watcher = result.first(where: { $0.id == initialID }) {
+            error = nil
+            if !openedInitial, let initialID {
+                let watcher: Watcher
+                if let listed = result.first(where: { $0.id == initialID }) {
+                    watcher = listed
+                } else {
+                    do {
+                        watcher = try await service.get(id: initialID)
+                    } catch {
+                        guard current, request == generation else { return }
+                        self.error = "Couldn’t open the linked watcher. It may have been deleted or you may no longer have access."
+                        loading = false
+                        return
+                    }
+                }
+                guard current, request == generation else { return }
                 openedInitial = true
+                linkedFlowPresented = true
                 detail = watcher
             }
-            error = nil
         } catch {
             guard current, request == generation else { return }
             self.error = "Couldn’t load watchers. Pull to refresh and try again."
@@ -122,27 +160,34 @@ struct WatchersView: View {
         loading = false
     }
 
-    @MainActor private func operate(_ watcher: Watcher, _ operation: WatchersService.Operation) async {
-        guard !busy, current else { return }
+    @MainActor private func operate(_ watcher: Watcher, _ operation: WatchersService.Operation) async -> Bool {
+        guard !busy, current else { return false }
         busy = true
         defer { busy = false }
         do {
             try await service.operate(id: watcher.id, operation: operation)
             await refresh()
+            return current
         } catch {
-            guard current else { return }
+            guard current else { return false }
             self.error = "Couldn’t confirm the change. Refresh before trying again."
+            return false
         }
     }
 }
 
 private struct WatcherDetailView: View {
-    let watcher: Watcher
+    let initialWatcher: Watcher
     let service: WatchersService
     @EnvironmentObject private var router: AppRouter
-    let edit: () -> Void
-    let operate: (WatchersService.Operation) async -> Void
+    let didRefresh: (Watcher) -> Void
+    let edit: (Watcher) -> Void
+    let operate: (Watcher, WatchersService.Operation) async -> Bool
     @Environment(\.dismiss) private var dismiss
+    @State private var refreshedWatcher: Watcher?
+    @State private var operationInFlight = false
+    @State private var refreshGeneration = 0
+    private var watcher: Watcher { refreshedWatcher ?? initialWatcher }
     @State private var checks: [WatcherCheck] = []
     @State private var loading = true
     @State private var error: String?
@@ -158,7 +203,7 @@ private struct WatcherDetailView: View {
                     if let lastError = watcher.lastError { Text(lastError).foregroundStyle(.red) }
                 }
                 Section("Check history") {
-                    if loading { ProgressView() }
+                    if loading { ProgressView("Loading checks") }
                     else if let error { Text(error); Button("Try again") { Task { await load() } } }
                     else if checks.isEmpty { Text("No checks recorded yet.").foregroundStyle(.secondary) }
                     ForEach(checks) { check in
@@ -171,6 +216,7 @@ private struct WatcherDetailView: View {
                                 Text("Observation gap from \(watcherTime(start)) to \(watcherTime(end))").font(.caption)
                             }
                         }
+                        .accessibilityElement(children: .combine)
                     }
                 }
                 Section {
@@ -180,39 +226,59 @@ private struct WatcherDetailView: View {
                             router.requestConnectedDevices()
                         }
                     } else {
-                        Button("Edit watcher", action: edit)
+                        Button("Edit watcher") { edit(watcher) }
                     }
                     if watcher.status != "completed" {
                         Button(watcher.status == "active" ? "Pause" : "Resume") {
-                            Task { await operate(watcher.status == "active" ? .pause : .resume) }
+                            Task {
+                                guard !operationInFlight else { return }
+                                operationInFlight = true
+                                defer { operationInFlight = false }
+                                if await operate(watcher, watcher.status == "active" ? .pause : .resume) {
+                                    await load()
+                                } else {
+                                    error = "Couldn’t confirm the watcher’s status. Refresh to try again."
+                                }
+                            }
                         }
                     }
-                    Button("Delete watcher", role: .destructive) { Task { await operate(.delete) } }
+                    Button("Delete watcher", role: .destructive) { Task { _ = await operate(watcher, .delete) } }
                 }
+                .disabled(operationInFlight)
             }
+            .gaiaReadableListContent()
             .navigationTitle(watcher.title)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Close") { dismiss() } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
             .refreshable { await load() }
             .task { await load() }
         }
     }
 
     @MainActor private func load() async {
+        refreshGeneration += 1
+        let generation = refreshGeneration
+        let authority = OAuthCredentialState.shared.snapshot().authority
         do {
-            let result = try await service.history(id: watcher.id)
-            try Task.checkCancellation()
-            checks = result
+            async let latest = service.get(id: initialWatcher.id)
+            async let history = service.history(id: initialWatcher.id)
+            let (item, entries) = try await (latest, history)
+            guard !Task.isCancelled, generation == refreshGeneration,
+                  authority == OAuthCredentialState.shared.snapshot().authority else { return }
+            refreshedWatcher = item
+            didRefresh(item)
+            checks = entries
             error = nil
         } catch {
-            guard !Task.isCancelled else { return }
-            self.error = "Couldn’t load check history."
+            guard !Task.isCancelled, generation == refreshGeneration,
+                  authority == OAuthCredentialState.shared.snapshot().authority else { return }
+            self.error = "Couldn’t refresh this watcher and its check history."
         }
         loading = false
     }
 }
 
-private struct MatchSettings {
+struct WatcherMatchSettings {
     var behavior: String
     var baseline: Bool
     var run: Bool
@@ -220,8 +286,6 @@ private struct MatchSettings {
     var lookups: String
     var actions: String
     var cooldown: String
-    var cron: String
-    var zone: String
     var comparison: String
     var model: String
 
@@ -233,8 +297,6 @@ private struct MatchSettings {
         lookups = original?.lookupTools?.joined(separator: ", ") ?? ""
         actions = original?.actionTools?.joined(separator: ", ") ?? ""
         cooldown = String(original?.cooldownSeconds ?? 0)
-        cron = original?.schedule?["recurrenceRule"]?.stringValue ?? ""
-        zone = original?.schedule?["timezone"]?.stringValue ?? TimeZone.current.identifier
         model = original?.model ?? ""
         if let value = original?.comparison, let data = try? JSONEncoder().encode(value) {
             comparison = String(decoding: data, as: UTF8.self)
@@ -265,6 +327,51 @@ private struct MatchSettings {
     }
 }
 
+struct WatcherScheduleDraft: Equatable {
+    enum Choice: Hashable {
+        case eachEvent, interval(Int), custom, calendar
+    }
+
+    static let presets = [300, 900, 3_600, 86_400]
+    var choice: Choice
+    var customSeconds = ""
+    var cron = ""
+    var timeZone = TimeZone.current.identifier
+
+    init(schedule: [String: JSONValue]?, event: Bool) {
+        if let rule = schedule?["recurrenceRule"]?.stringValue {
+            choice = .calendar
+            cron = rule
+            timeZone = schedule?["timezone"]?.stringValue ?? timeZone
+        } else if case .number(let value)? = schedule?["intervalSeconds"], let seconds = Int(exactly: value) {
+            choice = Self.presets.contains(seconds) ? .interval(seconds) : .custom
+            customSeconds = String(seconds)
+        } else {
+            choice = event ? .eachEvent : .interval(300)
+        }
+    }
+
+    func value() throws -> JSONValue? {
+        switch choice {
+        case .eachEvent: return nil
+        case .interval(let seconds): return .object(["intervalSeconds": .number(Double(seconds))])
+        case .custom:
+            guard let seconds = Int(customSeconds.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  (1...31_536_000).contains(seconds) else {
+                throw ScheduledTaskFailure.validation("Enter a whole number of seconds from 1 through 31,536,000.")
+            }
+            return .object(["intervalSeconds": .number(Double(seconds))])
+        case .calendar:
+            let rule = cron.trimmingCharacters(in: .whitespacesAndNewlines)
+            let zone = timeZone.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rule.isEmpty, !zone.isEmpty else {
+                throw ScheduledTaskFailure.validation("Enter a cron expression and time zone.")
+            }
+            return .object(["recurrenceRule": .string(rule), "timezone": .string(zone)])
+        }
+    }
+}
+
 private struct WatcherEditorView: View {
     let tools: ToolService
     let devices: ConnectedDeviceService
@@ -278,9 +385,10 @@ private struct WatcherEditorView: View {
     @State private var device: String
     @State private var stream: String
     @State private var arguments: String
-    @State private var requiredKeys: [String] = []
-    @State private var interval: String
-    @State private var settings: MatchSettings
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var functionSchema: [String: JSONValue] = [:]
+    @State private var schedule: WatcherScheduleDraft
+    @State private var settings: WatcherMatchSettings
     @State private var ongoing: Bool
     @State private var busy = false
     @State private var error: String?
@@ -299,14 +407,9 @@ private struct WatcherEditorView: View {
         _stream = State(initialValue: observation["streamKey"]?.stringValue ?? "")
         let data = try? JSONEncoder().encode(observation["arguments"] ?? .object([:]))
         _arguments = State(initialValue: data.flatMap { String(data: $0, encoding: .utf8) } ?? "{}")
-        _settings = State(initialValue: MatchSettings(original))
-        _interval = State(initialValue: Self.seconds(original))
+        _settings = State(initialValue: WatcherMatchSettings(original))
+        _schedule = State(initialValue: WatcherScheduleDraft(schedule: original?.schedule, event: observation["kind"]?.stringValue == "device_event"))
         _ongoing = State(initialValue: original?.repeatMode != "once")
-    }
-
-    private static func seconds(_ item: Watcher?) -> String {
-        if case let .number(seconds)? = item?.schedule?["intervalSeconds"] { return String(Int(seconds)) }
-        return item == nil ? "300" : ""
     }
 
     var body: some View {
@@ -320,23 +423,42 @@ private struct WatcherEditorView: View {
                     TextField("What should GAIA watch for?", text: $instruction, axis: .vertical)
                 }
                 Section("Observation") {
-                    Picker("Source", selection: $event) { Text("Tool").tag(false); Text("Device event").tag(true) }
-                        .pickerStyle(.segmented)
+                    sourcePicker
                         .onChange(of: event) { _, isEvent in
                             source = ""
                             stream = ""
                             arguments = "{}"
-                            interval = isEvent ? "" : "300"
+                            if isEvent && schedule.choice == .interval(300) { schedule.choice = .eachEvent }
+                            if !isEvent && schedule.choice == .eachEvent { schedule.choice = .interval(300) }
                         }
                 }
                 WatcherSourceFields(tools: tools, devices: devices, event: event, source: $source,
-                                    deviceID: $device, stream: $stream, arguments: $arguments, requiredKeys: $requiredKeys)
-                Section {
-                    TextField("Interval in seconds", text: $interval).keyboardType(.numberPad)
+                                    deviceID: $device, stream: $stream, arguments: $arguments, functionSchema: $functionSchema)
+                Section("Schedule") {
+                    Picker("Check", selection: $schedule.choice) {
+                        if event { Text("On each event").tag(WatcherScheduleDraft.Choice.eachEvent) }
+                        ForEach(WatcherScheduleDraft.presets, id: \.self) { seconds in
+                            Text("Every \(Duration.seconds(seconds).formatted(.units(allowed: [.days, .hours, .minutes], width: .wide)))")
+                                .tag(WatcherScheduleDraft.Choice.interval(seconds))
+                        }
+                        Text("Custom interval").tag(WatcherScheduleDraft.Choice.custom)
+                        Text("Calendar schedule").tag(WatcherScheduleDraft.Choice.calendar)
+                    }
+                    if schedule.choice == .custom {
+                        LabeledContent("Interval in seconds") {
+                            TextField("Interval in seconds", text: $schedule.customSeconds)
+                                .multilineTextAlignment(.trailing).keyboardType(.numberPad)
+                                .accessibilityLabel("Interval in seconds")
+                        }
+                    } else if schedule.choice == .calendar {
+                        TextField("Cron expression", text: $schedule.cron)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        LabeledContent("Time zone") {
+                            TextField("Time zone", text: $schedule.timeZone)
+                                .multilineTextAlignment(.trailing).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        }
+                    }
                     Toggle("Keep watching after a match", isOn: $ongoing)
-                } footer: {
-                    if event { Text("Leave the interval empty to check each event.") }
-                    else if let cron = original?.schedule?["recurrenceRule"]?.stringValue { Text("Current schedule: \(cron)") }
                 }
                 DisclosureGroup("Match settings") {
                     Picker("Match policy", selection: $settings.behavior) {
@@ -346,6 +468,7 @@ private struct WatcherEditorView: View {
                     }
                     .onChange(of: settings.behavior) { _, value in settings.baseline = value != "condition" }
                     Toggle("Use the first check as a baseline", isOn: $settings.baseline)
+                        .accessibilityHint("The first check records the starting value without sending an alert.")
                     Toggle("Start a Run on match", isOn: $settings.run)
                     if settings.run || !settings.lookups.isEmpty {
                         TextField("Conversation ID", text: $settings.conversation).disabled(original != nil)
@@ -353,13 +476,14 @@ private struct WatcherEditorView: View {
                     TextField("Lookup functions, comma-separated", text: $settings.lookups)
                     if settings.run { TextField("Action functions, comma-separated", text: $settings.actions) }
                     TextField("Cooldown in seconds", text: $settings.cooldown).keyboardType(.numberPad)
-                    TextField("Calendar schedule (cron)", text: $settings.cron)
-                    if !settings.cron.isEmpty { TextField("Time zone", text: $settings.zone) }
                     TextField("Exact comparison (optional JSON)", text: $settings.comparison, axis: .vertical)
                     TextField("Model (optional)", text: $settings.model)
                 }.textInputAutocapitalization(.never).autocorrectionDisabled()
-                if let error { Text(error).foregroundStyle(.red) }
             }
+            .scrollDismissesKeyboard(.interactively)
+            .alert("Couldn’t save watcher", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(error ?? "") }
             .navigationTitle(original == nil ? "New watcher" : "Edit watcher")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -368,6 +492,12 @@ private struct WatcherEditorView: View {
             }
             .interactiveDismissDisabled(busy)
         }
+    }
+
+    @ViewBuilder private var sourcePicker: some View {
+        let picker = Picker("Source", selection: $event) { Text("Tool").tag(false); Text("Device event").tag(true) }
+        if dynamicTypeSize.isAccessibilitySize { picker.pickerStyle(.menu) }
+        else { picker.pickerStyle(.segmented) }
     }
 
     @MainActor private func submit() async {
@@ -390,8 +520,8 @@ private struct WatcherEditorView: View {
                 guard let args = try? JSONDecoder().decode([String: JSONValue].self, from: Data(arguments.utf8)) else {
                     throw ScheduledTaskFailure.validation("Enter a JSON object for function arguments.")
                 }
-                if let missing = requiredKeys.first(where: { args[$0] == nil }) {
-                    throw ScheduledTaskFailure.validation("Enter a value for \(missing).")
+                if let issue = WatcherArguments.validationMessage(for: args, schema: functionSchema) {
+                    throw ScheduledTaskFailure.validation(issue)
                 }
                 observed["arguments"] = .object(args)
             }
@@ -404,13 +534,11 @@ private struct WatcherEditorView: View {
             let mode = ongoing ? "ongoing" : "once"
             if original?.repeatMode != mode { patch["repeat"] = .string(mode) }
             try settings.apply(to: &patch, original: original)
-            if !settings.cron.isEmpty {
-                let schedule: [String: JSONValue] = ["recurrenceRule": .string(trim(settings.cron)), "timezone": .string(trim(settings.zone))]
-                if schedule != original?.schedule { patch["schedule"] = .object(schedule) }
-            } else if original == nil || original?.schedule?["recurrenceRule"] != nil || interval != Self.seconds(original) || previous?["kind"] != observed["kind"] {
-                if let seconds = Int(interval), seconds > 0 { patch["schedule"] = .object(["intervalSeconds": .number(Double(seconds))]) }
-                else if event && interval.isEmpty { if original?.schedule != nil { patch["schedule"] = .null } }
-                else { throw ScheduledTaskFailure.validation("Enter a positive interval in seconds.") }
+            let priorSchedule = WatcherScheduleDraft(schedule: original?.schedule, event: previous?["kind"]?.stringValue == "device_event")
+            if original == nil || schedule != priorSchedule {
+                let updated = try schedule.value()
+                if let updated, updated != original?.schedule.map(JSONValue.object) { patch["schedule"] = updated }
+                else if updated == nil, original?.schedule != nil { patch["schedule"] = .null }
             }
             if !patch.isEmpty { try await save(patch) }
             dismiss()

@@ -198,18 +198,14 @@ private struct WatcherArgumentFields: View {
                         ForEach(options, id: \.self) { Text($0).tag($0) }
                     }
                 } else {
-                    LabeledContent {
+                    WatcherLabeledInput(label) {
                         if type == "integer" || type == "number" {
                             WatcherNumberField(label: label, value: binding)
                         } else {
                             TextField(key, text: binding)
                                 .textInputAutocapitalization(.never).autocorrectionDisabled()
-                                .accessibilityLabel(label)
                         }
-                    } label: {
-                        Text(label).accessibilityHidden(true)
                     }
-                    .multilineTextAlignment(.trailing)
                 }
                 if let help = field["description"]?.stringValue { Text(help).font(.footnote).foregroundStyle(.secondary) }
             }
@@ -245,6 +241,30 @@ private struct WatcherArgumentFields: View {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             if let data = try? encoder.encode(next), let json = String(data: data, encoding: .utf8) { text = json }
+        }
+    }
+}
+
+/// Keep the visible label outside the input’s accessibility frame so a tap focuses the field at every text size.
+struct WatcherLabeledInput<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let label: String
+    let input: Content
+
+    init(_ label: String, @ViewBuilder input: () -> Content) {
+        self.label = label
+        self.input = input()
+    }
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+        layout {
+            Text(label).fixedSize(horizontal: false, vertical: true).accessibilityHidden(true)
+            input
+                .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
+                .accessibilityLabel(label)
         }
     }
 }

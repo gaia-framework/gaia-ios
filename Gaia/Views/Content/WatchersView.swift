@@ -445,22 +445,15 @@ private struct WatcherEditorView: View {
                         Text("Calendar schedule").tag(WatcherScheduleDraft.Choice.calendar)
                     }
                     if schedule.choice == .custom {
-                        LabeledContent {
-                            TextField("Interval in seconds", text: $schedule.customSeconds)
-                                .multilineTextAlignment(.trailing).keyboardType(.numberPad)
-                                .accessibilityLabel("Interval in seconds")
-                        } label: {
-                            Text("Interval in seconds").accessibilityHidden(true)
+                        WatcherLabeledInput("Interval in seconds") {
+                            TextField("Interval in seconds", text: $schedule.customSeconds).keyboardType(.numberPad)
                         }
                     } else if schedule.choice == .calendar {
                         TextField("Cron expression", text: $schedule.cron)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        LabeledContent {
+                        WatcherLabeledInput("Time zone") {
                             TextField("Time zone", text: $schedule.timeZone)
-                                .multilineTextAlignment(.trailing).textInputAutocapitalization(.never).autocorrectionDisabled()
-                                .accessibilityLabel("Time zone")
-                        } label: {
-                            Text("Time zone").accessibilityHidden(true)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
                         }
                     }
                     Toggle("Keep watching after a match", isOn: $ongoing)
@@ -480,7 +473,9 @@ private struct WatcherEditorView: View {
                     }
                     TextField("Lookup functions, comma-separated", text: $settings.lookups)
                     if settings.run { TextField("Action functions, comma-separated", text: $settings.actions) }
-                    TextField("Cooldown in seconds", text: $settings.cooldown).keyboardType(.numberPad)
+                    WatcherLabeledInput("Cooldown in seconds") {
+                        TextField("Cooldown in seconds", text: $settings.cooldown).keyboardType(.numberPad)
+                    }
                     TextField("Exact comparison (optional JSON)", text: $settings.comparison, axis: .vertical)
                     TextField("Model (optional)", text: $settings.model)
                 }.textInputAutocapitalization(.never).autocorrectionDisabled()

@@ -235,9 +235,12 @@ final class WebSourcesNativeUITests: XCTestCase {
         app.buttons["View sources"].tap()
         XCTAssertEqual(sourceLinks.count, 2)
         app.buttons["Close"].tap()
+        XCTAssertTrue(app.navigationBars["Sources"].waitForNonExistence(timeout: 5))
+
         let copy = app.buttons["chat.message.copy"]
+        XCTAssertTrue(copy.wait(for: \.isHittable, toEqual: true, timeout: 5))
         copy.tap()
-        XCTAssertEqual(copy.label, "Copied")
+        XCTAssertTrue(copy.wait(for: \.label, toEqual: "Copied", timeout: 5))
     }
 
     func testSourceOnlyAndAbsentMetadataMenus() {

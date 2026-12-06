@@ -1171,6 +1171,7 @@ private final class SourceIconFixtureProtocol: URLProtocol {
 /// Offline acceptance of the production ChatRow and Sources sheet. No auth or services.
 struct WebSourcesAcceptanceView: View {
     @State private var scenario = "Saved answer"
+    @State private var choosingScenario = false
     @State private var readAloudCount = 0
     @State private var showsEmptySources = false
     private let scenarios = ["Saved answer", "Source only", "Icons", "Untitled pages", "Voice task result", "Empty sheet", "Legacy", "Unsafe only", "Explicit clear"]
@@ -1221,12 +1222,17 @@ struct WebSourcesAcceptanceView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Menu("Fixture: \(scenario)") {
+                    Button("Fixture: \(scenario)") { choosingScenario.toggle() }
+                        .accessibilityIdentifier("sources-fixture-selector")
+                    if choosingScenario {
                         ForEach(scenarios, id: \.self) { value in
-                            Button(value) { scenario = value }
+                            Button(value) {
+                                scenario = value
+                                choosingScenario = false
+                            }
+                            .accessibilityIdentifier("sources-fixture-option-\(value)")
                         }
                     }
-                    .accessibilityIdentifier("sources-fixture-selector")
                     Text("Offline Sources acceptance").font(.headline)
                     if scenario == "Empty sheet" {
                         Button("View empty Sources") { showsEmptySources = true }

@@ -182,8 +182,13 @@ final class WebSourcesNativeUITests: XCTestCase {
     }
 
     private func choose(_ scenario: String) {
-        app.buttons["sources-fixture-selector"].tap()
-        app.buttons[scenario].tap()
+        let selector = app.buttons["sources-fixture-selector"]
+        selector.tap()
+        let option = app.buttons["sources-fixture-option-\(scenario)"]
+        XCTAssertTrue(option.waitForExistence(timeout: 5))
+        option.tap()
+        XCTAssertTrue(option.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(selector.label, "Fixture: \(scenario)")
     }
 
     private func capture(_ name: String) {

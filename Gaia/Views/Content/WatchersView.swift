@@ -327,8 +327,14 @@ struct WatcherMatchSettings {
         if first != (original?.firstCheck ?? "evaluate") || patch["matchBehavior"] != nil { patch["firstCheck"] = .string(first) }
         if run != (original?.onMatch == "run") { patch["onMatch"] = .string(run ? "run" : "notify") }
         if original == nil, !conversation.isEmpty { patch["conversationId"] = .string(conversation) }
-        if !model.isEmpty, model != original?.model { patch["model"] = .string(model) }
-        guard let seconds = Int(cooldown), seconds >= 0 else { throw ScheduledTaskFailure.validation("Enter a non-negative cooldown in seconds.") }
+        let modelID = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if modelID.isEmpty, let previous = original?.model, !previous.isEmpty {
+            throw ScheduledTaskFailure.validation("Keep the current model or enter a replacement.")
+        }
+        if !modelID.isEmpty, modelID != original?.model { patch["model"] = .string(modelID) }
+        guard let seconds = Int(cooldown), (0...86_400).contains(seconds) else {
+            throw ScheduledTaskFailure.validation("Enter a cooldown from 0 through 86,400 seconds.")
+        }
         if seconds != (original?.cooldownSeconds ?? 0) { patch["cooldownSeconds"] = .number(Double(seconds)) }
         for (key, value, previous) in [("lookupTools", lookups, original?.lookupTools), ("actionTools", run ? actions : "", original?.actionTools)] {
             let list = value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
@@ -592,6 +598,9 @@ private struct WatcherEditorView: View {
             previous?.removeValue(forKey: "toolId")
             if previous != observed { patch["observe"] = .object(observed) }
             if original?.instruction != trim(instruction) { patch["instruction"] = .string(trim(instruction)) }
+            if trim(name).isEmpty, let original, !original.name.isEmpty {
+                throw ScheduledTaskFailure.validation("Keep the current name or enter a replacement.")
+            }
             if !trim(name).isEmpty, original?.name != trim(name) { patch["name"] = .string(trim(name)) }
             let mode = ongoing ? "ongoing" : "once"
             if original?.repeatMode != mode { patch["repeat"] = .string(mode) }

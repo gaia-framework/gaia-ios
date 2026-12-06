@@ -617,6 +617,27 @@ final class WatcherMatchSettingsTests: XCTestCase {
         XCTAssertEqual(watcher.firstCheck, "evaluate")
     }
 
+    func testCooldownUsesServerBounds() throws {
+        var settings = WatcherMatchSettings(nil)
+        var body: [String: JSONValue] = [:]
+        settings.cooldown = "86400"
+        try settings.apply(to: &body, original: nil)
+        XCTAssertEqual(body["cooldownSeconds"], .number(86400))
+        settings.cooldown = "86401"
+        XCTAssertThrowsError(try settings.apply(to: &body, original: nil))
+    }
+
+    func testExistingModelCannotBeSilentlyClearedButNewCopyCanInherit() throws {
+        let json = #"{"id":"w","name":"Inventory","instruction":"Check stock","status":"active","observe":{},"repeat":"once","model":"saved"}"#
+        let watcher = try JSONDecoder().decode(Watcher.self, from: Data(json.utf8))
+        var settings = WatcherMatchSettings(watcher)
+        settings.model = " "
+        var body: [String: JSONValue] = [:]
+        XCTAssertThrowsError(try settings.apply(to: &body, original: watcher))
+        try settings.apply(to: &body, original: nil)
+        XCTAssertNil(body["model"])
+    }
+
     func testExplicitQuietFirstCheckPersistsForAnOngoingCondition() throws {
         var settings = WatcherMatchSettings(nil)
         settings.baseline = true

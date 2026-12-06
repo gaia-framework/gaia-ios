@@ -87,6 +87,23 @@ final class VoiceConversationPresenceTests: XCTestCase {
     }
 }
 
+final class WatcherNotificationRouteTests: XCTestCase {
+    func testOpensOnlyWatcherLinksForTheSelectedWebsite() throws {
+        let website = try XCTUnwrap(URL(string: "https://gaia.example.test"))
+        XCTAssertEqual(AppRouter.watcherID(from: "/watchers?watcher=bench", frontend: website), "bench")
+        XCTAssertEqual(AppRouter.watcherID(from: "https://gaia.example.test/watchers?watcher=bench", frontend: website), "bench")
+        for link in [
+            "https://other.example.test/watchers?watcher=bench",
+            "//other.example.test/watchers?watcher=bench",
+            "/api/watchers?watcher=bench",
+            "/watchers?watcher=bench&watcher=ambient",
+            "/watchers?watcher="
+        ] {
+            XCTAssertNil(AppRouter.watcherID(from: link, frontend: website))
+        }
+    }
+}
+
 final class SignedOutShortcutTests: XCTestCase {
     @MainActor
     func testShortcutWaitsForHomeWithoutHidingSignInOrRecovery() throws {

@@ -24,6 +24,7 @@ struct ServiceBundle {
     let memoryService: MemoryService
     let promptsService: PromptsService
     let projectsService: ProjectsService
+    let watchersService: WatchersService
     let scheduledTasksService: ScheduledTasksService
     let mediaLibraryService: MediaLibraryService
 }
@@ -93,6 +94,7 @@ class ServiceHelper {
             memoryService: memoryService,
             promptsService: promptsService,
             projectsService: ProjectsService(apiClient: apiClient),
+            watchersService: WatchersService(apiClient: apiClient),
             scheduledTasksService: ScheduledTasksService(apiClient: apiClient),
             mediaLibraryService: mediaLibraryService
         )

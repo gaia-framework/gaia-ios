@@ -8,6 +8,7 @@ struct NotificationPreferencesView: View {
     @ObservedObject private var push = PushNotificationManager.shared
 
     private let categories: [(id: String, title: String, subtitle: String)] = [
+        ("watchers", "Watchers", "Alerts when your watcher conditions match."),
         ("scheduled_tasks", "Scheduled Tasks", "Completions, failures, and cancellations for reminders and scheduled runs."),
         ("security", "Security", "Password changes, passkeys, and other security-sensitive account events."),
         ("account_recovery", "Account Recovery", "Account access recovery approvals and rejections."),

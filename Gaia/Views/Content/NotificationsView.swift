@@ -345,6 +345,8 @@ struct NotificationsView: View {
                 switch action {
                 case .conversation(destination: let destination, label: _):
                     selectedConversation = destination
+                case .watcher(let id, _):
+                    appRouter.watcherRequest = id
                 case .connectedDevices:
                     appRouter.requestConnectedDevices()
                 case .web(let url, _):
@@ -442,6 +444,9 @@ struct NotificationsView: View {
 
     private func resolvedAction(for notification: AppNotification) -> NotificationListAction? {
         if let action = notification.action {
+            if action.type == "open_watcher", let id = action.targetId ?? notification.sourceId, !id.isEmpty {
+                return .watcher(id: id, label: actionLabel(for: action))
+            }
             if action.type == "open_conversation", let targetId = action.targetId, !targetId.isEmpty {
                 return .conversation(
                     destination: ConversationDestination(
@@ -551,12 +556,13 @@ struct NotificationsView: View {
 
 private enum NotificationListAction {
     case conversation(destination: NotificationsView.ConversationDestination, label: String)
+    case watcher(id: String, label: String)
     case connectedDevices(label: String)
     case web(url: URL, label: String)
 
     var label: String {
         switch self {
-        case .conversation(_, let label), .connectedDevices(let label), .web(_, let label):
+        case .conversation(_, let label), .connectedDevices(let label), .watcher(_, let label), .web(_, let label):
             return label
         }
     }

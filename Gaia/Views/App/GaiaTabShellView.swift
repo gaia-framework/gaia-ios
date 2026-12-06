@@ -77,6 +77,7 @@ struct GaiaTabShellView: View {
         case projectFolder(String)
         case projectChat(String, authority: UUID)
         case tasks
+        case watchers(String?)
         case notifications
         case integrations
         case computers
@@ -143,6 +144,13 @@ struct GaiaTabShellView: View {
             }
             .onChange(of: pendingNewChatRequestId) { _, _ in
                 handlePendingNewChatNavigation()
+            }
+            .onChange(of: appRouter.watcherRequest, initial: true) { _, id in
+                if let id {
+                    selectedTab = .more
+                    morePath = [.watchers(id)]
+                    appRouter.watcherRequest = nil
+                }
             }
             .onChange(of: pendingConnectedDevicesRequestId) { _, _ in
                 handlePendingConnectedDevicesNavigation()
@@ -370,6 +378,8 @@ struct GaiaTabShellView: View {
                     projectsBrowser(id)
                 case .projectChat(let id, let authority):
                     ProjectChatDestination(services: services, chatID: id, authority: authority)
+                case .watchers(let id):
+                    WatchersView(service: services.watchersService, initialID: id)
                 case .tasks:
                     ScheduledTasksView(services: services)
                 case .notifications:
@@ -596,6 +606,10 @@ private struct GaiaMoreView: View {
                     tint: Color.gaiaAccentBlue
                 ) {
                     onOpenRoute(.tasks)
+                }
+
+                MoreRow(title: "Watchers", subtitle: "Conditions, alerts and check history", systemImage: "eye", tint: Color.gaiaAccentBlue) {
+                    onOpenRoute(.watchers(nil))
                 }
 
                 MoreRow(

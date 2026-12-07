@@ -323,6 +323,7 @@ private struct WorkflowEditor: View {
     @State private var workflow: GaiaWorkflow?
     @State private var conflictingDraft: GaiaWorkflow?
     @State private var reviewPublication = false
+    @State private var pendingPublication: (revision: Int, key: String)?
     @State private var graph: GraphObject = [:]
     @State private var resources: GraphObject = [:]
     @State private var capabilities: GaiaWorkflowCapabilities?
@@ -518,7 +519,7 @@ private struct WorkflowEditor: View {
             {
                 reviewPublication = true
             } else {
-                publish(workflow)
+                publish()
             }
         }.disabled(workflow.publishedVersion != nil && historyState != .ready)
         if reviewPublication, let snapshot = versions.first(where: { $0.version == workflow.publishedVersion }) {
@@ -531,7 +532,7 @@ private struct WorkflowEditor: View {
                     Text(formattedJSON(.object(resources))).textSelection(.enabled)
                 }
             }
-            Button("Publish changes") { publish(workflow) }
+            Button("Publish changes") { publish() }
             Button("Keep editing") { reviewPublication = false }
         }
     }
@@ -856,7 +857,7 @@ private struct WorkflowEditor: View {
         async let catalog = service.capabilities(projectId: item.projectId)
         async let runs = service.executionPage(workflowId: id)
         async let bindings = service.bindings(id)
-        let caps = try await catalog
+        let (caps, runsRead, triggersRead) = try await (catalog, runs, bindings)
         try Task.checkCancellation()
         workflow = item
         graph = item.draft
@@ -865,12 +866,10 @@ private struct WorkflowEditor: View {
         onChangeWorkflow(item)
         if !supportedSteps.contains(kind) { kind = supportedSteps.first ?? "" }
         selected = graph["entry"]?.stringValue ?? ""
-        try await reloadVersions()
-        let (runsRead, triggersRead) = try await (runs, bindings)
-        try Task.checkCancellation()
         executions = runsRead.executions
         executionCursor = runsRead.nextCursor
         triggers = triggersRead
+        try await reloadVersions()
     }
 
     private func reloadVersions() async throws {
@@ -945,12 +944,14 @@ private struct WorkflowEditor: View {
         }
     }
 
-    private func publish(_ workflow: GaiaWorkflow) {
-        let identity = "publish-" + String(workflow.revision) + formattedJSON(.object(graph)) + formattedJSON(.object(resources))
-        action.run(identity) { key in
+    private func publish() {
+        action.run("publish") { _ in
             guard try await validate() else { return }
             let saved = try await save()
+            let key = pendingPublication.flatMap { $0.revision == saved.revision ? $0.key : nil } ?? UUID().uuidString
+            pendingPublication = (saved.revision, key)
             let result = try await service.publish(id, revision: saved.revision, key: key)
+            pendingPublication = nil
             let published = saved.recordingPublication(result)
             self.workflow = published
             onChangeWorkflow(published)
@@ -1396,6 +1397,7 @@ private struct WorkflowRunView: View {
     @State private var history: [GaiaWorkflowEvent] = []
     @State private var children: [GaiaWorkflowExecution] = []
     @State private var childCursor: String?
+    @State private var firstChildCursor: String?
     @State private var approval: GaiaWorkflowToolApproval?
     @State private var receipt: GaiaWorkflowToolApproval?
     @State private var confirmCancel = false
@@ -1404,6 +1406,7 @@ private struct WorkflowRunView: View {
     @State private var rerunId: String?
     @State private var evidence = ""
     @State private var refreshError: String?
+    @State private var refreshGeneration = 0
     @StateObject private var action = WorkflowAction()
     @EnvironmentObject private var router: AppRouter
     private let terminal = ["completed", "failed", "cancelled"]
@@ -1698,7 +1701,6 @@ private struct WorkflowRunView: View {
     private func refreshSnapshot() async -> Bool {
         do {
             try await refresh()
-            refreshError = nil
             return true
         } catch {
             guard !Task.isCancelled else { return false }
@@ -1711,6 +1713,7 @@ private struct WorkflowRunView: View {
                     history = []
                     children = []
                     childCursor = nil
+                    firstChildCursor = nil
                     receipt = nil
                     approval = nil
                     evidence = ""
@@ -1722,6 +1725,17 @@ private struct WorkflowRunView: View {
     }
 
     private func refresh() async throws {
+        refreshGeneration += 1
+        let generation = refreshGeneration
+        do {
+            try await loadSnapshot(generation: generation)
+        } catch {
+            guard generation == refreshGeneration else { return }
+            throw error
+        }
+    }
+
+    private func loadSnapshot(generation: Int) async throws {
         async let header = service.getExecution(id)
         async let occurrences = service.steps(id)
         let (snapshot, nodes) = try await (header, occurrences)
@@ -1736,26 +1750,38 @@ private struct WorkflowRunView: View {
             events = try await service.events(id, after: (record.firstAvailableSequence ?? 1) - 1)
         }
 
-        let first = record.firstAvailableSequence ?? 1
+        var childPage: GaiaWorkflowExecutionPage?
+        if nodes.contains(where: { ["subworkflow", "parallel", "forEach"].contains($0.kind) }) {
+            childPage = try await service.executionPage(parentExecutionId: record.id)
+        }
+        var published = version
+        if published == nil { published = try await service.version(record.workflowId, version: record.version) }
+        var currentApproval: GaiaWorkflowToolApproval?
+        if let waiting = nodes.first(where: { ($0.kind == "tool" || $0.kind == "device") && $0.status == "waiting" }) {
+            currentApproval = try await service.toolApproval(waiting.operationId)
+        }
+
         try Task.checkCancellation()
+        guard generation == refreshGeneration else { return }
+        let first = record.firstAvailableSequence ?? 1
+        refreshError = nil
         execution = record
+        version = published
+        approval = currentApproval
         steps = nodes
         if record.historyPrunedAt != nil { history.removeAll { $0.sequence < first } }
-        if nodes.contains(where: { ["subworkflow", "parallel", "forEach"].contains($0.kind) }) {
-            let page = try await service.executionPage(parentExecutionId: record.id)
-            let previous = Set(children.map(\.id))
-            children =
-                page.executions + children.filter { row in !page.executions.contains(where: { $0.id == row.id }) }
-            if previous.isEmpty { childCursor = page.nextCursor }
+        if let page = childPage {
+            let firstPageIds = Set(page.executions.map(\.id))
+            let overlaps = children.contains { firstPageIds.contains($0.id) }
+            let retained = overlaps ? children.filter { !firstPageIds.contains($0.id) } : []
+            children = page.executions + retained
+            if retained.isEmpty || (childCursor == nil && firstChildCursor != page.nextCursor) {
+                childCursor = page.nextCursor
+            }
+            firstChildCursor = page.nextCursor
         }
 
         let last = history.last?.sequence ?? 0
         history.append(contentsOf: events.events.filter { $0.sequence > last })
-        if version == nil { version = try await service.version(record.workflowId, version: record.version) }
-        if let waiting = nodes.first(where: { ($0.kind == "tool" || $0.kind == "device") && $0.status == "waiting" }) {
-            approval = try await service.toolApproval(waiting.operationId)
-        } else {
-            approval = nil
-        }
     }
 }

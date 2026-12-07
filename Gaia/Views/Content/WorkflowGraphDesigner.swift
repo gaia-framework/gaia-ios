@@ -394,22 +394,30 @@ struct WorkflowGraphDesigner: View {
             .padding(.trailing, 8)
         }
         .contextMenu {
-            Button("Inspect step") {
-                selected = card.id
-                inspect()
+            if let group = card.groupId {
+                Button("Expand group") { toggle(group, collapsed: false) }
+            } else {
+                stepActions(card)
             }
-            if editable {
-                ForEach(card.outcomes, id: \.self) { outcome in
-                    Button("Connect \(outcome)") {
-                        selected = card.id
-                        beginConnection(from: card.id, outcome: outcome)
-                    }
+        }
+    }
+
+    @ViewBuilder private func stepActions(_ card: Card) -> some View {
+        Button("Inspect step") {
+            selected = card.id
+            inspect()
+        }
+        if editable {
+            ForEach(card.outcomes, id: \.self) { outcome in
+                Button("Connect \(outcome)") {
+                    selected = card.id
+                    beginConnection(from: card.id, outcome: outcome)
                 }
-                Button("Move left") { move(card, dx: -32, dy: 0) }
-                Button("Move right") { move(card, dx: 32, dy: 0) }
-                Button("Move up") { move(card, dx: 0, dy: -32) }
-                Button("Move down") { move(card, dx: 0, dy: 32) }
             }
+            Button("Move left") { move(card, dx: -32, dy: 0) }
+            Button("Move right") { move(card, dx: 32, dy: 0) }
+            Button("Move up") { move(card, dx: 0, dy: -32) }
+            Button("Move down") { move(card, dx: 0, dy: 32) }
         }
     }
 
@@ -458,11 +466,16 @@ struct WorkflowGraphDesigner: View {
     }
 
     private func move(_ card: Card, dx: CGFloat, dy: CGFloat) {
-        guard editable else { return }
+        guard editable, card.groupId == nil else { return }
         let x = (card.origin.x + dx).rounded()
         let y = (card.origin.y + dy).rounded()
         guard card.origin.x != x || card.origin.y != y else { return }
         var layout = graph["layout"]?.objectValue ?? [:]
+        if layout.isEmpty, sizeClass == .compact {
+            for (id, point) in WorkflowCanvasGeometry.positions(graph, vertical: true) {
+                layout[id] = .object(["x": .number(Double(point.x)), "y": .number(Double(point.y))])
+            }
+        }
         var position = layout[card.id]?.objectValue ?? [:]
         position["x"] = .number(Double(x))
         position["y"] = .number(Double(y))

@@ -159,6 +159,7 @@ struct GaiaTabShellView: View {
             .onChange(of: appRouter.workflowRequest, initial: true) { _, destination in
                 if let destination {
                     selectedTab = .more
+                    preferredCompactColumn = .detail
                     morePath = [.workflows(destination)]
                     appRouter.workflowRequest = nil
                 }

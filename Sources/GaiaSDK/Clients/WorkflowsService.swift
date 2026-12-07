@@ -255,10 +255,13 @@ public final class WorkflowsService: Sendable {
     }
 
     public func list() async throws -> [GaiaWorkflow] {
+        let verifyAuthority = api.captureSession()
         var items: [GaiaWorkflow] = []
         var cursor: String?
         repeat {
+            try verifyAuthority?()
             let page = try await listPage(cursor: cursor)
+            try verifyAuthority?()
             items.append(contentsOf: page.workflows)
             cursor = page.nextCursor
         } while cursor != nil
@@ -394,12 +397,15 @@ public final class WorkflowsService: Sendable {
     }
 
     public func executions(workflowId: String? = nil) async throws -> [GaiaWorkflowExecution] {
+        let verifyAuthority = api.captureSession()
         let operation =
             try workflowId.map { try GaiaOperation.listExecutionsForWorkflow(id: $0) } ?? .listWorkflowExecutions
         var items: [GaiaWorkflowExecution] = []
         var cursor: String?
         repeat {
+            try verifyAuthority?()
             let page = try await read(operation, GaiaWorkflowExecutionPage.self, query: query(["cursor": cursor]))
+            try verifyAuthority?()
             items.append(contentsOf: page.executions)
             cursor = page.nextCursor
         } while cursor != nil
@@ -476,11 +482,16 @@ public final class WorkflowsService: Sendable {
     public func capabilities(conversationId: String? = nil, projectId: String? = nil) async throws
         -> GaiaWorkflowCapabilities
     {
+        let verifyAuthority = api.captureSession()
+        try verifyAuthority?()
         var result = try await capabilityPage(conversationId: conversationId, projectId: projectId)
+        try verifyAuthority?()
         var cursor = result.nextCursor
         var seen: Set<String> = []
         while let next = cursor, seen.insert(next).inserted {
+            try verifyAuthority?()
             let page = try await capabilityPage(conversationId: conversationId, projectId: projectId, cursor: next)
+            try verifyAuthority?()
             result.functions.append(contentsOf: page.functions)
             cursor = page.nextCursor
         }

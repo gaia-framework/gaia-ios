@@ -164,6 +164,11 @@ public extension GaiaOperation {
         Self(.POST, "/voice/sessions/\(try segment(sessionId))/requests/\(try segment(requestId))/cancel", access: .bearerOrKey)
     }
 
+    /// Request cancellation
+    static func cancelWorkflowExecution(id: String) throws -> Self {
+        Self(.POST, "/workflow-executions/\(try segment(id))/cancellations", access: .bearerOrKey)
+    }
+
     /// Capture a still frame
     static func captureRealtimeMediaSnapshot(id: String) throws -> Self {
         Self(.POST, "/realtime-media/sessions/\(try segment(id))/snapshots", access: .bearerOrKey)
@@ -279,6 +284,19 @@ public extension GaiaOperation {
     /// Create a standing observation
     static var createWatcher: Self { Self(.POST, "/watchers", access: .bearerOrKey) }
 
+    /// Create a workflow draft
+    static var createWorkflow: Self { Self(.POST, "/workflows", access: .bearerOrKey) }
+
+    /// Bind a source to an immutable version
+    static func createWorkflowBinding(id: String) throws -> Self {
+        Self(.POST, "/workflows/\(try segment(id))/bindings", access: .bearerOrKey)
+    }
+
+    /// Approve or reject the prepared arguments
+    static func decideToolOperationApproval(id: String) throws -> Self {
+        Self(.POST, "/tool-operations/\(try segment(id))/approval/decisions", access: .bearerOrKey)
+    }
+
     /// Delete an owned assistant
     static func deleteAssistant(assistantId: String) throws -> Self {
         Self(.DELETE, "/assistants/\(try segment(assistantId))", access: .bearerOrKey)
@@ -354,6 +372,11 @@ public extension GaiaOperation {
         Self(.DELETE, "/watchers/\(try segment(id))", access: .bearerOrKey)
     }
 
+    /// Deliver authenticated JSON to an owned webhook binding
+    static func deliverWorkflowWebhook(id: String, bindingId: String) throws -> Self {
+        Self(.POST, "/workflows/\(try segment(id))/bindings/\(try segment(bindingId))/deliveries", access: .bearerOrKey)
+    }
+
     /// Disconnect a connected device
     static func disconnectConnectedDevice(deviceId: String) throws -> Self {
         Self(.POST, "/connected-devices/\(try segment(deviceId))/disconnect", access: .bearerOrKey)
@@ -396,6 +419,11 @@ public extension GaiaOperation {
     /// Export voice recordings as ZIP
     static func exportVoiceRecordings(sessionId: String) throws -> Self {
         Self(.GET, "/voice/sessions/\(try segment(sessionId))/recordings/export", access: .bearerOrKey)
+    }
+
+    /// Export a private draft or a published version with replacement slots
+    static func exportWorkflowTemplate(id: String) throws -> Self {
+        Self(.GET, "/workflows/\(try segment(id))/template", access: .bearerOrKey)
     }
 
     /// Extend a paused Run execution policy
@@ -473,6 +501,12 @@ public extension GaiaOperation {
         Self(.GET, "/realtime-media/sessions/\(try segment(id))", access: .bearerOrKey)
     }
 
+    /// Get live translation models and target languages
+    static var getRealtimeTranslationCapabilities: Self { Self(.GET, "/speech/translation/capabilities", access: .bearerOrKey) }
+
+    /// Get live translation models and target languages
+    static var getRealtimeTranslationCapabilitiesAudioAlias: Self { Self(.GET, "/audio/speech/translation/capabilities", access: .bearerOrKey) }
+
     /// Get an owned Run
     static func getRun(runId: String) throws -> Self {
         Self(.GET, "/runs/\(try segment(runId))", access: .bearerOrKey)
@@ -513,6 +547,11 @@ public extension GaiaOperation {
         Self(.GET, "/tasks/\(try segment(taskId))/executions/\(try segment(executionId))", access: .bearerOrKey)
     }
 
+    /// Inspect an exact workflow tool operation
+    static func getToolOperationApproval(id: String) throws -> Self {
+        Self(.GET, "/tool-operations/\(try segment(id))/approval", access: .bearerOrKey)
+    }
+
     /// Get transcription capabilities
     static var getTranscriptionCapabilities: Self { Self(.GET, "/speech/stt/capabilities", access: .bearerOrKey) }
 
@@ -543,6 +582,39 @@ public extension GaiaOperation {
     /// Get a watcher
     static func getWatcher(id: String) throws -> Self {
         Self(.GET, "/watchers/\(try segment(id))", access: .bearerOrKey)
+    }
+
+    /// Get one retained check from an owned Watcher
+    static func getWatcherCheck(id: String, checkId: String) throws -> Self {
+        Self(.GET, "/watchers/\(try segment(id))/checks/\(try segment(checkId))", access: .bearerOrKey)
+    }
+
+    /// Read an owned workflow
+    static func getWorkflow(id: String) throws -> Self {
+        Self(.GET, "/workflows/\(try segment(id))", access: .bearerOrKey)
+    }
+
+    /// Read a trigger binding
+    static func getWorkflowBinding(id: String, bindingId: String) throws -> Self {
+        Self(.GET, "/workflows/\(try segment(id))/bindings/\(try segment(bindingId))", access: .bearerOrKey)
+    }
+
+    /// List runtime profiles and available functions
+    static var getWorkflowCapabilities: Self { Self(.GET, "/workflow-capabilities", access: .bearerOrKey) }
+
+    /// Read the editable draft and its revision
+    static func getWorkflowDraft(id: String) throws -> Self {
+        Self(.GET, "/workflows/\(try segment(id))/draft", access: .bearerOrKey)
+    }
+
+    /// Read an owned execution
+    static func getWorkflowExecution(id: String) throws -> Self {
+        Self(.GET, "/workflow-executions/\(try segment(id))", access: .bearerOrKey)
+    }
+
+    /// Read an immutable version
+    static func getWorkflowVersion(id: String, version: String) throws -> Self {
+        Self(.GET, "/workflows/\(try segment(id))/versions/\(try segment(version))", access: .bearerOrKey)
     }
 
     /// Revoke Google project authorization and disconnect this account
@@ -591,6 +663,9 @@ public extension GaiaOperation {
         Self(.HEAD, "/embeddings/documents/\(try segment(id))/content", access: .bearerOrKey)
     }
 
+    /// Import a portable template into a new private draft
+    static var importWorkflowTemplate: Self { Self(.POST, "/workflows/imports", access: .bearerOrKey) }
+
     /// Complete the signed-in user’s MCP authorization
     static func integrationsCompletePersonalMcp(serverId: String) throws -> Self {
         Self(.POST, "/integrations/mcp/servers/\(try segment(serverId))/complete", access: .bearer)
@@ -633,6 +708,11 @@ public extension GaiaOperation {
 
     /// List installations available to your GitHub App authorization
     static var integrationsListGithubAppInstallations: Self { Self(.GET, "/integrations/github/app/installations", access: .bearerOrKey) }
+
+    /// List repositories readable by the signed-in GitHub user for an installation
+    static func integrationsListGithubAppRepositories(installationId: String) throws -> Self {
+        Self(.GET, "/integrations/github/app/installations/\(try segment(installationId))/repositories", access: .bearerOrKey)
+    }
 
     /// List the deployment endpoint policy and your remote endpoints
     static var integrationsListMcpEndpoints: Self { Self(.GET, "/integrations/mcp/endpoints", access: .bearer) }
@@ -709,6 +789,11 @@ public extension GaiaOperation {
 
     /// List configured device runtimes
     static var listDeviceRuntimes: Self { Self(.GET, "/connected-devices/device-runtimes", access: .bearerOrKey) }
+
+    /// List executions for a workflow
+    static func listExecutionsForWorkflow(id: String) throws -> Self {
+        Self(.GET, "/workflows/\(try segment(id))/executions", access: .bearerOrKey)
+    }
 
     /// List device command history across the fleet
     static var listFleetDeviceCommands: Self { Self(.GET, "/connected-devices/commands", access: .bearerOrKey) }
@@ -808,6 +893,32 @@ public extension GaiaOperation {
 
     /// List owned watchers and device rules
     static var listWatchers: Self { Self(.GET, "/watchers", access: .bearerOrKey) }
+
+    /// List workflow trigger bindings
+    static func listWorkflowBindings(id: String) throws -> Self {
+        Self(.GET, "/workflows/\(try segment(id))/bindings", access: .bearerOrKey)
+    }
+
+    /// Read ordered events or stream via SSE
+    static func listWorkflowEvents(id: String) throws -> Self {
+        Self(.GET, "/workflow-executions/\(try segment(id))/events", access: .bearerOrKey)
+    }
+
+    /// List owned workflow executions
+    static var listWorkflowExecutions: Self { Self(.GET, "/workflow-executions", access: .bearerOrKey) }
+
+    /// List execution steps and effect references
+    static func listWorkflowSteps(id: String) throws -> Self {
+        Self(.GET, "/workflow-executions/\(try segment(id))/steps", access: .bearerOrKey)
+    }
+
+    /// List immutable published versions
+    static func listWorkflowVersions(id: String) throws -> Self {
+        Self(.GET, "/workflows/\(try segment(id))/versions", access: .bearerOrKey)
+    }
+
+    /// List accessible workflows
+    static var listWorkflows: Self { Self(.GET, "/workflows", access: .bearerOrKey) }
 
     /// Advance the read position
     static func markConversationRead(conversationId: String) throws -> Self {
@@ -951,6 +1062,11 @@ public extension GaiaOperation {
         Self(.POST, "/watchers/\(try segment(id))/pause", access: .bearerOrKey)
     }
 
+    /// Publish a draft revision
+    static func publishWorkflow(id: String) throws -> Self {
+        Self(.POST, "/workflows/\(try segment(id))/versions", access: .bearerOrKey)
+    }
+
     /// Transcribe uploaded audio
     static var recognizeSpeech: Self { Self(.POST, "/speech/stt/recognize", access: .bearerOrKey) }
 
@@ -967,6 +1083,21 @@ public extension GaiaOperation {
         Self(.DELETE, "/media/\(try segment(id))/library", access: .bearerOrKey)
     }
 
+    /// Replace a draft under its ETag
+    static func replaceWorkflowDraft(id: String) throws -> Self {
+        Self(.PUT, "/workflows/\(try segment(id))/draft", access: .bearerOrKey)
+    }
+
+    /// Start a linked execution of the same version and input
+    static func rerunWorkflowExecution(id: String) throws -> Self {
+        Self(.POST, "/workflow-executions/\(try segment(id))/reruns", access: .bearerOrKey)
+    }
+
+    /// Record evidence for an uncertain outcome
+    static func resolveWorkflowStep(id: String) throws -> Self {
+        Self(.POST, "/workflow-executions/\(try segment(id))/resolutions", access: .bearerOrKey)
+    }
+
     /// Resume an interrupted durable Run
     static func resumeInterruptedRun(runId: String) throws -> Self {
         Self(.POST, "/runs/\(try segment(runId))/resume", access: .bearerOrKey)
@@ -980,6 +1111,11 @@ public extension GaiaOperation {
     /// Resume future checks
     static func resumeWatcher(id: String) throws -> Self {
         Self(.POST, "/watchers/\(try segment(id))/resume", access: .bearerOrKey)
+    }
+
+    /// Retire a trigger binding
+    static func retireWorkflowBinding(id: String, bindingId: String) throws -> Self {
+        Self(.DELETE, "/workflows/\(try segment(id))/bindings/\(try segment(bindingId))", access: .bearerOrKey)
     }
 
     /// Explicitly retry a failed document
@@ -1005,6 +1141,16 @@ public extension GaiaOperation {
     /// Find similar owned embedding chunks
     static var searchEmbeddings: Self { Self(.POST, "/embeddings/search", access: .bearerOrKey) }
 
+    /// Pause or reactivate a trigger binding
+    static func setWorkflowBindingState(id: String, bindingId: String) throws -> Self {
+        Self(.PATCH, "/workflows/\(try segment(id))/bindings/\(try segment(bindingId))", access: .bearerOrKey)
+    }
+
+    /// Record a decision for the active wait
+    static func signalWorkflowExecution(id: String) throws -> Self {
+        Self(.POST, "/workflow-executions/\(try segment(id))/signals", access: .bearerOrKey)
+    }
+
     /// Create a named worker and admit its first assignment
     static func spawnSubagent(runId: String) throws -> Self {
         Self(.POST, "/runs/\(try segment(runId))/subagents", access: .bearerOrKey)
@@ -1013,6 +1159,11 @@ public extension GaiaOperation {
     /// Start recording a media session
     static func startRealtimeMediaRecording(id: String) throws -> Self {
         Self(.POST, "/realtime-media/sessions/\(try segment(id))/recordings", access: .bearerOrKey)
+    }
+
+    /// Admit or recover a published workflow execution
+    static func startWorkflowExecution(id: String) throws -> Self {
+        Self(.POST, "/workflows/\(try segment(id))/executions", access: .bearerOrKey)
     }
 
     /// Stop a recording
@@ -1087,6 +1238,11 @@ public extension GaiaOperation {
     /// Edit an owned watcher
     static func updateWatcher(id: String) throws -> Self {
         Self(.PATCH, "/watchers/\(try segment(id))", access: .bearerOrKey)
+    }
+
+    /// Edit or archive a workflow
+    static func updateWorkflow(id: String) throws -> Self {
+        Self(.PATCH, "/workflows/\(try segment(id))", access: .bearerOrKey)
     }
 
     /// Save a painted region for an owned source image
@@ -1194,6 +1350,11 @@ public extension GaiaOperation {
 
     /// Update your display name
     static var usersUpdateProfile: Self { Self(.PATCH, "/users/me/profile", access: .bearerOrKey) }
+
+    /// Validate a candidate without applying effects
+    static func validateWorkflow(id: String) throws -> Self {
+        Self(.POST, "/workflows/\(try segment(id))/validations", access: .bearerOrKey)
+    }
 
     /// Issue a short-lived local-agent connection token
     static var verifyLocalAgentSession: Self { Self(.POST, "/sessions/local-agent/verify", access: .bearerOrKey) }

@@ -12,6 +12,7 @@ If you just cloned the repository, start with [Run the app](../README.md#run-the
 | Work with voice sessions, dictation, transcription, or speech output | [Live voice](live-voice.md) · [Speech](speech.md) |
 | Understand the progress shown in a conversation | [Chat Runs, recovery, and tool approvals](tool-status.md) |
 | Work on projects, scheduled tasks, or remote desktops | [Projects, tasks, and Computers](workspace.md) |
+| Design workflows, manage triggers, or inspect executions | [Workflows](workflows.md) |
 | Build and test changes locally | [Developer test commands](../README.md#test-your-changes) |
 
 ### Paint an area for an image edit

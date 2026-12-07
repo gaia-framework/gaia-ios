@@ -1,0 +1,346 @@
+import Foundation
+import GaiaSDK
+
+struct WorkflowGroupProjection {
+    let nodes: [[String: JSONValue]]
+    let edges: [[String: JSONValue]]
+    let members: [String: String]
+    let groupsByCard: [String: String]
+    let entry: String?
+
+    init(_ graph: [String: JSONValue], overrides: [String: Bool] = [:]) {
+        let nodes = graph["nodes"]?.arrayValue?.compactMap(\.objectValue) ?? []
+        let edges = graph["edges"]?.arrayValue?.compactMap(\.objectValue) ?? []
+        let groups = graph["groups"]?.arrayValue?.compactMap(\.objectValue) ?? []
+        let indexed = Set(nodes.compactMap { $0["id"]?.stringValue })
+        var occupied = indexed
+        var members: [String: String] = [:], lookup: [String: String] = [:]
+        var cards: [[String: JSONValue]] = []
+        for group in groups {
+            guard let id = group["id"]?.stringValue, overrides[id] ?? group["collapsed"]?.boolValue ?? false else { continue }
+            let ids = (group["nodeIds"]?.arrayValue?.compactMap(\.stringValue) ?? []).filter { indexed.contains($0) && members[$0] == nil }
+            guard let first = ids.first else { continue }
+            var key = "@group/" + id
+            while occupied.contains(key) { key += "/" }
+            occupied.insert(key)
+            lookup[key] = id
+            ids.forEach { members[$0] = key }
+            cards.append(["id": .string(key), "kind": .string("Group"), "label": group["label"] ?? .string(id),
+                "originId": .string(first), "count": .number(Double(ids.count))])
+        }
+        self.nodes = nodes.filter { members[$0["id"]?.stringValue ?? ""] == nil } + cards
+        self.edges = edges.compactMap { edge in
+            guard let source = edge["from"]?.stringValue, let target = edge["to"]?.stringValue else { return nil }
+            let from = members[source] ?? source, to = members[target] ?? target
+            guard from != to else { return nil }
+            return edge.merging(["from": .string(from), "to": .string(to)]) { _, projected in projected }
+        }
+        self.members = members
+        self.groupsByCard = lookup
+        self.entry = graph["entry"]?.stringValue.map { members[$0] ?? $0 }
+    }
+}
+
+enum WorkflowCanvasGeometry {
+    /// Leave room for reverse edges and for panning past a node at the edge of the layout.
+    static func bounds(origins: [CGPoint], cardSize: CGSize) -> CGRect {
+        let margin: CGFloat = 44
+        let x = min(0, (origins.map(\.x).min() ?? margin) - margin)
+        let y = min(0, (origins.map(\.y).min() ?? margin) - margin)
+        return CGRect(x: x, y: y,
+            width: max(360, (origins.map(\.x).max() ?? 0) + cardSize.width + margin - x),
+            height: max(180, (origins.map(\.y).max() ?? 0) + cardSize.height + margin - y))
+    }
+
+    static func positions(_ graph: [String: JSONValue], vertical: Bool = false) -> [String: CGPoint] {
+        let ids = graph["nodes"]?.arrayValue?.compactMap { $0.objectValue?["id"]?.stringValue } ?? []
+        var degree = Dictionary(ids.map { ($0, 0) }, uniquingKeysWith: { first, _ in first })
+        var children: [String: [String]] = [:]
+        for edge in graph["edges"]?.arrayValue ?? [] {
+            guard let source = edge.objectValue?["from"]?.stringValue, let target = edge.objectValue?["to"]?.stringValue,
+                  degree[source] != nil, degree[target] != nil, !children[source, default: []].contains(target) else { continue }
+            children[source, default: []].append(target)
+            degree[target, default: 0] += 1
+        }
+        let entry = graph["entry"]?.stringValue
+        var order = ids.filter { $0 == entry && degree[$0] == 0 } + ids.filter { $0 != entry && degree[$0] == 0 }
+        var levels: [String: Int] = [:]
+        var index = 0
+        while index < order.count {
+            let id = order[index]
+            index += 1
+            for child in children[id] ?? [] {
+                levels[child] = max(levels[child] ?? 0, (levels[id] ?? 0) + 1)
+                degree[child, default: 0] -= 1
+                if degree[child] == 0 { order.append(child) }
+            }
+        }
+        let visited = Set(order)
+        order.append(contentsOf: ids.filter { !visited.contains($0) })
+        let columns = Dictionary(grouping: order) { levels[$0] ?? 0 }
+        let tallest = columns.values.map(\.count).max() ?? 0
+        var result: [String: CGPoint] = [:]
+        for (column, items) in columns {
+            for (row, id) in items.enumerated() {
+                let offset = CGFloat(tallest - items.count) / 2 + CGFloat(row)
+                result[id] = vertical
+                    ? CGPoint(x: 48 + 258 * offset, y: CGFloat(50 + 166 * column))
+                    : CGPoint(x: CGFloat(48 + 348 * column), y: 50 + 206 * offset)
+            }
+        }
+        return result
+    }
+
+    static func connection(from center: CGPoint, to target: CGPoint, card: CGSize, frames: [CGRect],
+        lane: CGFloat, offset: CGFloat, horizontal: Bool? = nil) -> [CGPoint] {
+        let dx = target.x - center.x, dy = target.y - center.y
+        let across = horizontal ?? (abs(dx) / card.width >= abs(dy) / card.height)
+        let forward = across ? CGPoint(x: dx >= 0 ? 1 : -1, y: 0) : CGPoint(x: 0, y: dy >= 0 ? 1 : -1)
+        let side = CGPoint(x: -forward.y, y: forward.x)
+        func local(_ p: CGPoint) -> CGPoint {
+            CGPoint(x: p.x * forward.x + p.y * forward.y, y: p.x * side.x + p.y * side.y)
+        }
+        func world(_ p: CGPoint) -> CGPoint {
+            CGPoint(x: p.x * forward.x + p.y * side.x, y: p.x * forward.y + p.y * side.y)
+        }
+        let half = (across ? card.width : card.height) / 2
+        let source = local(center), destination = local(target)
+        let port = CGPoint(x: source.x + half, y: source.y + min(26, max(-26, offset)))
+        let inlet = CGPoint(x: destination.x - half, y: destination.y)
+        let obstacles = frames.map { rect in
+            let a = local(rect.origin), b = local(CGPoint(x: rect.maxX, y: rect.maxY))
+            return CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
+        }
+        return route(port, inlet, obstacles, lane: lane).map(world)
+    }
+
+    static func route(_ output: CGPoint, _ input: CGPoint, _ cards: [CGRect], lane: CGFloat) -> [CGPoint] {
+        let obstacles = cards.map { $0.insetBy(dx: -9, dy: -9) }
+        let start = CGPoint(x: output.x + 15 + lane * 4, y: output.y)
+        let end = CGPoint(x: input.x - 15 - lane * 4, y: input.y)
+        let middle = (start.x + end.x) / 2
+        func clear(_ a: CGPoint, _ b: CGPoint) -> Bool {
+            !obstacles.contains { rect in
+                if a.x == b.x {
+                    return a.x > rect.minX && a.x < rect.maxX && max(a.y, b.y) > rect.minY && min(a.y, b.y) < rect.maxY
+                }
+                return a.y > rect.minY && a.y < rect.maxY && max(a.x, b.x) > rect.minX && min(a.x, b.x) < rect.maxX
+            }
+        }
+        let direct = [start, CGPoint(x: middle, y: start.y), CGPoint(x: middle, y: end.y), end]
+        if start.x <= end.x && zip(direct, direct.dropFirst()).allSatisfy({ clear($0.0, $0.1) }) {
+            return [output] + direct + [input]
+        }
+        let xs = Set(obstacles.flatMap { [$0.minX, $0.maxX] } + [start.x, end.x]).sorted()
+        let ys = Set(obstacles.flatMap { [$0.minY, $0.maxY] } + [start.y, end.y]).sorted()
+        guard let x = xs.firstIndex(of: start.x), let y = ys.firstIndex(of: start.y) else { return [] }
+        let first = y * xs.count + x
+        var previous = [first: first]
+        var pending = [first]
+        var index = 0
+        func point(_ cell: Int) -> CGPoint { CGPoint(x: xs[cell % xs.count], y: ys[cell / xs.count]) }
+        while index < pending.count {
+            let cell = pending[index]
+            index += 1
+            let position = point(cell)
+            if position == end {
+                var path = [input, end]
+                var current = cell
+                while current != first, let prior = previous[current] {
+                    path.append(point(prior))
+                    current = prior
+                }
+                path.append(output)
+                return Array(path.reversed())
+            }
+            let column = cell % xs.count
+            let row = cell / xs.count
+            for (nx, ny) in [(column + 1, row), (column - 1, row), (column, row - 1), (column, row + 1)]
+                where xs.indices.contains(nx) && ys.indices.contains(ny) {
+                let next = ny * xs.count + nx
+                guard previous[next] == nil, clear(position, point(next)) else { continue }
+                previous[next] = cell
+                pending.append(next)
+            }
+        }
+        return []
+    }
+}
+
+func stepPorts(_ node: [String: JSONValue]) -> [String] {
+    switch node["kind"]?.stringValue {
+    case "output": return []
+    case "condition": return ["true", "false"]
+    case "decision": return node["timeoutMs"] == nil ? ["approve", "reject"] : ["approve", "reject", "timeout"]
+    default: return ["success"]
+    }
+}
+
+struct WorkflowGraphConnection {
+    let documentId: String
+    let from: String
+    let outcome: String
+
+    func isAvailable(in graph: [String: JSONValue], documentId: String, editable: Bool) -> Bool {
+        guard editable, documentId == self.documentId,
+              let source = node(from, in: graph) else { return false }
+        return stepPorts(source).contains(outcome)
+    }
+
+    func routedEdges(to target: String, in graph: [String: JSONValue], documentId: String, editable: Bool) -> [JSONValue]? {
+        guard target != from, node(target, in: graph) != nil,
+              isAvailable(in: graph, documentId: documentId, editable: editable) else { return nil }
+        var edges = graph["edges"]?.arrayValue ?? []
+        let index = edges.firstIndex {
+            $0.objectValue?["from"] == .string(from) && $0.objectValue?["outcome"] == .string(outcome)
+        }
+        var edge = index.flatMap { edges[$0].objectValue } ?? ["id": .string(UUID().uuidString)]
+        edge["from"] = .string(from)
+        edge["to"] = .string(target)
+        edge["outcome"] = .string(outcome)
+        if let index { edges[index] = .object(edge) } else { edges.append(.object(edge)) }
+        return edges
+    }
+
+    private func node(_ id: String, in graph: [String: JSONValue]) -> [String: JSONValue]? {
+        graph["nodes"]?.arrayValue?.first { $0.objectValue?["id"] == .string(id) }?.objectValue
+    }
+}
+
+struct WorkflowRenderCard: Identifiable {
+    let id: String
+    let label: String
+    let kind: String
+    let outcomes: [String]
+    let origin: CGPoint
+    let groupId: String?
+    let memberCount: Int
+}
+
+struct WorkflowRenderEdge {
+    let source: String
+    let target: String
+    let lane: CGFloat
+    let offset: CGFloat
+}
+
+struct WorkflowRenderWire {
+    let edge: WorkflowRenderEdge
+    let points: [CGPoint]
+    let bounds: CGRect
+}
+
+final class WorkflowCanvasPlan {
+    static let cardSize = CGSize(width: 210, height: 112)
+    let visual: WorkflowGroupProjection
+    let cards: [WorkflowRenderCard]
+    let indexed: [String: WorkflowRenderCard]
+    let bounds: CGRect
+    let frames: [CGRect]
+    let wires: [WorkflowRenderWire]
+    let horizontal: Bool?
+
+    init(_ graph: [String: JSONValue], overrides: [String: Bool], compact: Bool) {
+        let visual = WorkflowGroupProjection(graph, overrides: overrides)
+        self.visual = visual
+        let layout = graph["layout"]?.objectValue ?? [:]
+        let needsLayout = visual.nodes.contains { node in
+            let key = node["originId"]?.stringValue ?? node["id"]?.stringValue ?? ""
+            let position = layout[key]?.objectValue
+            return Self.number(position?["x"]) == nil || Self.number(position?["y"]) == nil
+        }
+        let fallback = needsLayout ? WorkflowCanvasGeometry.positions(graph, vertical: layout.isEmpty && compact) : [:]
+        let memberCounts = Dictionary(grouping: visual.members.values, by: { $0 }).mapValues(\.count)
+        let cards: [WorkflowRenderCard] = visual.nodes.compactMap { node in
+            guard let id = node["id"]?.stringValue else { return nil }
+            let key = node["originId"]?.stringValue ?? id
+            let kind = node["kind"]?.stringValue ?? "Unknown"
+            let raw = layout[key]?.objectValue
+            let origin = CGPoint(x: Self.number(raw?["x"]) ?? fallback[key]?.x ?? 48,
+                                 y: Self.number(raw?["y"]) ?? fallback[key]?.y ?? 50)
+            return WorkflowRenderCard(id: id, label: node["label"]?.stringValue ?? kind.capitalized, kind: kind,
+                outcomes: visual.groupsByCard[id] == nil ? stepPorts(node) : [], origin: origin,
+                groupId: visual.groupsByCard[id], memberCount: memberCounts[id] ?? 0)
+        }
+        self.cards = cards
+        let indexed = Dictionary(cards.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        self.indexed = indexed
+        let bounds = WorkflowCanvasGeometry.bounds(origins: cards.map(\.origin), cardSize: Self.cardSize)
+        self.bounds = bounds
+        let frames = cards.map { Self.frame($0, origin: bounds.origin) }
+        self.frames = frames
+        let edges: [WorkflowRenderEdge] = visual.edges.compactMap { item in
+            guard let from = indexed[item["from"]?.stringValue ?? ""], let to = indexed[item["to"]?.stringValue ?? ""] else { return nil }
+            let lane = CGFloat(from.outcomes.firstIndex(of: item["outcome"]?.stringValue ?? "") ?? 0)
+            return WorkflowRenderEdge(source: from.id, target: to.id, lane: lane, offset: (lane - CGFloat(from.outcomes.count - 1) / 2) * 20)
+        }
+        let horizontal = Self.preferredAxis(edges, indexed: indexed)
+        self.horizontal = horizontal
+        self.wires = edges.map { edge in
+            Self.route(edge, indexed: indexed, origin: bounds.origin, frames: frames, horizontal: horizontal)
+        }
+    }
+
+    private static func number(_ value: JSONValue?) -> CGFloat? {
+        guard case .number(let value) = value, value.isFinite else { return nil }
+        return CGFloat(value)
+    }
+
+    private static func preferredAxis(_ edges: [WorkflowRenderEdge], indexed: [String: WorkflowRenderCard]) -> Bool? {
+        guard edges.count >= 4 else { return nil }
+        var right = 0, down = 0
+        for edge in edges {
+            guard let a = indexed[edge.source], let b = indexed[edge.target] else { continue }
+            if b.origin.x - a.origin.x >= cardSize.width { right += 1 }
+            if b.origin.y - a.origin.y >= cardSize.height { down += 1 }
+        }
+        if right > down && right * 100 >= edges.count * 85 { return true }
+        if down > right && down * 100 >= edges.count * 85 { return false }
+        return nil
+    }
+
+    static func frame(_ card: WorkflowRenderCard, origin: CGPoint) -> CGRect {
+        CGRect(x: card.origin.x - origin.x, y: card.origin.y - origin.y, width: cardSize.width, height: cardSize.height)
+    }
+
+    private static func route(_ edge: WorkflowRenderEdge, indexed: [String: WorkflowRenderCard], origin: CGPoint,
+        frames: [CGRect], horizontal: Bool?, drag: String? = nil, delta: CGSize = .zero) -> WorkflowRenderWire {
+        func center(_ id: String) -> CGPoint {
+            let p = indexed[id]?.origin ?? .zero
+            return CGPoint(x: p.x - origin.x + cardSize.width / 2 + (id == drag ? delta.width : 0),
+                           y: p.y - origin.y + cardSize.height / 2 + (id == drag ? delta.height : 0))
+        }
+        let points = WorkflowCanvasGeometry.connection(from: center(edge.source), to: center(edge.target), card: cardSize,
+            frames: frames, lane: edge.lane, offset: edge.offset, horizontal: horizontal)
+        let bounds = points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: CGSize(width: 1, height: 1))) }
+        return WorkflowRenderWire(edge: edge, points: points, bounds: bounds)
+    }
+
+    func wires(drag: String?, delta: CGSize) -> [WorkflowRenderWire] {
+        guard let drag, let index = cards.firstIndex(where: { $0.id == drag }) else { return wires }
+        var obstacles = frames
+        obstacles[index] = obstacles[index].offsetBy(dx: delta.width, dy: delta.height)
+        return wires.map { wire in
+            guard wire.edge.source == drag || wire.edge.target == drag else { return wire }
+            return Self.route(wire.edge, indexed: indexed, origin: bounds.origin, frames: obstacles,
+                horizontal: horizontal, drag: drag, delta: delta)
+        }
+    }
+}
+
+final class WorkflowCanvasPlanCache {
+    private var previous: [String: JSONValue]?
+    private var overrides: [String: Bool] = [:]
+    private var compact: Bool?
+    private var cached: WorkflowCanvasPlan?
+
+    func plan(for graph: [String: JSONValue], overrides: [String: Bool] = [:], compact: Bool = false) -> WorkflowCanvasPlan {
+        if let cached, self.compact == compact, self.overrides == overrides, previous == graph { return cached }
+        let plan = WorkflowCanvasPlan(graph, overrides: overrides, compact: compact)
+        previous = graph
+        self.overrides = overrides
+        self.compact = compact
+        cached = plan
+        return plan
+    }
+}

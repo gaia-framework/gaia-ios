@@ -72,10 +72,18 @@ open class IntegrationsClient: @unchecked Sendable {
         return url
     }
 
-    public func listGithubAppInstallations() async throws -> [GithubAppInstallation] {
+    public func listGithubAppInstallations(linkedOnly: Bool = false) async throws -> [GithubAppInstallation] {
         let response: GithubInstallationsResponse = try await apiClient.requestJSON(
-            "/integrations/github/app/installations")
+            GaiaOperation.integrationsListGithubAppInstallations.path,
+            queryItems: linkedOnly ? [URLQueryItem(name: "scope", value: "linked")] : [])
         return response.installations
+    }
+
+    public func listGithubAppRepositories(installationId: String) async throws -> [GithubInstallationRepository] {
+        struct Response: Decodable { let repositories: [GithubInstallationRepository] }
+        let operation = try GaiaOperation.integrationsListGithubAppRepositories(installationId: installationId)
+        let response: Response = try await apiClient.requestJSON(operation.path)
+        return response.repositories
     }
 
     public func linkGithubAppInstallation(installationId: String, accountLogin: String, accountType: String?)

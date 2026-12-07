@@ -77,7 +77,9 @@ struct GaiaTabShellView: View {
         case projectFolder(String)
         case projectChat(String, authority: UUID)
         case tasks
+        case watcherCheck(id: String, checkId: String)
         case watchers(id: String? = nil, notificationRequest: UUID? = nil)
+        case workflows(AppRouter.WorkflowDestination?)
         case notifications
         case integrations
         case computers
@@ -152,6 +154,13 @@ struct GaiaTabShellView: View {
                     // A second tap on the same alert can reopen a previously dismissed detail.
                     morePath = [.watchers(id: id, notificationRequest: UUID())]
                     appRouter.watcherRequest = nil
+                }
+            }
+            .onChange(of: appRouter.workflowRequest, initial: true) { _, destination in
+                if let destination {
+                    selectedTab = .more
+                    morePath = [.workflows(destination)]
+                    appRouter.workflowRequest = nil
                 }
             }
             .onChange(of: pendingConnectedDevicesRequestId) { _, _ in
@@ -380,8 +389,14 @@ struct GaiaTabShellView: View {
                     projectsBrowser(id)
                 case .projectChat(let id, let authority):
                     ProjectChatDestination(services: services, chatID: id, authority: authority)
+                case .watcherCheck(let id, let checkId):
+                    OriginatingWatcherCheckView(id: id, checkId: checkId, service: services.watchersService)
+                        .id(OAuthCredentialState.shared.currentAuthority)
                 case .watchers(let id, _):
                     WatchersView(service: services.watchersService, tools: services.toolService, devices: services.connectedDeviceService, initialID: id)
+                case .workflows(let destination):
+                    WorkflowsView(service: services.workflowsService, destination: destination)
+                        .id(OAuthCredentialState.shared.currentAuthority)
                 case .tasks:
                     ScheduledTasksView(services: services)
                 case .notifications:
@@ -612,6 +627,10 @@ private struct GaiaMoreView: View {
 
                 MoreRow(title: "Watchers", subtitle: "Conditions, alerts and check history", systemImage: "eye", tint: Color.gaiaAccentBlue) {
                     onOpenRoute(.watchers())
+                }
+
+                MoreRow(title: "Workflows", subtitle: "Design steps, run workflows and review executions", systemImage: "point.3.connected.trianglepath.dotted", tint: Color.gaiaAccentBlue) {
+                    onOpenRoute(.workflows(nil))
                 }
 
                 MoreRow(

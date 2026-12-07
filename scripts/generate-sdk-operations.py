@@ -12,7 +12,7 @@ USER_TAGS = {
     "Embeddings", "Executions", "Images", "Integrations", "Local agent sessions", "Media",
     "Memories", "Models", "Notifications", "Projects", "Prompts", "Realtime", "Realtime media",
     "Runs", "Speech", "Subagents", "Tasks", "Tools", "Users", "Videos", "Voice sessions",
-    "Voices", "Watchers", "Workspaces",
+    "Voices", "Watchers", "Workflows", "Workspaces",
 }
 # Only these unauthenticated operations are intended for client requests.
 PUBLIC = {

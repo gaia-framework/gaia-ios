@@ -88,6 +88,16 @@ final class VoiceConversationPresenceTests: XCTestCase {
 }
 
 final class WatcherNotificationRouteTests: XCTestCase {
+    func testWorkflowDestinationsRequireTheSelectedServerAndOneIdentifier() throws {
+        let website = try XCTUnwrap(URL(string: "https://gaia.example.test"))
+        XCTAssertEqual(AppRouter.workflowDestination("/workflows/w", frontend: website), .definition("w"))
+        XCTAssertEqual(AppRouter.workflowDestination("/workflow-executions/e", frontend: website), .execution("e"))
+        for invalid in ["https://other.example.test/workflows/w", "//other.example.test/workflows/w",
+                        "/workflow-executions/", "/workflows/a/b", "/workflows/w?override=1", "/workflows/w#fragment"] {
+            XCTAssertNil(AppRouter.workflowDestination(invalid, frontend: website))
+        }
+    }
+
     func testOpensOnlyWatcherLinksForTheSelectedWebsite() throws {
         let website = try XCTUnwrap(URL(string: "https://gaia.example.test"))
         XCTAssertEqual(AppRouter.watcherID(from: "/watchers?watcher=bench", frontend: website), "bench")

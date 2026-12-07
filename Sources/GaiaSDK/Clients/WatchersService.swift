@@ -1,6 +1,9 @@
 import Foundation
 
 public struct Watcher: Decodable, Identifiable, Sendable {
+    public struct ContextScope: Decodable, Sendable {
+        public let projectId: String?
+    }
     public let id: String
     public let name: String
     public let instruction: String
@@ -14,6 +17,7 @@ public struct Watcher: Decodable, Identifiable, Sendable {
     public let firstCheck: String?
     public let onMatch: String?
     public let conversationId: String?
+    public let contextScope: ContextScope?
     public let model: String?
     public let lookupTools: [String]?
     public let actionTools: [String]?
@@ -22,7 +26,7 @@ public struct Watcher: Decodable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, name, instruction, status, observe, schedule, nextCheckAt, lastError
-        case matchBehavior, firstCheck, onMatch, conversationId, model, lookupTools, actionTools, cooldownSeconds, comparison
+        case matchBehavior, firstCheck, onMatch, conversationId, contextScope, model, lookupTools, actionTools, cooldownSeconds, comparison
         case repeatMode = "repeat"
     }
 
@@ -46,6 +50,7 @@ public struct WatcherCheck: Decodable, Identifiable, Sendable {
 
 public final class WatchersService: Sendable {
     private struct WatcherList: Decodable { let watchers: [Watcher] }
+    private struct CheckResponse: Decodable { let check: WatcherCheck }
     private struct History: Decodable { let checks: [WatcherCheck] }
     private struct Saved: Decodable { let watcher: Watcher }
 
@@ -60,6 +65,11 @@ public final class WatchersService: Sendable {
     public func get(id: String) async throws -> Watcher {
         let operation = try GaiaOperation.getWatcher(id: id)
         return try await api.requestJSON(operation.path, responseType: Saved.self).watcher
+    }
+
+    public func check(id: String, checkId: String) async throws -> WatcherCheck {
+        let operation = try GaiaOperation.getWatcherCheck(id: id, checkId: checkId)
+        return try await api.requestJSON(operation.path, responseType: CheckResponse.self).check
     }
 
     public func history(id: String) async throws -> [WatcherCheck] {

@@ -807,13 +807,22 @@ final class GaiaPresentationReviewTests: XCTestCase {
 
         let search = app.textFields["Find steps by name or ID"]
         search.tap()
-        search.typeText("ROUTE-127")
-        let route = app.switches["workflow-group-member-route-127"]
+        let displayName = "North · East · Coastal · Rural · Express · Signed handoff · Weekend"
+        search.typeText(displayName)
+        let route = app.buttons["workflow-group-member-route-127"]
         XCTAssertTrue(route.waitForExistence(timeout: 5))
         route.tap()
+        XCTAssertTrue(route.isSelected)
+        let clear = app.buttons["Clear step search"]
+        clear.tap()
         search.tap()
-        search.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 9) + "gate-90")
-        let gate = app.switches["workflow-group-member-gate-90"]
+        search.typeText("ROUTE-127")
+        XCTAssertTrue(route.waitForExistence(timeout: 5))
+        XCTAssertTrue(route.isSelected, "Filtering by ID should keep the step selected by name.")
+        clear.tap()
+        search.tap()
+        search.typeText("gate-90")
+        let gate = app.buttons["workflow-group-member-gate-90"]
         XCTAssertTrue(gate.waitForExistence(timeout: 5))
         gate.tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "2 selected")).firstMatch.exists)

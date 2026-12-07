@@ -66,6 +66,19 @@ final class WorkflowCanvasTests: XCTestCase {
         XCTAssertEqual(path.last, CGPoint(x: 100, y: 220))
     }
 
+    func testUnpositionedStepAvoidsTheSavedPositionOfALaterStep() throws {
+        let data = Data(#"{"nodes":[{"id":"new"},{"id":"saved"}],"layout":{"saved":{"x":48,"y":50}}}"#.utf8)
+        let graph = try JSONDecoder().decode([String: JSONValue].self, from: data)
+        for compact in [true, false] {
+            let plan = WorkflowCanvasPlan(graph, overrides: [:], compact: compact)
+            let saved = try XCTUnwrap(plan.indexed["saved"])
+            let added = try XCTUnwrap(plan.indexed["new"])
+            XCTAssertEqual(saved.origin, CGPoint(x: 48, y: 50))
+            let size = WorkflowCanvasPlan.cardSize
+            XCTAssertFalse(CGRect(origin: saved.origin, size: size).intersects(CGRect(origin: added.origin, size: size)))
+        }
+    }
+
     func testDecisionWiresLeaveTheCenterOfEachOutcomeAndMeetTheTargetBoundary() {
         let nodes: [JSONValue] = [
             .object(["id": .string("source"), "kind": .string("decision")]),

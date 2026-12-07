@@ -848,22 +848,46 @@ private struct WorkflowDiagramGroups: View {
                     }
                     Button("Cancel edit") { self.editing = nil }
                     Section("Steps · \(members.count) selected") {
-                        TextField("Find steps by name or ID", text: $memberQuery)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        HStack {
+                            TextField("Find steps by name or ID", text: $memberQuery)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            if !memberQuery.isEmpty {
+                                Button {
+                                    memberQuery = ""
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(.secondary)
+                                        .frame(minWidth: 44, maxHeight: .infinity)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("Clear step search")
+                            }
+                        }
                         let matches = matchingSteps
                         if matches.isEmpty { Text("No matching steps.").foregroundStyle(.secondary) }
                         ForEach(matches, id: \.selfIdentifier) { node in
                             let id = node.selfIdentifier
-                            Toggle(isOn: Binding(get: { members.contains(id) }, set: { included in
-                                if included { members.insert(id) } else { members.remove(id) }
-                            })) {
-                                VStack(alignment: .leading) {
-                                    Text(node["label"]?.stringValue ?? id)
-                                    if let name = node["label"]?.stringValue, name != id {
-                                        Text(id).font(.caption).foregroundStyle(.secondary)
+                            let selected = members.contains(id)
+                            Button {
+                                if selected { members.remove(id) } else { members.insert(id) }
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading) {
+                                        Text(node["label"]?.stringValue ?? id)
+                                        if let name = node["label"]?.stringValue, name != id {
+                                            Text(id).font(.caption).foregroundStyle(.secondary)
+                                        }
                                     }
+                                    Spacer()
+                                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                                        .accessibilityHidden(true)
                                 }
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                             .accessibilityIdentifier("workflow-group-member-" + id)
                         }
                     }

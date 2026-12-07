@@ -299,7 +299,8 @@ public final class WorkflowsService: Sendable {
                 choices.append(.init(id: item.id, name: item.name, latestVersion: version))
             }
             cursor = page.nextCursor
-        } while cursor.map({ seen.insert($0).inserted }) == true
+            if let cursor, !seen.insert(cursor).inserted { throw NetworkError.invalidResponse }
+        } while cursor != nil
         return choices.sorted {
             let order = $0.name.localizedCaseInsensitiveCompare($1.name)
             return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending

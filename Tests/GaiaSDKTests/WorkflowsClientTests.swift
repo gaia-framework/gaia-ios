@@ -273,6 +273,10 @@ final class WorkflowsClientTests: XCTestCase {
             XCTFail("Repeated workflow cursor was accepted")
         } catch NetworkError.invalidResponse {} catch { XCTFail("Unexpected error: " + String(describing: error)) }
         do {
+            _ = try await workflows.publishedChildren(parentId: "parent", projectId: nil)
+            XCTFail("Repeated cursor returned an incomplete child workflow picker")
+        } catch NetworkError.invalidResponse {} catch { XCTFail("Unexpected error: " + String(describing: error)) }
+        do {
             _ = try await workflows.executions()
             XCTFail("Repeated execution cursor was accepted")
         } catch NetworkError.invalidResponse {} catch { XCTFail("Unexpected error: " + String(describing: error)) }

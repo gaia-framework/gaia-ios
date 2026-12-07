@@ -284,21 +284,13 @@ final class WorkflowCanvasPlan {
     init(_ graph: [String: JSONValue], overrides: [String: Bool], compact: Bool) {
         let visual = WorkflowGroupProjection(graph, overrides: overrides)
         self.visual = visual
-        let layout = graph["layout"]?.objectValue ?? [:]
-        let needsLayout = visual.nodes.contains { node in
-            let key = node["originId"]?.stringValue ?? node["id"]?.stringValue ?? ""
-            let position = layout[key]?.objectValue
-            return Self.number(position?["x"]) == nil || Self.number(position?["y"]) == nil
-        }
-        let fallback = needsLayout ? WorkflowCanvasGeometry.positions(graph, vertical: layout.isEmpty && compact) : [:]
+        let origins = Self.cardOrigins(graph, compact: compact)
         let memberCounts = Dictionary(grouping: visual.members.values, by: { $0 }).mapValues(\.count)
         let cards: [WorkflowRenderCard] = visual.nodes.compactMap { node in
             guard let id = node["id"]?.stringValue else { return nil }
             let key = node["originId"]?.stringValue ?? id
             let kind = node["kind"]?.stringValue ?? "Unknown"
-            let raw = layout[key]?.objectValue
-            let origin = CGPoint(x: Self.number(raw?["x"]) ?? fallback[key]?.x ?? 48,
-                                 y: Self.number(raw?["y"]) ?? fallback[key]?.y ?? 50)
+            guard let origin = origins[key] else { return nil }
             return WorkflowRenderCard(id: id, label: node["label"]?.stringValue ?? kind.capitalized, kind: kind,
                 outcomes: visual.groupsByCard[id] == nil ? stepPorts(node) : [], origin: origin,
                 groupId: visual.groupsByCard[id], memberCount: memberCounts[id] ?? 0)
@@ -322,6 +314,44 @@ final class WorkflowCanvasPlan {
         self.wires = edges.map { edge in
             Self.route(edge, indexed: indexed, origin: bounds.origin, frames: frames, horizontal: horizontal)
         }
+    }
+
+    private static func cardOrigins(_ graph: [String: JSONValue], compact: Bool) -> [String: CGPoint] {
+        let ids = graph["nodes"]?.arrayValue?.compactMap { $0.objectValue?["id"]?.stringValue } ?? []
+        let layout = graph["layout"]?.objectValue ?? [:]
+        var origins: [String: CGPoint] = [:]
+        for id in ids {
+            let raw = layout[id]?.objectValue
+            if let x = number(raw?["x"]), let y = number(raw?["y"]) {
+                origins[id] = CGPoint(x: x, y: y)
+            }
+        }
+        let missing = ids.filter { origins[$0] == nil }
+        guard !missing.isEmpty else { return origins }
+        let fallback = WorkflowCanvasGeometry.positions(graph, vertical: layout.isEmpty && compact)
+        guard !layout.isEmpty else { return fallback }
+
+        // Reserve saved positions first, even for steps that come later in the document.
+        var occupied = origins.values.map { CGRect(origin: $0, size: cardSize) }
+        for id in missing {
+            guard var point = fallback[id] else { continue }
+            let raw = layout[id]?.objectValue
+            let savedY = number(raw?["y"])
+            point.x = number(raw?["x"]) ?? point.x
+            point.y = savedY ?? point.y
+            var frame = CGRect(origin: point, size: cardSize)
+            let ordered = occupied.sorted { savedY == nil ? $0.maxY < $1.maxY : $0.maxX < $1.maxX }
+            for obstacle in ordered where obstacle.intersects(frame) {
+                if savedY == nil {
+                    frame.origin.y = obstacle.maxY + 24
+                } else {
+                    frame.origin.x = obstacle.maxX + 24
+                }
+            }
+            origins[id] = frame.origin
+            occupied.append(frame)
+        }
+        return origins
     }
 
     private static func number(_ value: JSONValue?) -> CGFloat? {

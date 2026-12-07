@@ -10,6 +10,10 @@ Open **More → Projects** to browse a project's chats, Knowledge, and Memories.
 
 **More → Tasks** manages schedules and execution history on the server. Tasks can use a new or an existing conversation. When saving an edit, the [scheduled tasks service](../Sources/GaiaSDK/Clients/ScheduledTasksService.swift) fetches the latest task and checks for conflicting edits. Preserve advanced fields the editor does not expose. Creating a task or triggering an execution can have side effects, so reconcile uncertain results before retrying.
 
+## Watchers
+
+Open **More → Watchers** to manage a standing instruction. The server observes the chosen tool or device event even while the app is closed. Select a watcher to read its recent checks, delivery receipts and any observation gaps. Match settings control the first check, notification cooldown and optional follow-up Run.
+
 ## Computers
 
 Open **More → Computers** for inventory, or select a Computer from chat. Use the [Computer model](../Sources/GaiaSDK/Models/ComputersModels.swift) to interpret lifecycle and execution availability together. A ready VM can still have an offline agent. When a later inventory or detail response omits a previous availability reason, clear the warning.

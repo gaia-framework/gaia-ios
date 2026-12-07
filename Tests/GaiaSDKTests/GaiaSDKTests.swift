@@ -9,6 +9,7 @@ private final class BackendFixture: URLProtocol {
         guard let url = request.url else { return XCTFail("Missing fixture URL") }
         let status: Int
         let body: String
+        let watcher = #"{"id":"watch-42","name":"Workbench","instruction":"Report a cold reading","status":"active","observe":{"kind":"device_event","eventType":"sensor.temperature.reading","streamKey":"bench"},"repeat":"ongoing"}"#
         switch (request.httpMethod, request.value(forHTTPHeaderField: "Authorization"), url.path) {
         case ("PATCH", "Bearer fixture", "/api/v1/conversations/model-fixture/model"):
             XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
@@ -67,6 +68,16 @@ private final class BackendFixture: URLProtocol {
             (status, body) = (404, "{}")
         case ("GET", "Bearer fixture", "/api/v1/realtime/providers"):
             (status, body) = (200, #"{"providers":[]}"#)
+        case ("GET", "Bearer fixture", "/api/v1/watchers"):
+            (status, body) = (200, "{\"watchers\":[\(watcher)]}")
+        case ("POST", "Bearer fixture", "/api/v1/watchers"), ("PATCH", "Bearer fixture", "/api/v1/watchers/watch-42"),
+             ("GET", "Bearer fixture", "/api/v1/watchers/watch-42"):
+            (status, body) = (200, "{\"watcher\":\(watcher)}")
+        case ("GET", "Bearer fixture", "/api/v1/watchers/watch-42/checks"):
+            (status, body) = (200, #"{"checks":[{"id":"check","status":"completed","scheduledAt":"2026-12-06T12:00:00Z","decision":"insufficient_evidence","gapStartedAt":"2026-12-06T11:55:00Z","gapEndedAt":"2026-12-06T12:00:00Z"}]}"#)
+        case ("POST", "Bearer fixture", "/api/v1/watchers/watch-42/pause"), ("POST", "Bearer fixture", "/api/v1/watchers/watch-42/resume"),
+             ("DELETE", "Bearer fixture", "/api/v1/watchers/watch-42"):
+            (status, body) = (204, "")
         case ("GET", "Bearer fixture", "/api/v1/auth/totp/status"):
             (status, body) = (200, #"{"enabled":true,"enrolled":false,"backupCodesEnabled":true,"backupCodesRemaining":0}"#)
         case ("GET", "Bearer fixture", "/api/v1/voices"):
@@ -110,6 +121,22 @@ final class GaiaSDKTests: XCTestCase {
         XCTAssertEqual(head.method, .HEAD)
         XCTAssertEqual(head.path, "/embeddings/documents/a%3F%20b%23c/content")
         XCTAssertThrowsError(try GaiaOperation.headKnowledgeDocument(id: "../other"))
+    }
+
+    func testWatcherManagementAndExpiredEventReceipt() async throws {
+        let service = WatchersService(apiClient: client())
+        let items = try await service.list()
+        XCTAssertEqual(items.first?.source, "sensor.temperature.reading · bench")
+        let created = try await service.save(id: nil, body: ["instruction": .string("Report a cold reading")])
+        _ = try await service.save(id: created.id, body: ["name": .string("Workbench")])
+        let fetched = try await service.get(id: created.id)
+        XCTAssertEqual(fetched.id, created.id)
+        let checks = try await service.history(id: created.id)
+        XCTAssertEqual(checks.first?.decision, "insufficient_evidence")
+        XCTAssertNotNil(checks.first?.gapStartedAt)
+        for operation in [WatchersService.Operation.pause, .resume, .delete] {
+            try await service.operate(id: created.id, operation: operation)
+        }
     }
 
     func testUpdatingChatModelPatchesOnlyTheModel() async throws {

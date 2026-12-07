@@ -4,6 +4,10 @@ The Apple app and external Swift clients use the same source package. The packag
 
 The language-model catalog requests the expanded v1 representation. Check `model.inputModalities?.contains("video") == true` before offering MP4 input. Older servers can return ordinary JSON and omit the modality. In the app, choose **+ → Attach MP4** to add a clip from Files when the model accepts video. In a chat without an assigned assistant, use **Choose model** in the same menu or open **Chat settings → Model**. Switching to a text-only model keeps the prompt and clip in the composer. Switch back to a video-capable model or remove the clip to send.
 
+On servers with Watchers enabled, use `gaia.watchers.list()` to load the current account’s watchers and `gaia.watchers.history(id:)` for recent checks and delivery results. The same client supports creating, editing, pausing, resuming, and deleting watchers.
+
+In the app, open a completed watcher and choose **Watch again** to review its settings. **Create watcher** starts a separate watcher with a quiet first check. The completed watcher retains its history.
+
 ## Use it
 
 In Xcode, choose **File → Add Package Dependencies**, enter `https://github.com/gaia-framework/gaia-ios.git`, and add the **GaiaSDK** product to your target. Choose **Exact Version** and enter `0.8.0` to use the first stable SDK. For local development, choose **Add Local** and select the checkout instead.

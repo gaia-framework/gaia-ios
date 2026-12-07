@@ -185,6 +185,8 @@
 		AABBCCDD0000000000000005 /* ScheduledTaskEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABBCCEE0000000000000005 /* ScheduledTaskEditor.swift */; };
 		AB25CCDD0000000000000004 /* ProjectsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB25CCEE0000000000000004 /* ProjectsView.swift */; };
 		AABBCCDD0000000000000004 /* ScheduledTasksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABBCCEE0000000000000004 /* ScheduledTasksView.swift */; };
+		AC230ADD0000000000000004 /* WatchersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC230AEE0000000000000004 /* WatchersView.swift */; };
+		AC230ADD0000000000000005 /* WatcherSourceFields.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC230AEE0000000000000005 /* WatcherSourceFields.swift */; };
 		5BD100022F50000100000002 /* MediaLibraryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BD200022F50000100000002 /* MediaLibraryService.swift */; };
 		5BD100032F50000100000003 /* MediaLibraryViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BD200032F50000100000003 /* MediaLibraryViewModel.swift */; };
 		5BD100042F50000100000004 /* MediaLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BD200042F50000100000004 /* MediaLibraryView.swift */; };
@@ -431,6 +433,8 @@
 		AABBCCEE0000000000000005 /* ScheduledTaskEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduledTaskEditor.swift; sourceTree = "<group>"; };
 		AB25CCEE0000000000000004 /* ProjectsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectsView.swift; sourceTree = "<group>"; };
 		AABBCCEE0000000000000004 /* ScheduledTasksView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduledTasksView.swift; sourceTree = "<group>"; };
+		AC230AEE0000000000000004 /* WatchersView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchersView.swift; sourceTree = "<group>"; };
+		AC230AEE0000000000000005 /* WatcherSourceFields.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatcherSourceFields.swift; sourceTree = "<group>"; };
 		5BD200022F50000100000002 /* MediaLibraryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaLibraryService.swift; sourceTree = "<group>"; };
 		5BD200032F50000100000003 /* MediaLibraryViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaLibraryViewModel.swift; sourceTree = "<group>"; };
 		5BD200042F50000100000004 /* MediaLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaLibraryView.swift; sourceTree = "<group>"; };
@@ -707,6 +711,8 @@
 				AABBCCEE0000000000000005 /* ScheduledTaskEditor.swift */,
 				AB25CCEE0000000000000004 /* ProjectsView.swift */,
 				AABBCCEE0000000000000004 /* ScheduledTasksView.swift */,
+				AC230AEE0000000000000004 /* WatchersView.swift */,
+				AC230AEE0000000000000005 /* WatcherSourceFields.swift */,
 			);
 			path = Content;
 			sourceTree = "<group>";
@@ -1374,6 +1380,8 @@
 				AABBCCDD0000000000000005 /* ScheduledTaskEditor.swift in Sources */,
 				AB25CCDD0000000000000004 /* ProjectsView.swift in Sources */,
 				AABBCCDD0000000000000004 /* ScheduledTasksView.swift in Sources */,
+				AC230ADD0000000000000004 /* WatchersView.swift in Sources */,
+				AC230ADD0000000000000005 /* WatcherSourceFields.swift in Sources */,
 				5BC100032F40000100000003 /* PromptsViewModel.swift in Sources */,
 				AABBCCDD0000000000000003 /* ScheduledTasksViewModel.swift in Sources */,
 				AB25CCDD0000000000000002 /* ProjectsService.swift in Sources */,

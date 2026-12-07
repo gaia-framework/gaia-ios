@@ -78,10 +78,17 @@ final class TextDraftNativeUITests: XCTestCase {
     }
 
     func testCancelContactPickerReturnsToDraft() {
-        app.buttons["Choose from Contacts"].tap()
-        XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 8))
-        app.buttons["Cancel"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["Choose from Contacts"].waitForExistence(timeout: 5))
+        let chooseContact = app.buttons["Choose from Contacts"]
+        chooseContact.tap()
+
+        // Contacts loads in a system sheet. The draft has its own Cancel button underneath.
+        let pickerBar = app.navigationBars.matching(NSPredicate(format: "identifier != %@", "Draft text message"))
+        let cancel = pickerBar.buttons["Cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 30), "The Contacts picker should offer Cancel")
+        cancel.tap()
+
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(chooseContact.isHittable)
         XCTAssertEqual(app.descendants(matching: .any)["Message body"].value as? String, "Draft for review")
     }
 
@@ -175,8 +182,13 @@ final class WebSourcesNativeUITests: XCTestCase {
     }
 
     private func choose(_ scenario: String) {
-        app.buttons["sources-fixture-selector"].tap()
-        app.buttons[scenario].tap()
+        let selector = app.buttons["sources-fixture-selector"]
+        selector.tap()
+        let option = app.buttons["sources-fixture-option-\(scenario)"]
+        XCTAssertTrue(option.waitForExistence(timeout: 5))
+        option.tap()
+        XCTAssertTrue(option.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(selector.label, "Fixture: \(scenario)")
     }
 
     private func capture(_ name: String) {
@@ -223,9 +235,12 @@ final class WebSourcesNativeUITests: XCTestCase {
         app.buttons["View sources"].tap()
         XCTAssertEqual(sourceLinks.count, 2)
         app.buttons["Close"].tap()
+        XCTAssertTrue(app.navigationBars["Sources"].waitForNonExistence(timeout: 5))
+
         let copy = app.buttons["chat.message.copy"]
+        XCTAssertTrue(copy.wait(for: \.isHittable, toEqual: true, timeout: 5))
         copy.tap()
-        XCTAssertEqual(copy.label, "Copied")
+        XCTAssertTrue(copy.wait(for: \.label, toEqual: "Copied", timeout: 5))
     }
 
     func testSourceOnlyAndAbsentMetadataMenus() {

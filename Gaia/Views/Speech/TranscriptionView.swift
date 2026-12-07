@@ -234,6 +234,20 @@ struct TranscriptionView: View {
             if mode == "file", let languages = model.result.languages, !languages.isEmpty {
                 Text("Detected languages: \(languages.map(\.code).joined(separator: ", "))").font(.caption).foregroundStyle(.secondary)
             }
+            if mode == "file", let segments = model.result.segments {
+                let timed = segments.filter { $0.startSeconds != nil || $0.endSeconds != nil }
+                if !timed.isEmpty {
+                    DisclosureGroup("Turn timings") {
+                        ForEach(timed, id: \.id) { segment in
+                            VStack(alignment: .leading) {
+                                Text(segment.text)
+                                Text(transcriptAnnotation(speaker: segment.speaker, start: segment.startSeconds, end: segment.endSeconds))
+                                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                            }.accessibilityElement(children: .combine)
+                        }
+                    }
+                }
+            }
             if mode == "file", let words = model.result.words {
                 TranscriptWordDetails(words: words, expanded: $showWordDetails)
             }
@@ -324,6 +338,17 @@ private struct SpeechShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
+private func transcriptAnnotation(speaker: String?, start: Double?, end: Double?) -> String {
+    let timing: String?
+    switch (start, end) {
+    case let (start?, end?): timing = String(format: "%.2f–%.2f s", start, end)
+    case let (start?, nil): timing = String(format: "From %.2f s", start)
+    case let (nil, end?): timing = String(format: "Until %.2f s", end)
+    default: timing = nil
+    }
+    return [speaker, timing].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+}
+
 struct TranscriptWordDetails: View {
     let words: [TranscriptionResult.Word]
     @Binding var expanded: Bool
@@ -337,14 +362,7 @@ struct TranscriptWordDetails: View {
     }
 
     static func detail(for word: TranscriptionResult.Word) -> String {
-        let timing: String?
-        switch (word.startSeconds, word.endSeconds) {
-        case let (start?, end?): timing = String(format: "%.2f–%.2f s", start, end)
-        case let (start?, nil): timing = String(format: "From %.2f s", start)
-        case let (nil, end?): timing = String(format: "Until %.2f s", end)
-        default: timing = nil
-        }
-        return [word.speaker, timing].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        transcriptAnnotation(speaker: word.speaker, start: word.startSeconds, end: word.endSeconds)
     }
 
     var body: some View {

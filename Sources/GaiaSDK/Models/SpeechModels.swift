@@ -74,6 +74,15 @@ public struct TranscriptionResult: Codable, Sendable {
     }
     public var text = ""
     public var languages: [Language]?
+    public struct Segment: Codable, Sendable {
+        public let id: String
+        public let text: String
+        public let speaker: String?
+        public let startSeconds: Double?
+        public let endSeconds: Double?
+    }
+
+    public var segments: [Segment]?
     public var words: [Word]?
 }
 

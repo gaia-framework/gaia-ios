@@ -30,7 +30,7 @@ keychain authentication. No provider credential belongs in the native client.
 File input supports Files import and a voice note of up to 60 seconds. Imports are copied from
 security-scoped URLs into temporary app storage. File format/size and applicable context limits
 are validated. Optional language hints, keywords, prompts, smart/verbatim, speaker labels, and
-word or turn timestamp options follow model capabilities. Expand **Word timings** for start and end times in seconds when the result includes them. Speaker labels and detected languages appear when available.
+word or turn timestamp options follow model capabilities. Expand **Word timings** for start and end times in seconds when the result includes them. Expand **Turn timings** when the model returns timed segments. Speaker labels and detected languages appear when available.
 
 Live input supports the microphone and incremental AVAudioFile replay at real-time pace,
 without speaker playback. The client waits for configured acknowledgement before starting

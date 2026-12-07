@@ -1336,6 +1336,20 @@ final class SpeechTranscriptionContractTests: XCTestCase {
         }
     }
 
+    func testTurnTimestampsSurviveDecodingAndJSONExport() throws {
+        let json = #"{"text":"Hello","segments":[{"id":"turn-1","text":"Hello","speaker":"A","startSeconds":0,"endSeconds":0.24}]}"#
+        let result = try JSONDecoder().decode(TranscriptionResult.self, from: Data(json.utf8))
+        XCTAssertNil(result.words)
+        let data = try JSONEncoder().encode(result)
+        let exported = try JSONDecoder().decode(TranscriptionResult.self, from: data)
+        let turn = try XCTUnwrap(exported.segments?.first)
+        XCTAssertEqual(turn.id, "turn-1")
+        XCTAssertEqual(turn.text, "Hello")
+        XCTAssertEqual(turn.speaker, "A")
+        XCTAssertEqual(turn.startSeconds, 0)
+        XCTAssertEqual(turn.endSeconds, 0.24)
+    }
+
     func testLiveTurnsOrderAndLatePartialsPreserveFinalText() throws {
         var items: [TranscriptionItem] = []
         for json in [

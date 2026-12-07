@@ -20,6 +20,7 @@ struct WorkflowGraphDesigner: View {
     @State private var outlineOpen = false
     @State private var managingGroups = false
     @State private var focusSerial = 0
+    @State private var scrollPosition = ScrollPosition(point: .zero)
 
     private typealias Card = WorkflowRenderCard
     private let cardSize = WorkflowCanvasPlan.cardSize
@@ -65,89 +66,85 @@ struct WorkflowGraphDesigner: View {
             let overview = nodes.count > 64 && zoom < 0.7
             let detailed = overview ? [] : nodes.filter { nodes.count <= 64 || $0.id == dragging || WorkflowCanvasPlan.frame($0, origin: origin).intersects(visible) }
             VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text(graphSummary(plan.visual.members.count)).font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Find step") { outlineOpen = true }
-                    Menu("Groups") {
-                        if editable { Button("Manage groups") { managingGroups = true } }
-                        ForEach(groups, id: \.selfIdentifier) { group in
-                            let name = group["label"]?.stringValue ?? group.selfIdentifier
-                            let collapsed = isCollapsed(group)
-                            Button((collapsed ? "Expand " : "Collapse ") + name) {
-                                toggle(group.selfIdentifier, collapsed: !collapsed)
-                            }
-                        }
-                    }.disabled(groups.isEmpty && !editable)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        Text(graphSummary(plan.visual.members.count)).font(.caption).foregroundStyle(.secondary)
+                        Spacer(minLength: 8)
+                        diagramCommands
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(graphSummary(plan.visual.members.count)).font(.caption).foregroundStyle(.secondary)
+                        diagramCommands
+                    }
                 }
                 ViewThatFits(in: .horizontal) {
-                    HStack {
-                        controls(viewport.size, extent)
-                        connectionControl(indexed[selected])
-                        Spacer()
+                    HStack(spacing: 8) {
+                        zoomControls
+                        cameraCommands(viewport.size, extent)
+                        if let active = indexed[selected] { stepCommands(active) }
                     }
-                    VStack(alignment: .leading) {
-                        controls(viewport.size, extent)
-                        connectionControl(indexed[selected])
+                    VStack(alignment: .leading, spacing: 6) {
+                        zoomControls
+                        HStack { cameraCommands(viewport.size, extent) }
+                        if let active = indexed[selected] { stepCommands(active) }
                     }
                 }
-                if let connection { Text("Choose the destination for “\(connection.outcome)”.").font(.caption) }
+                if let connection {
+                    HStack {
+                        Text("Choose a destination for “\(connection.outcome)”.").font(.subheadline)
+                        Spacer()
+                        Button("Cancel") { self.connection = nil }.buttonStyle(.bordered)
+                    }
+                }
                 if let active = indexed[selected], active.label.count > 38 || nodes.count > 64 {
                     Text(active.label).font(.caption.weight(.semibold)).foregroundStyle(.primary)
                 }
-                ScrollViewReader { reader in
-                    ScrollView([.horizontal, .vertical]) {
-                        ZStack(alignment: .topLeading) {
-                            if let active = indexed[selected] {
-                                Color.clear.frame(width: 1, height: 1)
-                                    .position(center(active, origin: origin))
-                                    .id(active.id)
-                                    .accessibilityHidden(true)
-                            }
-                            if overview, zoom >= 0.2, editable, let active = indexed[selected], active.groupId == nil {
-                                Image(systemName: "line.3.horizontal").font(.system(size: 10 / zoom))
-                                    .padding(4 / zoom).background(.regularMaterial, in: Capsule())
-                                    .position(x: center(active, origin: origin).x + cardSize.width / 2 - 9 / zoom,
-                                              y: center(active, origin: origin).y - cardSize.height / 2)
-                                    .highPriorityGesture(drag(active)).accessibilityLabel("Move " + active.label)
-                            }
-                            ForEach(detailed) { card in
-                                cardView(card, entry: plan.visual.entry)
-                                    .frame(width: cardSize.width, height: cardSize.height)
-                                    .position(center(card, origin: origin))
-                            }
+                ScrollView([.horizontal, .vertical]) {
+                    ZStack(alignment: .topLeading) {
+                        if overview, zoom >= 0.2, editable, let active = indexed[selected], active.groupId == nil {
+                            Image(systemName: "circle.grid.2x3.fill").font(.system(size: 10 / zoom))
+                                .padding(4 / zoom).background(.regularMaterial, in: Capsule())
+                                .position(x: center(active, origin: origin).x + cardSize.width / 2 - 9 / zoom,
+                                          y: center(active, origin: origin).y - cardSize.height / 2)
+                                .highPriorityGesture(drag(active)).accessibilityLabel("Move " + active.label)
                         }
-                        .frame(width: extent.width, height: extent.height, alignment: .topLeading)
-                        .contentShape(Rectangle())
-                        .scaleEffect(zoom, anchor: .topLeading)
-                        .frame(width: extent.width * zoom, height: extent.height * zoom, alignment: .topLeading)
+                        ForEach(detailed) { card in
+                            cardView(card, entry: plan.visual.entry)
+                                .frame(width: cardSize.width, height: cardSize.height)
+                                .position(center(card, origin: origin))
+                        }
                     }
-                    .onScrollGeometryChange(for: CGRect.self) { $0.visibleRect } action: { _, rect in visibleRegion = rect }
-                    .background(alignment: .topLeading) { wires(plan, region: visible, overview: overview) }
-                    .simultaneousGesture(SpatialTapGesture().onEnded { tap in
-                        guard overview else { return }
-                        let point = CGPoint(x: (tap.location.x + visibleRegion.minX) / zoom, y: (tap.location.y + visibleRegion.minY) / zoom)
-                        if let card = nodes.last(where: { WorkflowCanvasPlan.frame($0, origin: origin).contains(point) }) { choose(card) }
-                    })
-                    .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
-                        canvasSize = newSize
-                    }
-                    .accessibilityIdentifier("workflow-canvas")
-                    .onChange(of: focusSerial) { _, _ in reader.scrollTo(selected, anchor: .center) }
-                    .onAppear {
-                        if nodes.count > 8 { zoom = fitScale(viewport.size, extent) }
-                    }
-                    .simultaneousGesture(MagnifyGesture().onChanged { value in
-                        let initial = pinchStart ?? zoom
-                        pinchStart = initial
-                        zoom = max(0.005, min(2.5, initial * value.magnification))
-                    }.onEnded { _ in pinchStart = nil })
-                    .onChange(of: selected) { _, id in
-                        if dragging == nil { reader.scrollTo(id, anchor: .center) }
-                    }
-                    .background(Color(uiColor: .secondarySystemGroupedBackground))
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .frame(width: extent.width, height: extent.height, alignment: .topLeading)
+                    .contentShape(Rectangle())
+                    .scaleEffect(zoom, anchor: .topLeading)
+                    .frame(width: extent.width * zoom, height: extent.height * zoom, alignment: .topLeading)
                 }
+                .scrollPosition($scrollPosition)
+                .onScrollGeometryChange(for: CGRect.self) { $0.visibleRect } action: { _, rect in visibleRegion = rect }
+                .background(alignment: .topLeading) { wires(plan, region: visible, overview: overview) }
+                .simultaneousGesture(SpatialTapGesture().onEnded { tap in
+                    guard overview else { return }
+                    let point = CGPoint(x: (tap.location.x + visibleRegion.minX) / zoom, y: (tap.location.y + visibleRegion.minY) / zoom)
+                    if let card = nodes.last(where: { WorkflowCanvasPlan.frame($0, origin: origin).contains(point) }) { choose(card) }
+                })
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
+                    guard newSize.width > 0, newSize.height > 0 else { return }
+                    let shouldFit = canvasSize == .zero ? nodes.count > 8 : zoom == fitScale(canvasSize, extent)
+                    canvasSize = newSize
+                    if shouldFit { zoom = fitScale(newSize, extent) }
+                }
+                .accessibilityIdentifier("workflow-canvas")
+                .onChange(of: focusSerial) { _, _ in focus(indexed[selected], origin: origin) }
+                .simultaneousGesture(MagnifyGesture().onChanged { value in
+                    let initial = pinchStart ?? zoom
+                    pinchStart = initial
+                    zoom = max(0.005, min(2.5, initial * value.magnification))
+                }.onEnded { _ in pinchStart = nil })
+                .onChange(of: selected) { _, id in
+                    if dragging == nil { focus(indexed[id], origin: origin) }
+                }
+                .background(Color(uiColor: .secondarySystemGroupedBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
             }
             .sheet(isPresented: $outlineOpen) {
                 WorkflowDiagramOutline(graph: graph) { id in
@@ -174,42 +171,87 @@ struct WorkflowGraphDesigner: View {
     }
 
     private func fitScale(_ viewport: CGSize, _ extent: CGSize) -> CGFloat {
-        let area = canvasSize == .zero ? CGSize(width: viewport.width, height: max(100, viewport.height - 95)) : canvasSize
-        return max(0.005, min(1, min(area.width / extent.width, area.height / extent.height)))
+        max(0.005, min(1, min(viewport.width / extent.width, viewport.height / extent.height)))
     }
 
-    private func controls(_ viewport: CGSize, _ extent: CGSize) -> some View {
-        HStack(spacing: 4) {
-            Button {
-                zoom = max(0.005, zoom - 0.25)
-            } label: {
-                Image(systemName: "minus.magnifyingglass")
-            }
-            .accessibilityLabel("Zoom out")
-            Text(Double(zoom).formatted(.percent.precision(.fractionLength(0)))).font(.caption.monospacedDigit())
-            Button {
-                zoom = min(2.5, zoom + 0.25)
-            } label: {
-                Image(systemName: "plus.magnifyingglass")
-            }
-            .accessibilityLabel("Zoom in")
-            if editable {
-                Menu("Arrange") {
-                    Button("Left to right") { arrange(vertical: false) }
-                    Button("Top to bottom") { arrange(vertical: true) }
+    private var diagramCommands: some View {
+        HStack(spacing: 8) {
+            Button { outlineOpen = true } label: { Label("Find step", systemImage: "magnifyingglass") }
+            Menu {
+                if editable {
+                    Section("Arrange steps") {
+                        Button("Left to right") { arrange(vertical: false) }
+                        Button("Top to bottom") { arrange(vertical: true) }
+                    }
                 }
-            }
-            Button("Fit") { zoom = fitScale(viewport, extent) }
-            Button("Focus") {
-                for group in groups where group["nodeIds"]?.arrayValue?.contains(.string(selected)) == true {
-                    viewingGroups[group.selfIdentifier] = false
+                Section("Groups") {
+                    if editable { Button("Manage groups") { managingGroups = true } }
+                    ForEach(groups, id: \.selfIdentifier) { group in
+                        let name = group["label"]?.stringValue ?? group.selfIdentifier
+                        let collapsed = isCollapsed(group)
+                        Button((collapsed ? "Expand " : "Collapse ") + name) {
+                            toggle(group.selfIdentifier, collapsed: !collapsed)
+                        }
+                    }
                 }
-                zoom = max(1, zoom)
-                focusSerial += 1
-            }.disabled(!stepNodes.contains { $0.selfIdentifier == selected })
-            .accessibilityHint("Center the selected step at reading size")
+            } label: { Label("Layout", systemImage: "square.3.layers.3d") }
+            .disabled(groups.isEmpty && !editable)
+            .help("Arrange steps and manage groups")
+        }
+        .buttonStyle(.bordered)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var zoomControls: some View {
+        HStack(spacing: 0) {
+            Button { zoom = max(0.005, zoom - 0.25) } label: {
+                Image(systemName: "minus").frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Zoom out").help("Zoom out")
+            Text(Double(zoom).formatted(.percent.precision(.fractionLength(zoom < 0.01 ? 1 : 0))))
+                .font(.caption.monospacedDigit()).accessibilityIdentifier("workflow-zoom")
+            Button { zoom = min(2.5, zoom + 0.25) } label: {
+                Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Zoom in").help("Zoom in")
         }
         .buttonStyle(.borderless)
+        .background(.quaternary, in: Capsule())
+        .fixedSize()
+    }
+
+    @ViewBuilder private func cameraCommands(_ viewport: CGSize, _ extent: CGSize) -> some View {
+        Button("Fit all") { zoom = fitScale(canvasSize == .zero ? viewport : canvasSize, extent) }
+            .buttonStyle(.bordered).help("Show the entire workflow")
+        Button("Focus") {
+            for group in groups where group["nodeIds"]?.arrayValue?.contains(.string(selected)) == true {
+                viewingGroups[group.selfIdentifier] = false
+            }
+            zoom = max(1, zoom)
+            focusSerial += 1
+        }
+        .buttonStyle(.bordered)
+        .disabled(!stepNodes.contains { $0.selfIdentifier == selected })
+        .help("Center the selected step at reading size")
+        .accessibilityHint("Center the selected step at reading size")
+    }
+
+    private func stepCommands(_ card: Card) -> some View {
+        Menu {
+            Button("Inspect step", systemImage: "slider.horizontal.3", action: inspect)
+            if editable && !card.outcomes.isEmpty {
+                Section("Connect an outcome") {
+                    ForEach(card.outcomes, id: \.self) { outcome in
+                        Button(outcome.capitalized) { beginConnection(from: card.id, outcome: outcome) }
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis").frame(minWidth: 24)
+        }
+        .buttonStyle(.bordered)
+        .accessibilityLabel("Step actions")
+        .help("Actions for " + card.label)
     }
 
     private func arrange(vertical: Bool) {
@@ -223,29 +265,19 @@ struct WorkflowGraphDesigner: View {
         graph["layout"] = .object(layout)
     }
 
-    @ViewBuilder private func connectionControl(_ selectedCard: Card?) -> some View {
-        if connection != nil {
-            Button("Cancel connection") { connection = nil }
-        } else if let card = selectedCard {
-            HStack {
-                Button("Inspect", action: inspect)
-                if editable && !card.outcomes.isEmpty {
-                    Menu("Connect") {
-                        ForEach(card.outcomes, id: \.self) { outcome in
-                            Button(outcome.capitalized) { beginConnection(from: card.id, outcome: outcome) }
-                        }
-                    }
-                }
-            }
-            .buttonStyle(.borderless)
-        }
-    }
-
     private func center(_ card: Card, origin: CGPoint) -> CGPoint {
         let offset = dragging == card.id ? translation : .zero
         return CGPoint(
             x: card.origin.x - origin.x + offset.width + cardSize.width / 2,
             y: card.origin.y - origin.y + offset.height + cardSize.height / 2)
+    }
+
+    private func focus(_ card: Card?, origin: CGPoint) {
+        guard let card, canvasSize != .zero else { return }
+        let point = center(card, origin: origin)
+        scrollPosition.scrollTo(point: CGPoint(
+            x: max(0, point.x * zoom - canvasSize.width / 2),
+            y: max(0, point.y * zoom - canvasSize.height / 2)))
     }
 
     private func visibleWorld(_ viewport: CGSize) -> CGRect {
@@ -330,69 +362,79 @@ struct WorkflowGraphDesigner: View {
     }
 
     private func cardView(_ card: Card, entry: String?) -> some View {
-        HStack(spacing: 4) {
-            Button {
-                choose(card)
-            } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label(card.label, systemImage: symbol(for: card.kind)).font(.subheadline.weight(.semibold)).lineLimit(2)
-                    Text(card.groupId == nil ? (entry == card.id ? "Entry · \(card.kind)" : card.kind)
-                        : "\(card.memberCount) " + (card.memberCount == 1 ? "step" : "steps"))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { key in
-                guard editable && card.groupId == nil else { return .ignored }
-                selected = card.id
-                switch key.key {
-                case .leftArrow: move(card, dx: -16, dy: 0)
-                case .rightArrow: move(card, dx: 16, dy: 0)
-                case .upArrow: move(card, dx: 0, dy: -16)
-                case .downArrow: move(card, dx: 0, dy: 16)
-                default: return .ignored
-                }
-                return .handled
-            }
-            .accessibilityLabel(card.label)
-            .accessibilityIdentifier("workflow-node-" + card.id)
-            .accessibilityValue(selected == card.id ? "Selected, \(card.kind)" : card.kind)
-            .accessibilityHint(connection == nil ? "Select this step" : "Connect to this step")
-            if editable && card.groupId == nil {
-                Image(systemName: "line.3.horizontal")
-                    .foregroundStyle(.secondary)
-                    .frame(width: 44, height: 44)
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Button {
+                    choose(card)
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(card.label).font(.subheadline.weight(.semibold)).lineLimit(2)
+                        Label(card.groupId == nil ? (entry == card.id ? "Entry · \(card.kind)" : card.kind)
+                            : "\(card.memberCount) " + (card.memberCount == 1 ? "step" : "steps"), systemImage: symbol(for: card.kind))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
-                    .highPriorityGesture(drag(card))
-                    .accessibilityHidden(true)
+                }
+                .buttonStyle(.plain)
+                .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { key in
+                    guard editable && card.groupId == nil else { return .ignored }
+                    selected = card.id
+                    switch key.key {
+                    case .leftArrow: move(card, dx: -16, dy: 0)
+                    case .rightArrow: move(card, dx: 16, dy: 0)
+                    case .upArrow: move(card, dx: 0, dy: -16)
+                    case .downArrow: move(card, dx: 0, dy: 16)
+                    default: return .ignored
+                    }
+                    return .handled
+                }
+                .accessibilityLabel(card.label)
+                .accessibilityIdentifier("workflow-node-" + card.id)
+                .accessibilityValue(selected == card.id ? "Selected, \(card.kind)" : card.kind)
+                .accessibilityHint(connection == nil ? "Select this step" : "Connect to this step")
+                if editable && card.groupId == nil {
+                    Image(systemName: "circle.grid.2x3.fill")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                        .highPriorityGesture(drag(card))
+                        .help("Drag to move " + card.label)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.leading, 10)
+            .padding(.trailing, 4)
+            if !card.outcomes.isEmpty {
+                Divider()
+                HStack(spacing: 0) {
+                    ForEach(card.outcomes, id: \.self) { outcome in
+                        Button {
+                            selected = card.id
+                            beginConnection(from: card.id, outcome: outcome)
+                        } label: {
+                            Text(outcome.capitalized)
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1).minimumScaleFactor(0.8)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(!editable)
+                        .accessibilityLabel("Connect " + outcome + " from " + card.label)
+                        .accessibilityHint("Choose the destination step for this outcome")
+                    }
+                }
+                .background(Color.accentColor.opacity(0.05))
             }
         }
-        .padding(.leading, 10)
-        .padding(.trailing, card.outcomes.isEmpty ? 8 : 55)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
         .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 10))
         .overlay(
             RoundedRectangle(cornerRadius: 10).stroke(
                 selected == card.id ? Color.accentColor : Color.secondary.opacity(0.45),
                 lineWidth: selected == card.id ? 2.5 : 1)
         )
-        .overlay(alignment: .trailing) {
-            VStack(alignment: .trailing, spacing: 0) {
-                ForEach(card.outcomes, id: \.self) { outcome in
-                    Button(outcome.capitalized) {
-                        selected = card.id
-                        beginConnection(from: card.id, outcome: outcome)
-                    }
-                    .font(.caption2.weight(.medium))
-                    .frame(height: 26)
-                    .buttonStyle(.borderless)
-                    .disabled(!editable)
-                    .accessibilityLabel("Connect " + outcome + " from " + card.label)
-                }
-            }
-            .padding(.trailing, 8)
-        }
         .contextMenu {
             if let group = card.groupId {
                 Button("Expand group") { toggle(group, collapsed: false) }
@@ -624,7 +666,7 @@ private struct WorkflowDiagramOutline: View {
                     }
                 }
             }
-            .searchable(text: $query, prompt: "Name, step type or group")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Name, step type or group")
             .navigationTitle("Step outline").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }
         }

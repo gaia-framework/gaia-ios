@@ -127,7 +127,7 @@ struct WorkflowResourcePicker: View {
                         }
                     }
                 }
-                .searchable(text: $search)
+                .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always))
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -138,7 +138,7 @@ struct WorkflowResourcePicker: View {
                         }
                     }
                 }
-            }.presentationDetents([.medium, .large])
+            }
         }
     }
 

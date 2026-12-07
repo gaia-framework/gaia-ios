@@ -67,13 +67,10 @@ private struct WorkflowFeedback: View {
     }
 }
 
-private struct WorkflowLibraryRoute: Hashable {
-    let id: String
-}
-
 struct WorkflowsView: View {
     let service: WorkflowsService
     let destination: AppRouter.WorkflowDestination?
+    let navigate: (AppRouter.WorkflowDestination) -> Void
     @State private var items: [GaiaWorkflow] = []
     @State private var loadingLibrary = true
     @State private var libraryFailed = false
@@ -86,13 +83,12 @@ struct WorkflowsView: View {
     @State private var importing = false
     @State private var importedTemplate: GaiaWorkflowTemplate?
     @State private var bindings: [String: String] = [:]
-    @State private var next: String?
     @StateObject private var action = WorkflowAction()
 
     var body: some View {
         switch destination {
-        case .definition(let id): WorkflowEditor(service: service, id: id)
-        case .execution(let id): WorkflowRunView(service: service, id: id)
+        case .definition(let id): WorkflowEditor(service: service, id: id, navigate: navigate)
+        case .execution(let id): WorkflowRunView(navigate: navigate, service: service, id: id)
         case nil: library
         }
     }
@@ -131,7 +127,7 @@ struct WorkflowsView: View {
                                 projectId: project.isEmpty ? nil : project)
                             updateSavedItem(item)
                             self.importedTemplate = nil
-                            next = item.id
+                            navigate(.definition(item.id))
                         }
                     }.disabled(
                         action.busy || name.isEmpty
@@ -159,7 +155,7 @@ struct WorkflowsView: View {
                                 name: name, draft: draft, projectId: project.isEmpty ? nil : project)
                             updateSavedItem(item)
                             adding = false
-                            next = item.id
+                            navigate(.definition(item.id))
                             name = ""
                         }
                     }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || action.busy)
@@ -167,7 +163,7 @@ struct WorkflowsView: View {
             }
             Section("Saved workflows") {
                 ForEach(items) { item in
-                    NavigationLink(value: WorkflowLibraryRoute(id: item.id)) {
+                    NavigationLink(value: GaiaTabShellView.MoreRoute.workflows(.definition(item.id))) {
                         VStack(alignment: .leading) {
                             Text(item.name).font(.headline)
                             Text(
@@ -194,7 +190,7 @@ struct WorkflowsView: View {
             }
         }
         .navigationTitle("Workflows")
-        .searchable(text: $search)
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search workflows")
         .toolbar {
             Button {
                 importing = true
@@ -229,9 +225,6 @@ struct WorkflowsView: View {
             } catch { action.error = error.localizedDescription }
         }
         .refreshable { await load() }
-        .navigationDestination(for: WorkflowLibraryRoute.self) { route in
-            WorkflowEditor(service: service, id: route.id, onChangeWorkflow: updateSavedItem)
-        }
         .task(id: [filter, search]) {
             items = []
             cursor = nil
@@ -239,9 +232,6 @@ struct WorkflowsView: View {
             if !search.isEmpty { try? await Task.sleep(nanoseconds: 250_000_000) }
             guard !Task.isCancelled else { return }
             await load()
-        }
-        .navigationDestination(isPresented: Binding(get: { next != nil }, set: { if !$0 { next = nil } })) {
-            if let next { WorkflowEditor(service: service, id: next, onChangeWorkflow: updateSavedItem) }
         }
     }
 
@@ -315,7 +305,7 @@ private let knownSteps = [
 private struct WorkflowEditor: View {
     let service: WorkflowsService
     let id: String
-    var onChangeWorkflow: (GaiaWorkflow) -> Void = { _ in }
+    let navigate: (AppRouter.WorkflowDestination) -> Void
     @State private var confirmArchive = false
     @State private var focusedDesigner = false
     @State private var inspectingStep = false
@@ -341,7 +331,6 @@ private struct WorkflowEditor: View {
     @State private var version = 0
     @State private var exported: WorkflowTemplateFile?
     @State private var exporting = false
-    @State private var next: String?
     @State private var triggerKind = "watcher"
     @State private var triggerId = ""
     @State private var eventType = ""
@@ -496,9 +485,6 @@ private struct WorkflowEditor: View {
             if case .failure(let error) = result { action.error = error.localizedDescription }
         }
         .task { do { try await load() } catch { if !Task.isCancelled { action.error = error.localizedDescription } } }
-        .navigationDestination(isPresented: Binding(get: { next != nil }, set: { if !$0 { next = nil } })) {
-            if let next { WorkflowRunView(service: service, id: next) }
-        }
     }
 
     @ViewBuilder private func draftActions(_ workflow: GaiaWorkflow) -> some View {
@@ -820,16 +806,14 @@ private struct WorkflowEditor: View {
                             id, input: value, version: version, runtimeProfile: runtime.isEmpty ? nil : runtime,
                             key: key)
                         executions.insert(run, at: 0)
-                        next = run.id
+                        navigate(.execution(run.id))
                     }
                 }.disabled(action.busy)
             }
         }
         Section("Execution history") {
             ForEach(executions) { run in
-                NavigationLink {
-                    WorkflowRunView(service: service, id: run.id)
-                } label: {
+                NavigationLink(value: GaiaTabShellView.MoreRoute.workflows(.execution(run.id))) {
                     VStack(alignment: .leading) {
                         Text(run.status.capitalized)
                         Text(run.createdAt).font(.caption).foregroundStyle(.secondary)
@@ -863,7 +847,7 @@ private struct WorkflowEditor: View {
         graph = item.draft
         resources = item.resourceBindings ?? [:]
         capabilities = caps
-        onChangeWorkflow(item)
+
         if !supportedSteps.contains(kind) { kind = supportedSteps.first ?? "" }
         selected = graph["entry"]?.stringValue ?? ""
         executions = runsRead.executions
@@ -922,7 +906,7 @@ private struct WorkflowEditor: View {
         conflictingDraft = nil
         reviewPublication = false
         action.notice = "Workflow archived."
-        onChangeWorkflow(item)
+
     }
 
     private func validate() async throws -> Bool {
@@ -954,7 +938,7 @@ private struct WorkflowEditor: View {
             pendingPublication = nil
             let published = saved.recordingPublication(result)
             self.workflow = published
-            onChangeWorkflow(published)
+
             reviewPublication = false
             action.notice = "Published version \(result.version)."
             try await reloadVersions()
@@ -968,7 +952,7 @@ private struct WorkflowEditor: View {
             let item = try await service.save(
                 id, definition: graph, resourceBindings: resources, revision: workflow.revision)
             self.workflow = item
-            onChangeWorkflow(item)
+
             return item
         } catch let error as NetworkError {
             switch error {
@@ -1389,6 +1373,7 @@ private struct WorkflowWatcherLinks: View {
 }
 
 private struct WorkflowRunView: View {
+    let navigate: (AppRouter.WorkflowDestination) -> Void
     let service: WorkflowsService
     let id: String
     @State private var execution: GaiaWorkflowExecution?
@@ -1403,7 +1388,6 @@ private struct WorkflowRunView: View {
     @State private var confirmCancel = false
     @State private var confirmRerun = false
     @State private var repeatOccurrence: GaiaWorkflowStep?
-    @State private var rerunId: String?
     @State private var evidence = ""
     @State private var refreshError: String?
     @State private var refreshGeneration = 0
@@ -1443,10 +1427,10 @@ private struct WorkflowRunView: View {
                     LabeledContent("Version", value: String(execution.version))
                     LabeledContent("Runtime", value: execution.runtimeProfile)
                     if let parent = execution.parentExecutionId {
-                        NavigationLink("Open parent execution") { WorkflowRunView(service: service, id: parent) }
+                        NavigationLink("Open parent execution", value: GaiaTabShellView.MoreRoute.workflows(.execution(parent)))
                     }
                     if let original = execution.rerunOfExecutionId {
-                        NavigationLink("Open original execution") { WorkflowRunView(service: service, id: original) }
+                        NavigationLink("Open original execution", value: GaiaTabShellView.MoreRoute.workflows(.execution(original)))
                     }
                     if let reason = execution.reason { Text(reason) }
                     if let binding = execution.binding {
@@ -1561,9 +1545,7 @@ private struct WorkflowRunView: View {
                 if !children.isEmpty {
                     Section("Child executions") {
                         ForEach(children) { child in
-                            NavigationLink {
-                                WorkflowRunView(service: service, id: child.id)
-                            } label: {
+                            NavigationLink(value: GaiaTabShellView.MoreRoute.workflows(.execution(child.id))) {
                                 VStack(alignment: .leading) {
                                     Text(child.status.capitalized)
                                     Text(child.createdAt).font(.caption)
@@ -1621,12 +1603,12 @@ private struct WorkflowRunView: View {
             }
         }
         .refreshable { _ = await refreshSnapshot() }
-        .navigationDestination(isPresented: Binding(get: { rerunId != nil }, set: { if !$0 { rerunId = nil } })) {
-            if let rerunId { WorkflowRunView(service: service, id: rerunId) }
-        }
         .alert("Run this version again?", isPresented: $confirmRerun) {
             Button("Run again") {
-                action.run("rerun-" + id) { key in rerunId = try await service.rerun(id, key: key).id }
+                action.run("rerun-" + id) { key in
+                    let run = try await service.rerun(id, key: key)
+                    navigate(.execution(run.id))
+                }
             }
             Button("Cancel", role: .cancel) {}
         } message: {

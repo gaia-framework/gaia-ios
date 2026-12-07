@@ -396,8 +396,10 @@ struct GaiaTabShellView: View {
                 case .watchers(let id, _):
                     WatchersView(service: services.watchersService, tools: services.toolService, devices: services.connectedDeviceService, initialID: id)
                 case .workflows(let destination):
-                    WorkflowsView(service: services.workflowsService, destination: destination)
-                        .id(OAuthCredentialState.shared.currentAuthority)
+                    WorkflowsView(service: services.workflowsService, destination: destination) {
+                        morePath.append(.workflows($0))
+                    }
+                    .id(OAuthCredentialState.shared.currentAuthority)
                 case .tasks:
                     ScheduledTasksView(services: services)
                 case .notifications:

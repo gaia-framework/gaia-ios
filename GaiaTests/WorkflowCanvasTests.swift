@@ -46,6 +46,28 @@ final class WorkflowCanvasTests: XCTestCase {
         XCTAssertEqual(path.last, CGPoint(x: 100, y: 220))
     }
 
+    func testDecisionWiresLeaveTheCenterOfEachOutcomeAndMeetTheTargetBoundary() {
+        let nodes: [JSONValue] = [
+            .object(["id": .string("source"), "kind": .string("decision")]),
+            .object(["id": .string("yes"), "kind": .string("output")]),
+            .object(["id": .string("no"), "kind": .string("output")]),
+        ]
+        let edges: [JSONValue] = [("approve", "yes"), ("reject", "no")].map { outcome, to in
+            .object(["from": .string("source"), "to": .string(to), "outcome": .string(outcome)])
+        }
+        for compact in [true, false] {
+            let plan = WorkflowCanvasPlan(["nodes": .array(nodes), "edges": .array(edges)], overrides: [:], compact: compact)
+            let source = plan.frames[0]
+            for (index, wire) in plan.wires.enumerated() {
+                let x = source.minX + source.width * (CGFloat(index) + 0.5) / 2
+                XCTAssertEqual(wire.points.first, CGPoint(x: x, y: source.maxY))
+                let target = plan.frames[index + 1]
+                XCTAssertEqual(wire.points.last, compact ? CGPoint(x: target.midX, y: target.minY) : CGPoint(x: target.minX, y: target.midY))
+                XCTAssertTrue(zip(wire.points, wire.points.dropFirst()).allSatisfy { $0.x == $1.x || $0.y == $1.y })
+            }
+        }
+    }
+
     func testCollapsedGroupKeepsEntryAndExternalRoutesAndCanBeRevealedLocally() throws {
         let data = Data(#"{"entry":"a","nodes":[{"id":"a"},{"id":"b"},{"id":"c"},{"id":"@group/work"}],"edges":[{"id":"ab","from":"a","outcome":"success","to":"b"},{"id":"bc","from":"b","outcome":"approve","to":"c","future":true}],"groups":[{"id":"work","label":"Review","nodeIds":["a","b"],"collapsed":true}]}"#.utf8)
         let graph = try JSONDecoder().decode([String: JSONValue].self, from: data)

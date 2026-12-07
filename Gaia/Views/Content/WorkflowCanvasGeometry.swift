@@ -95,30 +95,18 @@ enum WorkflowCanvasGeometry {
         lane: CGFloat, offset: CGFloat, horizontal: Bool? = nil) -> [CGPoint] {
         let dx = target.x - center.x, dy = target.y - center.y
         let across = horizontal ?? (abs(dx) / card.width >= abs(dy) / card.height)
-        let forward = across ? CGPoint(x: dx >= 0 ? 1 : -1, y: 0) : CGPoint(x: 0, y: dy >= 0 ? 1 : -1)
-        let side = CGPoint(x: -forward.y, y: forward.x)
-        func local(_ p: CGPoint) -> CGPoint {
-            CGPoint(x: p.x * forward.x + p.y * forward.y, y: p.x * side.x + p.y * side.y)
-        }
-        func world(_ p: CGPoint) -> CGPoint {
-            CGPoint(x: p.x * forward.x + p.y * side.x, y: p.x * forward.y + p.y * side.y)
-        }
-        let half = (across ? card.width : card.height) / 2
-        let source = local(center), destination = local(target)
-        let port = CGPoint(x: source.x + half, y: source.y + min(26, max(-26, offset)))
-        let inlet = CGPoint(x: destination.x - half, y: destination.y)
-        let obstacles = frames.map { rect in
-            let a = local(rect.origin), b = local(CGPoint(x: rect.maxX, y: rect.maxY))
-            return CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
-        }
-        return route(port, inlet, obstacles, lane: lane).map(world)
+        let source = CGPoint(x: center.x + offset, y: center.y + card.height / 2)
+        let direction = across ? CGVector(dx: dx >= 0 ? 1 : -1, dy: 0) : CGVector(dx: 0, dy: dy >= 0 ? 1 : -1)
+        let inlet = CGPoint(x: target.x - direction.dx * card.width / 2, y: target.y - direction.dy * card.height / 2)
+        return route(source, inlet, frames, lane: lane, exit: CGVector(dx: 0, dy: 1), entry: direction)
     }
 
-    static func route(_ output: CGPoint, _ input: CGPoint, _ cards: [CGRect], lane: CGFloat) -> [CGPoint] {
+    static func route(_ output: CGPoint, _ input: CGPoint, _ cards: [CGRect], lane: CGFloat,
+                      exit: CGVector = CGVector(dx: 1, dy: 0), entry: CGVector = CGVector(dx: 1, dy: 0)) -> [CGPoint] {
         let obstacles = cards.map { $0.insetBy(dx: -9, dy: -9) }
-        let start = CGPoint(x: output.x + 15 + lane * 4, y: output.y)
-        let end = CGPoint(x: input.x - 15 - lane * 4, y: input.y)
-        let middle = (start.x + end.x) / 2
+        let clearance = 15 + lane * 4
+        let start = CGPoint(x: output.x + exit.dx * clearance, y: output.y + exit.dy * clearance)
+        let end = CGPoint(x: input.x - entry.dx * clearance, y: input.y - entry.dy * clearance)
         func clear(_ a: CGPoint, _ b: CGPoint) -> Bool {
             !obstacles.contains { rect in
                 if a.x == b.x {
@@ -127,9 +115,11 @@ enum WorkflowCanvasGeometry {
                 return a.y > rect.minY && a.y < rect.maxY && max(a.x, b.x) > rect.minX && min(a.x, b.x) < rect.maxX
             }
         }
-        let direct = [start, CGPoint(x: middle, y: start.y), CGPoint(x: middle, y: end.y), end]
-        if start.x <= end.x && zip(direct, direct.dropFirst()).allSatisfy({ clear($0.0, $0.1) }) {
-            return [output] + direct + [input]
+        let middle = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
+        let across = [start, CGPoint(x: middle.x, y: start.y), CGPoint(x: middle.x, y: end.y), end]
+        let down = [start, CGPoint(x: start.x, y: middle.y), CGPoint(x: end.x, y: middle.y), end]
+        for path in (entry.dx == 0 ? [down, across] : [across, down]) {
+            if zip(path, path.dropFirst()).allSatisfy({ clear($0.0, $0.1) }) { return [output] + path + [input] }
         }
         let xs = Set(obstacles.flatMap { [$0.minX, $0.maxX] } + [start.x, end.x]).sorted()
         let ys = Set(obstacles.flatMap { [$0.minY, $0.maxY] } + [start.y, end.y]).sorted()
@@ -272,7 +262,9 @@ final class WorkflowCanvasPlan {
         let edges: [WorkflowRenderEdge] = visual.edges.compactMap { item in
             guard let from = indexed[item["from"]?.stringValue ?? ""], let to = indexed[item["to"]?.stringValue ?? ""] else { return nil }
             let lane = CGFloat(from.outcomes.firstIndex(of: item["outcome"]?.stringValue ?? "") ?? 0)
-            return WorkflowRenderEdge(source: from.id, target: to.id, lane: lane, offset: (lane - CGFloat(from.outcomes.count - 1) / 2) * 20)
+            let count = max(1, from.outcomes.count)
+            let offset = ((lane + 0.5) / CGFloat(count) - 0.5) * Self.cardSize.width
+            return WorkflowRenderEdge(source: from.id, target: to.id, lane: lane, offset: offset)
         }
         let horizontal = Self.preferredAxis(edges, indexed: indexed)
         self.horizontal = horizontal

@@ -41,6 +41,20 @@ struct WorkflowGroupProjection {
     }
 }
 
+struct WorkflowCanvasZoom {
+    let fit: CGFloat
+    var range: ClosedRange<CGFloat> { min(0.005, fit)...2.5 }
+
+    init(viewport: CGSize, extent: CGSize) {
+        let ratio = min(viewport.width / extent.width, viewport.height / extent.height)
+        fit = ratio.isFinite && ratio > 0 ? min(1, ratio) : 1
+    }
+
+    func constrained(_ proposed: CGFloat) -> CGFloat {
+        min(range.upperBound, max(range.lowerBound, proposed))
+    }
+}
+
 enum WorkflowCanvasGeometry {
     /// Leave room for reverse edges and for panning past a node at the edge of the layout.
     static func bounds(origins: [CGPoint], cardSize: CGSize) -> CGRect {

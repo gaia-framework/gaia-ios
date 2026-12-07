@@ -3,6 +3,26 @@ import XCTest
 @testable import Gaia
 
 final class WorkflowCanvasTests: XCTestCase {
+    func testFitAndManualZoomCanShowEveryStepInAWideLinearWorkflow() {
+        let nodes = (0..<256).map { JSONValue.object(["id": .string("s" + String($0))]) }
+        let edges = (1..<256).map { JSONValue.object(["from": .string("s" + String($0 - 1)), "to": .string("s" + String($0))]) }
+        let positions = WorkflowCanvasGeometry.positions(["nodes": .array(nodes), "edges": .array(edges)])
+        let extent = WorkflowCanvasGeometry.bounds(origins: Array(positions.values), cardSize: WorkflowCanvasPlan.cardSize).size
+        let viewport = CGSize(width: 360, height: 620)
+        let scales = WorkflowCanvasZoom(viewport: viewport, extent: extent)
+
+        XCTAssertLessThan(scales.fit, 0.005)
+        XCTAssertEqual(extent.width * scales.fit, viewport.width, accuracy: 0.0001)
+        XCTAssertLessThanOrEqual(extent.height * scales.fit, viewport.height)
+        XCTAssertEqual(scales.constrained(scales.fit / 2), scales.fit)
+        XCTAssertEqual(scales.constrained(scales.fit * 1.1), scales.fit * 1.1)
+        XCTAssertEqual(scales.constrained(3), 2.5)
+
+        let smallGraph = WorkflowCanvasZoom(viewport: viewport, extent: CGSize(width: 200, height: 150))
+        XCTAssertEqual(smallGraph.fit, 1)
+        XCTAssertEqual(smallGraph.constrained(0), 0.005)
+    }
+
     func testPendingConnectionRequiresItsOriginalEditableDocumentAndPort() throws {
         let source = #"{"entry":"gate","nodes":[{"id":"gate","kind":"decision","timeoutMs":100},{"id":"done","kind":"output"}],"edges":[]}"#
         let graph = try JSONDecoder().decode([String: JSONValue].self, from: Data(source.utf8))

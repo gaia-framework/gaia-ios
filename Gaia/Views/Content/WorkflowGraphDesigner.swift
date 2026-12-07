@@ -77,11 +77,12 @@ struct WorkflowGraphDesigner: View {
             let plan = cache.plan(for: graph, overrides: viewingGroups, compact: sizeClass == .compact)
             let nodes = plan.cards, indexed = plan.indexed
             let origin = plan.bounds.origin, extent = plan.bounds.size
+            let scales = WorkflowCanvasZoom(viewport: canvasSize == .zero ? viewport.size : canvasSize, extent: extent)
             let visible = visibleWorld(viewport.size)
             let overview = nodes.count > 64 && zoom < 0.7
             let detailed = overview ? [] : nodes.filter { nodes.count <= 64 || $0.id == dragging || WorkflowCanvasPlan.frame($0, origin: origin).intersects(visible) }
             VStack(alignment: .leading, spacing: 8) {
-                canvasToolbar(plan: plan, viewport: viewport.size)
+                canvasToolbar(plan: plan, viewport: viewport.size, scales: scales)
                 if let connection {
                     HStack {
                         Text("Choose a destination for “\(connection.outcome)”.").font(.subheadline)
@@ -129,9 +130,9 @@ struct WorkflowGraphDesigner: View {
                 })
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
                     guard newSize.width > 0, newSize.height > 0 else { return }
-                    let shouldFit = canvasSize == .zero ? nodes.count > 8 : zoom == fitScale(canvasSize, extent)
+                    let shouldFit = canvasSize == .zero ? nodes.count > 8 : zoom == scales.fit
                     canvasSize = newSize
-                    if shouldFit { zoom = fitScale(newSize, extent) }
+                    if shouldFit { zoom = WorkflowCanvasZoom(viewport: newSize, extent: extent).fit }
                 }
                 .accessibilityIdentifier("workflow-canvas")
                 .onChange(of: focusSerial) { _, _ in focus(indexed[selected], origin: origin) }
@@ -139,7 +140,7 @@ struct WorkflowGraphDesigner: View {
                     let anchor = pinchStart ?? ZoomAnchor(initialScale: zoom, location: value.startLocation,
                                                            offset: visibleRegion.origin)
                     if pinchStart == nil { pinchStart = anchor }
-                    setZoom(anchor.initialScale * value.magnification, around: anchor)
+                    setZoom(anchor.initialScale * value.magnification, around: anchor, scales: scales)
                 }.onEnded { _ in
                     if let pinchStart {
                         scrollPosition.scrollTo(point: pinchStart.scrollOffset(at: zoom))
@@ -170,11 +171,11 @@ struct WorkflowGraphDesigner: View {
         }
     }
 
-    private func canvasToolbar(plan: WorkflowCanvasPlan, viewport: CGSize) -> some View {
+    private func canvasToolbar(plan: WorkflowCanvasPlan, viewport: CGSize, scales: WorkflowCanvasZoom) -> some View {
         let summary = Text(graphSummary(plan.visual.members.count)).font(.caption).foregroundStyle(.secondary)
         let camera = HStack(spacing: 8) {
-            zoomControls
-            cameraCommands(viewport, plan.bounds.size)
+            zoomControls(scales)
+            cameraCommands(scales)
             if let active = plan.indexed[selected], active.groupId == nil { stepCommands(active) }
         }
         return ViewThatFits(in: .horizontal) {
@@ -186,7 +187,7 @@ struct WorkflowGraphDesigner: View {
                 camera.fixedSize()
             }
             if dynamicTypeSize.isAccessibilitySize || viewport.height < 280 {
-                compactCanvasToolbar(plan, viewport: viewport)
+                compactCanvasToolbar(plan, scales: scales)
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     ViewThatFits(in: .horizontal) {
@@ -203,9 +204,9 @@ struct WorkflowGraphDesigner: View {
                     ViewThatFits(in: .horizontal) {
                         camera.fixedSize()
                         VStack(alignment: .leading, spacing: 6) {
-                            zoomControls
+                            zoomControls(scales)
                             HStack(spacing: 8) {
-                                cameraCommands(viewport, plan.bounds.size)
+                                cameraCommands(scales)
                                 if let active = plan.indexed[selected], active.groupId == nil { stepCommands(active) }
                             }
                         }
@@ -215,14 +216,14 @@ struct WorkflowGraphDesigner: View {
         }
     }
 
-    private func compactCanvasToolbar(_ plan: WorkflowCanvasPlan, viewport: CGSize) -> some View {
+    private func compactCanvasToolbar(_ plan: WorkflowCanvasPlan, scales: WorkflowCanvasZoom) -> some View {
         HStack(spacing: 8) {
-            zoomControls
+            zoomControls(scales)
             Spacer(minLength: 4)
             Menu {
                 Section(graphSummary(plan.visual.members.count)) {
                     diagramCommandItems
-                    cameraCommands(viewport, plan.bounds.size)
+                    cameraCommands(scales)
                 }
                 if let active = plan.indexed[selected], active.groupId == nil {
                     if editable {
@@ -246,10 +247,6 @@ struct WorkflowGraphDesigner: View {
         let steps = stepNodes.count, connections = graph["edges"]?.arrayValue?.count ?? 0
         return "\(steps) step" + (steps == 1 ? "" : "s") + (hidden == 0 ? "" : " · \(hidden) hidden")
             + " · \(connections) connection" + (connections == 1 ? "" : "s")
-    }
-
-    private func fitScale(_ viewport: CGSize, _ extent: CGSize) -> CGFloat {
-        max(0.005, min(1, min(viewport.width / extent.width, viewport.height / extent.height)))
     }
 
     private var diagramCommands: some View {
@@ -284,31 +281,31 @@ struct WorkflowGraphDesigner: View {
         }
     }
 
-    private func setZoom(_ requested: CGFloat, around anchor: ZoomAnchor) {
-        let scale = max(0.005, min(2.5, requested))
+    private func setZoom(_ requested: CGFloat, around anchor: ZoomAnchor, scales: WorkflowCanvasZoom) {
+        let scale = scales.constrained(requested)
         guard scale != zoom else { return }
         zoomAnchor = anchor
         zoom = scale
     }
 
-    private func zoomBy(_ delta: CGFloat) {
+    private func zoomBy(_ delta: CGFloat, scales: WorkflowCanvasZoom) {
         let center = CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2)
-        setZoom(zoom + delta, around: ZoomAnchor(initialScale: zoom, location: center, offset: visibleRegion.origin))
+        setZoom(zoom + delta, around: ZoomAnchor(initialScale: zoom, location: center, offset: visibleRegion.origin), scales: scales)
     }
 
-    private var zoomControls: some View {
+    private func zoomControls(_ scales: WorkflowCanvasZoom) -> some View {
         HStack(spacing: 0) {
-            Button { zoomBy(-0.25) } label: {
+            Button { zoomBy(-0.25, scales: scales) } label: {
                 Image(systemName: "minus").frame(width: 44, height: 44).contentShape(Rectangle())
             }
-            .disabled(zoom <= 0.005)
+            .disabled(zoom <= scales.range.lowerBound)
             .accessibilityLabel("Zoom out").help("Zoom out")
             Text(Double(zoom).formatted(.percent.precision(.fractionLength(zoom < 0.01 ? 1 : 0))))
                 .font(.caption.monospacedDigit()).accessibilityIdentifier("workflow-zoom")
-            Button { zoomBy(0.25) } label: {
+            Button { zoomBy(0.25, scales: scales) } label: {
                 Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle())
             }
-            .disabled(zoom >= 2.5)
+            .disabled(zoom >= scales.range.upperBound)
             .accessibilityLabel("Zoom in").help("Zoom in")
         }
         .buttonStyle(.borderless)
@@ -316,8 +313,8 @@ struct WorkflowGraphDesigner: View {
         .fixedSize()
     }
 
-    @ViewBuilder private func cameraCommands(_ viewport: CGSize, _ extent: CGSize) -> some View {
-        Button("Fit all") { zoom = fitScale(canvasSize == .zero ? viewport : canvasSize, extent) }
+    @ViewBuilder private func cameraCommands(_ scales: WorkflowCanvasZoom) -> some View {
+        Button("Fit all") { zoom = scales.fit }
             .buttonStyle(.bordered).help("Show the entire workflow")
         Button("Focus") {
             for group in groups where group["nodeIds"]?.arrayValue?.contains(.string(selected)) == true {

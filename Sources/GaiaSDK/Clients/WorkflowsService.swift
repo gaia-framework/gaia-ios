@@ -315,6 +315,13 @@ public final class WorkflowsService: Sendable {
         try await update(id, changes: ["status": .string("archived")], revision: revision)
     }
 
+    /// Archive the exact workflow revision and publication that the owner reviewed.
+    public func archive(_ workflow: GaiaWorkflow) async throws -> GaiaWorkflow {
+        let tag = "\"\(workflow.revision)-\(workflow.publishedVersion ?? 0)\""
+        return try await read(.updateWorkflow(id: workflow.id), Record.self, body: .object(["status": .string("archived")]),
+                              headers: ["If-Match": tag]).workflow
+    }
+
     public func exportTemplate(_ id: String, version: Int? = nil) async throws -> GaiaWorkflowTemplate {
         let query = version.map { [URLQueryItem(name: "version", value: String($0))] } ?? []
         return try await read(.exportWorkflowTemplate(id: id), Template.self, query: query).template
@@ -568,8 +575,10 @@ public final class WorkflowsService: Sendable {
         try await read(.listWorkflowBindings(id: id), Triggers.self).bindings
     }
 
-    public func bind(_ id: String, body: [String: JSONValue]) async throws -> GaiaWorkflowBinding {
-        try await read(.createWorkflowBinding(id: id), Trigger.self, body: .object(body)).binding
+    /// Reuse the same key when retrying the same binding after an interrupted response.
+    public func bind(_ id: String, body: [String: JSONValue], key: String = UUID().uuidString) async throws -> GaiaWorkflowBinding {
+        try await read(.createWorkflowBinding(id: id), Trigger.self, body: .object(body),
+                       headers: ["Idempotency-Key": key]).binding
     }
 
     public func deliverWebhook(_ id: String, bindingId: String, payload: [String: JSONValue], deliveryKey: String)

@@ -2577,3 +2577,67 @@ final class ComputersContractTests: XCTestCase {
         XCTAssertThrowsError(try control.validate("a", .init(viewId:"view",generation:2,parentRunId:"parent")))
     }
 }
+
+private final class WorkflowExecutionDetailsTransport: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let status: Int
+        let body: String
+        switch url.path {
+        case "/api/v1/workflows/w/versions/1":
+            status = 403
+            body = #"{"error":"Version unavailable"}"#
+        case "/api/v1/tool-operations/gone/approval":
+            status = 404
+            body = #"{"error":"Approval unavailable"}"#
+        case "/api/v1/tool-operations/current/approval":
+            status = 200
+            body = #"{"approval":{"id":"current","name":"tool","stepId":"s","status":"pending","requestHash":"hash","argumentsPreview":{}}}"#
+        case "/api/v1/workflow-executions":
+            status = 200
+            body = #"{"executions":[],"nextCursor":null}"#
+        default:
+            XCTFail("Unexpected workflow detail request: " + url.path)
+            client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
+            return
+        }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!,
+                            cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+final class WorkflowExecutionDetailsTests: XCTestCase {
+    @MainActor func testFailedVersionAndApprovalAreIsolatedAndCurrentApprovalCanRecover() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WorkflowExecutionDetailsTransport.self]
+        let api = GaiaClient(endpoint: URL(string: "https://workspace.test/api/v1")!,
+                             session: URLSession(configuration: config)) { _ in "fixture" }
+        let json = #"{"id":"run","workflowId":"w","version":1,"runtimeProfile":"native","status":"waiting","input":{},"createdAt":"2026-12-07","sequence":3}"#
+        let execution = try JSONDecoder().decode(GaiaWorkflowExecution.self, from: Data(json.utf8))
+        func step(kind: String, operation: String) throws -> GaiaWorkflowStep {
+            let object: [String: Any] = ["id": "s", "nodeId": "n", "kind": kind, "status": "waiting", "operationId": operation, "attempts": 1]
+            return try JSONDecoder().decode(GaiaWorkflowStep.self, from: JSONSerialization.data(withJSONObject: object))
+        }
+        let parallel = try step(kind: "parallel", operation: "parent")
+        let missing = try await WorkflowExecutionDetails.load(service: api.workflows, execution: execution,
+            steps: [parallel, try step(kind: "tool", operation: "gone")], cachedVersion: nil)
+        XCTAssertEqual(missing.errors.count, 2)
+        XCTAssertNil(missing.version)
+        XCTAssertNil(missing.approval)
+        XCTAssertNotNil(missing.children)
+
+        let recovered = try await WorkflowExecutionDetails.load(service: api.workflows, execution: execution,
+            steps: [parallel, try step(kind: "device", operation: "current")], cachedVersion: nil)
+        XCTAssertEqual(recovered.errors.count, 1)
+        XCTAssertEqual(recovered.approval?.id, "current")
+        XCTAssertNotNil(recovered.children)
+    }
+}

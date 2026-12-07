@@ -307,6 +307,7 @@ private struct WorkflowEditor: View {
     let id: String
     let navigate: (AppRouter.WorkflowDestination) -> Void
     @State private var confirmArchive = false
+    @State private var archiveAwaitingHistory = false
     @State private var focusedDesigner = false
     @State private var inspectingStep = false
     @State private var retiring: GaiaWorkflowBinding?
@@ -477,7 +478,7 @@ private struct WorkflowEditor: View {
                 } label: {
                     Label("Archive workflow", systemImage: "archivebox")
                 }
-                .disabled(action.busy || conflictingDraft != nil)
+                .disabled(action.busy || conflictingDraft != nil || archiveAwaitingHistory)
             } else if workflow?.status == "archived" {
                 Button {
                     export(nil)
@@ -805,8 +806,13 @@ private struct WorkflowEditor: View {
                         ) { if let item = $0 { triggerId = item.id } }
                     } else if triggerKind == "device_event" {
                         WorkflowDevicePicker(service: service, selection: triggerId, slots: [:], event: true,
-                            command: eventType, selectDevice: { triggerId = $0; eventType = "" },
-                            selectCommand: { eventType = $0 })
+                            command: eventType, selectDevice: { device in
+                                triggerId = device
+                                eventType = ""
+                                stream = ""
+                            }, selectCommand: { event in
+                                if eventType != event { eventType = event; stream = "" }
+                            })
                     } else if triggerKind == "webhook" {
                         TextField("Webhook source ID", text: $triggerId).textInputAutocapitalization(.never)
                     }
@@ -826,40 +832,49 @@ private struct WorkflowEditor: View {
                 }
                 Text("Input mapping (JSON)").font(.caption)
                 TextEditor(text: $bindingMapping).font(.body.monospaced()).frame(minHeight: 65)
-                Button("Add trigger") {
-                    action.run("bind") { _ in
-                        let mapping = try JSONDecoder().decode([String: [String]].self, from: Data(bindingMapping.utf8))
-                        var source: GraphObject = ["kind": .string(triggerKind)]
-                        if triggerKind == "schedule" {
-                            source["recurrenceRule"] = .string(recurrence)
-                            source["timezone"] = .string(timezone)
-                            source["catchUpLimit"] = .number(Double(catchUpLimit))
-                        } else if triggerKind == "github_webhook" {
-                            source["event"] = .string("pull_request")
-                            source["repository"] = .string(repository)
-                            source["repositoryId"] = .string(repositoryId)
-                            source["installationId"] = .string(installationId)
-                            if !githubAction.isEmpty { source["action"] = .string(githubAction) }
-                        } else {
-                            source["id"] = .string(triggerId)
-                        }
-                        if triggerKind == "watcher" { source["mode"] = .string(watcherMode) }
-                        if triggerKind == "device_event" {
-                            source["event"] = .string(eventType)
-                            if !stream.isEmpty { source["streamKey"] = .string(stream) }
-                        }
-                        var body: GraphObject = [
-                            "version": .number(Double(version)), "source": .object(source),
-                            "mapping": .object(mapping.mapValues { .array($0.map(JSONValue.string)) }),
-                        ]
-                        if !runtime.isEmpty { body["runtimeProfile"] = .string(runtime) }
-                        let row = try await service.bind(id, body: body)
-                        triggers.insert(row, at: 0)
-                    }
-                }.disabled(action.busy || !triggerConfigured)
+                Button("Add trigger", action: addTrigger).disabled(action.busy || !triggerConfigured)
             }
         }
     }
+
+    private func addTrigger() {
+        let mapping: [String: [String]]
+        do {
+            mapping = try JSONDecoder().decode([String: [String]].self, from: Data(bindingMapping.utf8))
+        } catch {
+            action.error = error.localizedDescription
+            return
+        }
+        var source: GraphObject = ["kind": .string(triggerKind)]
+        if triggerKind == "schedule" {
+            source["recurrenceRule"] = .string(recurrence)
+            source["timezone"] = .string(timezone)
+            source["catchUpLimit"] = .number(Double(catchUpLimit))
+        } else if triggerKind == "github_webhook" {
+            source["event"] = .string("pull_request")
+            source["repository"] = .string(repository)
+            source["repositoryId"] = .string(repositoryId)
+            source["installationId"] = .string(installationId)
+            if !githubAction.isEmpty { source["action"] = .string(githubAction) }
+        } else {
+            source["id"] = .string(triggerId)
+        }
+        if triggerKind == "watcher" { source["mode"] = .string(watcherMode) }
+        if triggerKind == "device_event" {
+            source["event"] = .string(eventType)
+            if !stream.isEmpty { source["streamKey"] = .string(stream) }
+        }
+        var body: GraphObject = [
+            "version": .number(Double(version)), "source": .object(source),
+            "mapping": .object(mapping.mapValues { .array($0.map(JSONValue.string)) }),
+        ]
+        if !runtime.isEmpty { body["runtimeProfile"] = .string(runtime) }
+        action.run("bind-" + formattedJSON(.object(body))) { key in
+            let row = try await service.bind(id, body: body, key: key)
+            if !triggers.contains(where: { $0.id == row.id }) { triggers.insert(row, at: 0) }
+        }
+    }
+
     private var triggerConfigured: Bool {
         switch triggerKind {
         case "github_webhook": return !installationId.isEmpty && !repositoryId.isEmpty && !repository.isEmpty
@@ -939,6 +954,7 @@ private struct WorkflowEditor: View {
             versions = snapshots
             version = GaiaWorkflowVersion.pinnedVersion(in: snapshots, preferred: version, latest: workflow?.publishedVersion) ?? 0
             historyState = .ready
+            archiveAwaitingHistory = false
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -957,13 +973,23 @@ private struct WorkflowEditor: View {
     private func archive(_ item: GaiaWorkflow) {
         action.run("archive-\(item.revision)") { _ in
             do {
-                showArchived(try await service.archive(id, revision: item.revision))
+                showArchived(try await service.archive(item))
             } catch let error as NetworkError {
                 switch error {
                 case .httpError(412, _), .apiError(412, _, _):
                     let latest = try await service.get(id)
                     if latest.status == "archived" {
                         showArchived(latest)
+                    } else if let publication = latest.publishedVersion, publication != item.publishedVersion {
+                        if latest.revision == item.revision {
+                            workflow = latest
+                        } else {
+                            conflictingDraft = latest
+                        }
+                        tab = "Versions"
+                        archiveAwaitingHistory = true
+                        action.error = "Version \(publication) was published before you archived this workflow. Review it and confirm Archive again."
+                        try await reloadVersions()
                     } else {
                         conflictingDraft = latest
                         action.error = "The saved workflow changed. Review its latest revision before archiving."
@@ -1506,7 +1532,10 @@ private struct WorkflowRunView: View {
     var body: some View {
         List {
             WorkflowFeedback(action: action)
-            if let refreshError { Text(refreshError).foregroundStyle(.red) }
+            if let refreshError {
+                Text(refreshError).foregroundStyle(.red)
+                Button("Retry loading execution details") { Task { _ = await refreshSnapshot() } }
+            }
             if let execution {
                 Section("Execution") {
                     LabeledContent(
@@ -1627,6 +1656,8 @@ private struct WorkflowRunView: View {
                                 }
                             }
                         }
+                        // Several actions share a List row. Each tap must target only its own button.
+                        .buttonStyle(.borderless)
                     }
                 }
                 if !children.isEmpty {
@@ -1819,27 +1850,17 @@ private struct WorkflowRunView: View {
             events = try await service.events(id, after: (record.firstAvailableSequence ?? 1) - 1)
         }
 
-        var childPage: GaiaWorkflowExecutionPage?
-        if nodes.contains(where: { ["subworkflow", "parallel", "forEach"].contains($0.kind) }) {
-            childPage = try await service.executionPage(parentExecutionId: record.id)
-        }
-        var published = version
-        if published == nil { published = try await service.version(record.workflowId, version: record.version) }
-        var currentApproval: GaiaWorkflowToolApproval?
-        if let waiting = nodes.first(where: { ($0.kind == "tool" || $0.kind == "device") && $0.status == "waiting" }) {
-            currentApproval = try await service.toolApproval(waiting.operationId)
-        }
-
+        let details = try await WorkflowExecutionDetails.load(service: service, execution: record, steps: nodes, cachedVersion: version)
         try Task.checkCancellation()
         guard generation == refreshGeneration else { return }
         let first = record.firstAvailableSequence ?? 1
-        refreshError = nil
+        refreshError = details.errors.isEmpty ? nil : details.errors.joined(separator: "\n")
         execution = record
-        version = published
-        approval = currentApproval
+        version = details.version
+        approval = details.approval
         steps = nodes
         if record.historyPrunedAt != nil { history.removeAll { $0.sequence < first } }
-        if let page = childPage {
+        if let page = details.children {
             let firstPageIds = Set(page.executions.map(\.id))
             let overlaps = children.contains { firstPageIds.contains($0.id) }
             let retained = overlaps ? children.filter { !firstPageIds.contains($0.id) } : []
@@ -1848,9 +1869,54 @@ private struct WorkflowRunView: View {
                 childCursor = page.nextCursor
             }
             firstChildCursor = page.nextCursor
+        } else {
+            children = []
+            firstChildCursor = nil
+            childCursor = nil
         }
 
         let last = history.last?.sequence ?? 0
         history.append(contentsOf: events.events.filter { $0.sequence > last })
+    }
+}
+
+struct WorkflowExecutionDetails {
+    let version: GaiaWorkflowVersion?
+    let approval: GaiaWorkflowToolApproval?
+    let children: GaiaWorkflowExecutionPage?
+    let errors: [String]
+
+    static func load(service: WorkflowsService, execution: GaiaWorkflowExecution, steps: [GaiaWorkflowStep],
+                     cachedVersion: GaiaWorkflowVersion?) async throws -> Self {
+        var errors: [String] = []
+        func read<Value>(_ description: String, _ request: () async throws -> Value) async throws -> Value? {
+            do { return try await request() }
+            catch is CancellationError { throw CancellationError() }
+            catch {
+                try Task.checkCancellation()
+                errors.append(description + " " + error.localizedDescription)
+                return nil
+            }
+        }
+
+        var version = cachedVersion
+        if version == nil {
+            version = try await read("Couldn’t load the published version.") {
+                try await service.version(execution.workflowId, version: execution.version)
+            }
+        }
+        var approval: GaiaWorkflowToolApproval?
+        if let waiting = steps.first(where: { ($0.kind == "tool" || $0.kind == "device") && $0.status == "waiting" }) {
+            approval = try await read("Couldn’t load the pending approval.") {
+                try await service.toolApproval(waiting.operationId)
+            }
+        }
+        var children: GaiaWorkflowExecutionPage?
+        if steps.contains(where: { ["subworkflow", "parallel", "forEach"].contains($0.kind) }) {
+            children = try await read("Couldn’t load child executions.") {
+                try await service.executionPage(parentExecutionId: execution.id)
+            }
+        }
+        return Self(version: version, approval: approval, children: children, errors: errors)
     }
 }

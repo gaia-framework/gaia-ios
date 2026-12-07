@@ -97,6 +97,17 @@ private final class WorkflowTransport: URLProtocol {
             ])
             guard let encoded = try? JSONEncoder().encode(response) else { return XCTFail("Cannot encode fixture.") }
             body = String(decoding: encoded, as: UTF8.self)
+        case ("PATCH", "/api/v1/workflows/publication"):
+            let tag = request.value(forHTTPHeaderField: "If-Match")
+            let value = try? JSONDecoder().decode([String: String].self, from: requestBody())
+            XCTAssertEqual(value, ["status": "archived"])
+            if tag == "\"3-2\"" {
+                body = #"{"workflow":{"id":"publication","name":"Review","draft":{},"revision":4,"publishedVersion":2,"status":"archived"}}"#
+            } else {
+                XCTAssertTrue(["\"3-0\"", "\"3-1\""].contains(tag))
+                statusCode = 412
+                body = #"{"error":"Workflow publication changed"}"#
+            }
         case ("PATCH", "/api/v1/workflows/w"):
             let value = try? JSONDecoder().decode([String: String].self, from: requestBody())
             XCTAssertEqual(value, ["status": "archived"])
@@ -107,6 +118,15 @@ private final class WorkflowTransport: URLProtocol {
                 XCTAssertEqual(request.value(forHTTPHeaderField: "If-Match"), "\"3\"")
                 body =
                     #"{"workflow":{"id":"w","name":"Draft","draft":{},"revision":4,"publishedVersion":1,"status":"archived"}}"#
+            }
+        case ("POST", "/api/v1/workflows/w/bindings"):
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Idempotency-Key"), "bind-once")
+            XCTAssertEqual(try? JSONDecoder().decode([String: JSONValue].self, from: requestBody())["version"], .number(1))
+            if request.value(forHTTPHeaderField: "X-Fixture-Timeout") == "1" {
+                statusCode = 504
+                body = #"{"error":"Response interrupted"}"#
+            } else {
+                body = #"{"binding":{"id":"same-binding","generation":1,"status":"active","version":1,"source":{"kind":"webhook","id":"hook"}}}"#
             }
         case ("POST", "/api/v1/workflows/w/executions"):
             XCTAssertEqual(request.value(forHTTPHeaderField: "Idempotency-Key"), "start-1")
@@ -312,6 +332,54 @@ final class WorkflowsClientTests: XCTestCase {
         XCTAssertEqual(archived.status, "archived")
         XCTAssertEqual(archived.revision, 4)
         XCTAssertEqual(archived.publishedVersion, 1)
+    }
+
+    func testArchiveDetectsConcurrentPublicationEvenWhenDraftRevisionIsUnchanged() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WorkflowTransport.self]
+        let client = GaiaClient(endpoint: URL(string: "https://workspace.test/api/v1")!,
+                                session: URLSession(configuration: config)) { _ in "fixture" }
+        func snapshot(_ publishedVersion: Int?) throws -> GaiaWorkflow {
+            var record: [String: Any] = ["id": "publication", "name": "Review", "draft": [:], "revision": 3, "status": "active"]
+            record["publishedVersion"] = publishedVersion
+            return try JSONDecoder().decode(GaiaWorkflow.self, from: JSONSerialization.data(withJSONObject: record))
+        }
+        for stale in [nil, 1] as [Int?] {
+            do {
+                _ = try await client.workflows.archive(snapshot(stale))
+                XCTFail("A stale publication should require reconfirmation")
+            } catch let error as NetworkError {
+                switch error {
+                case .httpError(412, _), .apiError(412, _, _): break
+                default: throw error
+                }
+            }
+        }
+        let archived = try await client.workflows.archive(snapshot(2))
+        XCTAssertEqual(archived.publishedVersion, 2)
+        XCTAssertEqual(archived.status, "archived")
+    }
+
+    func testRetryingTriggerCreationSendsTheOriginalIdempotencyKey() async throws {
+        func client(simulateTimeout: Bool) -> GaiaClient {
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [WorkflowTransport.self]
+            if simulateTimeout { config.httpAdditionalHeaders = ["X-Fixture-Timeout": "1"] }
+            return GaiaClient(endpoint: URL(string: "https://workspace.test/api/v1")!,
+                              session: URLSession(configuration: config)) { _ in "fixture" }
+        }
+        let body: [String: JSONValue] = ["version": .number(1), "source": .object(["kind": .string("webhook"), "id": .string("hook")])]
+        do {
+            _ = try await client(simulateTimeout: true).workflows.bind("w", body: body, key: "bind-once")
+            XCTFail("The interrupted response should be reported")
+        } catch let error as NetworkError {
+            switch error {
+            case .httpError(504, _), .apiError(504, _, _): break
+            default: throw error
+            }
+        }
+        let retry = try await client(simulateTimeout: false).workflows.bind("w", body: body, key: "bind-once")
+        XCTAssertEqual(retry.id, "same-binding")
     }
 
     func testDraftPreconditionIdempotentStartAndTimelineCursor() async throws {

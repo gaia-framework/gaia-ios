@@ -225,7 +225,11 @@ struct WorkflowGraphDesigner: View {
                     cameraCommands(viewport, plan.bounds.size)
                 }
                 if let active = plan.indexed[selected], active.groupId == nil {
-                    Menu("Step actions", systemImage: "ellipsis.circle") { stepCommandItems(active) }
+                    if editable {
+                        Menu("Step actions", systemImage: "ellipsis.circle") { stepCommandItems(active) }
+                    } else {
+                        inspectStepButton
+                    }
                 }
             } label: {
                 ViewThatFits(in: .horizontal) {
@@ -257,26 +261,27 @@ struct WorkflowGraphDesigner: View {
 
     @ViewBuilder private var diagramCommandItems: some View {
         Button { outlineOpen = true } label: { Label("Find step", systemImage: "magnifyingglass") }
-        Menu {
-            if editable {
-                Section("Arrange steps") {
-                    Button("Left to right") { arrange(vertical: false) }
-                    Button("Top to bottom") { arrange(vertical: true) }
-                }
-            }
-            Section("Groups") {
-                if editable { Button("Manage groups") { managingGroups = true } }
-                ForEach(groups, id: \.selfIdentifier) { group in
-                    let name = group["label"]?.stringValue ?? group.selfIdentifier
-                    let collapsed = isCollapsed(group)
-                    Button((collapsed ? "Expand " : "Collapse ") + name) {
-                        toggle(group.selfIdentifier, collapsed: !collapsed)
+        if editable || !groups.isEmpty {
+            Menu {
+                if editable {
+                    Section("Arrange steps") {
+                        Button("Left to right") { arrange(vertical: false) }
+                        Button("Top to bottom") { arrange(vertical: true) }
                     }
                 }
-            }
-        } label: { Label("Layout", systemImage: "square.3.layers.3d") }
-        .disabled(groups.isEmpty && !editable)
-        .help("Arrange steps and manage groups")
+                Section("Groups") {
+                    if editable { Button("Manage groups") { managingGroups = true } }
+                    ForEach(groups, id: \.selfIdentifier) { group in
+                        let name = group["label"]?.stringValue ?? group.selfIdentifier
+                        let collapsed = isCollapsed(group)
+                        Button((collapsed ? "Expand " : "Collapse ") + name) {
+                            toggle(group.selfIdentifier, collapsed: !collapsed)
+                        }
+                    }
+                }
+            } label: { Label(editable ? "Layout" : "Groups", systemImage: "square.3.layers.3d") }
+            .help(editable ? "Arrange steps and manage groups" : "Expand or collapse groups")
+        }
     }
 
     private func setZoom(_ requested: CGFloat, around anchor: ZoomAnchor) {
@@ -327,19 +332,27 @@ struct WorkflowGraphDesigner: View {
         .accessibilityHint("Center the selected step at reading size")
     }
 
-    private func stepCommands(_ card: Card) -> some View {
-        Menu {
-            stepCommandItems(card)
-        } label: {
-            Image(systemName: "ellipsis").frame(minWidth: 24, minHeight: 18)
+    private var inspectStepButton: some View {
+        Button("Inspect step", systemImage: "info.circle", action: inspect)
+    }
+
+    @ViewBuilder private func stepCommands(_ card: Card) -> some View {
+        if editable {
+            Menu {
+                stepCommandItems(card)
+            } label: {
+                Image(systemName: "ellipsis").frame(minWidth: 24, minHeight: 18)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityLabel("Step actions")
+            .help("Actions for " + card.label)
+        } else {
+            inspectStepButton.buttonStyle(.bordered)
         }
-        .buttonStyle(.bordered)
-        .accessibilityLabel("Step actions")
-        .help("Actions for " + card.label)
     }
 
     @ViewBuilder private func stepCommandItems(_ card: Card) -> some View {
-        Button("Inspect step", systemImage: "slider.horizontal.3", action: inspect)
+        inspectStepButton
         if editable && !card.outcomes.isEmpty {
             Section("Connect an outcome") {
                 ForEach(card.outcomes, id: \.self) { outcome in
@@ -544,24 +557,29 @@ struct WorkflowGraphDesigner: View {
         return .handled
     }
 
-    private func outcomeButton(_ card: Card, outcome: String) -> some View {
+    @ViewBuilder private func outcomeButton(_ card: Card, outcome: String) -> some View {
         let pending = connection?.from == card.id && connection?.outcome == outcome
-        return Button {
-            selected = card.id
-            beginConnection(from: card.id, outcome: outcome)
-        } label: {
-            Text(outcome.capitalized)
-                .font(.caption.weight(pending ? .bold : .medium))
-                .lineLimit(1).minimumScaleFactor(0.8)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .contentShape(Rectangle())
+        let label = Text(outcome.capitalized)
+            .font(.caption.weight(pending ? .bold : .medium))
+            .lineLimit(1).minimumScaleFactor(0.8)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+        if editable {
+            Button {
+                selected = card.id
+                beginConnection(from: card.id, outcome: outcome)
+            } label: {
+                label
+            }
+            .buttonStyle(.borderless)
+            .background(pending ? Color.accentColor.opacity(0.16) : Color.clear)
+            .accessibilityAddTraits(pending ? .isSelected : [])
+            .accessibilityLabel("Connect " + outcome + " from " + card.label)
+            .accessibilityHint("Choose the destination step for this outcome")
+        } else {
+            label.foregroundStyle(.secondary)
+                .accessibilityLabel(outcome.capitalized)
         }
-        .buttonStyle(.borderless)
-        .background(pending ? Color.accentColor.opacity(0.16) : Color.clear)
-        .accessibilityAddTraits(pending ? .isSelected : [])
-        .disabled(!editable)
-        .accessibilityLabel("Connect " + outcome + " from " + card.label)
-        .accessibilityHint("Choose the destination step for this outcome")
     }
 
     @ViewBuilder private func stepActions(_ card: Card) -> some View {

@@ -374,7 +374,6 @@ private struct WorkflowEditor: View {
         Form {
             WorkflowFeedback(action: action)
             if let workflow {
-                if workflow.status == "archived" { Label("Archived", systemImage: "archivebox") }
                 if let conflictingDraft {
                     Section("Server draft revision \(conflictingDraft.revision)") {
                         graphComparison(conflictingDraft.draft, label: "Server draft")
@@ -397,16 +396,24 @@ private struct WorkflowEditor: View {
                     Picker("Section", selection: $tab) {
                         ForEach(["Design", "Versions", "Triggers", "Runs"], id: \.self) { Text($0) }
                     }.pickerStyle(.segmented)
+                } header: {
+                    if workflow.status == "archived" {
+                        Label("Archived · Revision \(workflow.revision)", systemImage: "archivebox")
+                            .textCase(nil)
+                            .accessibilityIdentifier("workflow-archived-status")
+                    }
                 }
                 switch tab {
                 case "Design":
-                    Section("Draft revision \(workflow.revision)") {
-                        if editable { draftActions(workflow) }
-                        Button("Export saved draft as template") { export(nil) }
-                            .disabled(workflow.draft != graph || (workflow.resourceBindings ?? [:]) != resources)
-                    }.disabled(action.busy)
+                    if workflow.status != "archived" {
+                        Section("Draft revision \(workflow.revision)") {
+                            if editable { draftActions(workflow) }
+                            Button("Export saved draft as template") { export(nil) }
+                                .disabled(workflow.draft != graph || (workflow.resourceBindings ?? [:]) != resources)
+                        }.disabled(action.busy)
+                    }
                     Section("Workflow graph") {
-                        designer.frame(minHeight: 330)
+                        inlineDiagram
                         Button("Expand designer") { focusedDesigner = true }
                     }
                     if editable {
@@ -420,7 +427,11 @@ private struct WorkflowEditor: View {
                             }
                         }
                     } else {
-                        Section("Read-only definition") { Text(formattedJSON(.object(graph))).textSelection(.enabled) }
+                        Section {
+                            DisclosureGroup("Read-only definition") {
+                                Text(formattedJSON(.object(graph))).font(.callout.monospaced()).textSelection(.enabled)
+                            }
+                        }
                     }
                 case "Versions": versionSection
                 case "Triggers": triggerSection
@@ -467,6 +478,14 @@ private struct WorkflowEditor: View {
                     Label("Archive workflow", systemImage: "archivebox")
                 }
                 .disabled(action.busy || conflictingDraft != nil)
+            } else if workflow?.status == "archived" {
+                Button {
+                    export(nil)
+                } label: {
+                    Label("Export saved draft as template", systemImage: "square.and.arrow.up")
+                }
+                .help("Export saved draft as template")
+                .disabled(action.busy)
             }
         }
         .alert("Archive workflow?", isPresented: $confirmArchive, presenting: workflow) { item in
@@ -557,6 +576,33 @@ private struct WorkflowEditor: View {
         .id(documentId)
     }
 
+    @ViewBuilder private var inlineDiagram: some View {
+        if !editable, nodes.count == 1, let step = nodes.first, !step.selfIdentifier.isEmpty,
+           graph["edges"]?.arrayValue?.isEmpty == true, (graph["groups"]?.arrayValue ?? []).isEmpty {
+            Button {
+                selected = step.selfIdentifier
+                inspectingStep = true
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(step.workflowStepTitle)
+                        if graph["entry"]?.stringValue == step.selfIdentifier {
+                            Text("Entry step").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Image(systemName: "info.circle").foregroundStyle(.secondary).accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Inspect this step")
+            .accessibilityIdentifier("workflow-readonly-step")
+        } else {
+            designer.frame(minHeight: 330)
+        }
+    }
+
     @ViewBuilder private var stepInspector: some View {
         if let node = nodes.first(where: { $0["id"]?.stringValue == selected }) {
             let nodeID = node.selfIdentifier
@@ -602,8 +648,14 @@ private struct WorkflowEditor: View {
                 WorkflowChoice(id: node.selfIdentifier, label: node.workflowStepTitle, detail: node.selfIdentifier)
             }
             Section("Read-only step") {
-                WorkflowResourcePicker(title: "Step", selection: selected, catalog: .available(choices)) { choice in
-                    if let choice { selected = choice.id }
+                if choices.count == 1, let only = choices.first, only.id == selected {
+                    LabeledContent("Step", value: only.label)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("workflow-inspected-step")
+                } else {
+                    WorkflowResourcePicker(title: "Step", selection: selected, catalog: .available(choices)) { choice in
+                        if let choice { selected = choice.id }
+                    }
                 }
                 if let node = nodes.first(where: { $0.selfIdentifier == selected }) {
                     Text(formattedJSON(.object(node))).font(.callout.monospaced()).textSelection(.enabled)
@@ -668,6 +720,7 @@ private struct WorkflowEditor: View {
     }
     @ViewBuilder private var triggerSection: some View {
         Section("Configured triggers") {
+            if triggers.isEmpty { Text("No triggers configured").foregroundStyle(.secondary) }
             ForEach(triggers) { row in
                 DisclosureGroup((row.source["kind"]?.stringValue ?? "Trigger") + " · " + row.status) {
                     Text("Version \(row.version), generation \(row.generation)")
@@ -927,8 +980,6 @@ private struct WorkflowEditor: View {
         resources = item.resourceBindings ?? [:]
         conflictingDraft = nil
         reviewPublication = false
-        action.notice = "Workflow archived."
-
     }
 
     private func validate() async throws -> Bool {

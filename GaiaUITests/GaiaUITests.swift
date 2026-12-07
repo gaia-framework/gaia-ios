@@ -564,30 +564,31 @@ final class GaiaPresentationReviewTests: XCTestCase {
         tapWorkflow("Archive workflow")
         XCTAssertTrue(archive.waitForExistence(timeout: 5))
         archive.buttons["Archive"].tap()
-        XCTAssertTrue(app.staticTexts["Read-only definition"].waitForExistence(timeout: 10))
-        let formMargin = app.coordinate(withNormalizedOffset: CGVector(dx: 0.99, dy: 0.28))
-        let lowerMargin = app.coordinate(withNormalizedOffset: CGVector(dx: 0.99, dy: 0.78))
-        formMargin.press(forDuration: 0.1, thenDragTo: lowerMargin)
-        snapshot("Inline-workflow-controls")
-        if !app.staticTexts["Workflow archived."].exists {
-            formMargin.press(forDuration: 0.1, thenDragTo: lowerMargin)
-        }
-        XCTAssertTrue(app.staticTexts["Workflow archived."].waitForExistence(timeout: 10))
-        XCTAssertFalse(app.buttons["Archive workflow"].exists)
+        XCTAssertTrue(app.buttons["Export saved draft as template"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Archive workflow"].waitForNonExistence(timeout: 5))
+        let status = app.descendants(matching: .any)["workflow-archived-status"].firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertTrue(status.label.contains("Archived"))
+        XCTAssertTrue(app.buttons["Read-only definition"].exists)
+        snapshot("Archived-workflow-overview")
+        tapWorkflow("workflow-readonly-step")
+        XCTAssertTrue(app.staticTexts["workflow-inspected-definition"].waitForExistence(timeout: 5))
+        tapWorkflow("Done")
         XCTAssertFalse(app.buttons["Save draft"].exists)
-        XCTAssertTrue(app.buttons["Export saved draft as template"].exists)
         tapWorkflow("Expand designer")
         let canvas = try expandedWorkflowCanvas()
         let node = canvas.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "workflow-node-")).firstMatch
         XCTAssertTrue(node.waitForExistence(timeout: 5))
         let nodeID = String(node.identifier.dropFirst("workflow-node-".count))
         node.tap()
-        tapWorkflow("Step actions")
         tapWorkflow("Inspect step")
         let inspected = app.staticTexts["workflow-inspected-definition"]
         XCTAssertTrue(inspected.waitForExistence(timeout: 5))
         XCTAssertTrue(inspected.label.contains(nodeID))
-        XCTAssertEqual(app.buttons["workflow-picker-Step"].value as? String, "Output")
+        XCTAssertFalse(app.buttons["workflow-picker-Step"].exists)
+        let step = app.descendants(matching: .any)["workflow-inspected-step"].firstMatch
+        XCTAssertTrue(step.exists)
+        XCTAssertTrue(step.label.contains("Output") || (step.value as? String) == "Output")
         snapshot("Archived-selected-step")
         tapWorkflow("Done")
         tapWorkflow("Done")
@@ -599,6 +600,7 @@ final class GaiaPresentationReviewTests: XCTestCase {
         XCTAssertFalse(app.buttons["Start execution"].exists)
         XCTAssertTrue(app.staticTexts["No executions yet"].exists)
         tapWorkflow("Triggers")
+        XCTAssertTrue(app.staticTexts["No triggers configured"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Add trigger"].exists)
     }
 

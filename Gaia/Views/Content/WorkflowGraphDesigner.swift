@@ -7,13 +7,27 @@ struct WorkflowGraphDesigner: View {
     @Binding var graph: [String: JSONValue]
     @Binding var selected: String
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
     let editable: Bool
     let inspect: () -> Void
 
     @State private var zoom: CGFloat = 1
-    @State private var pinchStart: CGFloat?
+    private struct ZoomAnchor {
+        let initialScale: CGFloat
+        let location: CGPoint
+        let offset: CGPoint
+
+        func scrollOffset(at scale: CGFloat) -> CGPoint {
+            let ratio = scale / initialScale
+            return CGPoint(x: max(0, (offset.x + location.x) * ratio - location.x),
+                           y: max(0, (offset.y + location.y) * ratio - location.y))
+        }
+    }
+
+    @State private var pinchStart: ZoomAnchor?
+    @State private var zoomAnchor: ZoomAnchor?
     @State private var connection: WorkflowGraphConnection?
     @State private var dragging: String?
     @State private var translation = CGSize.zero
@@ -97,6 +111,13 @@ struct WorkflowGraphDesigner: View {
                     .contentShape(Rectangle())
                     .scaleEffect(zoom, anchor: .topLeading)
                     .frame(width: extent.width * zoom, height: extent.height * zoom, alignment: .topLeading)
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in
+                        // Scroll after layout so the new content bounds can contain the destination.
+                        if let zoomAnchor {
+                            scrollPosition.scrollTo(point: zoomAnchor.scrollOffset(at: zoom))
+                            self.zoomAnchor = nil
+                        }
+                    }
                 }
                 .scrollPosition($scrollPosition)
                 .onScrollGeometryChange(for: CGRect.self) { $0.visibleRect } action: { _, rect in visibleRegion = rect }
@@ -115,10 +136,16 @@ struct WorkflowGraphDesigner: View {
                 .accessibilityIdentifier("workflow-canvas")
                 .onChange(of: focusSerial) { _, _ in focus(indexed[selected], origin: origin) }
                 .simultaneousGesture(MagnifyGesture().onChanged { value in
-                    let initial = pinchStart ?? zoom
-                    pinchStart = initial
-                    zoom = max(0.005, min(2.5, initial * value.magnification))
-                }.onEnded { _ in pinchStart = nil })
+                    let anchor = pinchStart ?? ZoomAnchor(initialScale: zoom, location: value.startLocation,
+                                                           offset: visibleRegion.origin)
+                    if pinchStart == nil { pinchStart = anchor }
+                    setZoom(anchor.initialScale * value.magnification, around: anchor)
+                }.onEnded { _ in
+                    if let pinchStart {
+                        scrollPosition.scrollTo(point: pinchStart.scrollOffset(at: zoom))
+                    }
+                    pinchStart = nil
+                })
                 .onChange(of: selected) { _, id in
                     if dragging == nil { focus(indexed[id], origin: origin) }
                 }
@@ -158,29 +185,56 @@ struct WorkflowGraphDesigner: View {
                 Divider().frame(height: 22)
                 camera.fixedSize()
             }
-            VStack(alignment: .leading, spacing: 8) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 10) {
-                        summary.fixedSize()
-                        Spacer(minLength: 8)
-                        diagramCommands
+            if dynamicTypeSize.isAccessibilitySize || viewport.height < 280 {
+                compactCanvasToolbar(plan, viewport: viewport)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) {
+                            summary.fixedSize()
+                            Spacer(minLength: 8)
+                            diagramCommands
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            summary
+                            diagramCommands
+                        }
                     }
-                    VStack(alignment: .leading, spacing: 6) {
-                        summary
-                        diagramCommands
-                    }
-                }
-                ViewThatFits(in: .horizontal) {
-                    camera.fixedSize()
-                    VStack(alignment: .leading, spacing: 6) {
-                        zoomControls
-                        HStack(spacing: 8) {
-                            cameraCommands(viewport, plan.bounds.size)
-                            if let active = plan.indexed[selected], active.groupId == nil { stepCommands(active) }
+                    ViewThatFits(in: .horizontal) {
+                        camera.fixedSize()
+                        VStack(alignment: .leading, spacing: 6) {
+                            zoomControls
+                            HStack(spacing: 8) {
+                                cameraCommands(viewport, plan.bounds.size)
+                                if let active = plan.indexed[selected], active.groupId == nil { stepCommands(active) }
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+
+    private func compactCanvasToolbar(_ plan: WorkflowCanvasPlan, viewport: CGSize) -> some View {
+        HStack(spacing: 8) {
+            zoomControls
+            Spacer(minLength: 4)
+            Menu {
+                Section(graphSummary(plan.visual.members.count)) {
+                    diagramCommandItems
+                    cameraCommands(viewport, plan.bounds.size)
+                }
+                if let active = plan.indexed[selected], active.groupId == nil {
+                    Menu("Step actions", systemImage: "ellipsis.circle") { stepCommandItems(active) }
+                }
+            } label: {
+                ViewThatFits(in: .horizontal) {
+                    Label("Canvas actions", systemImage: "slider.horizontal.3").labelStyle(.titleAndIcon).fixedSize()
+                    Image(systemName: "slider.horizontal.3")
+                }
+            }
+            .buttonStyle(.bordered)
+            .accessibilityLabel("Canvas actions")
         }
     }
 
@@ -195,44 +249,61 @@ struct WorkflowGraphDesigner: View {
     }
 
     private var diagramCommands: some View {
-        HStack(spacing: 8) {
-            Button { outlineOpen = true } label: { Label("Find step", systemImage: "magnifyingglass") }
-            Menu {
-                if editable {
-                    Section("Arrange steps") {
-                        Button("Left to right") { arrange(vertical: false) }
-                        Button("Top to bottom") { arrange(vertical: true) }
+        HStack(spacing: 8) { diagramCommandItems }
+            .labelStyle(.titleAndIcon)
+            .buttonStyle(.bordered)
+            .fixedSize()
+    }
+
+    @ViewBuilder private var diagramCommandItems: some View {
+        Button { outlineOpen = true } label: { Label("Find step", systemImage: "magnifyingglass") }
+        Menu {
+            if editable {
+                Section("Arrange steps") {
+                    Button("Left to right") { arrange(vertical: false) }
+                    Button("Top to bottom") { arrange(vertical: true) }
+                }
+            }
+            Section("Groups") {
+                if editable { Button("Manage groups") { managingGroups = true } }
+                ForEach(groups, id: \.selfIdentifier) { group in
+                    let name = group["label"]?.stringValue ?? group.selfIdentifier
+                    let collapsed = isCollapsed(group)
+                    Button((collapsed ? "Expand " : "Collapse ") + name) {
+                        toggle(group.selfIdentifier, collapsed: !collapsed)
                     }
                 }
-                Section("Groups") {
-                    if editable { Button("Manage groups") { managingGroups = true } }
-                    ForEach(groups, id: \.selfIdentifier) { group in
-                        let name = group["label"]?.stringValue ?? group.selfIdentifier
-                        let collapsed = isCollapsed(group)
-                        Button((collapsed ? "Expand " : "Collapse ") + name) {
-                            toggle(group.selfIdentifier, collapsed: !collapsed)
-                        }
-                    }
-                }
-            } label: { Label("Layout", systemImage: "square.3.layers.3d") }
-            .disabled(groups.isEmpty && !editable)
-            .help("Arrange steps and manage groups")
-        }
-        .buttonStyle(.bordered)
-        .fixedSize(horizontal: true, vertical: false)
+            }
+        } label: { Label("Layout", systemImage: "square.3.layers.3d") }
+        .disabled(groups.isEmpty && !editable)
+        .help("Arrange steps and manage groups")
+    }
+
+    private func setZoom(_ requested: CGFloat, around anchor: ZoomAnchor) {
+        let scale = max(0.005, min(2.5, requested))
+        guard scale != zoom else { return }
+        zoomAnchor = anchor
+        zoom = scale
+    }
+
+    private func zoomBy(_ delta: CGFloat) {
+        let center = CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2)
+        setZoom(zoom + delta, around: ZoomAnchor(initialScale: zoom, location: center, offset: visibleRegion.origin))
     }
 
     private var zoomControls: some View {
         HStack(spacing: 0) {
-            Button { zoom = max(0.005, zoom - 0.25) } label: {
+            Button { zoomBy(-0.25) } label: {
                 Image(systemName: "minus").frame(width: 44, height: 44).contentShape(Rectangle())
             }
+            .disabled(zoom <= 0.005)
             .accessibilityLabel("Zoom out").help("Zoom out")
             Text(Double(zoom).formatted(.percent.precision(.fractionLength(zoom < 0.01 ? 1 : 0))))
                 .font(.caption.monospacedDigit()).accessibilityIdentifier("workflow-zoom")
-            Button { zoom = min(2.5, zoom + 0.25) } label: {
+            Button { zoomBy(0.25) } label: {
                 Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle())
             }
+            .disabled(zoom >= 2.5)
             .accessibilityLabel("Zoom in").help("Zoom in")
         }
         .buttonStyle(.borderless)
@@ -258,20 +329,24 @@ struct WorkflowGraphDesigner: View {
 
     private func stepCommands(_ card: Card) -> some View {
         Menu {
-            Button("Inspect step", systemImage: "slider.horizontal.3", action: inspect)
-            if editable && !card.outcomes.isEmpty {
-                Section("Connect an outcome") {
-                    ForEach(card.outcomes, id: \.self) { outcome in
-                        Button(outcome.capitalized) { beginConnection(from: card.id, outcome: outcome) }
-                    }
-                }
-            }
+            stepCommandItems(card)
         } label: {
             Image(systemName: "ellipsis").frame(minWidth: 24, minHeight: 18)
         }
         .buttonStyle(.bordered)
         .accessibilityLabel("Step actions")
         .help("Actions for " + card.label)
+    }
+
+    @ViewBuilder private func stepCommandItems(_ card: Card) -> some View {
+        Button("Inspect step", systemImage: "slider.horizontal.3", action: inspect)
+        if editable && !card.outcomes.isEmpty {
+            Section("Connect an outcome") {
+                ForEach(card.outcomes, id: \.self) { outcome in
+                    Button(outcome.capitalized) { beginConnection(from: card.id, outcome: outcome) }
+                }
+            }
+        }
     }
 
     private func arrange(vertical: Bool) {
@@ -308,7 +383,8 @@ struct WorkflowGraphDesigner: View {
 
     private func wires(_ plan: WorkflowCanvasPlan, region: CGRect, overview: Bool) -> some View {
         let paths = drawing.paths(for: plan, drag: dragging, delta: translation)
-        let fit = overview && zoom < 0.16 && dragging == nil ? drawing.fit(plan, selected: selected) : nil
+        let highlight = WorkflowWireHighlight(selected: selected, connection: connection, plan: plan)
+        let fit = overview && zoom < 0.16 && dragging == nil ? drawing.fit(plan, highlight: highlight) : nil
         return Canvas { context, _ in
             context.translateBy(x: -visibleRegion.minX, y: -visibleRegion.minY)
             context.scaleBy(x: zoom, y: zoom)
@@ -317,14 +393,7 @@ struct WorkflowGraphDesigner: View {
                 return
             }
             for item in paths where item.wire.bounds.intersects(region) {
-                let edge = item.wire.edge
-                let highlighted: Bool
-                if let connection {
-                    highlighted = edge.source == connection.from
-                        && plan.indexed[edge.source]?.outcomes.firstIndex(of: connection.outcome) == Int(edge.lane)
-                } else {
-                    highlighted = edge.source == selected || edge.target == selected
-                }
+                let highlighted = highlight.includes(item.wire.edge)
                 let color: Color = highlighted ? .accentColor : Color(uiColor: .secondaryLabel)
                 context.stroke(item.line, with: .color(color),
                     style: StrokeStyle(lineWidth: max(1, (highlighted ? 2.5 : (overview ? 0.55 : 1.5)) / zoom), lineJoin: .round))
@@ -646,11 +715,11 @@ private struct WorkflowFitDrawing {
 private final class WorkflowWireDrawingCache {
     private weak var owner: WorkflowCanvasPlan?
     private var stored: [WorkflowWireDrawing] = []
-    private var fitSelection: String?
+    private var fitSelection: WorkflowWireHighlight?
     private var fitted: WorkflowFitDrawing?
 
-    func fit(_ plan: WorkflowCanvasPlan, selected: String) -> WorkflowFitDrawing {
-        if let fitted, fitSelection == selected { return fitted }
+    func fit(_ plan: WorkflowCanvasPlan, highlight: WorkflowWireHighlight) -> WorkflowFitDrawing {
+        if let fitted, fitSelection == highlight { return fitted }
         var cards = Path(), wires = Path(), highlighted = Path()
         var rails: [String: Path] = [:]
         for (card, frame) in zip(plan.cards, plan.frames) {
@@ -659,12 +728,12 @@ private final class WorkflowWireDrawingCache {
             rails[card.kind, default: Path()].addLine(to: CGPoint(x: frame.minX + 5, y: frame.maxY - 5))
         }
         for item in stored {
-            if item.wire.edge.source == selected || item.wire.edge.target == selected { highlighted.addPath(item.line) }
+            if highlight.includes(item.wire.edge) { highlighted.addPath(item.line) }
             else { wires.addPath(item.line) }
         }
         let fit = WorkflowFitDrawing(cards: cards, rails: rails, wires: wires, highlight: highlighted)
         fitted = fit
-        fitSelection = selected
+        fitSelection = highlight
         return fit
     }
 

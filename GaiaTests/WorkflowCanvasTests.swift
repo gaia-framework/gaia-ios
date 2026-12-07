@@ -68,6 +68,47 @@ final class WorkflowCanvasTests: XCTestCase {
         }
     }
 
+    func testPendingOutcomeIsDistinctFromStepHighlightInTheOverviewCache() throws {
+        let data = Data(#"{"nodes":[{"id":"in"},{"id":"gate","kind":"decision"},{"id":"yes"},{"id":"no"}],"edges":[{"from":"in","to":"gate","outcome":"success"},{"from":"gate","to":"yes","outcome":"approve"},{"from":"gate","to":"no","outcome":"reject"}]}"#.utf8)
+        let graph = try JSONDecoder().decode([String: JSONValue].self, from: data)
+        let plan = WorkflowCanvasPlan(graph, overrides: [:], compact: false)
+        let selected = WorkflowWireHighlight(selected: "gate", connection: nil, plan: plan)
+        for (outcome, expected) in [("approve", "yes"), ("reject", "no")] {
+            let connection = WorkflowGraphConnection(documentId: "doc", from: "gate", outcome: outcome)
+            let pending = WorkflowWireHighlight(selected: "gate", connection: connection, plan: plan)
+            XCTAssertNotEqual(pending, selected)
+            XCTAssertEqual(plan.wires.filter { pending.includes($0.edge) }.map(\.edge.target), [expected])
+        }
+        XCTAssertTrue(plan.wires.allSatisfy { selected.includes($0.edge) })
+    }
+
+    func testCloseCardsKeepTheWireBetweenItsPortsInBothDirections() throws {
+        let size = WorkflowCanvasPlan.cardSize
+        let upper = CGRect(origin: .zero, size: size)
+        let lower = upper.offsetBy(dx: 10, dy: size.height + 8)
+        for (source, target) in [(upper, lower), (lower, upper)] {
+            let points = WorkflowCanvasGeometry.connection(
+                from: CGPoint(x: source.midX, y: source.midY), to: CGPoint(x: target.midX, y: target.midY),
+                card: size, frames: [upper, lower], lane: 1, offset: size.width / 4, horizontal: false)
+            let downward = source.minY < target.minY
+            XCTAssertEqual(points.first, CGPoint(x: source.midX + size.width / 4, y: source.maxY))
+            let tip = try XCTUnwrap(points.last)
+            XCTAssertEqual(tip, CGPoint(x: target.midX, y: downward ? target.minY : target.maxY))
+            let before = try XCTUnwrap(points.dropLast().last)
+            XCTAssertEqual(before.x, tip.x)
+            XCTAssertTrue(downward ? before.y < tip.y : before.y > tip.y)
+            for (a, b) in zip(points, points.dropFirst()) {
+                XCTAssertTrue(a.x == b.x || a.y == b.y)
+                for frame in [source, target] {
+                    let interior = frame.insetBy(dx: 0.01, dy: 0.01)
+                    let segment = CGRect(x: min(a.x, b.x), y: min(a.y, b.y),
+                                         width: max(0.001, abs(a.x - b.x)), height: max(0.001, abs(a.y - b.y)))
+                    XCTAssertFalse(segment.intersects(interior))
+                }
+            }
+        }
+    }
+
     func testCollapsedGroupKeepsEntryAndExternalRoutesAndCanBeRevealedLocally() throws {
         let data = Data(#"{"entry":"a","nodes":[{"id":"a"},{"id":"b"},{"id":"c"},{"id":"@group/work"}],"edges":[{"id":"ab","from":"a","outcome":"success","to":"b"},{"id":"bc","from":"b","outcome":"approve","to":"c","future":true}],"groups":[{"id":"work","label":"Review","nodeIds":["a","b"],"collapsed":true}]}"#.utf8)
         let graph = try JSONDecoder().decode([String: JSONValue].self, from: data)

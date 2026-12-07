@@ -103,10 +103,27 @@ enum WorkflowCanvasGeometry {
 
     static func route(_ output: CGPoint, _ input: CGPoint, _ cards: [CGRect], lane: CGFloat,
                       exit: CGVector = CGVector(dx: 1, dy: 0), entry: CGVector = CGVector(dx: 1, dy: 0)) -> [CGPoint] {
-        let obstacles = cards.map { $0.insetBy(dx: -9, dy: -9) }
-        let clearance = 15 + lane * 4
-        let start = CGPoint(x: output.x + exit.dx * clearance, y: output.y + exit.dy * clearance)
-        let end = CGPoint(x: input.x - entry.dx * clearance, y: input.y - entry.dy * clearance)
+        let preferredClearance = 15 + lane * 4
+        // Leave room for the bend on each side of a narrow gap between cards.
+        func stubLength(from port: CGPoint, toward direction: CGVector) -> CGFloat {
+            cards.reduce(preferredClearance) { length, rect in
+                let gap: CGFloat
+                if direction.dx != 0 {
+                    guard (rect.minY...rect.maxY).contains(port.y) else { return length }
+                    gap = direction.dx > 0 ? rect.minX - port.x : port.x - rect.maxX
+                } else {
+                    guard (rect.minX...rect.maxX).contains(port.x) else { return length }
+                    gap = direction.dy > 0 ? rect.minY - port.y : port.y - rect.maxY
+                }
+                return gap >= 0 ? min(length, gap / 2) : length
+            }
+        }
+        let outbound = stubLength(from: output, toward: exit)
+        let inbound = stubLength(from: input, toward: CGVector(dx: -entry.dx, dy: -entry.dy))
+        let padding = min(9, outbound, inbound)
+        let obstacles = cards.map { $0.insetBy(dx: -padding, dy: -padding) }
+        let start = CGPoint(x: output.x + exit.dx * outbound, y: output.y + exit.dy * outbound)
+        let end = CGPoint(x: input.x - entry.dx * inbound, y: input.y - entry.dy * inbound)
         func clear(_ a: CGPoint, _ b: CGPoint) -> Bool {
             !obstacles.contains { rect in
                 if a.x == b.x {
@@ -212,6 +229,26 @@ struct WorkflowRenderEdge {
     let target: String
     let lane: CGFloat
     let offset: CGFloat
+}
+
+enum WorkflowWireHighlight: Equatable {
+    case step(String)
+    case outcome(source: String, lane: Int?)
+
+    init(selected: String, connection: WorkflowGraphConnection?, plan: WorkflowCanvasPlan) {
+        if let connection {
+            self = .outcome(source: connection.from, lane: plan.indexed[connection.from]?.outcomes.firstIndex(of: connection.outcome))
+        } else {
+            self = .step(selected)
+        }
+    }
+
+    func includes(_ edge: WorkflowRenderEdge) -> Bool {
+        switch self {
+        case .step(let id): return edge.source == id || edge.target == id
+        case let .outcome(source, lane): return edge.source == source && lane == Int(edge.lane)
+        }
+    }
 }
 
 struct WorkflowRenderWire {

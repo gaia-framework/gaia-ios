@@ -531,13 +531,14 @@ private struct WorkflowEditor: View {
             } label: {
                 HStack {
                     VStack(alignment: .leading) {
-                        Text(node["label"]?.stringValue ?? node["kind"]?.stringValue?.capitalized ?? key)
+                        Text(node.workflowStepTitle)
                         Text(key).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if selected == key { Image(systemName: "checkmark") }
+                    if selected == key { Image(systemName: "checkmark").accessibilityHidden(true) }
                 }
             }
+            .accessibilityAddTraits(selected == key ? .isSelected : [])
         }
         Picker("Step type", selection: $kind) {
             ForEach(supportedSteps, id: \.self) { Text($0 == "forEach" ? "For each" : $0.capitalized).tag($0) }
@@ -583,11 +584,7 @@ private struct WorkflowEditor: View {
                         DisclosureGroup("All steps") { stepList }
                     }
                 } else {
-                    ForEach(nodes, id: \.selfIdentifier) { node in
-                        DisclosureGroup(node["label"]?.stringValue ?? node["kind"]?.stringValue ?? "Step") {
-                            Text(formattedJSON(.object(node))).textSelection(.enabled)
-                        }
-                    }
+                    readOnlyInspector
                 }
             }
             .navigationTitle("Workflow steps")
@@ -596,6 +593,26 @@ private struct WorkflowEditor: View {
         }
         .presentationDetents([.medium, .large])
     }
+
+    @ViewBuilder private var readOnlyInspector: some View {
+        if nodes.isEmpty {
+            ContentUnavailableView("No steps", systemImage: "point.3.connected.trianglepath.dotted")
+        } else {
+            let choices = nodes.map { node in
+                WorkflowChoice(id: node.selfIdentifier, label: node.workflowStepTitle, detail: node.selfIdentifier)
+            }
+            Section("Read-only step") {
+                WorkflowResourcePicker(title: "Step", selection: selected, catalog: .available(choices)) { choice in
+                    if let choice { selected = choice.id }
+                }
+                if let node = nodes.first(where: { $0.selfIdentifier == selected }) {
+                    Text(formattedJSON(.object(node))).font(.callout.monospaced()).textSelection(.enabled)
+                        .accessibilityIdentifier("workflow-inspected-definition")
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var versionSection: some View {
         Section("Published versions") {
             switch historyState {
@@ -1076,6 +1093,12 @@ private struct WorkflowEditor: View {
 }
 extension Dictionary where Key == String, Value == JSONValue {
     var selfIdentifier: String { self["id"]?.stringValue ?? "" }
+
+    fileprivate var workflowStepTitle: String {
+        let label = self["label"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let label, !label.isEmpty { return label }
+        return self["kind"]?.stringValue?.capitalized ?? selfIdentifier
+    }
 }
 
 
@@ -1093,6 +1116,7 @@ private struct WorkflowStepEditor: View {
     let route: (String, String) -> Void
     let setEntry: () -> Void
     let remove: () -> Void
+    @State private var confirmingRemoval = false
     @State private var raw = ""
     @State private var error: String?
 
@@ -1271,7 +1295,13 @@ private struct WorkflowStepEditor: View {
                     } catch { self.error = error.localizedDescription }
                 }
             }
-            Button("Remove step", role: .destructive, action: remove)
+            Button("Remove step", role: .destructive) { confirmingRemoval = true }
+                .alert("Remove \(node.workflowStepTitle)?", isPresented: $confirmingRemoval) {
+                    Button("Remove step", role: .destructive, action: remove)
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("This will remove the step and its connections from the draft.")
+                }
         }.onChange(of: node, initial: true) { _, value in raw = formattedJSON(.object(value)) }
     }
 

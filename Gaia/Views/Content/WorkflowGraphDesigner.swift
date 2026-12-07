@@ -815,10 +815,17 @@ private struct WorkflowDiagramGroups: View {
     @State private var label = ""
     @State private var members = Set<String>()
     @State private var confirmingRemoval = false
+    @State private var memberQuery = ""
     private var groups: [[String: JSONValue]] { graph["groups"]?.arrayValue?.compactMap(\.objectValue) ?? [] }
     private var nodes: [[String: JSONValue]] { graph["nodes"]?.arrayValue?.compactMap(\.objectValue) ?? [] }
-    private var occupied: Set<String> {
-        Set(groups.filter { $0.selfIdentifier != editing }.flatMap { $0["nodeIds"]?.arrayValue?.compactMap(\.stringValue) ?? [] })
+    private var matchingSteps: [[String: JSONValue]] {
+        let occupied = Set(groups.filter { $0.selfIdentifier != editing }.flatMap { $0["nodeIds"]?.arrayValue?.compactMap(\.stringValue) ?? [] })
+        let term = memberQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return nodes.filter { node in
+            let id = node.selfIdentifier
+            return !occupied.contains(id) && (term.isEmpty || id.localizedCaseInsensitiveContains(term)
+                || node["label"]?.stringValue?.localizedCaseInsensitiveContains(term) == true)
+        }
     }
 
     var body: some View {
@@ -826,14 +833,6 @@ private struct WorkflowDiagramGroups: View {
             Form {
                 if let editing {
                     TextField("Group name", text: $label)
-                    Section("Steps") {
-                        ForEach(nodes.filter { !occupied.contains($0.selfIdentifier) }, id: \.selfIdentifier) { node in
-                            let id = node.selfIdentifier
-                            Toggle(node["label"]?.stringValue ?? id, isOn: Binding(
-                                get: { members.contains(id) },
-                                set: { included in if included { members.insert(id) } else { members.remove(id) } }))
-                        }
-                    }
                     Button("Save group") {
                         var next = groups.first { $0.selfIdentifier == editing } ?? ["id": .string(editing), "collapsed": .bool(false)]
                         next["label"] = .string(label.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -842,13 +841,34 @@ private struct WorkflowDiagramGroups: View {
                             ? groups.map { $0.selfIdentifier == editing ? next : $0 } : groups + [next]
                         graph["groups"] = .array(contents.map(JSONValue.object))
                         self.editing = nil
-                    }.disabled(label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || members.isEmpty)
+                    }.disabled(label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || label.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count > 160 || members.isEmpty)
                     if groups.contains(where: { $0.selfIdentifier == editing }) {
                         Button("Remove group", role: .destructive) { confirmingRemoval = true }
                     }
                     Button("Cancel edit") { self.editing = nil }
+                    Section("Steps · \(members.count) selected") {
+                        TextField("Find steps by name or ID", text: $memberQuery)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        let matches = matchingSteps
+                        if matches.isEmpty { Text("No matching steps.").foregroundStyle(.secondary) }
+                        ForEach(matches, id: \.selfIdentifier) { node in
+                            let id = node.selfIdentifier
+                            Toggle(isOn: Binding(get: { members.contains(id) }, set: { included in
+                                if included { members.insert(id) } else { members.remove(id) }
+                            })) {
+                                VStack(alignment: .leading) {
+                                    Text(node["label"]?.stringValue ?? id)
+                                    if let name = node["label"]?.stringValue, name != id {
+                                        Text(id).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .accessibilityIdentifier("workflow-group-member-" + id)
+                        }
+                    }
                 } else {
-                    Button("Add group") { edit(nil) }
+                    Button("Add group") { edit(nil) }.disabled(groups.count >= 64)
                     ForEach(groups, id: \.selfIdentifier) { group in
                         Button(group["label"]?.stringValue ?? group.selfIdentifier) { edit(group) }
                     }
@@ -866,6 +886,7 @@ private struct WorkflowDiagramGroups: View {
     }
 
     private func edit(_ group: [String: JSONValue]?) {
+        memberQuery = ""
         label = group?["label"]?.stringValue ?? ""
         members = Set(group?["nodeIds"]?.arrayValue?.compactMap(\.stringValue) ?? [])
         editing = group?.selfIdentifier ?? UUID().uuidString

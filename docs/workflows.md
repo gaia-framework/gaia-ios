@@ -1,5 +1,7 @@
 # Workflows on iOS
 
+Under **Layout → Manage groups**, add a group or choose one to edit. Search the member list by step name or ID. The selected count includes members hidden by the search. Save the group and then the draft to share it with other clients. **Remove group** keeps its steps and connections.
+
 A connection in progress belongs to its draft. Switching workflows, archiving the draft or removing its source step or outcome cancels it. Choose **Connect** on an available step to start again.
 
 Open **More → Workflows** on the selected GAIA server and find a draft using the status and name filters. **Design** contains the graph, steps, resource slots and draft actions. **Expand designer** opens the graph in its own workspace. Swipe the canvas to pan, pinch to zoom, and drag the dotted handle at the top right of a step to move it. With a hardware keyboard, focus the step and use the arrow keys. Choose an outcome along the bottom of the step and then its destination to connect two steps. **Configure selected step** offers the same connections through accessible form controls. Under **Layout**, choose **Left to right** or **Top to bottom** to arrange steps after their predecessors. **Fit all** shows the complete graph.

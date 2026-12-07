@@ -792,6 +792,35 @@ final class GaiaPresentationReviewTests: XCTestCase {
         }
     }
 
+    func testRegionalGroupSearchKeepsMembersAcrossFilters() throws {
+        guard let name = ProcessInfo.processInfo.environment["GAIA_UI_WORKFLOW_REGIONAL_NAME"], !name.isEmpty
+        else { throw XCTSkip("Set the title of the published 256-step regional-delivery fixture") }
+        tapWorkflow("More")
+        tapWorkflow("Workflows")
+        searchWorkflows(name)
+        tapWorkflow(name)
+        tapWorkflow("Expand designer")
+        XCTAssertTrue(app.staticTexts["256 steps · 255 connections"].waitForExistence(timeout: 20))
+        tapWorkflow("Layout")
+        tapWorkflow("Manage groups")
+        tapWorkflow("Add group")
+
+        let search = app.textFields["Find steps by name or ID"]
+        search.tap()
+        search.typeText("ROUTE-127")
+        let route = app.switches["workflow-group-member-route-127"]
+        XCTAssertTrue(route.waitForExistence(timeout: 5))
+        route.tap()
+        search.tap()
+        search.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 9) + "gate-90")
+        let gate = app.switches["workflow-group-member-gate-90"]
+        XCTAssertTrue(gate.waitForExistence(timeout: 5))
+        gate.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "2 selected")).firstMatch.exists)
+        tapWorkflow("Cancel edit")
+        tapWorkflow("Done")
+    }
+
     func testRegionalCanvasFitFocusZoomAndPanPerformance() throws {
         guard let name = ProcessInfo.processInfo.environment["GAIA_UI_WORKFLOW_REGIONAL_NAME"], !name.isEmpty
         else { throw XCTSkip("Set the title of the published 256-step regional-delivery fixture") }

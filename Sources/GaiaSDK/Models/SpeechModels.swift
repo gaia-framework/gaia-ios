@@ -38,6 +38,10 @@ public struct TranscriptionModel: Decodable, Identifiable, Hashable, Sendable {
     public let maxAnnotatedAudioSeconds: Int?
     public let maxSessionMs: Int?
     public let diarizationRequiresTimestamps: Bool?
+    public let timestampGranularity: String?
+    public let annotationsWithSmart: Bool?
+    public let annotationExcludesKeywords: Bool?
+    public let annotationsRequireCompletedFile: Bool?
     public let delays: [String]?
     public let liveBehavior: String?
     public let turnDetections: [String]?

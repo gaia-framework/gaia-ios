@@ -276,6 +276,9 @@ public extension GaiaOperation {
     /// Schedule a message or Run
     static var createTask: Self { Self(.POST, "/tasks", access: .bearerOrKey) }
 
+    /// Create a standing observation
+    static var createWatcher: Self { Self(.POST, "/watchers", access: .bearerOrKey) }
+
     /// Delete an owned assistant
     static func deleteAssistant(assistantId: String) throws -> Self {
         Self(.DELETE, "/assistants/\(try segment(assistantId))", access: .bearerOrKey)
@@ -344,6 +347,11 @@ public extension GaiaOperation {
     /// Delete an owned scheduled task
     static func deleteTask(taskId: String) throws -> Self {
         Self(.DELETE, "/tasks/\(try segment(taskId))", access: .bearerOrKey)
+    }
+
+    /// Delete an owned watcher
+    static func deleteWatcher(id: String) throws -> Self {
+        Self(.DELETE, "/watchers/\(try segment(id))", access: .bearerOrKey)
     }
 
     /// Disconnect a connected device
@@ -530,6 +538,11 @@ public extension GaiaOperation {
     /// Recover a voice session
     static func getVoiceSession(sessionId: String) throws -> Self {
         Self(.GET, "/voice/sessions/\(try segment(sessionId))", access: .bearerOrKey)
+    }
+
+    /// Get a watcher
+    static func getWatcher(id: String) throws -> Self {
+        Self(.GET, "/watchers/\(try segment(id))", access: .bearerOrKey)
     }
 
     /// Revoke Google project authorization and disconnect this account
@@ -788,6 +801,14 @@ public extension GaiaOperation {
     /// List voice calls for a conversation
     static var listVoiceSessions: Self { Self(.GET, "/voice/sessions", access: .bearerOrKey) }
 
+    /// List recent check outcomes and delivery status
+    static func listWatcherChecks(id: String) throws -> Self {
+        Self(.GET, "/watchers/\(try segment(id))/checks", access: .bearerOrKey)
+    }
+
+    /// List owned watchers and device rules
+    static var listWatchers: Self { Self(.GET, "/watchers", access: .bearerOrKey) }
+
     /// Advance the read position
     static func markConversationRead(conversationId: String) throws -> Self {
         Self(.POST, "/conversations/\(try segment(conversationId))/read", access: .bearerOrKey)
@@ -925,6 +946,11 @@ public extension GaiaOperation {
         Self(.POST, "/tasks/\(try segment(taskId))/pause", access: .bearerOrKey)
     }
 
+    /// Pause future checks
+    static func pauseWatcher(id: String) throws -> Self {
+        Self(.POST, "/watchers/\(try segment(id))/pause", access: .bearerOrKey)
+    }
+
     /// Transcribe uploaded audio
     static var recognizeSpeech: Self { Self(.POST, "/speech/stt/recognize", access: .bearerOrKey) }
 
@@ -949,6 +975,11 @@ public extension GaiaOperation {
     /// Resume an owned task
     static func resumeTask(taskId: String) throws -> Self {
         Self(.POST, "/tasks/\(try segment(taskId))/resume", access: .bearerOrKey)
+    }
+
+    /// Resume future checks
+    static func resumeWatcher(id: String) throws -> Self {
+        Self(.POST, "/watchers/\(try segment(id))/resume", access: .bearerOrKey)
     }
 
     /// Explicitly retry a failed document
@@ -1051,6 +1082,11 @@ public extension GaiaOperation {
     /// Update supplied task fields
     static func updateTask(taskId: String) throws -> Self {
         Self(.PUT, "/tasks/\(try segment(taskId))", access: .bearerOrKey)
+    }
+
+    /// Edit an owned watcher
+    static func updateWatcher(id: String) throws -> Self {
+        Self(.PATCH, "/watchers/\(try segment(id))", access: .bearerOrKey)
     }
 
     /// Save a painted region for an owned source image

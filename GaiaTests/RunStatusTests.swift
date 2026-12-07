@@ -3,6 +3,15 @@ import XCTest
 @testable import Gaia
 
 final class RunStatusPresentationTests: XCTestCase {
+    func testWatcherRunProvenanceAndFunctionCatalogSchema() throws {
+        let run = try JSONDecoder().decode(RunDTO.self, from: Data(#"{"id":"r","conversationId":"c","status":"completed","origin":"watcher","watcherId":"w","watcherCheckId":"check"}"#.utf8))
+        XCTAssertEqual(run.origin, "watcher")
+        XCTAssertEqual(run.watcherId, "w")
+        XCTAssertEqual(run.watcherCheckId, "check")
+        let function = try JSONDecoder().decode(ToolFunction.self, from: Data(#"{"name":"inventory","parameters":{"type":"object","properties":{"sku":{"type":"string"}},"required":["sku"]}}"#.utf8))
+        XCTAssertEqual(function.parameters?["required"], .array([.string("sku")]))
+    }
+
     func testAllRunStatusesAndDetailsHaveTruthfulLabels() throws {
         for (status, label) in [(RunStatus.queued, "Queued"), (.running, "Running"), (.completed, "Completed"),
                                 (.failed, "Failed"), (.cancelled, "Cancelled")] {
@@ -554,3 +563,129 @@ final class RunStatusLayoutTests: XCTestCase {
     }
 }
 #endif
+
+final class WatcherArgumentValidationTests: XCTestCase {
+    private let schema: [String: JSONValue] = [
+        "required": .array([.string("location")]),
+        "properties": .object([
+            "location": .object(["type": .string("string")]),
+            "unit": .object(["type": .string("string"), "enum": .array([.string("Fahrenheit"), .string("Celsius")])]),
+            "count": .object(["type": .string("integer")])
+        ])
+    ]
+
+    func testRequiredArgumentsRejectNullPlaceholderAndAcceptAbsentOptionalValue() {
+        XCTAssertNotNil(WatcherArguments.validationMessage(for: [:], schema: schema))
+        XCTAssertNotNil(WatcherArguments.validationMessage(for: ["location": .null], schema: schema))
+        XCTAssertNil(WatcherArguments.validationMessage(for: ["location": .string("Oslo")], schema: schema))
+    }
+
+    func testTypedAndEnumeratedFieldsValidateUserEditedJSON() {
+        let location = JSONValue.string("Oslo")
+        XCTAssertNil(WatcherArguments.validationMessage(for: ["location": location, "unit": .string("Fahrenheit"), "count": .number(2)], schema: schema))
+        XCTAssertNotNil(WatcherArguments.validationMessage(for: ["location": location, "unit": .string("unadvertised")], schema: schema))
+        XCTAssertNotNil(WatcherArguments.validationMessage(for: ["location": location, "count": .number(2.5)], schema: schema))
+        XCTAssertNotNil(WatcherArguments.validationMessage(for: ["location": location, "count": .string("-")], schema: schema))
+    }
+
+    func testPreservesExtendedSchemaTypesForServerValidation() {
+        let nullable: [String: JSONValue] = [
+            "required": .array([.string("note")]),
+            "properties": .object(["note": .object(["type": .array([.string("string"), .string("null")])])])
+        ]
+        XCTAssertNil(WatcherArguments.validationMessage(for: ["note": .null], schema: nullable))
+    }
+}
+
+
+final class WatcherMatchSettingsTests: XCTestCase {
+    func testWatchAgainSeedsFromCompletedWatcherAndCreatesWithoutItsIdentity() throws {
+        let json = #"{"id":"original","name":"Playlist","status":"completed","instruction":"New tracks","observe":{"kind":"tool","function":"get_playlist_items","arguments":{"playlistId":"abc"}},"repeat":"once","firstCheck":"evaluate","conversationId":"chat","model":"selected"}"#
+        let watcher = try JSONDecoder().decode(Watcher.self, from: Data(json.utf8))
+        let target = WatcherEditorTarget.again(watcher)
+        XCTAssertNil(target.original)
+        XCTAssertEqual(target.seed?.observe, watcher.observe)
+        XCTAssertEqual(WatcherEditorTarget.edit(watcher).original?.id, watcher.id)
+
+        var settings = WatcherMatchSettings(target.seed)
+        settings.baseline = target.isWatchAgain
+        var body: [String: JSONValue] = [:]
+        try settings.apply(to: &body, original: target.original)
+        XCTAssertEqual(body["firstCheck"], .string("baseline"))
+        XCTAssertEqual(body["conversationId"], .string("chat"))
+        XCTAssertEqual(body["model"], .string("selected"))
+        XCTAssertEqual(watcher.firstCheck, "evaluate")
+    }
+
+    func testCooldownUsesServerBounds() throws {
+        var settings = WatcherMatchSettings(nil)
+        var body: [String: JSONValue] = [:]
+        settings.cooldown = "86400"
+        try settings.apply(to: &body, original: nil)
+        XCTAssertEqual(body["cooldownSeconds"], .number(86400))
+        settings.cooldown = "86401"
+        XCTAssertThrowsError(try settings.apply(to: &body, original: nil))
+    }
+
+    func testExistingModelCannotBeSilentlyClearedButNewCopyCanInherit() throws {
+        let json = #"{"id":"w","name":"Inventory","instruction":"Check stock","status":"active","observe":{},"repeat":"once","model":"saved"}"#
+        let watcher = try JSONDecoder().decode(Watcher.self, from: Data(json.utf8))
+        var settings = WatcherMatchSettings(watcher)
+        settings.model = " "
+        var body: [String: JSONValue] = [:]
+        XCTAssertThrowsError(try settings.apply(to: &body, original: watcher))
+        try settings.apply(to: &body, original: nil)
+        XCTAssertNil(body["model"])
+    }
+
+    func testExplicitQuietFirstCheckPersistsForAnOngoingCondition() throws {
+        var settings = WatcherMatchSettings(nil)
+        settings.baseline = true
+        var body: [String: JSONValue] = [:]
+        try settings.apply(to: &body, original: nil)
+        XCTAssertEqual(body["firstCheck"], .string("baseline"))
+    }
+
+    func testChangingMatchPolicyIncludesExplicitEvaluationOverride() throws {
+        var settings = WatcherMatchSettings(nil)
+        settings.behavior = "transition"
+        settings.baseline = false
+        var body: [String: JSONValue] = [:]
+        try settings.apply(to: &body, original: nil)
+        XCTAssertEqual(body["matchBehavior"], .string("transition"))
+        XCTAssertEqual(body["firstCheck"], .string("evaluate"))
+    }
+}
+
+final class WatcherScheduleDraftTests: XCTestCase {
+    func testToolDefaultsToFiveMinutesAndEventDefaultsToEveryEvent() throws {
+        let tool = WatcherScheduleDraft(schedule: nil, event: false)
+        XCTAssertEqual(tool.choice, .interval(300))
+        XCTAssertEqual(try tool.value(), .object(["intervalSeconds": .number(300)]))
+        let event = WatcherScheduleDraft(schedule: nil, event: true)
+        XCTAssertEqual(event.choice, .eachEvent)
+        XCTAssertNil(try event.value())
+    }
+
+    func testCustomIntervalsRoundTripAndRespectServerBounds() throws {
+        let stored: [String: JSONValue] = ["intervalSeconds": .number(47)]
+        var draft = WatcherScheduleDraft(schedule: stored, event: false)
+        XCTAssertEqual(draft.choice, .custom)
+        XCTAssertEqual(try draft.value(), .object(stored))
+        for value in ["0", "31536001", "5.5"] {
+            draft.customSeconds = value
+            XCTAssertThrowsError(try draft.value())
+        }
+    }
+
+    func testCalendarRoundTripAndSwitchingModesUsesOnlyNewSchedule() throws {
+        let stored: [String: JSONValue] = ["recurrenceRule": .string("0 9 * * 1"), "timezone": .string("UTC")]
+        var draft = WatcherScheduleDraft(schedule: stored, event: true)
+        XCTAssertEqual(draft.choice, .calendar)
+        XCTAssertEqual(try draft.value(), .object(stored))
+        draft.choice = .interval(3_600)
+        XCTAssertEqual(try draft.value(), .object(["intervalSeconds": .number(3_600)]))
+        draft.choice = .eachEvent
+        XCTAssertNil(try draft.value())
+    }
+}

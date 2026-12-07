@@ -19,6 +19,7 @@ class AppRouter: ObservableObject {
     @Published var activeConversationDestination: ConversationDestination?
     @Published var voiceCallRequestId: UUID?
     @Published var newChatRequest: NewChatRequest?
+    @Published var watcherRequest: String?
     @Published var connectedDevicesRequestId: UUID?
     @Published var integrationRefreshToken = UUID()
     @Published var googleIntegrationCallback: URL?
@@ -90,6 +91,10 @@ class AppRouter: ObservableObject {
             return
         }
 
+        if let id = Self.watcherID(from: url.absoluteString, frontend: ServerProfile.current?.frontend) {
+            watcherRequest = id
+            return
+        }
         if let destination = conversationDestination(from: url) {
             openConversation(destination)
         }
@@ -134,11 +139,25 @@ class AppRouter: ObservableObject {
     }
 
     private func handlePushNotificationOpen(_ userInfo: [AnyHashable: Any]?) {
-        if let rawURL = userInfo?[PushNotificationManager.notificationURLUserInfoKey] as? String,
-           let url = resolvedURL(from: rawURL),
-           let destination = conversationDestination(from: url) {
+        guard let rawURL = userInfo?[PushNotificationManager.notificationURLUserInfoKey] as? String else { return }
+        if let id = Self.watcherID(from: rawURL, frontend: ServerProfile.current?.frontend) {
+            watcherRequest = id
+            return
+        }
+        if let url = resolvedURL(from: rawURL), let destination = conversationDestination(from: url) {
             openConversation(destination)
         }
+    }
+
+    nonisolated static func watcherID(from link: String, frontend: URL?) -> String? {
+        guard let frontend, let url = URL(string: link, relativeTo: frontend)?.absoluteURL,
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.path == "/watchers", components.fragment == nil else { return nil }
+        let identifiers = (components.queryItems ?? []).filter { $0.name == "watcher" }
+        components.query = nil
+        guard let origin = components.url, ServerProfile.sharesHTTPSOrigin(origin, frontend),
+              identifiers.count == 1, let id = identifiers.first?.value, !id.isEmpty else { return nil }
+        return id
     }
 
     func openConversation(_ destination: ConversationDestination) {

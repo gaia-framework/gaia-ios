@@ -17,6 +17,7 @@ struct TranscriptionView: View {
     @State private var style = "verbatim"
     @State private var speakers = false
     @State private var timestamps = false
+    @State private var showWordDetails = false
     @State private var delay = "low"
     @State private var turn = "server_vad"
     @State private var copied = false
@@ -234,7 +235,7 @@ struct TranscriptionView: View {
                 Text("Detected languages: \(languages.map(\.code).joined(separator: ", "))").font(.caption).foregroundStyle(.secondary)
             }
             if mode == "file", let words = model.result.words {
-                TranscriptWordDetails(words: words)
+                TranscriptWordDetails(words: words, expanded: $showWordDetails)
             }
             HStack {
                 Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
@@ -325,7 +326,7 @@ private struct SpeechShareSheet: UIViewControllerRepresentable {
 
 struct TranscriptWordDetails: View {
     let words: [TranscriptionResult.Word]
-    @State private var expanded = false
+    @Binding var expanded: Bool
 
     var title: String? {
         let timed = words.contains { $0.startSeconds != nil || $0.endSeconds != nil }

@@ -1320,12 +1320,12 @@ final class SpeechTranscriptionContractTests: XCTestCase {
         ]
         for (json, title, detail) in cases {
             let word = try JSONDecoder().decode(TranscriptionResult.Word.self, from: Data(json.utf8))
-            XCTAssertEqual(TranscriptWordDetails(words: [word]).title, title)
+            XCTAssertEqual(TranscriptWordDetails(words: [word], expanded: .constant(true)).title, title)
             XCTAssertEqual(TranscriptWordDetails.detail(for: word), detail)
 
             let view = VStack(alignment: .leading, spacing: 0) {
                 Text("hello")
-                TranscriptWordDetails(words: [word])
+                TranscriptWordDetails(words: [word], expanded: .constant(true))
             }.frame(width: 320, alignment: .leading).padding()
             let renderer = ImageRenderer(content: view)
             let image = try XCTUnwrap(renderer.uiImage)

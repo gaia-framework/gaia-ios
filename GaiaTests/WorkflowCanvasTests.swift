@@ -142,6 +142,21 @@ final class WorkflowCanvasTests: XCTestCase {
         }
     }
 
+    func testTouchingCardsRouteToAnExposedInlet() throws {
+        let first = CGRect(x: 0, y: 0, width: 100, height: 60)
+        for second in [first.offsetBy(dx: 0, dy: first.height), first.offsetBy(dx: first.width, dy: 0)] {
+            let points = WorkflowCanvasGeometry.connection(
+                from: CGPoint(x: first.midX, y: first.midY), to: CGPoint(x: second.midX, y: second.midY),
+                card: first.size, frames: [first, second], lane: 0, offset: 0)
+            let tip = try XCTUnwrap(points.last)
+            let before = try XCTUnwrap(points.dropLast().last)
+            XCTAssertGreaterThanOrEqual(hypot(tip.x - before.x, tip.y - before.y), 8)
+            XCTAssertTrue(tip.x == second.minX || tip.x == second.maxX || tip.y == second.minY || tip.y == second.maxY)
+            let midpoint = CGPoint(x: (tip.x + before.x) / 2, y: (tip.y + before.y) / 2)
+            XCTAssertFalse(first.contains(midpoint) || second.contains(midpoint))
+        }
+    }
+
     func testCollapsedGroupKeepsEntryAndExternalRoutesAndCanBeRevealedLocally() throws {
         let data = Data(#"{"entry":"a","nodes":[{"id":"a"},{"id":"b"},{"id":"c"},{"id":"@group/work"}],"edges":[{"id":"ab","from":"a","outcome":"success","to":"b"},{"id":"bc","from":"b","outcome":"approve","to":"c","future":true}],"groups":[{"id":"work","label":"Review","nodeIds":["a","b"],"collapsed":true}]}"#.utf8)
         let graph = try JSONDecoder().decode([String: JSONValue].self, from: data)

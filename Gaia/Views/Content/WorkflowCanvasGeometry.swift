@@ -111,8 +111,20 @@ enum WorkflowCanvasGeometry {
         let across = horizontal ?? (abs(dx) / card.width >= abs(dy) / card.height)
         let source = CGPoint(x: center.x + offset, y: center.y + card.height / 2)
         let direction = across ? CGVector(dx: dx >= 0 ? 1 : -1, dy: 0) : CGVector(dx: 0, dy: dy >= 0 ? 1 : -1)
-        let inlet = CGPoint(x: target.x - direction.dx * card.width / 2, y: target.y - direction.dy * card.height / 2)
-        return route(source, inlet, frames, lane: lane, exit: CGVector(dx: 0, dy: 1), entry: direction)
+        func path(entering side: CGVector) -> [CGPoint] {
+            let inlet = CGPoint(x: target.x - side.dx * card.width / 2, y: target.y - side.dy * card.height / 2)
+            return route(source, inlet, frames, lane: lane, exit: CGVector(dx: 0, dy: 1), entry: side)
+        }
+        let preferred = path(entering: direction)
+        guard preferred.count >= 2, preferred.last == preferred.dropLast().last else { return preferred }
+        // A touching card covers the inlet. Use an exposed side so the arrow has room to point into the target.
+        let perpendicular = CGVector(dx: -direction.dy, dy: direction.dx)
+        for side in [perpendicular, CGVector(dx: -perpendicular.dx, dy: -perpendicular.dy),
+                     CGVector(dx: -direction.dx, dy: -direction.dy)] {
+            let alternate = path(entering: side)
+            if alternate.count >= 2, alternate.last != alternate.dropLast().last { return alternate }
+        }
+        return preferred
     }
 
     static func route(_ output: CGPoint, _ input: CGPoint, _ cards: [CGRect], lane: CGFloat,

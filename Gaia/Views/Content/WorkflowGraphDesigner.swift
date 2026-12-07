@@ -538,7 +538,7 @@ struct WorkflowGraphDesigner: View {
         .accessibilityLabel(card.label)
         .accessibilityIdentifier("workflow-node-" + card.id)
         .accessibilityValue(selected == card.id ? "Selected, \(card.kind)" : card.kind)
-        .accessibilityHint(connection == nil ? "Select this step" : "Connect to this step")
+        .accessibilityHint(card.groupId != nil ? "Expand this group" : (connection == nil ? "Select this step" : "Connect to this step"))
     }
 
     private func moveWithKey(_ key: KeyEquivalent, card: Card) -> KeyPress.Result {

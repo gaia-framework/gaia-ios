@@ -397,6 +397,7 @@ struct GaiaTabShellView: View {
                     WatchersView(service: services.watchersService, tools: services.toolService, devices: services.connectedDeviceService, initialID: id)
                 case .workflows(let destination):
                     WorkflowsView(service: services.workflowsService, destination: destination) {
+                        guard selectedTab == .more, morePath.last == route else { return }
                         morePath.append(.workflows($0))
                     }
                     .id(OAuthCredentialState.shared.currentAuthority)

@@ -33,12 +33,26 @@ func formattedJSON(_ value: JSONValue) -> String {
     return String(decoding: data, as: UTF8.self)
 }
 
-@MainActor private final class WorkflowAction: ObservableObject {
+@MainActor final class WorkflowAction: ObservableObject {
     @Published var busy = false
     @Published var error: String?
     @Published var notice: String?
     private let authority = OAuthCredentialState.shared.snapshot().authority
     private var keys: [String: String] = [:]
+
+    private var presentationID = UUID()
+
+    func leaveScreen() { presentationID = UUID() }
+
+    func run<Result>(_ action: String, operation: @escaping @MainActor (String) async throws -> Result,
+                     present: @escaping @MainActor (Result) -> Void) {
+        let origin = presentationID
+        run(action) { key in
+            let result = try await operation(key)
+            guard origin == self.presentationID, self.authority == OAuthCredentialState.shared.currentAuthority else { return }
+            present(result)
+        }
+    }
 
     func run(_ action: String, operation: @escaping @MainActor (String) async throws -> Void) {
         guard !busy, authority == OAuthCredentialState.shared.snapshot().authority else { return }
@@ -87,8 +101,8 @@ struct WorkflowsView: View {
 
     var body: some View {
         switch destination {
-        case .definition(let id): WorkflowEditor(service: service, id: id, navigate: navigate)
-        case .execution(let id): WorkflowRunView(navigate: navigate, service: service, id: id)
+        case .definition(let id): WorkflowEditor(service: service, id: id, navigate: navigate).id(id)
+        case .execution(let id): WorkflowRunView(navigate: navigate, service: service, id: id).id(id)
         case nil: library
         }
     }
@@ -127,8 +141,8 @@ struct WorkflowsView: View {
                                 projectId: project.isEmpty ? nil : project)
                             updateSavedItem(item)
                             self.importedTemplate = nil
-                            navigate(.definition(item.id))
-                        }
+                            return item.id
+                        } present: { navigate(.definition($0)) }
                     }.disabled(
                         action.busy || name.isEmpty
                             || importedTemplate.slots.contains { (bindings[$0.id] ?? "").isEmpty })
@@ -155,9 +169,9 @@ struct WorkflowsView: View {
                                 name: name, draft: draft, projectId: project.isEmpty ? nil : project)
                             updateSavedItem(item)
                             adding = false
-                            navigate(.definition(item.id))
                             name = ""
-                        }
+                            return item.id
+                        } present: { navigate(.definition($0)) }
                     }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || action.busy)
                 }
             }
@@ -224,6 +238,7 @@ struct WorkflowsView: View {
                 name = value.name
             } catch { action.error = error.localizedDescription }
         }
+        .onDisappear { action.leaveScreen() }
         .refreshable { await load() }
         .task(id: [filter, search]) {
             items = []
@@ -453,6 +468,7 @@ private struct WorkflowEditor: View {
                 Button("Retry loading workflow") { action.run("load") { _ in try await load() } }.disabled(action.busy)
             }
         }
+        .onDisappear { action.leaveScreen() }
         .navigationTitle(workflow?.name ?? "Workflow")
         .fullScreenCover(isPresented: $focusedDesigner) {
             NavigationStack {
@@ -904,8 +920,8 @@ private struct WorkflowEditor: View {
                             id, input: value, version: version, runtimeProfile: runtime.isEmpty ? nil : runtime,
                             key: key)
                         executions.insert(run, at: 0)
-                        navigate(.execution(run.id))
-                    }
+                        return run.id
+                    } present: { navigate(.execution($0)) }
                 }.disabled(action.busy)
             }
         }
@@ -973,7 +989,9 @@ private struct WorkflowEditor: View {
     private func export(_ version: Int?) {
         action.run("export") { _ in
             let template = try await service.exportTemplate(id, version: version)
-            exported = try WorkflowTemplateFile(template: template)
+            return try WorkflowTemplateFile(template: template)
+        } present: { file in
+            exported = file
             exporting = true
         }
     }
@@ -1652,7 +1670,8 @@ private struct WorkflowRunView: View {
                             } else if step.kind == "agent", let runId = step.reference {
                                 Button("Open agent run") {
                                     action.run(runId) { _ in
-                                        let run = try await service.agentRun(runId)
+                                        try await service.agentRun(runId)
+                                    } present: { run in
                                         router.openConversation(
                                             .init(id: run.conversationId, runId: run.id, approvalRequestId: nil))
                                     }
@@ -1709,6 +1728,7 @@ private struct WorkflowRunView: View {
                 ProgressView("Loading execution")
             }
         }
+        .onDisappear { action.leaveScreen() }
         .navigationTitle("Execution")
         .task(id: childPageCount) {
             while !Task.isCancelled {
@@ -1726,9 +1746,8 @@ private struct WorkflowRunView: View {
         .alert("Run this version again?", isPresented: $confirmRerun) {
             Button("Run again") {
                 action.run("rerun-" + id) { key in
-                    let run = try await service.rerun(id, key: key)
-                    navigate(.execution(run.id))
-                }
+                    try await service.rerun(id, key: key).id
+                } present: { navigate(.execution($0)) }
             }
             Button("Cancel", role: .cancel) {}
         } message: {

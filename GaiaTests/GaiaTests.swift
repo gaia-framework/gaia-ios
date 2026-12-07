@@ -2614,6 +2614,31 @@ private final class WorkflowExecutionDetailsTransport: URLProtocol {
     override func stopLoading() {}
 }
 
+final class WorkflowNavigationTests: XCTestCase {
+    @MainActor func testLateResponseAfterLeavingCannotNavigateButNextActionCan() async {
+        let action = WorkflowAction()
+        var destinations: [String] = []
+        for leaveBeforeResponse in [true, false] {
+            let started = expectation(description: "Request started")
+            let finished = expectation(description: "Request finished")
+            let gate = AsyncStream<Void>.makeStream()
+            let subscription = action.$busy.dropFirst().filter { !$0 }.sink { _ in finished.fulfill() }
+            action.run("create") { _ in
+                started.fulfill()
+                for await _ in gate.stream { break }
+                return "created workflow"
+            } present: { destinations.append($0) }
+
+            await fulfillment(of: [started], timeout: 3)
+            if leaveBeforeResponse { action.leaveScreen() }
+            gate.continuation.finish()
+            await fulfillment(of: [finished], timeout: 3)
+            subscription.cancel()
+            XCTAssertEqual(destinations, leaveBeforeResponse ? [] : ["created workflow"])
+        }
+    }
+}
+
 final class WorkflowExecutionDetailsTests: XCTestCase {
     func testWorkflowDeviceChoicesIncludeConnectionAndDescriptorOnlyCapabilities() throws {
         let json = """

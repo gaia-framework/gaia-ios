@@ -1,5 +1,6 @@
 import GaiaSDK
 import XCTest
+import SwiftUI
 import AVFoundation
 import Combine
 @testable import Gaia
@@ -1309,6 +1310,46 @@ private let analysisJSON = #"{"id":"analysis","userId":"user","sessionId":"sessi
 private let ruleJSON = #"{"id":"rule","name":"Motion","enabled":true,"eventType":"sensor.motion.detected","cooldownSeconds":300,"failureBackoffSeconds":60,"hourlyAttemptLimit":12,"effects":[{"type":"notify"},{"type":"post_message"},{"type":"run_ai","instructions":"Describe"},{"type":"invoke_device_action","action":"servo_set_angle"},{"id":"effect-camera","type":"realtime_media","sourceId":"camera","profileId":"720p15","operation":"start_recording","futureField":"preserved"}],"attemptCount":0,"triggerCount":0,"createdAt":"2026-09-06T12:00:00Z","updatedAt":"2026-09-06T12:00:00Z"}"#
 
 final class SpeechTranscriptionContractTests: XCTestCase {
+    @MainActor
+    func testWordDetailsReflectReturnedAnnotations() throws {
+        let cases: [(String, String?, String)] = [
+            (#"{"text":"hello"}"#, nil, ""),
+            (#"{"text":"hello","speaker":"A"}"#, "Speaker details", "A"),
+            (#"{"text":"hello","startSeconds":0,"endSeconds":0.24}"#, "Word timings", "0.00–0.24 s"),
+            (#"{"text":"hello","speaker":"A","endSeconds":0.24}"#, "Speakers and word timings", "A · Until 0.24 s")
+        ]
+        for (json, title, detail) in cases {
+            let word = try JSONDecoder().decode(TranscriptionResult.Word.self, from: Data(json.utf8))
+            XCTAssertEqual(TranscriptWordDetails(words: [word], expanded: .constant(true)).title, title)
+            XCTAssertEqual(TranscriptWordDetails.detail(for: word), detail)
+
+            let view = VStack(alignment: .leading, spacing: 0) {
+                Text("hello")
+                TranscriptWordDetails(words: [word], expanded: .constant(true))
+            }.frame(width: 320, alignment: .leading).padding()
+            let renderer = ImageRenderer(content: view)
+            let image = try XCTUnwrap(renderer.uiImage)
+            let shot = XCTAttachment(image: image)
+            shot.name = title ?? "Plain transcript"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+    }
+
+    func testTurnTimestampsSurviveDecodingAndJSONExport() throws {
+        let json = #"{"text":"Hello","segments":[{"id":"turn-1","text":"Hello","speaker":"A","startSeconds":0,"endSeconds":0.24}]}"#
+        let result = try JSONDecoder().decode(TranscriptionResult.self, from: Data(json.utf8))
+        XCTAssertNil(result.words)
+        let data = try JSONEncoder().encode(result)
+        let exported = try JSONDecoder().decode(TranscriptionResult.self, from: data)
+        let turn = try XCTUnwrap(exported.segments?.first)
+        XCTAssertEqual(turn.id, "turn-1")
+        XCTAssertEqual(turn.text, "Hello")
+        XCTAssertEqual(turn.speaker, "A")
+        XCTAssertEqual(turn.startSeconds, 0)
+        XCTAssertEqual(turn.endSeconds, 0.24)
+    }
+
     func testLiveTurnsOrderAndLatePartialsPreserveFinalText() throws {
         var items: [TranscriptionItem] = []
         for json in [

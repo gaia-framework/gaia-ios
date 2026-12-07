@@ -547,6 +547,7 @@ private struct WatcherEditorView: View {
                 }.textInputAutocapitalization(.never).autocorrectionDisabled()
             }
             .scrollDismissesKeyboard(.interactively)
+            .disabled(busy)
             .alert("Couldn’t save watcher", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(error ?? "") }
@@ -614,7 +615,22 @@ private struct WatcherEditorView: View {
             if !patch.isEmpty { try await save(patch) }
             dismiss()
         } catch {
-            if !Task.isCancelled { self.error = error.localizedDescription }
+            guard !Task.isCancelled else { return }
+            switch error {
+            case is ScheduledTaskFailure:
+                self.error = error.localizedDescription
+            case let network as NetworkError:
+                switch network {
+                case .missingBearerToken,
+                     .apiError(statusCode: 400..<500, message: _, code: _),
+                     .httpError(statusCode: 400..<500, message: _):
+                    self.error = network.localizedDescription
+                default:
+                    self.error = "Couldn’t confirm the save. Refresh Watchers before trying again."
+                }
+            default:
+                self.error = "Couldn’t confirm the save. Refresh Watchers before trying again."
+            }
         }
     }
 }

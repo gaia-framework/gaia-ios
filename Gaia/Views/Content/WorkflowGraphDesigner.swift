@@ -493,7 +493,7 @@ private final class WorkflowOverviewTitles {
         func resolve(_ text: String) -> GraphicsContext.ResolvedText { context.resolve(Text(text).font(font).foregroundColor(.primary)) }
         let whole = resolve(title)
         let parts = title.components(separatedBy: " · ")
-        let long = parts.count > 2 && whole.measure(in: CGSize(width: .infinity, height: .infinity)).width > width
+        let long = parts.count > 2 && whole.measure(in: CGSize(width: CGFloat.infinity, height: CGFloat.infinity)).width > width
         let lines = Lines(whole: whole, head: long ? resolve(parts.prefix(2).joined(separator: " · ")) : whole,
             tail: long ? resolve("… " + (parts.last ?? title)) : nil)
         if cache.count >= 2048 { cache.removeAll(keepingCapacity: true) }

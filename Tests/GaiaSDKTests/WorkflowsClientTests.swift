@@ -278,6 +278,7 @@ final class WorkflowsClientTests: XCTestCase {
         ) { _ in "fixture" }
         let capabilities = try await client.workflows.capabilities(projectId: "p")
         XCTAssertEqual(capabilities.functions.map(\.name), ["one", "two"])
+        XCTAssertNil(capabilities.nextCursor)
         XCTAssertEqual(capabilities.functions.last?.registrationId, "google")
         _ = try await client.workflows.save(
             "w", definition: ["groups": .array([.object(["id": .string("group")])])],

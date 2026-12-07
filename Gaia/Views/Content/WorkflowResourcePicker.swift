@@ -366,7 +366,7 @@ struct WorkflowTemplateBindingFields: View {
                 EmptyView()
             } else if path == ["model"] || path == ["assistantId"] || path == ["function", "name"] || path.first == "tools" {
                 WorkflowRemotePicker(title: slot.label, selection: values[slot.id] ?? "", scope: projectId ?? "",
-                    load: { try await choices(path) }) { item in
+                    load: { try await choices(path, slot: slot) }) { item in
                     if let item, item.id != values[slot.id] {
                         values[slot.id] = item.id
                         if path == ["function", "name"], let account = recordSlot(slot, ["accountSlot"]) {
@@ -385,16 +385,17 @@ struct WorkflowTemplateBindingFields: View {
         }
     }
 
-    private func choices(_ path: [String]) async throws -> [WorkflowChoice] {
+    private func choices(_ path: [String], slot: GaiaWorkflowTemplate.Slot) async throws -> [WorkflowChoice] {
         if path == ["model"] {
             return try await service.availableModels().map { .init(id: $0.id, label: $0.name, detail: $0.provider) }
         }
         if path == ["assistantId"] {
             return try await service.availableAssistants().map { .init(id: $0.id, label: $0.name, detail: $0.id) }
         }
-        return try await service.capabilities(projectId: projectId).functions.map {
-            .init(id: $0.name, label: $0.name, detail: $0.description)
-        }
+        let needsAccount = path == ["function", "name"] && recordSlot(slot, ["accountSlot"]) != nil
+        let capabilities = try await service.capabilities(projectId: projectId)
+        return capabilities.functions.filter { !needsAccount || $0.accountSource?.isEmpty == false }
+            .map { .init(id: $0.name, label: $0.name, detail: $0.description) }
     }
 
     private func recordSlot(_ slot: GaiaWorkflowTemplate.Slot, _ path: [String]) -> GaiaWorkflowTemplate.Slot? {

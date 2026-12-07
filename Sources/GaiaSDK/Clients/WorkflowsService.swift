@@ -152,7 +152,7 @@ public struct GaiaWorkflowCapabilities: Decodable, Sendable {
     public let defaultProfile: String
     public let nodeKinds: [String]
     public var functions: [Function]
-    public let nextCursor: String?
+    public fileprivate(set) var nextCursor: String?
 }
 
 public struct GaiaWorkflowBinding: Decodable, Identifiable, Sendable {
@@ -486,14 +486,14 @@ public final class WorkflowsService: Sendable {
         try verifyAuthority?()
         var result = try await capabilityPage(conversationId: conversationId, projectId: projectId)
         try verifyAuthority?()
-        var cursor = result.nextCursor
         var seen: Set<String> = []
-        while let next = cursor, seen.insert(next).inserted {
+        while let next = result.nextCursor {
+            guard seen.insert(next).inserted else { throw NetworkError.invalidResponse }
             try verifyAuthority?()
             let page = try await capabilityPage(conversationId: conversationId, projectId: projectId, cursor: next)
             try verifyAuthority?()
             result.functions.append(contentsOf: page.functions)
-            cursor = page.nextCursor
+            result.nextCursor = page.nextCursor
         }
         return result
     }

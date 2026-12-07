@@ -474,7 +474,7 @@ private struct WorkflowEditor: View {
             Button("Cancel", role: .cancel) {}
         } message: { item in
             Text(
-                item.draft == graph
+                item.draft == graph && (item.resourceBindings ?? [:]) == resources
                     ? "Archiving is permanent and stops new executions. You can still browse history and export templates."
                     : "Archiving discards your unsaved edits and permanently stops editing and new executions. History and exports stay available."
             )
@@ -1188,7 +1188,9 @@ private struct WorkflowStepEditor: View {
                     "Delay (milliseconds)",
                     text: Binding(
                         get: {
-                            if case let .number(value)? = node["delayMs"] { return String(Int(value)) }
+                            if case let .number(value)? = node["delayMs"] {
+                                return Int(exactly: value).map(String.init) ?? String(value)
+                            }
                             return ""
                         },
                         set: { value in

@@ -598,6 +598,7 @@ final class GaiaPresentationReviewTests: XCTestCase {
         snapshot("Native-workflow-focused-designer")
         tapWorkflow("Done")
         tapWorkflow("Save draft")
+        XCTAssertTrue(app.staticTexts["Draft saved."].waitForExistence(timeout: 15))
         tapWorkflow("Publish first version")
         XCTAssertTrue(app.staticTexts["Published version 1."].waitForExistence(timeout: 12))
         app.navigationBars[name].buttons.element(boundBy: 0).tap()

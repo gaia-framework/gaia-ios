@@ -20,6 +20,7 @@ struct WorkflowGraphDesigner: View {
     @State private var outlineOpen = false
     @State private var managingGroups = false
     @State private var focusSerial = 0
+    @FocusState private var keyboardStep: String?
     @State private var scrollPosition = ScrollPosition(point: .zero)
 
     private typealias Card = WorkflowRenderCard
@@ -66,29 +67,7 @@ struct WorkflowGraphDesigner: View {
             let overview = nodes.count > 64 && zoom < 0.7
             let detailed = overview ? [] : nodes.filter { nodes.count <= 64 || $0.id == dragging || WorkflowCanvasPlan.frame($0, origin: origin).intersects(visible) }
             VStack(alignment: .leading, spacing: 8) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 10) {
-                        Text(graphSummary(plan.visual.members.count)).font(.caption).foregroundStyle(.secondary)
-                        Spacer(minLength: 8)
-                        diagramCommands
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(graphSummary(plan.visual.members.count)).font(.caption).foregroundStyle(.secondary)
-                        diagramCommands
-                    }
-                }
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        zoomControls
-                        cameraCommands(viewport.size, extent)
-                        if let active = indexed[selected] { stepCommands(active) }
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        zoomControls
-                        HStack { cameraCommands(viewport.size, extent) }
-                        if let active = indexed[selected] { stepCommands(active) }
-                    }
-                }
+                canvasToolbar(plan: plan, viewport: viewport.size)
                 if let connection {
                     HStack {
                         Text("Choose a destination for “\(connection.outcome)”.").font(.subheadline)
@@ -102,7 +81,7 @@ struct WorkflowGraphDesigner: View {
                 ScrollView([.horizontal, .vertical]) {
                     ZStack(alignment: .topLeading) {
                         if overview, zoom >= 0.2, editable, let active = indexed[selected], active.groupId == nil {
-                            Image(systemName: "circle.grid.2x3.fill").font(.system(size: 10 / zoom))
+                            Image(systemName: "circle.grid.3x3.fill").font(.system(size: 10 / zoom))
                                 .padding(4 / zoom).background(.regularMaterial, in: Capsule())
                                 .position(x: center(active, origin: origin).x + cardSize.width / 2 - 9 / zoom,
                                           y: center(active, origin: origin).y - cardSize.height / 2)
@@ -143,7 +122,7 @@ struct WorkflowGraphDesigner: View {
                 .onChange(of: selected) { _, id in
                     if dragging == nil { focus(indexed[id], origin: origin) }
                 }
-                .background(Color(uiColor: .secondarySystemGroupedBackground))
+                .background(Color(uiColor: .secondarySystemBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 12))
             }
             .sheet(isPresented: $outlineOpen) {
@@ -160,6 +139,47 @@ struct WorkflowGraphDesigner: View {
             .sheet(isPresented: $managingGroups) { WorkflowDiagramGroups(graph: $graph) }
             .onChange(of: connection?.isAvailable(in: graph, documentId: documentId, editable: editable)) { _, available in
                 if available == false { connection = nil }
+            }
+        }
+    }
+
+    private func canvasToolbar(plan: WorkflowCanvasPlan, viewport: CGSize) -> some View {
+        let summary = Text(graphSummary(plan.visual.members.count)).font(.caption).foregroundStyle(.secondary)
+        let camera = HStack(spacing: 8) {
+            zoomControls
+            cameraCommands(viewport, plan.bounds.size)
+            if let active = plan.indexed[selected], active.groupId == nil { stepCommands(active) }
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                summary.fixedSize()
+                Spacer(minLength: 8)
+                diagramCommands
+                Divider().frame(height: 22)
+                camera.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        summary.fixedSize()
+                        Spacer(minLength: 8)
+                        diagramCommands
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        summary
+                        diagramCommands
+                    }
+                }
+                ViewThatFits(in: .horizontal) {
+                    camera.fixedSize()
+                    VStack(alignment: .leading, spacing: 6) {
+                        zoomControls
+                        HStack(spacing: 8) {
+                            cameraCommands(viewport, plan.bounds.size)
+                            if let active = plan.indexed[selected], active.groupId == nil { stepCommands(active) }
+                        }
+                    }
+                }
             }
         }
     }
@@ -247,7 +267,7 @@ struct WorkflowGraphDesigner: View {
                 }
             }
         } label: {
-            Image(systemName: "ellipsis").frame(minWidth: 24)
+            Image(systemName: "ellipsis").frame(minWidth: 24, minHeight: 18)
         }
         .buttonStyle(.bordered)
         .accessibilityLabel("Step actions")
@@ -297,7 +317,14 @@ struct WorkflowGraphDesigner: View {
                 return
             }
             for item in paths where item.wire.bounds.intersects(region) {
-                let highlighted = item.wire.edge.source == selected || item.wire.edge.target == selected
+                let edge = item.wire.edge
+                let highlighted: Bool
+                if let connection {
+                    highlighted = edge.source == connection.from
+                        && plan.indexed[edge.source]?.outcomes.firstIndex(of: connection.outcome) == Int(edge.lane)
+                } else {
+                    highlighted = edge.source == selected || edge.target == selected
+                }
                 let color: Color = highlighted ? .accentColor : Color(uiColor: .secondaryLabel)
                 context.stroke(item.line, with: .color(color),
                     style: StrokeStyle(lineWidth: max(1, (highlighted ? 2.5 : (overview ? 0.55 : 1.5)) / zoom), lineJoin: .round))
@@ -366,6 +393,7 @@ struct WorkflowGraphDesigner: View {
             HStack(spacing: 0) {
                 Button {
                     choose(card)
+                    if editable && card.groupId == nil { keyboardStep = card.id }
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(card.label).font(.subheadline.weight(.semibold)).lineLimit(2)
@@ -377,6 +405,8 @@ struct WorkflowGraphDesigner: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .focusable(editable && card.groupId == nil)
+                .focused($keyboardStep, equals: card.id)
                 .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { key in
                     guard editable && card.groupId == nil else { return .ignored }
                     selected = card.id
@@ -394,7 +424,7 @@ struct WorkflowGraphDesigner: View {
                 .accessibilityValue(selected == card.id ? "Selected, \(card.kind)" : card.kind)
                 .accessibilityHint(connection == nil ? "Select this step" : "Connect to this step")
                 if editable && card.groupId == nil {
-                    Image(systemName: "circle.grid.2x3.fill")
+                    Image(systemName: "circle.grid.3x3.fill")
                         .foregroundStyle(.secondary)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
@@ -409,17 +439,20 @@ struct WorkflowGraphDesigner: View {
                 Divider()
                 HStack(spacing: 0) {
                     ForEach(card.outcomes, id: \.self) { outcome in
+                        let pending = connection?.from == card.id && connection?.outcome == outcome
                         Button {
                             selected = card.id
                             beginConnection(from: card.id, outcome: outcome)
                         } label: {
                             Text(outcome.capitalized)
-                                .font(.caption.weight(.medium))
+                                .font(.caption.weight(pending ? .bold : .medium))
                                 .lineLimit(1).minimumScaleFactor(0.8)
                                 .frame(maxWidth: .infinity, minHeight: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.borderless)
+                        .background(pending ? Color.accentColor.opacity(0.16) : Color.clear)
+                        .accessibilityAddTraits(pending ? .isSelected : [])
                         .disabled(!editable)
                         .accessibilityLabel("Connect " + outcome + " from " + card.label)
                         .accessibilityHint("Choose the destination step for this outcome")

@@ -590,9 +590,11 @@ final class GaiaPresentationReviewTests: XCTestCase {
         let label = app.textFields["Step label"]
         XCTAssertTrue(label.waitForExistence(timeout: 5))
         label.tap()
-        label.typeText("Reviewed output\n")
+        label.typeText("Reviewed output")
+        XCTAssertEqual(label.value as? String, "Reviewed output")
+        label.typeKey(.return, modifierFlags: [])
         tapWorkflow("Done")
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Reviewed output")).firstMatch.exists)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Reviewed output")).firstMatch.waitForExistence(timeout: 5))
         snapshot("Native-workflow-focused-designer")
         tapWorkflow("Done")
         tapWorkflow("Save draft")
@@ -653,7 +655,9 @@ final class GaiaPresentationReviewTests: XCTestCase {
         }
         tapWorkflow("Configure selected step")
         let selected = app.buttons["workflow-picker-Child workflow"]
-        XCTAssertTrue((selected.label + (selected.value as? String ?? "")).contains(child))
+        let resolved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", child), object: selected)
+        XCTAssertEqual(XCTWaiter.wait(for: [resolved], timeout: 15), .completed,
+                      "Reopening the inspector should resolve the saved child to its published name.")
         tapWorkflow("workflow-picker-Pinned version")
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Version 1")).firstMatch
             .waitForExistence(timeout: 8))

@@ -70,6 +70,7 @@ struct WorkflowResourcePicker: View {
 
     private var selected: String {
         if selection.isEmpty { return clearLabel ?? placeholder }
+        if case .loading = catalog { return "Loading selection…" }
         if let item = choices.first(where: { $0.id == selection }) { return item.label }
         if case .available = catalog { return "Unavailable · " + selection }
         return selection
@@ -90,6 +91,8 @@ struct WorkflowResourcePicker: View {
             }
         }
         .foregroundStyle(.primary)
+        .accessibilityLabel(title)
+        .accessibilityValue(selected)
         .accessibilityIdentifier("workflow-picker-" + title)
         .sheet(isPresented: $presented) {
             NavigationStack {

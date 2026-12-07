@@ -558,11 +558,16 @@ private struct WorkflowEditor: View {
 
     @ViewBuilder private var stepInspector: some View {
         if let node = nodes.first(where: { $0["id"]?.stringValue == selected }) {
+            let nodeID = node.selfIdentifier
+            let currentNode = Binding(
+                get: { nodes.first { $0.selfIdentifier == nodeID } ?? node },
+                set: replace
+            )
             WorkflowStepEditor(
-                node: node, allNodes: nodes, edges: edges, functions: capabilities?.functions ?? [],
+                node: currentNode, allNodes: nodes, edges: edges, functions: capabilities?.functions ?? [],
                 inputSchema: graph["inputSchema"], resources: resources, service: service,
                 parentId: id, projectId: workflow?.projectId,
-                entry: graph["entry"]?.stringValue ?? "", save: replace,
+                entry: graph["entry"]?.stringValue ?? "",
                 route: route, setEntry: { graph["entry"] = .string(selected) }, remove: removeSelected
             )
             .id(selected)
@@ -1075,7 +1080,7 @@ extension Dictionary where Key == String, Value == JSONValue {
 
 
 private struct WorkflowStepEditor: View {
-    let node: GraphObject
+    @Binding var node: GraphObject
     let allNodes: [GraphObject]
     let edges: [GraphObject]
     let functions: [GaiaWorkflowCapabilities.Function]
@@ -1085,7 +1090,6 @@ private struct WorkflowStepEditor: View {
     let parentId: String
     let projectId: String?
     let entry: String
-    let save: (GraphObject) -> Void
     let route: (String, String) -> Void
     let setEntry: () -> Void
     let remove: () -> Void
@@ -1127,7 +1131,7 @@ private struct WorkflowStepEditor: View {
     private func update(_ field: String, _ value: JSONValue) {
         var next = node
         next[field] = value
-        save(next)
+        node = next
     }
 
     private func mapping(_ name: String, _ label: String, type: String? = nil) -> some View {
@@ -1145,7 +1149,7 @@ private struct WorkflowStepEditor: View {
             set: { value in
                 var next = node
                 next[key] = .string(value)
-                save(next)
+                node = next
             })
     }
 
@@ -1161,7 +1165,7 @@ private struct WorkflowStepEditor: View {
                     next["function"] = .object(["kind": .string("registered"), "name": .string(choice.id)])
                     next["arguments"] = .object([:])
                     next.removeValue(forKey: "accountSlot")
-                    save(next)
+                    node = next
                 }
                 if let detail = selectedFunction?.description { Text(detail).font(.caption) }
                 if let policy = selectedFunction?.approvalMode { LabeledContent("Approval policy", value: policy) }
@@ -1177,7 +1181,7 @@ private struct WorkflowStepEditor: View {
                         set: { value in
                             var next = node
                             next["requireApproval"] = .bool(value)
-                            save(next)
+                            node = next
                         }))
             case "timer":
                 TextField(
@@ -1191,7 +1195,7 @@ private struct WorkflowStepEditor: View {
                             guard let ms = Int(value), ms >= 0 else { return }
                             var next = node
                             next["delayMs"] = .number(Double(ms))
-                            save(next)
+                            node = next
                         })
                 ).keyboardType(.numberPad)
             case "decision": TextField("Decision prompt", text: field("prompt"))
@@ -1214,7 +1218,7 @@ private struct WorkflowStepEditor: View {
                         var next = node
                         next["deviceId"] = .string(id)
                         next["action"] = .string("")
-                        save(next)
+                        node = next
                     }, selectCommand: { update("action", .string($0)) })
                 WorkflowArgumentFields(
                     schema: nil, inputSchema: inputSchema, prior: prior,
@@ -1229,7 +1233,7 @@ private struct WorkflowStepEditor: View {
                 mapping("when", "Condition", type: "boolean")
             case "forEach", "subworkflow", "parallel":
                 WorkflowChildSettings(node: node, parentId: parentId, projectId: projectId, service: service,
-                    inputSchema: inputSchema, prior: prior, save: save)
+                    inputSchema: inputSchema, prior: prior, save: { node = $0 })
                 if kind == "forEach" { mapping("items", "Items", type: "array") }
                 if kind == "subworkflow" { mapping("input", "Child input") }
             default: EmptyView()
@@ -1261,7 +1265,7 @@ private struct WorkflowStepEditor: View {
                             return
                         }
                         error = nil
-                        save(draft)
+                        node = draft
                     } catch { self.error = error.localizedDescription }
                 }
             }
@@ -1308,7 +1312,7 @@ private struct WorkflowStepEditor: View {
                 set: { value in
                     var next = node
                     next["accountSlot"] = value.isEmpty ? nil : .string(value)
-                    save(next)
+                    node = next
                 }))
                 .textInputAutocapitalization(.never)
             if !slots.isEmpty {
@@ -1329,7 +1333,7 @@ private struct WorkflowStepEditor: View {
     private func setOptional(_ name: String, _ item: WorkflowChoice?) {
         var next = node
         next[name] = item.map { .string($0.id) }
-        save(next)
+        node = next
     }
 }
 

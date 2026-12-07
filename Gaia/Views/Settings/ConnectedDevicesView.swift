@@ -1910,7 +1910,7 @@ private struct DeviceCapabilitySummary {
     }
 }
 
-private struct CapabilityDisplayItem: Identifiable {
+struct CapabilityDisplayItem: Identifiable {
     enum Kind: String, CaseIterable, Identifiable {
         case action = "Actions"
         case event = "Events"

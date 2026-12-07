@@ -258,12 +258,15 @@ public final class WorkflowsService: Sendable {
         let verifyAuthority = api.captureSession()
         var items: [GaiaWorkflow] = []
         var cursor: String?
+        var seen = Set<String>()
         repeat {
+            try Task.checkCancellation()
             try verifyAuthority?()
             let page = try await listPage(cursor: cursor)
             try verifyAuthority?()
             items.append(contentsOf: page.workflows)
             cursor = page.nextCursor
+            if let cursor, !seen.insert(cursor).inserted { throw NetworkError.invalidResponse }
         } while cursor != nil
         return items
     }
@@ -409,12 +412,15 @@ public final class WorkflowsService: Sendable {
             try workflowId.map { try GaiaOperation.listExecutionsForWorkflow(id: $0) } ?? .listWorkflowExecutions
         var items: [GaiaWorkflowExecution] = []
         var cursor: String?
+        var seen = Set<String>()
         repeat {
+            try Task.checkCancellation()
             try verifyAuthority?()
             let page = try await read(operation, GaiaWorkflowExecutionPage.self, query: query(["cursor": cursor]))
             try verifyAuthority?()
             items.append(contentsOf: page.executions)
             cursor = page.nextCursor
+            if let cursor, !seen.insert(cursor).inserted { throw NetworkError.invalidResponse }
         } while cursor != nil
         return items
     }
@@ -429,6 +435,26 @@ public final class WorkflowsService: Sendable {
                 "workflowId": workflowId, "parentExecutionId": parentExecutionId,
                 "status": status, "since": since, "until": until, "cursor": cursor, "limit": String(limit),
             ]))
+    }
+
+    /// Reload the visible child pages together, following the current cursors from the first page.
+    public func childExecutions(parentExecutionId: String, pageCount: Int) async throws -> GaiaWorkflowExecutionPage {
+        let verifyAuthority = api.captureSession()
+        var executions: [GaiaWorkflowExecution] = []
+        var ids = Set<String>()
+        var cursors = Set<String>()
+        var cursor: String?
+        for _ in 0..<max(1, pageCount) {
+            try Task.checkCancellation()
+            try verifyAuthority?()
+            let page = try await executionPage(parentExecutionId: parentExecutionId, cursor: cursor)
+            try verifyAuthority?()
+            executions.append(contentsOf: page.executions.filter { ids.insert($0.id).inserted })
+            cursor = page.nextCursor
+            guard let cursor else { break }
+            guard cursors.insert(cursor).inserted else { throw NetworkError.invalidResponse }
+        }
+        return GaiaWorkflowExecutionPage(executions: executions, nextCursor: cursor)
     }
 
     public func getExecution(_ id: String) async throws -> GaiaWorkflowExecution {

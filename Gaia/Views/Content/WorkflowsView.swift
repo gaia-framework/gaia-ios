@@ -1503,7 +1503,7 @@ private struct WorkflowRunView: View {
     @State private var history: [GaiaWorkflowEvent] = []
     @State private var children: [GaiaWorkflowExecution] = []
     @State private var childCursor: String?
-    @State private var firstChildCursor: String?
+    @State private var childPageCount = 1
     @State private var approval: GaiaWorkflowToolApproval?
     @State private var receipt: GaiaWorkflowToolApproval?
     @State private var confirmCancel = false
@@ -1678,18 +1678,11 @@ private struct WorkflowRunView: View {
                                 }
                             }
                         }
-                        if let childCursor {
+                        if childCursor != nil {
                             Button("Load more child executions") {
-                                action.run("more-children") { _ in
-                                    let page = try await service.executionPage(
-                                        parentExecutionId: execution.id, cursor: childCursor)
-                                    children.append(
-                                        contentsOf: page.executions.filter { item in
-                                            !children.contains(where: { $0.id == item.id })
-                                        })
-                                    self.childCursor = page.nextCursor
-                                }
-                            }.disabled(action.busy)
+                                childCursor = nil
+                                childPageCount += 1
+                            }
                         }
                     }
                 }
@@ -1717,10 +1710,11 @@ private struct WorkflowRunView: View {
             }
         }
         .navigationTitle("Execution")
-        .task {
+        .task(id: childPageCount) {
             while !Task.isCancelled {
                 guard await refreshSnapshot() else { break }
                 if let execution, terminal.contains(execution.status),
+                    children.allSatisfy({ terminal.contains($0.status) }),
                     max(history.last?.sequence ?? 0, (execution.firstAvailableSequence ?? 1) - 1) >= execution.sequence
                 {
                     break
@@ -1821,7 +1815,6 @@ private struct WorkflowRunView: View {
                     history = []
                     children = []
                     childCursor = nil
-                    firstChildCursor = nil
                     receipt = nil
                     approval = nil
                     evidence = ""
@@ -1858,7 +1851,7 @@ private struct WorkflowRunView: View {
             events = try await service.events(id, after: (record.firstAvailableSequence ?? 1) - 1)
         }
 
-        let details = try await WorkflowExecutionDetails.load(service: service, execution: record, steps: nodes, cachedVersion: version)
+        let details = try await WorkflowExecutionDetails.load(service: service, execution: record, steps: nodes, cachedVersion: version, childPageCount: childPageCount)
         try Task.checkCancellation()
         guard generation == refreshGeneration else { return }
         let first = record.firstAvailableSequence ?? 1
@@ -1868,20 +1861,8 @@ private struct WorkflowRunView: View {
         approval = details.approval
         steps = nodes
         if record.historyPrunedAt != nil { history.removeAll { $0.sequence < first } }
-        if let page = details.children {
-            let firstPageIds = Set(page.executions.map(\.id))
-            let overlaps = children.contains { firstPageIds.contains($0.id) }
-            let retained = overlaps ? children.filter { !firstPageIds.contains($0.id) } : []
-            children = page.executions + retained
-            if retained.isEmpty || (childCursor == nil && firstChildCursor != page.nextCursor) {
-                childCursor = page.nextCursor
-            }
-            firstChildCursor = page.nextCursor
-        } else {
-            children = []
-            firstChildCursor = nil
-            childCursor = nil
-        }
+        children = details.children?.executions ?? []
+        childCursor = details.children?.nextCursor
 
         let last = history.last?.sequence ?? 0
         history.append(contentsOf: events.events.filter { $0.sequence > last })
@@ -1895,7 +1876,7 @@ struct WorkflowExecutionDetails {
     let errors: [String]
 
     static func load(service: WorkflowsService, execution: GaiaWorkflowExecution, steps: [GaiaWorkflowStep],
-                     cachedVersion: GaiaWorkflowVersion?) async throws -> Self {
+                     cachedVersion: GaiaWorkflowVersion?, childPageCount: Int = 1) async throws -> Self {
         var errors: [String] = []
         func read<Value>(_ description: String, _ request: () async throws -> Value) async throws -> Value? {
             do { return try await request() }
@@ -1922,7 +1903,7 @@ struct WorkflowExecutionDetails {
         var children: GaiaWorkflowExecutionPage?
         if steps.contains(where: { ["subworkflow", "parallel", "forEach"].contains($0.kind) }) {
             children = try await read("Couldn’t load child executions.") {
-                try await service.executionPage(parentExecutionId: execution.id)
+                try await service.childExecutions(parentExecutionId: execution.id, pageCount: childPageCount)
             }
         }
         return Self(version: version, approval: approval, children: children, errors: errors)

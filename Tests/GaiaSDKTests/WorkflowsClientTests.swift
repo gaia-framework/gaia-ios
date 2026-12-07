@@ -10,12 +10,19 @@ private final class WorkflowTransport: URLProtocol {
     override func startLoading() {
         guard let url = request.url else { return XCTFail("Missing workflow URL") }
         XCTAssertEqual(url.host, "workspace.test")
-        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
+        let credential = request.value(forHTTPHeaderField: "Authorization")
+        if credential != "Bearer cycle" && credential != "Bearer finished" {
+            XCTAssertEqual(credential, "Bearer fixture")
+        }
         let body: String
         var statusCode = 200
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         switch (request.httpMethod, url.path) {
+        case ("GET", "/api/v1/workflows") where credential == "Bearer cycle":
+            body = #"{"workflows":[],"nextCursor":"again"}"#
+        case ("GET", "/api/v1/workflow-executions") where credential == "Bearer cycle":
+            body = #"{"executions":[],"nextCursor":"again"}"#
         case ("GET", "/api/v1/workflows"):
-            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             if query.contains(URLQueryItem(name: "limit", value: "100")) {
                 XCTAssertTrue(query.contains(URLQueryItem(name: "status", value: "active")))
                 let scoped = query.contains(URLQueryItem(name: "projectId", value: "project-a"))
@@ -44,6 +51,22 @@ private final class WorkflowTransport: URLProtocol {
                 XCTAssertFalse(query.contains { $0.name == "cursor" || $0.name == "search" })
                 body =
                     #"{"workflows":[{"id":"first","name":"First","draft":{},"revision":1,"status":"active"}],"nextCursor":"after/one"}"#
+            }
+        case ("GET", "/api/v1/workflow-executions") where query.contains(.init(name: "parentExecutionId", value: "paged-parent")):
+            let cursor = query.first { $0.name == "cursor" }?.value
+            let finished = credential == "Bearer finished"
+            let next = finished ? "new-cursor" : "old-cursor"
+            let fields = #""workflowId":"w","version":1,"runtimeProfile":"native","input":{},"createdAt":"today","sequence":1"#
+            if let cursor {
+                XCTAssertEqual(cursor, next)
+                let status = finished ? "completed" : "running"
+                body = """
+                    {"executions":[{"id":"child-two","status":"\(status)",\(fields)}],"nextCursor":null}
+                    """
+            } else {
+                body = """
+                    {"executions":[{"id":"child-one","status":"completed",\(fields)}],"nextCursor":"\(next)"}
+                    """
             }
         case ("GET", "/api/v1/workflows/child/versions"):
             body = #"{"versions":[{"id":"v2","version":2,"definition":{},"createdAt":"2026-12-05"},{"id":"v1","version":1,"definition":{},"createdAt":"2026-12-04"}]}"#
@@ -150,7 +173,6 @@ private final class WorkflowTransport: URLProtocol {
             body =
                 #"{"execution":{"id":"child","rerunOfExecutionId":"e","workflowId":"w","version":1,"runtimeProfile":"native","status":"queued","input":{},"createdAt":"2026-01-01T00:00:00Z","sequence":1}}"#
         case ("GET", "/api/v1/workflow-capabilities"):
-            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             XCTAssertTrue(query.contains(URLQueryItem(name: "projectId", value: "p")))
             let second = query.contains(URLQueryItem(name: "cursor", value: "opaque/next"))
             body =
@@ -235,6 +257,38 @@ final class WorkflowsClientTests: XCTestCase {
         XCTAssertEqual(published.publishedVersion, 2)
         XCTAssertEqual(published.revision, 7)
         XCTAssertEqual(published.projectId, "p")
+    }
+
+    private func service(fixture: String) -> WorkflowsService {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WorkflowTransport.self]
+        return GaiaClient(endpoint: URL(string: "https://workspace.test/api/v1")!,
+                          session: URLSession(configuration: config)) { _ in fixture }.workflows
+    }
+
+    func testWorkflowAndExecutionHistoryRejectRepeatedCursors() async {
+        let workflows = service(fixture: "cycle")
+        do {
+            _ = try await workflows.list()
+            XCTFail("Repeated workflow cursor was accepted")
+        } catch NetworkError.invalidResponse {} catch { XCTFail("Unexpected error: " + String(describing: error)) }
+        do {
+            _ = try await workflows.executions()
+            XCTFail("Repeated execution cursor was accepted")
+        } catch NetworkError.invalidResponse {} catch { XCTFail("Unexpected error: " + String(describing: error)) }
+    }
+
+    func testRefreshingVisibleChildPagesUsesFreshCursorAndLatestChildStatus() async throws {
+        let active = service(fixture: "fixture")
+        let initial = try await active.childExecutions(parentExecutionId: "paged-parent", pageCount: 1)
+        XCTAssertEqual(initial.executions.map(\.id), ["child-one"])
+        XCTAssertEqual(initial.nextCursor, "old-cursor")
+        let expanded = try await active.childExecutions(parentExecutionId: "paged-parent", pageCount: 2)
+        XCTAssertEqual(expanded.executions.map(\.status), ["completed", "running"])
+        let refreshed = try await service(fixture: "finished").childExecutions(parentExecutionId: "paged-parent", pageCount: 2)
+        XCTAssertEqual(refreshed.executions.map(\.id), ["child-one", "child-two"])
+        XCTAssertEqual(refreshed.executions.map(\.status), ["completed", "completed"])
+        XCTAssertNil(refreshed.nextCursor)
     }
 
     func testChildPickerUsesPublishedInScopeTargetsAcrossPagesAndReadsActualVersions() async throws {

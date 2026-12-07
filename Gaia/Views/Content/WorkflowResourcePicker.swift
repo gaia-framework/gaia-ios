@@ -7,6 +7,11 @@ struct WorkflowChoice: Identifiable {
     var detail: String? = nil
     var latestVersion: Int? = nil
     var advertised: [String] = []
+
+    static func device(_ device: ConnectedDevice, event: Bool) -> Self {
+        let items = event ? CapabilityDisplayItem.eventItems(for: device) : CapabilityDisplayItem.actionItems(for: device)
+        return .init(id: device.id, label: device.fleetName, detail: device.id, advertised: items.map(\.identifier).sorted())
+    }
 }
 
 enum WorkflowCatalog {
@@ -178,12 +183,7 @@ struct WorkflowDevicePicker: View {
 
     var body: some View {
         WorkflowCatalogSource(scope: "trusted-devices", load: {
-            try await service.availableDevices().map {
-                let advertised = event
-                    ? Set(($0.supportedEvents ?? []) + ($0.eventDescriptors ?? []).map(\.event)).sorted()
-                    : ($0.supportedActions ?? [])
-                return WorkflowChoice(id: $0.id, label: $0.fleetName, detail: $0.id, advertised: advertised)
-            }
+            try await service.availableDevices().map { WorkflowChoice.device($0, event: event) }
         }) { devices, retry in
             let slotChoices = slots.keys.sorted().compactMap { id -> WorkflowChoice? in
                 guard slots[id]?.objectValue?["kind"] == .string("device") else { return nil }

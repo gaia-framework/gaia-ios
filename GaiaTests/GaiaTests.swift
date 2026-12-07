@@ -2615,6 +2615,24 @@ private final class WorkflowExecutionDetailsTransport: URLProtocol {
 }
 
 final class WorkflowExecutionDetailsTests: XCTestCase {
+    func testWorkflowDeviceChoicesIncludeConnectionAndDescriptorOnlyCapabilities() throws {
+        let json = """
+            {"id":"device","status":"online","runtimeKind":"agent","trusted":true,"firstSeenAt":"today",
+             "defaultPermissions":{},"createdAt":"today","updatedAt":"today",
+             "supportedActions":["shared"],"actionDescriptors":[{"action":"device.action"}],
+             "supportedEvents":["shared"],"eventDescriptors":[{"event":"device.event"}],
+             "latestConnection":{"id":"connection","sessionId":"s","runtimeKind":"agent","status":"online",
+               "createdAt":"today","updatedAt":"today","allowedRoots":[],"permissions":{},
+               "supportedActions":["shared","connection.action"],"actionDescriptors":[{"action":"descriptor.action"}],
+               "supportedEvents":["shared","connection.event"],"eventDescriptors":[{"event":"descriptor.event"}]}}
+            """
+        let device = try JSONDecoder().decode(ConnectedDevice.self, from: Data(json.utf8))
+        XCTAssertEqual(WorkflowChoice.device(device, event: false).advertised,
+                       ["connection.action", "descriptor.action", "device.action", "shared"])
+        XCTAssertEqual(WorkflowChoice.device(device, event: true).advertised,
+                       ["connection.event", "descriptor.event", "device.event", "shared"])
+    }
+
     @MainActor func testFailedVersionAndApprovalAreIsolatedAndCurrentApprovalCanRecover() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [WorkflowExecutionDetailsTransport.self]

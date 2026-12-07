@@ -391,38 +391,7 @@ struct WorkflowGraphDesigner: View {
     private func cardView(_ card: Card, entry: String?) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                Button {
-                    choose(card)
-                    if editable && card.groupId == nil { keyboardStep = card.id }
-                } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(card.label).font(.subheadline.weight(.semibold)).lineLimit(2)
-                        Label(card.groupId == nil ? (entry == card.id ? "Entry · \(card.kind)" : card.kind)
-                            : "\(card.memberCount) " + (card.memberCount == 1 ? "step" : "steps"), systemImage: symbol(for: card.kind))
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .focusable(editable && card.groupId == nil)
-                .focused($keyboardStep, equals: card.id)
-                .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { key in
-                    guard editable && card.groupId == nil else { return .ignored }
-                    selected = card.id
-                    switch key.key {
-                    case .leftArrow: move(card, dx: -16, dy: 0)
-                    case .rightArrow: move(card, dx: 16, dy: 0)
-                    case .upArrow: move(card, dx: 0, dy: -16)
-                    case .downArrow: move(card, dx: 0, dy: 16)
-                    default: return .ignored
-                    }
-                    return .handled
-                }
-                .accessibilityLabel(card.label)
-                .accessibilityIdentifier("workflow-node-" + card.id)
-                .accessibilityValue(selected == card.id ? "Selected, \(card.kind)" : card.kind)
-                .accessibilityHint(connection == nil ? "Select this step" : "Connect to this step")
+                selectionButton(card, entry: entry)
                 if editable && card.groupId == nil {
                     Image(systemName: "circle.grid.3x3.fill")
                         .foregroundStyle(.secondary)
@@ -439,23 +408,7 @@ struct WorkflowGraphDesigner: View {
                 Divider()
                 HStack(spacing: 0) {
                     ForEach(card.outcomes, id: \.self) { outcome in
-                        let pending = connection?.from == card.id && connection?.outcome == outcome
-                        Button {
-                            selected = card.id
-                            beginConnection(from: card.id, outcome: outcome)
-                        } label: {
-                            Text(outcome.capitalized)
-                                .font(.caption.weight(pending ? .bold : .medium))
-                                .lineLimit(1).minimumScaleFactor(0.8)
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.borderless)
-                        .background(pending ? Color.accentColor.opacity(0.16) : Color.clear)
-                        .accessibilityAddTraits(pending ? .isSelected : [])
-                        .disabled(!editable)
-                        .accessibilityLabel("Connect " + outcome + " from " + card.label)
-                        .accessibilityHint("Choose the destination step for this outcome")
+                        outcomeButton(card, outcome: outcome)
                     }
                 }
                 .background(Color.accentColor.opacity(0.05))
@@ -475,6 +428,71 @@ struct WorkflowGraphDesigner: View {
                 stepActions(card)
             }
         }
+    }
+
+    private func selectionButton(_ card: Card, entry: String?) -> some View {
+        let movable = editable && card.groupId == nil
+        let subtitle: String
+        if card.groupId != nil {
+            subtitle = "\(card.memberCount) " + (card.memberCount == 1 ? "step" : "steps")
+        } else {
+            subtitle = entry == card.id ? "Entry · \(card.kind)" : card.kind
+        }
+
+        return Button {
+            choose(card)
+            if movable { keyboardStep = card.id }
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(card.label).font(.subheadline.weight(.semibold)).lineLimit(2)
+                Label(subtitle, systemImage: symbol(for: card.kind)).font(.caption).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(movable)
+        .focused($keyboardStep, equals: card.id)
+        .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { press in
+            moveWithKey(press.key, card: card)
+        }
+        .accessibilityLabel(card.label)
+        .accessibilityIdentifier("workflow-node-" + card.id)
+        .accessibilityValue(selected == card.id ? "Selected, \(card.kind)" : card.kind)
+        .accessibilityHint(connection == nil ? "Select this step" : "Connect to this step")
+    }
+
+    private func moveWithKey(_ key: KeyEquivalent, card: Card) -> KeyPress.Result {
+        guard editable && card.groupId == nil else { return .ignored }
+        selected = card.id
+        switch key {
+        case .leftArrow: move(card, dx: -16, dy: 0)
+        case .rightArrow: move(card, dx: 16, dy: 0)
+        case .upArrow: move(card, dx: 0, dy: -16)
+        case .downArrow: move(card, dx: 0, dy: 16)
+        default: return .ignored
+        }
+        return .handled
+    }
+
+    private func outcomeButton(_ card: Card, outcome: String) -> some View {
+        let pending = connection?.from == card.id && connection?.outcome == outcome
+        return Button {
+            selected = card.id
+            beginConnection(from: card.id, outcome: outcome)
+        } label: {
+            Text(outcome.capitalized)
+                .font(.caption.weight(pending ? .bold : .medium))
+                .lineLimit(1).minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .background(pending ? Color.accentColor.opacity(0.16) : Color.clear)
+        .accessibilityAddTraits(pending ? .isSelected : [])
+        .disabled(!editable)
+        .accessibilityLabel("Connect " + outcome + " from " + card.label)
+        .accessibilityHint("Choose the destination step for this outcome")
     }
 
     @ViewBuilder private func stepActions(_ card: Card) -> some View {

@@ -306,6 +306,8 @@ private struct WorkflowEditor: View {
     let service: WorkflowsService
     let id: String
     let navigate: (AppRouter.WorkflowDestination) -> Void
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var confirmArchive = false
     @State private var archiveAwaitingHistory = false
     @State private var focusedDesigner = false
@@ -622,8 +624,8 @@ private struct WorkflowEditor: View {
         }
     }
 
-    private var inspectorSheet: some View {
-        NavigationStack {
+    @ViewBuilder private var inspectorSheet: some View {
+        let inspector = NavigationStack {
             Form {
                 if editable {
                     stepInspector
@@ -638,7 +640,13 @@ private struct WorkflowEditor: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { inspectingStep = false } }
         }
-        .presentationDetents([.medium, .large])
+        if horizontalSizeClass == .compact && !ProcessInfo.processInfo.isiOSAppOnMac {
+            inspector.presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium, .large])
+        } else if dynamicTypeSize.isAccessibilitySize {
+            inspector.presentationSizing(.page)
+        } else {
+            inspector.presentationSizing(.form)
+        }
     }
 
     @ViewBuilder private var readOnlyInspector: some View {

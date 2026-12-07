@@ -551,6 +551,15 @@ final class GaiaPresentationReviewTests: XCTestCase {
         let removal = app.alerts["Remove Output?"]
         XCTAssertTrue(removal.waitForExistence(timeout: 5))
         snapshot("Step-removal-confirmation")
+        let window = app.frame
+        if UIDevice.current.userInterfaceIdiom == .pad, min(window.width, window.height) >= 700 {
+            let inspector = app.collectionViews.containing(.textField, identifier: "Step label").firstMatch
+            for surface in [inspector, removal] {
+                XCTAssertTrue(surface.exists)
+                XCTAssertEqual(surface.frame.midX, window.midX, accuracy: 24)
+                XCTAssertEqual(surface.frame.midY, window.midY, accuracy: 24)
+            }
+        }
         removal.buttons["Cancel"].tap()
         XCTAssertTrue(removal.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.textFields["Step label"].exists)

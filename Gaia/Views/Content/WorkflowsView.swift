@@ -1202,9 +1202,13 @@ private struct WorkflowEditor: View {
 extension Dictionary where Key == String, Value == JSONValue {
     var selfIdentifier: String { self["id"]?.stringValue ?? "" }
 
-    fileprivate var workflowStepTitle: String {
-        let label = self["label"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let label, !label.isEmpty { return label }
+    var workflowLabel: String? {
+        guard let label = self["label"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty else { return nil }
+        return label
+    }
+
+    var workflowStepTitle: String {
+        if let label = workflowLabel { return label }
         return self["kind"]?.stringValue?.capitalized ?? selfIdentifier
     }
 }
@@ -1383,7 +1387,7 @@ private struct WorkflowStepEditor: View {
                 ) {
                     Text("Choose next step").tag("")
                     ForEach(allNodes.filter { $0.selfIdentifier != key }, id: \.selfIdentifier) { item in
-                        Text(item["label"]?.stringValue ?? item.selfIdentifier).tag(item.selfIdentifier)
+                        Text(item.workflowLabel ?? item.selfIdentifier).tag(item.selfIdentifier)
                     }
                 }
             }
@@ -1542,7 +1546,7 @@ private struct WorkflowRunView: View {
     private func stepLabel(_ step: GaiaWorkflowStep) -> String {
         let nodes = version?.definition["nodes"]?.arrayValue?.compactMap(\.objectValue) ?? []
         guard let node = nodes.first(where: { $0.selfIdentifier == step.nodeId }) else { return step.kind.capitalized }
-        if let label = node["label"]?.stringValue, !label.isEmpty { return label }
+        if let label = node.workflowLabel { return label }
         if let function = node["function"]?.objectValue?["name"]?.stringValue { return function }
         return node["action"]?.stringValue ?? step.kind.capitalized
     }

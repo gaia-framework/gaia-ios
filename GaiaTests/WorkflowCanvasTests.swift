@@ -66,6 +66,15 @@ final class WorkflowCanvasTests: XCTestCase {
         XCTAssertEqual(path.last, CGPoint(x: 100, y: 220))
     }
 
+    func testBlankStepLabelsKeepReadableCanvasAndPickerTitles() throws {
+        for label in ["", "  \n"] {
+            let node: [String: JSONValue] = ["id": .string("review-1"), "kind": .string("decision"), "label": .string(label)]
+            let plan = WorkflowCanvasPlan(["nodes": .array([.object(node)])], overrides: [:], compact: true)
+            XCTAssertEqual(plan.indexed["review-1"]?.label, "Decision")
+            XCTAssertEqual(node.workflowLabel ?? node.selfIdentifier, "review-1")
+        }
+    }
+
     func testUnpositionedStepAvoidsTheSavedPositionOfALaterStep() throws {
         let data = Data(#"{"nodes":[{"id":"new"},{"id":"saved"}],"layout":{"saved":{"x":48,"y":50}}}"#.utf8)
         let graph = try JSONDecoder().decode([String: JSONValue].self, from: data)

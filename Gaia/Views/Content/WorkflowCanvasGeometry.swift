@@ -303,7 +303,7 @@ final class WorkflowCanvasPlan {
             let key = node["originId"]?.stringValue ?? id
             let kind = node["kind"]?.stringValue ?? "Unknown"
             guard let origin = origins[key] else { return nil }
-            return WorkflowRenderCard(id: id, label: node["label"]?.stringValue ?? kind.capitalized, kind: kind,
+            return WorkflowRenderCard(id: id, label: node.workflowStepTitle, kind: kind,
                 outcomes: visual.groupsByCard[id] == nil ? stepPorts(node) : [], origin: origin,
                 groupId: visual.groupsByCard[id], memberCount: memberCounts[id] ?? 0)
         }

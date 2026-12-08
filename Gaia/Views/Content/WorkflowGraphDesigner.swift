@@ -774,7 +774,7 @@ private struct WorkflowDiagramOutline: View {
 
     var body: some View {
         let nodes = graph["nodes"]?.arrayValue?.compactMap(\.objectValue) ?? []
-        let indexed = Dictionary(nodes.map { ($0.selfIdentifier, $0["label"]?.stringValue ?? $0.selfIdentifier) },
+        let indexed = Dictionary(nodes.map { ($0.selfIdentifier, $0.workflowLabel ?? $0.selfIdentifier) },
             uniquingKeysWith: { first, _ in first })
         let routes = Dictionary(grouping: graph["edges"]?.arrayValue?.compactMap(\.objectValue) ?? []) { $0["from"]?.stringValue ?? "" }
         let groups = graph["groups"]?.arrayValue?.compactMap(\.objectValue) ?? []
@@ -874,8 +874,8 @@ private struct WorkflowDiagramGroups: View {
                             } label: {
                                 HStack {
                                     VStack(alignment: .leading) {
-                                        Text(node["label"]?.stringValue ?? id)
-                                        if let name = node["label"]?.stringValue, name != id {
+                                        Text(node.workflowLabel ?? id)
+                                        if let name = node.workflowLabel, name != id {
                                             Text(id).font(.caption).foregroundStyle(.secondary)
                                         }
                                     }

@@ -75,6 +75,11 @@ public struct ConnectedIntegration: Codable, Identifiable, Equatable, Sendable {
 
 }
 
+public struct GithubInstallationRepository: Decodable, Identifiable, Sendable {
+    public let id: String
+    public let fullName: String
+}
+
 public struct GithubAppInstallation: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let accountLogin: String?

@@ -743,6 +743,9 @@ public struct RunDTO: Codable, Identifiable, Sendable {
     public var origin: String? = nil
     public var watcherId: String? = nil
     public var watcherCheckId: String? = nil
+    public var workflowRunId: String? = nil
+    public var workflowStepId: String? = nil
+    public var workflowOperationId: String? = nil
     public var subagentId: String? = nil
     public var parentRunId: String? = nil
     public var rootRunId: String? = nil

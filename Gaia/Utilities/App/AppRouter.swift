@@ -20,6 +20,8 @@ class AppRouter: ObservableObject {
     @Published var voiceCallRequestId: UUID?
     @Published var newChatRequest: NewChatRequest?
     @Published var watcherRequest: String?
+    enum WorkflowDestination: Hashable { case definition(String), execution(String) }
+    @Published var workflowRequest: WorkflowDestination?
     @Published var connectedDevicesRequestId: UUID?
     @Published var integrationRefreshToken = UUID()
     @Published var googleIntegrationCallback: URL?
@@ -91,6 +93,10 @@ class AppRouter: ObservableObject {
             return
         }
 
+        if let destination = Self.workflowDestination(url.absoluteString, frontend: ServerProfile.current?.frontend) {
+            workflowRequest = destination
+            return
+        }
         if let id = Self.watcherID(from: url.absoluteString, frontend: ServerProfile.current?.frontend) {
             watcherRequest = id
             return
@@ -140,6 +146,10 @@ class AppRouter: ObservableObject {
 
     private func handlePushNotificationOpen(_ userInfo: [AnyHashable: Any]?) {
         guard let rawURL = userInfo?[PushNotificationManager.notificationURLUserInfoKey] as? String else { return }
+        if let destination = Self.workflowDestination(rawURL, frontend: ServerProfile.current?.frontend) {
+            workflowRequest = destination
+            return
+        }
         if let id = Self.watcherID(from: rawURL, frontend: ServerProfile.current?.frontend) {
             watcherRequest = id
             return
@@ -158,6 +168,21 @@ class AppRouter: ObservableObject {
         guard let origin = components.url, ServerProfile.sharesHTTPSOrigin(origin, frontend),
               identifiers.count == 1, let id = identifiers.first?.value, !id.isEmpty else { return nil }
         return id
+    }
+
+    nonisolated static func workflowDestination(_ link: String, frontend: URL?) -> WorkflowDestination? {
+        guard let frontend, let url = URL(string: link, relativeTo: frontend)?.absoluteURL,
+              ServerProfile.sharesHTTPSOrigin(url, frontend),
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.query == nil, components.fragment == nil else { return nil }
+        let parts = components.path.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0].isEmpty, !parts[2].isEmpty, parts[2] != ".", parts[2] != "..",
+              parts[2].utf8.count <= 160, !parts[2].contains("\\") else { return nil }
+        switch parts[1] {
+        case "workflows": return .definition(String(parts[2]))
+        case "workflow-executions": return .execution(String(parts[2]))
+        default: return nil
+        }
     }
 
     func openConversation(_ destination: ConversationDestination) {

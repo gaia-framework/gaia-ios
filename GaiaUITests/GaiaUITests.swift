@@ -493,6 +493,402 @@ final class GaiaPresentationReviewTests: XCTestCase {
         XCTFail("No reachable button: \(title)")
     }
 
+    private func expandedWorkflowCanvas() throws -> XCUIElement {
+        let canvases = app.scrollViews.matching(identifier: "workflow-canvas")
+        return try XCTUnwrap(canvases.allElementsBoundByIndex.filter(\.isHittable).max { $0.frame.height < $1.frame.height })
+    }
+
+    private func searchWorkflows(_ text: String) {
+        let field = app.searchFields.firstMatch
+        if !field.exists, app.buttons["Search"].exists { app.buttons["Search"].tap() }
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        field.tap()
+        field.typeText(text + "\n")
+    }
+
+    private func tapWorkflow(_ title: String) {
+        if title == "More" || title == "Workflows" { tap(title); return }
+        let query = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@ OR label BEGINSWITH %@", title, title, title))
+        func visible() -> XCUIElement? {
+            query.allElementsBoundByIndex.first { $0.isHittable }
+        }
+        if let target = visible() { target.tap(); return }
+        if query.firstMatch.waitForExistence(timeout: 2), let target = visible() { target.tap(); return }
+        // Search both directions. The inspector can close with the editor scrolled past Save.
+        for direction in [true, false] {
+            for _ in 0..<5 {
+                let list = app.collectionViews.allElementsBoundByIndex.last(where: { $0.isHittable }) ?? app!
+                let top = list.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.23))
+                let bottom = list.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.78))
+                (direction ? top : bottom).press(forDuration: 0.05, thenDragTo: direction ? bottom : top)
+                if let target = visible() { target.tap(); return }
+            }
+        }
+        snapshot("Missing-workflow-control-" + title)
+        XCTFail("No reachable workflow control: " + title)
+    }
+
+    func testWorkflowArchiveRequiresConfirmationAndPreservesReadOnlyHistory() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_UI_WORKFLOW_ARCHIVE"] == "1", "Creates a disposable workflow on the signed-in test account")
+        let name = "Archive test " + String(UUID().uuidString.prefix(8))
+        tapWorkflow("More")
+        tapWorkflow("Workflows")
+        tapWorkflow("New workflow")
+        let field = app.textFields["Workflow name"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText(name + "\n")
+        tapWorkflow("Create workflow")
+        XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 15))
+        tapWorkflow("Versions")
+        XCTAssertTrue(app.staticTexts["No published versions yet."].waitForExistence(timeout: 8))
+        tapWorkflow("Publish first version")
+        XCTAssertTrue(app.staticTexts["Published version 1."].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["New runs and new triggers use version 1."].exists)
+        tapWorkflow("Design")
+        tapWorkflow("Configure selected step")
+        tapWorkflow("Remove step")
+        let removal = app.alerts["Remove Output?"]
+        XCTAssertTrue(removal.waitForExistence(timeout: 5))
+        snapshot("Step-removal-confirmation")
+        let window = app.frame
+        if UIDevice.current.userInterfaceIdiom == .pad, min(window.width, window.height) >= 700 {
+            let inspector = app.collectionViews.containing(.textField, identifier: "Step label").firstMatch
+            for surface in [inspector, removal] {
+                XCTAssertTrue(surface.exists)
+                XCTAssertEqual(surface.frame.midX, window.midX, accuracy: 24)
+                XCTAssertEqual(surface.frame.midY, window.midY, accuracy: 24)
+            }
+        }
+        removal.buttons["Cancel"].tap()
+        XCTAssertTrue(removal.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["Step label"].exists)
+        tapWorkflow("Done")
+        XCTAssertTrue(app.navigationBars["Workflow steps"].waitForNonExistence(timeout: 5))
+        tapWorkflow("Archive workflow")
+        let archive = app.alerts["Archive workflow?"]
+        archive.buttons["Cancel"].tap()
+        XCTAssertTrue(archive.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Archive workflow"].exists)
+        tapWorkflow("Archive workflow")
+        XCTAssertTrue(archive.waitForExistence(timeout: 5))
+        archive.buttons["Archive"].tap()
+        XCTAssertTrue(app.buttons["Export saved draft as template"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Archive workflow"].waitForNonExistence(timeout: 5))
+        let status = app.descendants(matching: .any)["workflow-archived-status"].firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertTrue(status.label.contains("Archived"))
+        XCTAssertTrue(app.buttons["Read-only definition"].exists)
+        snapshot("Archived-workflow-overview")
+        tapWorkflow("workflow-readonly-step")
+        XCTAssertTrue(app.staticTexts["workflow-inspected-definition"].waitForExistence(timeout: 5))
+        tapWorkflow("Done")
+        XCTAssertFalse(app.buttons["Save draft"].exists)
+        tapWorkflow("Expand designer")
+        let canvas = try expandedWorkflowCanvas()
+        let node = canvas.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "workflow-node-")).firstMatch
+        XCTAssertTrue(node.waitForExistence(timeout: 5))
+        let nodeID = String(node.identifier.dropFirst("workflow-node-".count))
+        node.tap()
+        tapWorkflow("Inspect step")
+        let inspected = app.staticTexts["workflow-inspected-definition"]
+        XCTAssertTrue(inspected.waitForExistence(timeout: 5))
+        XCTAssertTrue(inspected.label.contains(nodeID))
+        XCTAssertFalse(app.buttons["workflow-picker-Step"].exists)
+        let step = app.descendants(matching: .any)["workflow-inspected-step"].firstMatch
+        XCTAssertTrue(step.exists)
+        XCTAssertTrue(step.label.contains("Output") || (step.value as? String) == "Output")
+        snapshot("Archived-selected-step")
+        tapWorkflow("Done")
+        tapWorkflow("Done")
+        tapWorkflow("Versions")
+        tapWorkflow("Version 1")
+        XCTAssertTrue(app.buttons["Export version as template"].exists)
+        XCTAssertFalse(app.buttons["Use this version as draft"].exists)
+        tapWorkflow("Runs")
+        XCTAssertFalse(app.buttons["Start execution"].exists)
+        XCTAssertTrue(app.staticTexts["No executions yet"].exists)
+        tapWorkflow("Triggers")
+        XCTAssertTrue(app.staticTexts["No triggers configured"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Add trigger"].exists)
+    }
+
+    func testWorkflowCanvasInspectorAndSavedNodeLabel() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_UI_WORKFLOW_DESIGNER"] == "1",
+                          "Creates a workflow on the signed-in qualification account")
+        let name = "Canvas review " + String(UUID().uuidString.prefix(8))
+        tapWorkflow("More")
+        tapWorkflow("Workflows")
+        tapWorkflow("New workflow")
+        let field = app.textFields["Workflow name"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText(name + "\n")
+        tapWorkflow("Create workflow")
+        XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 15))
+        tapWorkflow("Expand designer")
+        let node = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "workflow-node-")).firstMatch
+        XCTAssertTrue(node.waitForExistence(timeout: 8))
+        node.tap()
+        tapWorkflow("Zoom in")
+        tapWorkflow("Fit all")
+        tapWorkflow("Step actions")
+        tapWorkflow("Inspect step")
+        let label = app.textFields["Step label"]
+        XCTAssertTrue(label.waitForExistence(timeout: 5))
+        label.tap()
+        label.typeText("Reviewed output")
+        XCTAssertEqual(label.value as? String, "Reviewed output")
+        label.typeKey(.return, modifierFlags: [])
+        tapWorkflow("Done")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Reviewed output")).firstMatch.waitForExistence(timeout: 5))
+        snapshot("Native-workflow-focused-designer")
+        tapWorkflow("Done")
+        tapWorkflow("Save draft")
+        XCTAssertTrue(app.staticTexts["Draft saved."].waitForExistence(timeout: 15))
+        tapWorkflow("Publish first version")
+        XCTAssertTrue(app.staticTexts["Published version 1."].waitForExistence(timeout: 12))
+        app.navigationBars[name].buttons.element(boundBy: 0).tap()
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertTrue(row.label.contains("Published v1"))
+        row.tap()
+        tapWorkflow("Versions")
+        tapWorkflow("Version 1")
+        XCTAssertTrue(app.staticTexts["Selected version"].exists)
+    }
+
+    func testPublishedChildCanBeChosenAndItsVersionReopened() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_UI_WORKFLOW_DESIGNER"] == "1",
+                          "Creates two workflows in the signed-in qualification account")
+        let suffix = String(UUID().uuidString.prefix(8))
+        let child = "Picker child " + suffix
+        let parent = "Picker parent " + suffix
+        tapWorkflow("More")
+        tapWorkflow("Workflows")
+        createTestWorkflow(child)
+        tapWorkflow("Publish first version")
+        XCTAssertTrue(app.staticTexts["Published version 1."].waitForExistence(timeout: 15))
+        app.navigationBars[child].buttons.element(boundBy: 0).tap()
+        createTestWorkflow(parent)
+        tapWorkflow("Step type")
+        tapWorkflow("Subworkflow")
+        tapWorkflow("Add step")
+        tapWorkflow("workflow-picker-Child workflow")
+        searchWorkflows(child)
+        tapWorkflow(child)
+        tapWorkflow("workflow-picker-Pinned version")
+        tapWorkflow("Version 1")
+        tapWorkflow("Done")
+        tapWorkflow("Save draft")
+        XCTAssertTrue(app.staticTexts["Draft saved."].waitForExistence(timeout: 15))
+        app.swipeDown()
+        app.swipeDown()
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            tapWorkflow("Expand designer")
+            tapWorkflow("Layout")
+            tapWorkflow("Top to bottom")
+            tapWorkflow("Zoom in")
+            let canvas = try expandedWorkflowCanvas()
+            let source = canvas.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "workflow-node-subworkflow-")).firstMatch
+            XCTAssertTrue(canvas.waitForExistence(timeout: 8))
+            let startX = source.frame.midX
+            let from = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.8))
+            let to = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.8))
+            from.press(forDuration: 0.1, thenDragTo: to)
+            XCTAssertLessThan(source.frame.midX, startX - 10)
+            tapWorkflow("Fit all")
+            snapshot("Child-to-output-edge")
+            tapWorkflow("Done")
+        }
+        tapWorkflow("Configure selected step")
+        let selected = app.buttons["workflow-picker-Child workflow"]
+        let resolved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", child), object: selected)
+        XCTAssertEqual(XCTWaiter.wait(for: [resolved], timeout: 15), .completed,
+                      "Reopening the inspector should resolve the saved child to its published name.")
+        tapWorkflow("workflow-picker-Pinned version")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Version 1")).firstMatch
+            .waitForExistence(timeout: 8))
+        snapshot("Published-child-version")
+    }
+
+    func testSearchAndRevealStepInLargeWorkflow() throws {
+        guard let name = ProcessInfo.processInfo.environment["GAIA_UI_WORKFLOW_COMPLEX_NAME"], !name.isEmpty
+        else { throw XCTSkip("Set the name of the disposable release-readiness fixture") }
+        tapWorkflow("More")
+        tapWorkflow("Workflows")
+        searchWorkflows(name)
+        tapWorkflow(name)
+        tapWorkflow("Expand designer")
+        XCTAssertTrue(app.staticTexts["16 steps · 18 connections"].waitForExistence(timeout: 10))
+        let zoom = app.staticTexts.matching(identifier: "workflow-zoom").allElementsBoundByIndex.last(where: { $0.isHittable })
+        let openingZoom = try XCTUnwrap(zoom).label
+        tapWorkflow("Fit all")
+        XCTAssertEqual(zoom?.label, openingZoom, "The overview should already fit when it opens.")
+        tapWorkflow("Layout")
+        tapWorkflow("Collapse Manual review")
+        XCTAssertTrue(app.staticTexts["16 steps · 4 hidden · 18 connections"].exists)
+        tapWorkflow("Find step")
+        searchWorkflows("Owner approval")
+        tapWorkflow("Owner approval")
+        XCTAssertTrue(app.buttons["workflow-node-owner"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["16 steps · 18 connections"].exists)
+        tapWorkflow("Fit all")
+        snapshot("Complex-workflow-overview")
+        tapWorkflow("Focus")
+        XCTAssertTrue(app.staticTexts["100%"].exists)
+        let canvas = try expandedWorkflowCanvas()
+        let owner = canvas.buttons["workflow-node-owner"]
+        XCTAssertTrue(canvas.frame.contains(CGPoint(x: owner.frame.midX, y: owner.frame.midY)),
+                      "Focus should bring the selected step into the visible canvas.")
+        snapshot("Complex-workflow-focused-step")
+        tapWorkflow("Step actions")
+        tapWorkflow("Inspect step")
+        XCTAssertTrue(app.navigationBars["Workflow steps"].waitForExistence(timeout: 5))
+    }
+
+    func testOpenExactCheckFromWatcherTriggeredExecution() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let name = env["GAIA_UI_WATCHER_WORKFLOW"], let run = env["GAIA_UI_WATCHER_EXECUTION"],
+              let check = env["GAIA_UI_WATCHER_CHECK"], let summary = env["GAIA_UI_WATCHER_SUMMARY"]
+        else { throw XCTSkip("Set the saved workflow, execution ID, check ID and summary from the signed-in owner's fixture") }
+        tapWorkflow("More")
+        tapWorkflow("Workflows")
+        searchWorkflows(name)
+        tapWorkflow(name)
+        tapWorkflow("Runs")
+        let execution = app.buttons["workflow-run-\(run)"]
+        XCTAssertTrue(execution.waitForExistence(timeout: 10))
+        execution.tap()
+        tapWorkflow("Open originating Watcher check")
+        XCTAssertTrue(app.navigationBars["Watcher check"].waitForExistence(timeout: 10))
+        for value in [check, summary] {
+            XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", value)).firstMatch.waitForExistence(timeout: 10))
+        }
+        snapshot("Originating-Watcher-check")
+        back()
+        XCTAssertTrue(app.buttons["Open originating Watcher check"].waitForExistence(timeout: 10))
+    }
+
+    func testReopenAndApprovePendingWorkflowExecutions() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let workflow = env["GAIA_UI_DECISION_WORKFLOW"], let ids = env["GAIA_UI_DECISION_EXECUTIONS"],
+              let output = env["GAIA_UI_DECISION_EXPECTED_OUTPUT"] else {
+            throw XCTSkip("Supply disposable pending decision executions and their expected output")
+        }
+        for id in ids.split(separator: ",") {
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(waitForRootNavigation())
+            tapWorkflow("More")
+            tapWorkflow("Workflows")
+            searchWorkflows(workflow)
+            tapWorkflow(workflow)
+            tapWorkflow("Runs")
+            tapWorkflow("workflow-run-" + id)
+            tapWorkflow("Approve")
+            tapWorkflow("Output")
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", output)).firstMatch.waitForExistence(timeout: 8))
+        }
+    }
+
+    func testRegionalGroupSearchKeepsMembersAcrossFilters() throws {
+        guard let name = ProcessInfo.processInfo.environment["GAIA_UI_WORKFLOW_REGIONAL_NAME"], !name.isEmpty
+        else { throw XCTSkip("Set the title of the published 256-step regional-delivery fixture") }
+        tapWorkflow("More")
+        tapWorkflow("Workflows")
+        searchWorkflows(name)
+        tapWorkflow(name)
+        tapWorkflow("Expand designer")
+        XCTAssertTrue(app.staticTexts["256 steps · 255 connections"].waitForExistence(timeout: 20))
+        tapWorkflow("Layout")
+        tapWorkflow("Manage groups")
+        tapWorkflow("Add group")
+
+        let search = app.textFields["Find steps by name or ID"]
+        search.tap()
+        let displayName = "North · East · Coastal · Rural · Express · Signed handoff · Weekend"
+        search.typeText(displayName)
+        let route = app.buttons["workflow-group-member-route-127"]
+        XCTAssertTrue(route.waitForExistence(timeout: 5))
+        route.tap()
+        XCTAssertTrue(route.isSelected)
+        let clear = app.buttons["Clear step search"]
+        clear.tap()
+        search.tap()
+        search.typeText("ROUTE-127")
+        XCTAssertTrue(route.waitForExistence(timeout: 5))
+        XCTAssertTrue(route.isSelected, "Filtering by ID should keep the step selected by name.")
+        clear.tap()
+        search.tap()
+        search.typeText("gate-90")
+        let gate = app.buttons["workflow-group-member-gate-90"]
+        XCTAssertTrue(gate.waitForExistence(timeout: 5))
+        gate.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "2 selected")).firstMatch.exists)
+        tapWorkflow("Cancel edit")
+        tapWorkflow("Done")
+    }
+
+    func testRegionalCanvasFitFocusZoomAndPanPerformance() throws {
+        guard let name = ProcessInfo.processInfo.environment["GAIA_UI_WORKFLOW_REGIONAL_NAME"], !name.isEmpty
+        else { throw XCTSkip("Set the title of the published 256-step regional-delivery fixture") }
+        tapWorkflow("More")
+        tapWorkflow("Workflows")
+        searchWorkflows(name)
+        tapWorkflow(name)
+        tapWorkflow("Expand designer")
+        XCTAssertTrue(app.staticTexts["256 steps · 255 connections"].waitForExistence(timeout: 20))
+        let canvas = try expandedWorkflowCanvas()
+        // An interior step can be centered on both phone and tablet without hitting a scroll boundary.
+        tapWorkflow("Find step")
+        searchWorkflows("gate-5")
+        let interior = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "South · East · Deliver on the coast?")).firstMatch
+        XCTAssertTrue(interior.waitForExistence(timeout: 10))
+        interior.tap()
+        tapWorkflow("Focus")
+        let selected = canvas.buttons["workflow-node-gate-5"]
+        tapWorkflow("Zoom in")
+        XCTAssertTrue(selected.isHittable, "Zooming around the center should keep the focused step visible.")
+        canvas.pinch(withScale: 1.25, velocity: 1)
+        XCTAssertTrue(selected.isHittable, "Pinching the center of the canvas should preserve the centered step.")
+        tapWorkflow("Find step")
+        searchWorkflows("route-127")
+        let match = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Weekend")).firstMatch
+        XCTAssertTrue(match.waitForExistence(timeout: 10))
+        match.tap()
+        tapWorkflow("Fit all")
+        snapshot("Regional-workflow-fit")
+        tapWorkflow("Focus")
+        tapWorkflow("Zoom out")
+        tapWorkflow("Zoom out")
+        snapshot("Regional-workflow-medium")
+        let options = XCTMeasureOptions()
+        options.iterationCount = 3
+        measure(metrics: [XCTClockMetric(), XCTOSSignpostMetric.scrollingAndDecelerationMetric], options: options) {
+            tapWorkflow("Fit all")
+            tapWorkflow("Focus")
+            XCTAssertTrue(app.staticTexts["100%"].exists)
+            tapWorkflow("Zoom in")
+            tapWorkflow("Zoom out")
+            canvas.pinch(withScale: 1.3, velocity: 1)
+            canvas.pinch(withScale: 1 / 1.3, velocity: -1)
+            canvas.swipeDown()
+            canvas.swipeUp()
+        }
+        snapshot("Regional-workflow-focus")
+    }
+
+    private func createTestWorkflow(_ name: String) {
+        tapWorkflow("New workflow")
+        let field = app.textFields["Workflow name"]
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        field.tap()
+        field.typeText(name + "\n")
+        tapWorkflow("Create workflow")
+        XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 15))
+    }
+
     private func openConversationSubagents() {
         tap("Conversation options")
         let entry = app.buttons["subagents.open.conversation"]

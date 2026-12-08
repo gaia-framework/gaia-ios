@@ -24,6 +24,7 @@ open class GaiaClient: @unchecked Sendable {
     public var voice: VoiceClient { VoiceClient(apiClient: self) }
     public var notifications: NotificationService { NotificationService(apiClient: self) }
     public var watchers: WatchersService { WatchersService(apiClient: self) }
+    public var workflows: WorkflowsService { WorkflowsService(api: self) }
     public var tasks: ScheduledTasksService { ScheduledTasksService(apiClient: self) }
     public var memories: MemoryService { MemoryService(apiClient: self) }
     public var connectedDevices: ConnectedDeviceService { ConnectedDeviceService(apiClient: self) }

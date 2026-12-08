@@ -357,6 +357,8 @@ struct NotificationsView: View {
                     selectedConversation = destination
                 case .watcher(let id, _):
                     selectedWatcherID = id
+                case .workflow(let destination, _):
+                    appRouter.workflowRequest = destination
                 case .connectedDevices:
                     appRouter.requestConnectedDevices()
                 case .web(let url, _):
@@ -454,6 +456,13 @@ struct NotificationsView: View {
 
     private func resolvedAction(for notification: AppNotification) -> NotificationListAction? {
         if let action = notification.action {
+            if let href = action.href, let destination = AppRouter.workflowDestination(href, frontend: ServerProfile.current?.frontend) {
+                return .workflow(destination, label: actionLabel(for: action))
+            }
+            if action.type == "open_workflow_run", let id = action.targetId ?? notification.sourceId,
+               UUID(uuidString: id) != nil {
+                return .workflow(.execution(id), label: actionLabel(for: action))
+            }
             if action.type == "open_watcher", let id = action.targetId ?? notification.sourceId, !id.isEmpty {
                 return .watcher(id: id, label: actionLabel(for: action))
             }
@@ -503,6 +512,8 @@ struct NotificationsView: View {
             return "Open conversation"
         case "open_watcher":
             return "Open watcher"
+        case "open_workflow_run":
+            return "Open workflow run"
         case "open_settings":
             return "Open settings"
         default:
@@ -569,12 +580,13 @@ struct NotificationsView: View {
 private enum NotificationListAction {
     case conversation(destination: NotificationsView.ConversationDestination, label: String)
     case watcher(id: String, label: String)
+    case workflow(AppRouter.WorkflowDestination, label: String)
     case connectedDevices(label: String)
     case web(url: URL, label: String)
 
     var label: String {
         switch self {
-        case .conversation(_, let label), .connectedDevices(let label), .watcher(_, let label), .web(_, let label):
+        case .conversation(_, let label), .connectedDevices(let label), .watcher(_, let label), .workflow(_, let label), .web(_, let label):
             return label
         }
     }

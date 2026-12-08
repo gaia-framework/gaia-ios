@@ -191,6 +191,58 @@ struct WatchersView: View {
     }
 }
 
+private struct WatcherCheckRow: View {
+    let check: WatcherCheck
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(check.outcomeTitle).font(.headline)
+            Text(watcherTime(check.scheduledAt)).font(.caption).foregroundStyle(.secondary)
+            if let summary = check.summary { Text(summary) }
+            if let delivery = check.deliveryDescription { Text(delivery).font(.subheadline) }
+            if let start = check.gapStartedAt, let end = check.gapEndedAt {
+                Text("Observation gap from \(watcherTime(start)) to \(watcherTime(end))").font(.caption)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct OriginatingWatcherCheckView: View {
+    let id: String
+    let checkId: String
+    let service: WatchersService
+    @State private var result: WatcherCheck?
+    @State private var failed = false
+    @State private var attempt = 0
+
+    var body: some View {
+        List {
+            Section("Originating check") {
+                LabeledContent("Check ID", value: checkId)
+                if let result { WatcherCheckRow(check: result) }
+                else if failed {
+                    Text("This check could not be loaded.")
+                    Button("Try again") { attempt += 1 }
+                } else { ProgressView("Loading check") }
+            }
+            NavigationLink("Open Watcher history", value: GaiaTabShellView.MoreRoute.watchers(id: id))
+        }
+        .navigationTitle("Watcher check")
+        .task(id: "\(id)/\(checkId)/\(attempt)") {
+            result = nil
+            failed = false
+            do {
+                let record = try await service.check(id: id, checkId: checkId)
+                try Task.checkCancellation()
+                result = record
+            } catch {
+                if !Task.isCancelled { failed = true }
+            }
+        }
+    }
+}
+
 private struct WatcherDetailView: View {
     let initialWatcher: Watcher
     let service: WatchersService
@@ -222,16 +274,7 @@ private struct WatcherDetailView: View {
                     else if let error { Text(error); Button("Try again") { Task { await load() } } }
                     else if checks.isEmpty { Text("No checks recorded yet.").foregroundStyle(.secondary) }
                     ForEach(checks) { check in
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(check.outcomeTitle).font(.headline)
-                            Text(watcherTime(check.scheduledAt)).font(.caption).foregroundStyle(.secondary)
-                            if let summary = check.summary { Text(summary) }
-                            if let delivery = check.deliveryDescription { Text(delivery).font(.subheadline) }
-                            if let start = check.gapStartedAt, let end = check.gapEndedAt {
-                                Text("Observation gap from \(watcherTime(start)) to \(watcherTime(end))").font(.caption)
-                            }
-                        }
-                        .accessibilityElement(children: .combine)
+                        WatcherCheckRow(check: check)
                     }
                 }
                 Section {

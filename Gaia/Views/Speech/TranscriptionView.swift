@@ -17,6 +17,7 @@ struct TranscriptionView: View {
     @State private var style = "verbatim"
     @State private var speakers = false
     @State private var timestamps = false
+    @State private var showWordDetails = false
     @State private var delay = "low"
     @State private var turn = "server_vad"
     @State private var copied = false
@@ -123,7 +124,10 @@ struct TranscriptionView: View {
                     Text("Replay a file").tag("replay")
                 }.disabled(locked)
             } else if selected?.modes.contains("file-stream") == true {
-                Toggle("Show text as it processes", isOn: $stream).disabled(locked)
+                let completedOnly = requiresCompletedFile(selected)
+                Toggle("Show text as it processes", isOn: completedOnly ? .constant(false) : $stream)
+                    .disabled(locked || completedOnly)
+                if completedOnly { Text("Annotations are available with the completed file.").font(.caption) }
             }
         } header: { Text("Setup") } footer: {
             if mode == "live" {
@@ -150,8 +154,15 @@ struct TranscriptionView: View {
         }
     }
 
+    private func requiresCompletedFile(_ selected: TranscriptionModel?) -> Bool {
+        selected?.annotationsRequireCompletedFile == true && (speakers || timestamps)
+    }
+
     private func accuracySettings(_ selected: TranscriptionModel) -> some View {
-        Section {
+        let excludesKeywords = selected.annotationExcludesKeywords == true
+        let annotationsBlocked = (style == "smart" && selected.annotationsWithSmart != true)
+            || (excludesKeywords && !split(keywords).isEmpty)
+        return Section {
             DisclosureGroup("Options & Accuracy") {
                 if mode == "live" {
                     Picker("Phrase boundaries", selection: $turn) {
@@ -171,23 +182,23 @@ struct TranscriptionView: View {
                 }
                 if selected.settings.contains("keywords") {
                     TextField("Keywords, separated by commas", text: $keywords)
-                        .disabled(speakers || timestamps)
+                        .disabled(excludesKeywords && (speakers || timestamps))
                 }
                 if selected.settings.contains("mode") {
                     Picker("Transcript style", selection: $style) {
                         Text("Verbatim").tag("verbatim"); Text("Smart formatting").tag("smart")
-                    }.onChange(of: style) { _, value in if value == "smart" { speakers = false; timestamps = false } }
+                    }.onChange(of: style) { _, value in if value == "smart" && selected.annotationsWithSmart != true { speakers = false; timestamps = false } }
                 }
                 if selected.settings.contains("diarization") {
                     Toggle("Identify speakers", isOn: $speakers)
-                        .disabled(style == "smart" || !split(keywords).isEmpty)
+                        .disabled(annotationsBlocked)
                         .onChange(of: speakers) { _, value in if value && selected.diarizationRequiresTimestamps == true { timestamps = true } }
                 }
                 if selected.settings.contains("timestamps") {
-                    Toggle("Word timestamps", isOn: $timestamps)
-                        .disabled(style == "smart" || !split(keywords).isEmpty || (speakers && selected.diarizationRequiresTimestamps == true))
+                    Toggle(selected.timestampGranularity == "turn" ? "Include turn timestamps" : "Include word timestamps", isOn: $timestamps)
+                        .disabled(annotationsBlocked || (speakers && selected.diarizationRequiresTimestamps == true))
                 }
-                if selected.settings.contains("diarization") {
+                if excludesKeywords && selected.settings.contains("diarization") {
                     Text("Speaker labels and timestamps require Verbatim with no keywords. Attribution for three or more speakers is experimental.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -223,16 +234,22 @@ struct TranscriptionView: View {
             if mode == "file", let languages = model.result.languages, !languages.isEmpty {
                 Text("Detected languages: \(languages.map(\.code).joined(separator: ", "))").font(.caption).foregroundStyle(.secondary)
             }
-            if let words = model.result.words, mode == "file", !words.isEmpty {
-                DisclosureGroup("Speaker & Word Details") {
-                    ForEach(Array(words.enumerated()), id: \.offset) { _, word in
-                        VStack(alignment: .leading) {
-                            Text(word.text)
-                            Text([word.speaker, word.startSeconds.map { String(format: "%.2fs", $0) }, word.endSeconds.map { String(format: "%.2fs", $0) }].compactMap { $0 }.joined(separator: " · "))
-                                .font(.caption).foregroundStyle(.secondary)
+            if mode == "file", let segments = model.result.segments {
+                let timed = segments.filter { $0.startSeconds != nil || $0.endSeconds != nil }
+                if !timed.isEmpty {
+                    DisclosureGroup("Turn timings") {
+                        ForEach(timed, id: \.id) { segment in
+                            VStack(alignment: .leading) {
+                                Text(segment.text)
+                                Text(transcriptAnnotation(speaker: segment.speaker, start: segment.startSeconds, end: segment.endSeconds))
+                                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                            }.accessibilityElement(children: .combine)
                         }
                     }
                 }
+            }
+            if mode == "file", let words = model.result.words {
+                TranscriptWordDetails(words: words, expanded: $showWordDetails)
             }
             HStack {
                 Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
@@ -269,7 +286,7 @@ struct TranscriptionView: View {
             } else if !model.recording {
                 Button(typeSize.isAccessibilitySize ? (mode == "file" ? "Transcribe" : "Start") : (mode == "file" ? "Transcribe Audio" : "Start Transcribing"), systemImage: mode == "file" ? "text.badge.plus" : "mic.fill") {
                     guard let selected, validateOptions(selected) else { return }
-                    if mode == "file" { model.transcribe(model: selected, options: options(selected), stream: stream) }
+                    if mode == "file" { model.transcribe(model: selected, options: options(selected), stream: stream && !requiresCompletedFile(selected)) }
                     else { model.startLive(options: options(selected), replay: source == "replay", model: selected) }
                 }.buttonStyle(.borderedProminent).controlSize(.large)
                     .accessibilityLabel(mode == "file" ? "Transcribe Audio" : "Start Transcribing")
@@ -319,4 +336,48 @@ private struct SpeechShareSheet: UIViewControllerRepresentable {
     let url: URL
     func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: [url], applicationActivities: nil) }
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+private func transcriptAnnotation(speaker: String?, start: Double?, end: Double?) -> String {
+    let timing: String?
+    switch (start, end) {
+    case let (start?, end?): timing = String(format: "%.2f–%.2f s", start, end)
+    case let (start?, nil): timing = String(format: "From %.2f s", start)
+    case let (nil, end?): timing = String(format: "Until %.2f s", end)
+    default: timing = nil
+    }
+    return [speaker, timing].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+}
+
+struct TranscriptWordDetails: View {
+    let words: [TranscriptionResult.Word]
+    @Binding var expanded: Bool
+
+    var title: String? {
+        let timed = words.contains { $0.startSeconds != nil || $0.endSeconds != nil }
+        let speakers = words.contains { $0.speaker?.isEmpty == false }
+        if timed && speakers { return "Speakers and word timings" }
+        if timed { return "Word timings" }
+        return speakers ? "Speaker details" : nil
+    }
+
+    static func detail(for word: TranscriptionResult.Word) -> String {
+        transcriptAnnotation(speaker: word.speaker, start: word.startSeconds, end: word.endSeconds)
+    }
+
+    var body: some View {
+        if let title {
+            DisclosureGroup(title, isExpanded: $expanded) {
+                ForEach(Array(words.enumerated()), id: \.offset) { _, word in
+                    let detail = Self.detail(for: word)
+                    if !detail.isEmpty {
+                        VStack(alignment: .leading) {
+                            Text(word.text)
+                            Text(detail).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        }.accessibilityElement(children: .combine)
+                    }
+                }
+            }
+        }
+    }
 }

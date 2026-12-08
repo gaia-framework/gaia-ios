@@ -1,5 +1,6 @@
 import GaiaSDK
 import XCTest
+import SwiftUI
 import AVFoundation
 import Combine
 @testable import Gaia
@@ -88,6 +89,16 @@ final class VoiceConversationPresenceTests: XCTestCase {
 }
 
 final class WatcherNotificationRouteTests: XCTestCase {
+    func testWorkflowDestinationsRequireTheSelectedServerAndOneIdentifier() throws {
+        let website = try XCTUnwrap(URL(string: "https://gaia.example.test"))
+        XCTAssertEqual(AppRouter.workflowDestination("/workflows/w", frontend: website), .definition("w"))
+        XCTAssertEqual(AppRouter.workflowDestination("/workflow-executions/e", frontend: website), .execution("e"))
+        for invalid in ["https://other.example.test/workflows/w", "//other.example.test/workflows/w",
+                        "/workflow-executions/", "/workflows/a/b", "/workflows/w?override=1", "/workflows/w#fragment"] {
+            XCTAssertNil(AppRouter.workflowDestination(invalid, frontend: website))
+        }
+    }
+
     func testOpensOnlyWatcherLinksForTheSelectedWebsite() throws {
         let website = try XCTUnwrap(URL(string: "https://gaia.example.test"))
         XCTAssertEqual(AppRouter.watcherID(from: "/watchers?watcher=bench", frontend: website), "bench")
@@ -1309,6 +1320,46 @@ private let analysisJSON = #"{"id":"analysis","userId":"user","sessionId":"sessi
 private let ruleJSON = #"{"id":"rule","name":"Motion","enabled":true,"eventType":"sensor.motion.detected","cooldownSeconds":300,"failureBackoffSeconds":60,"hourlyAttemptLimit":12,"effects":[{"type":"notify"},{"type":"post_message"},{"type":"run_ai","instructions":"Describe"},{"type":"invoke_device_action","action":"servo_set_angle"},{"id":"effect-camera","type":"realtime_media","sourceId":"camera","profileId":"720p15","operation":"start_recording","futureField":"preserved"}],"attemptCount":0,"triggerCount":0,"createdAt":"2026-09-06T12:00:00Z","updatedAt":"2026-09-06T12:00:00Z"}"#
 
 final class SpeechTranscriptionContractTests: XCTestCase {
+    @MainActor
+    func testWordDetailsReflectReturnedAnnotations() throws {
+        let cases: [(String, String?, String)] = [
+            (#"{"text":"hello"}"#, nil, ""),
+            (#"{"text":"hello","speaker":"A"}"#, "Speaker details", "A"),
+            (#"{"text":"hello","startSeconds":0,"endSeconds":0.24}"#, "Word timings", "0.00–0.24 s"),
+            (#"{"text":"hello","speaker":"A","endSeconds":0.24}"#, "Speakers and word timings", "A · Until 0.24 s")
+        ]
+        for (json, title, detail) in cases {
+            let word = try JSONDecoder().decode(TranscriptionResult.Word.self, from: Data(json.utf8))
+            XCTAssertEqual(TranscriptWordDetails(words: [word], expanded: .constant(true)).title, title)
+            XCTAssertEqual(TranscriptWordDetails.detail(for: word), detail)
+
+            let view = VStack(alignment: .leading, spacing: 0) {
+                Text("hello")
+                TranscriptWordDetails(words: [word], expanded: .constant(true))
+            }.frame(width: 320, alignment: .leading).padding()
+            let renderer = ImageRenderer(content: view)
+            let image = try XCTUnwrap(renderer.uiImage)
+            let shot = XCTAttachment(image: image)
+            shot.name = title ?? "Plain transcript"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+    }
+
+    func testTurnTimestampsSurviveDecodingAndJSONExport() throws {
+        let json = #"{"text":"Hello","segments":[{"id":"turn-1","text":"Hello","speaker":"A","startSeconds":0,"endSeconds":0.24}]}"#
+        let result = try JSONDecoder().decode(TranscriptionResult.self, from: Data(json.utf8))
+        XCTAssertNil(result.words)
+        let data = try JSONEncoder().encode(result)
+        let exported = try JSONDecoder().decode(TranscriptionResult.self, from: data)
+        let turn = try XCTUnwrap(exported.segments?.first)
+        XCTAssertEqual(turn.id, "turn-1")
+        XCTAssertEqual(turn.text, "Hello")
+        XCTAssertEqual(turn.speaker, "A")
+        XCTAssertEqual(turn.startSeconds, 0)
+        XCTAssertEqual(turn.endSeconds, 0.24)
+    }
+
     func testLiveTurnsOrderAndLatePartialsPreserveFinalText() throws {
         var items: [TranscriptionItem] = []
         for json in [
@@ -2565,5 +2616,112 @@ final class ComputersContractTests: XCTestCase {
         XCTAssertNoThrow(try control.validate("a", binding))
         XCTAssertThrowsError(try control.validate("b", binding))
         XCTAssertThrowsError(try control.validate("a", .init(viewId:"view",generation:2,parentRunId:"parent")))
+    }
+}
+
+private final class WorkflowExecutionDetailsTransport: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let status: Int
+        let body: String
+        switch url.path {
+        case "/api/v1/workflows/w/versions/1":
+            status = 403
+            body = #"{"error":"Version unavailable"}"#
+        case "/api/v1/tool-operations/gone/approval":
+            status = 404
+            body = #"{"error":"Approval unavailable"}"#
+        case "/api/v1/tool-operations/current/approval":
+            status = 200
+            body = #"{"approval":{"id":"current","name":"tool","stepId":"s","status":"pending","requestHash":"hash","argumentsPreview":{}}}"#
+        case "/api/v1/workflow-executions":
+            status = 200
+            body = #"{"executions":[],"nextCursor":null}"#
+        default:
+            XCTFail("Unexpected workflow detail request: " + url.path)
+            client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
+            return
+        }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!,
+                            cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+final class WorkflowNavigationTests: XCTestCase {
+    @MainActor func testLateResponseAfterLeavingCannotNavigateButNextActionCan() async {
+        let action = WorkflowAction()
+        var destinations: [String] = []
+        for leaveBeforeResponse in [true, false] {
+            let started = expectation(description: "Request started")
+            let finished = expectation(description: "Request finished")
+            let gate = AsyncStream<Void>.makeStream()
+            let subscription = action.$busy.dropFirst().filter { !$0 }.sink { _ in finished.fulfill() }
+            action.run("create") { _ in
+                started.fulfill()
+                for await _ in gate.stream { break }
+                return "created workflow"
+            } present: { destinations.append($0) }
+
+            await fulfillment(of: [started], timeout: 3)
+            if leaveBeforeResponse { action.leaveScreen() }
+            gate.continuation.finish()
+            await fulfillment(of: [finished], timeout: 3)
+            subscription.cancel()
+            XCTAssertEqual(destinations, leaveBeforeResponse ? [] : ["created workflow"])
+        }
+    }
+}
+
+final class WorkflowExecutionDetailsTests: XCTestCase {
+    func testWorkflowDeviceChoicesIncludeConnectionAndDescriptorOnlyCapabilities() throws {
+        let json = """
+            {"id":"device","status":"online","runtimeKind":"agent","trusted":true,"firstSeenAt":"today",
+             "defaultPermissions":{},"createdAt":"today","updatedAt":"today",
+             "supportedActions":["shared"],"actionDescriptors":[{"action":"device.action"}],
+             "supportedEvents":["shared"],"eventDescriptors":[{"event":"device.event"}],
+             "latestConnection":{"id":"connection","sessionId":"s","runtimeKind":"agent","status":"online",
+               "createdAt":"today","updatedAt":"today","allowedRoots":[],"permissions":{},
+               "supportedActions":["shared","connection.action"],"actionDescriptors":[{"action":"descriptor.action"}],
+               "supportedEvents":["shared","connection.event"],"eventDescriptors":[{"event":"descriptor.event"}]}}
+            """
+        let device = try JSONDecoder().decode(ConnectedDevice.self, from: Data(json.utf8))
+        XCTAssertEqual(WorkflowChoice.device(device, event: false).advertised,
+                       ["connection.action", "descriptor.action", "device.action", "shared"])
+        XCTAssertEqual(WorkflowChoice.device(device, event: true).advertised,
+                       ["connection.event", "descriptor.event", "device.event", "shared"])
+    }
+
+    @MainActor func testFailedVersionAndApprovalAreIsolatedAndCurrentApprovalCanRecover() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WorkflowExecutionDetailsTransport.self]
+        let api = GaiaClient(endpoint: URL(string: "https://workspace.test/api/v1")!,
+                             session: URLSession(configuration: config)) { _ in "fixture" }
+        let json = #"{"id":"run","workflowId":"w","version":1,"runtimeProfile":"native","status":"waiting","input":{},"createdAt":"2026-12-07","sequence":3}"#
+        let execution = try JSONDecoder().decode(GaiaWorkflowExecution.self, from: Data(json.utf8))
+        func step(kind: String, operation: String) throws -> GaiaWorkflowStep {
+            let object: [String: Any] = ["id": "s", "nodeId": "n", "kind": kind, "status": "waiting", "operationId": operation, "attempts": 1]
+            return try JSONDecoder().decode(GaiaWorkflowStep.self, from: JSONSerialization.data(withJSONObject: object))
+        }
+        let parallel = try step(kind: "parallel", operation: "parent")
+        let missing = try await WorkflowExecutionDetails.load(service: api.workflows, execution: execution,
+            steps: [parallel, try step(kind: "tool", operation: "gone")], cachedVersion: nil)
+        XCTAssertEqual(missing.errors.count, 2)
+        XCTAssertNil(missing.version)
+        XCTAssertNil(missing.approval)
+        XCTAssertNotNil(missing.children)
+
+        let recovered = try await WorkflowExecutionDetails.load(service: api.workflows, execution: execution,
+            steps: [parallel, try step(kind: "device", operation: "current")], cachedVersion: nil)
+        XCTAssertEqual(recovered.errors.count, 1)
+        XCTAssertEqual(recovered.approval?.id, "current")
+        XCTAssertNotNil(recovered.children)
     }
 }

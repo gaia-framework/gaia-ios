@@ -1,0 +1,276 @@
+{
+  "schemaVersion": 1,
+  "entry": "request",
+  "nodes": [
+    {
+      "id": "request",
+      "label": "Read release request",
+      "kind": "transform",
+      "value": {
+        "from": "input"
+      }
+    },
+    {
+      "id": "route",
+      "label": "Choose review path",
+      "kind": "condition",
+      "when": {
+        "from": "input",
+        "path": [
+          "manual"
+        ]
+      }
+    },
+    {
+      "id": "risk",
+      "label": "Assess release risk",
+      "kind": "agent",
+      "prompt": {
+        "literal": "Summarize the change and flag release risks."
+      },
+      "tools": []
+    },
+    {
+      "id": "evidence",
+      "label": "Collect build evidence",
+      "kind": "transform",
+      "value": {
+        "from": "input"
+      }
+    },
+    {
+      "id": "owner",
+      "label": "Owner approval",
+      "kind": "decision",
+      "prompt": "Approve this release?"
+    },
+    {
+      "id": "checks",
+      "label": "Checks passed?",
+      "kind": "condition",
+      "when": {
+        "from": "input",
+        "path": [
+          "healthy"
+        ]
+      }
+    },
+    {
+      "id": "note",
+      "label": "Post approval note",
+      "kind": "notification",
+      "title": {
+        "literal": "Release approved"
+      },
+      "body": {
+        "literal": "The release owner approved the rollout."
+      }
+    },
+    {
+      "id": "notes",
+      "label": "Prepare release notes",
+      "kind": "transform",
+      "value": {
+        "from": "input"
+      }
+    },
+    {
+      "id": "blockers",
+      "label": "Record blockers",
+      "kind": "transform",
+      "value": {
+        "from": "input"
+      }
+    },
+    {
+      "id": "window",
+      "label": "Wait for rollout",
+      "kind": "timer",
+      "delayMs": 1000
+    },
+    {
+      "id": "verify",
+      "label": "Verify release notes",
+      "kind": "decision",
+      "prompt": "Are the release notes ready?"
+    },
+    {
+      "id": "rework",
+      "label": "Remediation needed",
+      "kind": "output",
+      "value": {
+        "literal": "needs-work"
+      }
+    },
+    {
+      "id": "stage",
+      "label": "Queue follow-up",
+      "kind": "transform",
+      "value": {
+        "from": "input"
+      }
+    },
+    {
+      "id": "prepare",
+      "label": "Prepare rollout",
+      "kind": "transform",
+      "value": {
+        "from": "input"
+      }
+    },
+    {
+      "id": "notify",
+      "label": "Notify release owner",
+      "kind": "notification",
+      "title": {
+        "literal": "Release ready"
+      },
+      "body": {
+        "literal": "Rollout preparation is complete."
+      }
+    },
+    {
+      "id": "ready",
+      "label": "Release ready",
+      "kind": "output",
+      "value": {
+        "literal": "ready"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "request-success",
+      "from": "request",
+      "outcome": "success",
+      "to": "route"
+    },
+    {
+      "id": "route-true",
+      "from": "route",
+      "outcome": "true",
+      "to": "risk"
+    },
+    {
+      "id": "route-false",
+      "from": "route",
+      "outcome": "false",
+      "to": "checks"
+    },
+    {
+      "id": "risk-success",
+      "from": "risk",
+      "outcome": "success",
+      "to": "owner"
+    },
+    {
+      "id": "owner-approve",
+      "from": "owner",
+      "outcome": "approve",
+      "to": "note"
+    },
+    {
+      "id": "owner-reject",
+      "from": "owner",
+      "outcome": "reject",
+      "to": "window"
+    },
+    {
+      "id": "evidence-success",
+      "from": "evidence",
+      "outcome": "success",
+      "to": "verify"
+    },
+    {
+      "id": "checks-true",
+      "from": "checks",
+      "outcome": "true",
+      "to": "evidence"
+    },
+    {
+      "id": "checks-false",
+      "from": "checks",
+      "outcome": "false",
+      "to": "blockers"
+    },
+    {
+      "id": "note-success",
+      "from": "note",
+      "outcome": "success",
+      "to": "prepare"
+    },
+    {
+      "id": "notes-success",
+      "from": "notes",
+      "outcome": "success",
+      "to": "notify"
+    },
+    {
+      "id": "blockers-success",
+      "from": "blockers",
+      "outcome": "success",
+      "to": "rework"
+    },
+    {
+      "id": "window-success",
+      "from": "window",
+      "outcome": "success",
+      "to": "rework"
+    },
+    {
+      "id": "verify-approve",
+      "from": "verify",
+      "outcome": "approve",
+      "to": "notes"
+    },
+    {
+      "id": "verify-reject",
+      "from": "verify",
+      "outcome": "reject",
+      "to": "stage"
+    },
+    {
+      "id": "stage-success",
+      "from": "stage",
+      "outcome": "success",
+      "to": "rework"
+    },
+    {
+      "id": "prepare-success",
+      "from": "prepare",
+      "outcome": "success",
+      "to": "notify"
+    },
+    {
+      "id": "notify-success",
+      "from": "notify",
+      "outcome": "success",
+      "to": "ready"
+    }
+  ],
+  "groups": [
+    {
+      "id": "manual",
+      "label": "Manual review",
+      "nodeIds": [
+        "risk",
+        "owner",
+        "note",
+        "window"
+      ],
+      "collapsed": false
+    },
+    {
+      "id": "checks-group",
+      "label": "Build checks",
+      "nodeIds": [
+        "evidence",
+        "checks",
+        "notes",
+        "verify",
+        "stage"
+      ],
+      "collapsed": false
+    }
+  ]
+}

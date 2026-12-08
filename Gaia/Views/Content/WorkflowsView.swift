@@ -337,6 +337,7 @@ private struct WorkflowEditor: View {
     @State private var capabilities: GaiaWorkflowCapabilities?
     private enum HistoryState { case loading, ready, failed }
     @State private var historyState = HistoryState.loading
+    @State private var historyGeneration = 0
     @State private var versions: [GaiaWorkflowVersion] = []
     @State private var executions: [GaiaWorkflowExecution] = []
     @State private var executionCursor: String?
@@ -971,10 +972,13 @@ private struct WorkflowEditor: View {
     }
 
     private func reloadVersions() async throws {
+        historyGeneration += 1
+        let generation = historyGeneration
         historyState = .loading
         do {
             let snapshots = try await service.versions(id).sorted { $0.version > $1.version }
             try Task.checkCancellation()
+            guard generation == historyGeneration else { return }
             versions = snapshots
             version = GaiaWorkflowVersion.pinnedVersion(in: snapshots, preferred: version, latest: workflow?.publishedVersion) ?? 0
             historyState = .ready
@@ -982,6 +986,7 @@ private struct WorkflowEditor: View {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            guard generation == historyGeneration else { return }
             historyState = .failed
         }
     }

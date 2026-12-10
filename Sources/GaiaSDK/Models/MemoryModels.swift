@@ -1,5 +1,7 @@
 import Foundation
 
+public struct FreshChatDefault: Codable, Sendable { public let fresh: Bool }
+
 public struct Memory: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let content: String
@@ -72,4 +74,56 @@ public struct ClearMemoriesResult: Codable, Equatable, Sendable {
     public init(deletedCount: Int) {
         self.deletedCount = deletedCount
     }
+}
+
+public struct MemoryLearningPreference: Codable, Equatable, Sendable {
+    public let enabled: Bool
+    public let available: Bool
+}
+
+public struct LearnedMemory: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let kind: String
+    public let state: String
+    public let quote: String
+    public let verification: String
+    public let conversationId: String
+    public let messageId: String
+    public let projectId: String?
+    public let pinned: Bool
+    public let basis: String
+    public let previousId: String?
+    public let supersededAt: Int64?
+    public let support: [MemorySupport]?
+    public let actions: [MemoryActionLink]
+    public let observedAt: Int64
+}
+
+public struct LearnedMemoryPage: Codable, Sendable {
+    public let memories: [LearnedMemory]
+    public let nextCursor: String?
+}
+
+public struct MemoryActionLink: Codable, Equatable, Sendable {
+    public let kind: String
+    public let resourceId: String
+    public let status: String
+    public let deliveryStatus: String?
+    public let executionReceipt: MemoryExecutionReceipt?
+    public let deliveryReceipt: MemoryExecutionReceipt?
+}
+struct LearnedMemoryChange: Encodable { let content: String?; let pinned: Bool?; let state: String? }
+struct LearnedMemoryChangeReceipt: Decodable { let id: String }
+
+public struct MemorySupport: Codable, Equatable, Sendable {
+    public let observedAt: Int64?
+    public let messageId: String
+    public let conversationId: String
+    public let quote: String
+    public let role: String
+}
+public struct MemoryExecutionReceipt: Codable, Equatable, Sendable {
+    public let id: String
+    public let status: String
+    public let at: String
 }

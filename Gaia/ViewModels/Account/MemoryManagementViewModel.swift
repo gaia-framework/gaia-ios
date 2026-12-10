@@ -36,18 +36,153 @@ final class MemoryManagementViewModel: ObservableObject {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    init(services: ServiceBundle) {
-        self.memoryService = services.memoryService
+    private let projectsClient: ProjectsClient?
+    @Published private(set) var projects: [GaiaProject] = []
+    @Published private(set) var organizeReceipt: String?
+    @Published var organizeProject: String? {
+        didSet { if oldValue != organizeProject { organizeReceipt = nil } }
+    }
+    @Published private(set) var freshDefault: Bool?
+    @Published private(set) var learningPreference: MemoryLearningPreference?
+    @Published private(set) var learned: [LearnedMemory] = []
+    @Published private(set) var learningBusy = false
+    @Published private(set) var organizing = false
+    @Published private(set) var learnedCursor: String?
+    @Published private(set) var learningError: String?
+    @Published private(set) var hasLoadedLearning = false
+
+    init(memoryService: MemoryService, projects: ProjectsClient? = nil) {
+        self.projectsClient = projects
+        self.memoryService = memoryService
     }
 
-    func initialLoad() async {
-        await loadSummary()
-        await loadFirstPage()
+    func organize() async {
+        guard !learningBusy, learningPreference?.enabled == true, learningPreference?.available == true else { return }
+        let id = organizeProject
+        let scope: String
+        if let id {
+            guard let project = projects.first(where: { $0.id == id }) else { return }
+            scope = project.name
+        } else {
+            scope = "Personal"
+        }
+        learningBusy = true
+        organizing = true
+        defer { learningBusy = false; organizing = false }
+        organizeReceipt = nil
+        mutationErrorMessage = nil
+        do {
+            let count = try await memoryService.organize(projectId: id)
+            guard id == organizeProject else { return }
+            switch count {
+            case 0: organizeReceipt = "\(scope) · Nothing pending."
+            case 1: organizeReceipt = "\(scope) · 1 pending memory prioritized."
+            default: organizeReceipt = "\(scope) · \(count) pending memories prioritized."
+            }
+        } catch { mutationErrorMessage = "Could not organize memories for \(scope)." }
+    }
+
+    func loadOlderLearning() async {
+        guard let cursor = learnedCursor, !learningBusy else { return }
+        learningBusy = true
+        defer { learningBusy = false }
+        do {
+            let page = try await memoryService.learnedMemories(cursor: cursor)
+            let existing = Set(learned.map(\.id))
+            learned += page.memories.filter { !existing.contains($0.id) }
+            learnedCursor = page.nextCursor
+        } catch { mutationErrorMessage = "Could not load older memories." }
+    }
+
+    private func loadOrganizeProjects() async {
+        guard let projectsClient, learningPreference?.enabled == true, learningPreference?.available == true else {
+            organizeProject = nil
+            organizeReceipt = nil
+            projects = []
+            return
+        }
+        do {
+            projects = try await projectsClient.list()
+            if let organizeProject, !projects.contains(where: { $0.id == organizeProject }) {
+                self.organizeProject = nil
+            }
+        } catch { learningError = "Could not refresh projects. Pull down to try again." }
+    }
+
+    private func reloadLearned() async {
+        do {
+            let page = try await memoryService.learnedMemories()
+            learned = page.memories
+            learnedCursor = page.nextCursor
+            hasLoadedLearning = true
+        } catch { learningError = "Could not refresh learned memories. Pull down to try again." }
+    }
+
+    private func reloadLearning() async {
+        guard !learningBusy else { return }
+        learningBusy = true
+        defer { learningBusy = false }
+        learningError = nil
+        async let defaults = memoryService.chatDefault()
+        async let preference = memoryService.learningPreference()
+        do { freshDefault = try await defaults.fresh }
+        catch { learningError = "Could not check the Fresh default. Pull down to try again." }
+        do { learningPreference = try await preference }
+        catch { learningError = "Could not check learning settings. Pull down to try again." }
+        await loadOrganizeProjects()
+        await reloadLearned()
+    }
+
+    func updateChatDefault(_ value: Bool) async {
+        guard !learningBusy else { return }
+        learningBusy = true
+        defer { learningBusy = false }
+        do { freshDefault = try await memoryService.setChatDefault(value).fresh }
+        catch { mutationErrorMessage = "Could not update the default for new chats." }
+    }
+
+    func updateLearning(_ enabled: Bool) async {
+        guard !learningBusy else { return }
+        learningBusy = true
+        defer { learningBusy = false }
+        do {
+            learningPreference = try await memoryService.setLearning(enabled)
+            await loadOrganizeProjects()
+        } catch { mutationErrorMessage = "Could not update learning preference." }
+    }
+
+    @discardableResult
+    func changeLearned(_ id: String, content: String? = nil, pinned: Bool? = nil, state: String? = nil) async -> Bool {
+        guard !learningBusy else { return false }
+        learningBusy = true
+        defer { learningBusy = false }
+        do {
+            try await memoryService.changeLearnedMemory(id, content: content, pinned: pinned, state: state)
+            await reloadLearned()
+            return true
+        } catch {
+            mutationErrorMessage = "Could not update this memory."
+            return false
+        }
+    }
+
+    func forgetLearned(_ id: String) async {
+        guard !learningBusy else { return }
+        learningBusy = true
+        defer { learningBusy = false }
+        do {
+            try await memoryService.forgetLearnedMemory(id)
+            learned.removeAll { $0.id == id }
+            await reloadLearned()
+        } catch { mutationErrorMessage = "Could not forget this memory." }
     }
 
     func refresh() async {
-        await loadSummary()
+        guard !learningBusy, !isMutating, !isLoading else { return }
+        async let preferences: Void = reloadLearning()
         await loadFirstPage()
+        if !trimmedSearchText.isEmpty { await loadSummary() }
+        await preferences
     }
 
     func loadSummary() async {

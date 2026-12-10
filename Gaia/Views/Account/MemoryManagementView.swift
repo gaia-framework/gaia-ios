@@ -2,378 +2,474 @@ import GaiaSDK
 import SwiftUI
 import UIKit
 
+private enum MemorySheet: Identifiable {
+    case evidence(LearnedMemory)
+    case correct(LearnedMemory)
+    case edit(Memory)
+
+    var id: String {
+        switch self {
+        case .evidence(let item): "source-\(item.id)"
+        case .correct(let item): "correct-\(item.id)"
+        case .edit(let item): "edit-\(item.id)"
+        }
+    }
+}
+
 private enum PendingMemoryAction: Identifiable {
+    case forget(LearnedMemory)
     case delete(Memory)
     case clearAll
 
     var id: String {
         switch self {
-        case .delete(let memory):
-            return "delete-\(memory.id)"
-        case .clearAll:
-            return "clear-all"
+        case .forget(let item): "forget-\(item.id)"
+        case .delete(let item): "delete-\(item.id)"
+        case .clearAll: "clear"
         }
     }
 }
 
 struct MemoryManagementView: View {
-    let services: ServiceBundle
-
     @StateObject private var viewModel: MemoryManagementViewModel
-    @State private var hasLoaded = false
-    @State private var editingMemory: Memory?
+    @State private var sheet: MemorySheet?
     @State private var pendingAction: PendingMemoryAction?
-    @State private var searchTask: Task<Void, Never>?
+    @FocusState private var searching: Bool
+    @State private var expanded = false
+    @State private var hasLoaded = false
 
     init(services: ServiceBundle) {
-        self.services = services
-        _viewModel = StateObject(wrappedValue: MemoryManagementViewModel(services: services))
+        self.init(memoryService: services.memoryService, projects: services.projectsService)
+    }
+
+    init(memoryService: MemoryService, projects: ProjectsClient? = nil) {
+        _viewModel = StateObject(wrappedValue: MemoryManagementViewModel(memoryService: memoryService, projects: projects))
     }
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                header
-                searchField
-
-                if let mutationError = viewModel.mutationErrorMessage {
-                    errorBanner(mutationError) {
-                        viewModel.mutationErrorMessage = nil
-                    }
+        Form {
+            if !searching {
+                preferences
+                if let error = viewModel.learningError {
+                    Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary) }
                 }
-
-                content
-                footerActions
+                learnedSection
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 18)
-            .gaiaReadableContent(maxWidth: 820)
+            savedSection
         }
-        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .formStyle(.grouped)
+        .gaiaReadableListContent()
         .navigationTitle("Memory")
         .navigationBarTitleDisplayMode(.inline)
+        .scrollDismissesKeyboard(.interactively)
         .task {
             guard !hasLoaded else { return }
             hasLoaded = true
-            await viewModel.initialLoad()
-        }
-        .refreshable {
             await viewModel.refresh()
         }
-        .onChange(of: viewModel.searchText) { _, _ in
-            scheduleSearch()
+        .task(id: viewModel.searchText) {
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            await viewModel.applySearch()
         }
-        .sheet(item: $editingMemory) { memory in
-            MemoryEditSheet(
-                memory: memory,
-                isSaving: viewModel.busyMemoryId == memory.id,
-                errorMessage: viewModel.editErrorMessage,
-                onCancel: {
-                    viewModel.clearMutationError()
-                    editingMemory = nil
-                },
-                onSave: { content in
-                    let didSave = await viewModel.updateMemory(memory, content: content)
-                    if didSave {
-                        editingMemory = nil
+        .refreshable { await viewModel.refresh() }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                if searching {
+                    Button("Done") { searching = false }
+                } else {
+                    Button("Refresh memories", systemImage: "arrow.clockwise") {
+                        Task { await viewModel.refresh() }
                     }
+                    .disabled(viewModel.learningBusy || viewModel.isLoading || viewModel.isMutating)
                 }
-            )
-            .interactiveDismissDisabled(viewModel.isMutating)
+            }
+        }
+        .sheet(item: $sheet) { selection in
+            switch selection {
+            case .evidence(let item):
+                MemoryEvidenceView(item: item)
+            case .correct(let item):
+                MemoryCorrectionView(item: item, model: viewModel)
+            case .edit(let memory):
+                MemoryEditSheet(
+                    memory: memory,
+                    isSaving: viewModel.busyMemoryId == memory.id,
+                    errorMessage: viewModel.editErrorMessage,
+                    onCancel: { viewModel.clearMutationError(); sheet = nil },
+                    onSave: { content in
+                        if await viewModel.updateMemory(memory, content: content) { sheet = nil }
+                    }
+                )
+                .interactiveDismissDisabled(viewModel.isMutating)
+            }
         }
         .alert(item: $pendingAction) { action in
             switch action {
+            case .forget(let item):
+                return Alert(
+                    title: Text("Forget this learned memory?"),
+                    message: Text(item.quote),
+                    primaryButton: .destructive(Text("Forget")) { Task { await viewModel.forgetLearned(item.id) } },
+                    secondaryButton: .cancel()
+                )
             case .delete(let memory):
                 return Alert(
-                    title: Text("Delete memory?"),
-                    message: Text("This removes this memory and its search index. This cannot be undone."),
-                    primaryButton: .destructive(Text("Delete")) {
-                        Task { await viewModel.deleteMemory(memory) }
-                    },
+                    title: Text("Delete saved memory?"),
+                    message: Text("This permanently removes the saved memory and its search index."),
+                    primaryButton: .destructive(Text("Delete")) { Task { await viewModel.deleteMemory(memory) } },
                     secondaryButton: .cancel()
                 )
             case .clearAll:
                 return Alert(
-                    title: Text("Clear all memories?"),
-                    message: Text("This permanently deletes all \(viewModel.allTotal) memories stored for your account."),
-                    primaryButton: .destructive(Text("Clear All")) {
-                        Task { await viewModel.clearAllMemories() }
-                    },
+                    title: Text("Clear all saved memories?"),
+                    message: Text("This permanently deletes all \(viewModel.allTotal) saved memories, including any outside this search."),
+                    primaryButton: .destructive(Text("Clear All")) { Task { await viewModel.clearAllMemories() } },
                     secondaryButton: .cancel()
                 )
             }
         }
-        .onDisappear {
-            searchTask?.cancel()
-        }
+        .alert("Memory update failed", isPresented: Binding(
+            get: { sheet == nil && viewModel.mutationErrorMessage != nil },
+            set: { if !$0 { viewModel.clearMutationError() } }
+        )) {
+            Button("OK") { viewModel.clearMutationError() }
+        } message: { Text(viewModel.mutationErrorMessage ?? "") }
     }
 
-    private var header: some View {
-        HStack(alignment: .top, spacing: 14) {
-            Image(systemName: "brain.head.profile")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(Color.gaiaAccentIndigo)
-                .frame(width: 44, height: 44)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color.gaiaAccentIndigo.opacity(0.14))
-                )
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Memory")
-                    .font(.title2.weight(.bold))
-
-                Text("Review and control the durable facts GAIA remembers for you.")
-                    .font(.subheadline)
-                    .foregroundStyle(Color.gaiaMutedText)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                HStack(spacing: 8) {
-                    Label(memoryCountTitle, systemImage: "tray.full")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background(Capsule(style: .continuous).fill(Color(uiColor: .secondarySystemGroupedBackground)))
-                        .overlay(Capsule(style: .continuous).strokeBorder(Color(uiColor: .separator).opacity(0.16), lineWidth: 1))
-
-                    if viewModel.isSummaryLoading {
-                        ProgressView()
-                            .controlSize(.small)
-                    }
+    private var preferences: some View {
+        Section("Chat preferences") {
+            if let fresh = viewModel.freshDefault {
+                VStack(alignment: .leading, spacing: 5) {
+                    Toggle("Start new chats Fresh by default", isOn: Binding(
+                        get: { fresh }, set: { value in Task { await viewModel.updateChatDefault(value) } }
+                    ))
+                    Text("Fresh chats stay in history but don’t use or add memories. Existing chats keep their setting.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
-                .padding(.top, 2)
+                .padding(.vertical, 4)
             }
-
-            Spacer(minLength: 8)
-
-            Button {
-                Task { await viewModel.refresh() }
-            } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.headline.weight(.semibold))
-                    .frame(width: 40, height: 40)
-                    .background(Circle().fill(Color(uiColor: .secondarySystemGroupedBackground)))
+            if let preference = viewModel.learningPreference {
+                VStack(alignment: .leading, spacing: 5) {
+                    Toggle("Learn from future conversations", isOn: Binding(
+                        get: { preference.enabled }, set: { value in Task { await viewModel.updateLearning(value) } }
+                    ))
+                    .disabled(!preference.available && !preference.enabled)
+                    Text(preference.available
+                         ? "GAIA can learn from what you type or say in regular chats."
+                         : "Learning is unavailable on this server.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 4)
             }
-            .buttonStyle(.plain)
-            .disabled(viewModel.isLoading || viewModel.isMutating)
-            .accessibilityLabel("Refresh memories")
+            if viewModel.learningBusy && viewModel.learningPreference == nil {
+                ProgressView("Loading preferences…")
+            }
         }
-        .padding(16)
-        .memoryCard()
+        .disabled(viewModel.learningBusy)
     }
 
-    private var searchField: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(Color.gaiaMutedText)
-
-            TextField("Search memories", text: $viewModel.searchText)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .disabled(viewModel.isMutating)
-
-            if !viewModel.searchText.isEmpty {
-                Button {
-                    Task { await viewModel.clearSearch() }
+    @ViewBuilder private var learnedSection: some View {
+        if let preference = viewModel.learningPreference, preference.enabled && preference.available {
+            Section {
+                Picker(selection: $viewModel.organizeProject) {
+                    Text("Personal").tag(nil as String?)
+                    ForEach(viewModel.projects) { project in Text(project.name).tag(Optional(project.id)) }
                 } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(Color.gaiaMutedText)
+                    Label("Scope", systemImage: "folder")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear search")
-            }
-        }
-        .padding(12)
-        .memoryCard()
-    }
-
-    @ViewBuilder
-    private var content: some View {
-        if viewModel.isLoading && viewModel.memories.isEmpty {
-            HStack(spacing: 12) {
-                ProgressView()
-                Text("Loading memories...")
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .center)
-            .padding(.vertical, 24)
-            .memoryCard()
-        } else if let pageError = viewModel.pageErrorMessage, viewModel.memories.isEmpty {
-            errorBanner(pageError) {
-                viewModel.pageErrorMessage = nil
-            }
-        } else if viewModel.memories.isEmpty {
-            ContentUnavailableView(
-                viewModel.trimmedSearchText.isEmpty ? "No Memories Yet" : "No Matching Memories",
-                systemImage: viewModel.trimmedSearchText.isEmpty ? "brain.head.profile" : "line.3.horizontal.decrease.circle",
-                description: Text(viewModel.trimmedSearchText.isEmpty ? "GAIA has not stored any memories yet." : "No memories match your search.")
-            )
-            .frame(maxWidth: .infinity, minHeight: 240)
-            .memoryCard()
-        } else {
-            LazyVStack(spacing: 12) {
-                ForEach(viewModel.memories) { memory in
-                    MemoryRow(
-                        memory: memory,
-                        isBusy: viewModel.busyMemoryId == memory.id,
-                        onEdit: {
-                            viewModel.clearMutationError()
-                            editingMemory = memory
-                        },
-                        onDelete: {
-                            viewModel.clearMutationError()
-                            pendingAction = .delete(memory)
-                        }
-                    )
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var footerActions: some View {
-        if let pageError = viewModel.pageErrorMessage, !viewModel.memories.isEmpty {
-            errorBanner(pageError) {
-                viewModel.pageErrorMessage = nil
-            }
-        }
-
-        if viewModel.nextCursor != nil || viewModel.allTotal > 0 {
-            VStack(spacing: 10) {
-                HStack {
-                    Text(viewModel.trimmedSearchText.isEmpty ? "\(viewModel.allTotal) total" : "\(viewModel.total) matching")
-                        .font(.footnote)
-                        .foregroundStyle(Color.gaiaMutedText)
-
-                    Spacer()
-
-                    if viewModel.nextCursor != nil {
-                        Button {
-                            Task { await viewModel.loadMore() }
-                        } label: {
-                            if viewModel.isLoadingMore {
-                                ProgressView()
-                                    .controlSize(.small)
-                            } else {
-                                Text("Load More")
-                            }
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(viewModel.isLoadingMore || viewModel.isMutating)
+                .pickerStyle(.menu)
+                .accessibilityLabel("Memory scope")
+                .accessibilityIdentifier("organizeScope")
+                Button {
+                    Task { await viewModel.organize() }
+                } label: {
+                    HStack {
+                        Label("Organize now", systemImage: "sparkles")
+                        Spacer()
+                        if viewModel.organizing { ProgressView() }
                     }
                 }
-
-                if viewModel.allTotal > 0 {
-                    Button(role: .destructive) {
-                        pendingAction = .clearAll
-                    } label: {
-                        HStack {
-                            Spacer()
-                            if viewModel.busyMemoryId == "clear" {
-                                ProgressView()
-                                    .controlSize(.small)
-                            }
-                            Text("Clear All Memories")
-                                .fontWeight(.semibold)
-                            Spacer()
-                        }
+                if let receipt = viewModel.organizeReceipt {
+                    Label(receipt, systemImage: "checkmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .accessibilityAddTraits(.isStaticText)
+                }
+            } header: {
+                Text("Learned memories")
+            } footer: {
+                Text("Prioritize pending memories from personal chats or a single project.")
+            }
+            .disabled(viewModel.learningBusy)
+        }
+        if viewModel.hasLoadedLearning {
+            Section {
+                DisclosureGroup(isExpanded: $expanded) {
+                    if viewModel.learned.isEmpty {
+                        Text("No learned memories yet.").foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.bordered)
-                    .tint(.red)
-                    .disabled(viewModel.isMutating)
+                    ForEach(viewModel.learned) { item in
+                        learnedRow(item)
+                    }
+                    if viewModel.learnedCursor != nil {
+                        Button("Load older learned memories") { Task { await viewModel.loadOlderLearning() } }
+                            .disabled(viewModel.learningBusy)
+                    }
+                } label: {
+                    Label("Review learned memories", systemImage: "brain.head.profile")
+                        .badge(viewModel.learnedCursor == nil ? viewModel.learned.count : 0)
                 }
             }
-            .padding(14)
-            .memoryCard()
         }
     }
 
-    private var memoryCountTitle: String {
-        if viewModel.isSummaryLoading && viewModel.allTotal == 0 {
-            return "Loading"
-        }
-        return "\(viewModel.allTotal) \(viewModel.allTotal == 1 ? "memory" : "memories")"
-    }
-
-    private func errorBanner(_ message: String, onDismiss: @escaping () -> Void) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-
-            Text(message)
-                .font(.subheadline)
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Spacer(minLength: 0)
-
-            Button(action: onDismiss) {
-                Image(systemName: "xmark.circle.fill")
-                    .foregroundStyle(.secondary)
+    private func learnedRow(_ item: LearnedMemory) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Button { sheet = .evidence(item) } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Label(item.displayKind, systemImage: item.symbol)
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(.tint)
+                        if item.pinned { Image(systemName: "pin.fill").accessibilityLabel("Pinned") }
+                    }
+                    Text(item.quote).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+                    Text(item.summary).font(.footnote).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityHint("Shows evidence and source details")
+            Menu {
+                Button("View evidence", systemImage: "text.quote") { sheet = .evidence(item) }
+                if item.supersededAt == nil {
+                    Button(item.pinned ? "Unpin" : "Pin", systemImage: item.pinned ? "pin.slash" : "pin") {
+                        Task { await viewModel.changeLearned(item.id, pinned: !item.pinned) }
+                    }
+                    Button("Correct", systemImage: "pencil") {
+                        viewModel.clearMutationError()
+                        sheet = .correct(item)
+                    }
+                    if item.kind == "prospective" && item.state == "open" {
+                        Button("Complete", systemImage: "checkmark.circle") {
+                            Task { await viewModel.changeLearned(item.id, state: "completed") }
+                        }
+                    }
+                }
+                Divider()
+                Button("Forget", systemImage: "trash", role: .destructive) { pendingAction = .forget(item) }
+            } label: {
+                Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Actions for \(item.quote)")
+            .accessibilityIdentifier("memory.learned.actions")
+            .disabled(viewModel.learningBusy)
         }
-        .padding(14)
-        .memoryCard()
+        .padding(.vertical, 6)
+        .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
     }
 
-    private func scheduleSearch() {
-        searchTask?.cancel()
-        searchTask = Task {
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            guard !Task.isCancelled else { return }
-            await viewModel.applySearch()
+    private var savedSection: some View {
+        Section {
+            if viewModel.allTotal > 0 || !viewModel.searchText.isEmpty {
+                HStack {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Search saved memories", text: $viewModel.searchText)
+                        .focused($searching)
+                        .submitLabel(.search)
+                        .onSubmit { searching = false }
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    if !viewModel.searchText.isEmpty {
+                        Button("Clear search", systemImage: "xmark.circle.fill") { viewModel.searchText = "" }
+                            .labelStyle(.iconOnly).buttonStyle(.borderless)
+                    }
+                }
+
+            }
+            if let error = viewModel.pageErrorMessage {
+                Text(error).foregroundStyle(.secondary)
+                Button("Try again") { Task { await viewModel.loadFirstPage() } }
+            } else if viewModel.isLoading {
+                ProgressView("Loading saved memories…")
+            } else if viewModel.memories.isEmpty {
+                Text(viewModel.trimmedSearchText.isEmpty ? "No saved memories yet." : "No matching saved memories.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(viewModel.memories) { memory in
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(memory.content).textSelection(.enabled)
+                        Text("Updated \(MemoryDateFormatter.display(memory.updatedAt))")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        if memory.createdAt != memory.updatedAt {
+                            Text("Created \(MemoryDateFormatter.display(memory.createdAt))")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    Menu {
+                        Button("Edit", systemImage: "pencil") { viewModel.clearMutationError(); sheet = .edit(memory) }
+                        Button("Delete", systemImage: "trash", role: .destructive) { pendingAction = .delete(memory) }
+                    } label: {
+                        Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Actions for \(memory.content)")
+                }
+                .padding(.vertical, 4)
+            }
+            if viewModel.nextCursor != nil {
+                Button("Load more saved memories") { Task { await viewModel.loadMore() } }
+                    .disabled(viewModel.isLoadingMore)
+            }
+            if !searching && viewModel.allTotal > 1 && viewModel.trimmedSearchText.isEmpty {
+                Button("Clear all saved memories", role: .destructive) { pendingAction = .clearAll }
+            }
+        } header: {
+            Text(viewModel.allTotal > 0 ? "Saved memories (\(viewModel.allTotal))" : "Saved memories")
+        } footer: {
+            Text("Things you explicitly asked GAIA to remember.")
+        }
+        .disabled(viewModel.isMutating)
+    }
+}
+
+private extension LearnedMemory {
+    var displayKind: String {
+        switch kind {
+        case "procedural": "How-to"
+        case "semantic": "Fact"
+        case "episodic": "Event"
+        case "prospective": "Plan"
+        case "user_model": "About you"
+        default: kind.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+
+    var symbol: String {
+        switch kind {
+        case "procedural": "list.number"
+        case "semantic": "book"
+        case "episodic": "calendar"
+        case "prospective": "checklist"
+        case "user_model": "person"
+        default: "brain.head.profile"
+        }
+    }
+
+    var summary: String {
+        [supersededAt != nil ? "Earlier version" : nil,
+         basis == "owner_correction" ? "Your correction" : nil,
+         state.replacingOccurrences(of: "_", with: " ").capitalized,
+         Date(timeIntervalSince1970: Double(observedAt) / 1000).formatted(date: .abbreviated, time: .omitted)]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+private struct MemoryEvidenceView: View {
+    let item: LearnedMemory
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(item.quote)
+                    Text(item.summary).font(.footnote).foregroundStyle(.secondary)
+                } header: { Label(item.displayKind, systemImage: item.symbol) }
+                if !item.verification.isEmpty {
+                    Section("Verification") { Text(item.verification) }
+                }
+                if let support = item.support, !support.isEmpty {
+                    Section("Evidence") {
+                        ForEach(Array(support.enumerated()), id: \.offset) { _, entry in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(entry.role.capitalized).font(.subheadline.weight(.semibold))
+                                Text(entry.quote)
+                                if let at = entry.observedAt {
+                                    Text(Date(timeIntervalSince1970: Double(at) / 1000), style: .date)
+                                        .font(.footnote).foregroundStyle(.secondary)
+                                }
+                                if entry.conversationId != item.conversationId {
+                                    Text(entry.conversationId).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+                if !item.actions.isEmpty {
+                    Section("Related actions") {
+                        ForEach(Array(item.actions.enumerated()), id: \.offset) { _, action in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(action.kind.replacingOccurrences(of: "_", with: " ").capitalized)
+                                Text([action.status, action.deliveryStatus, action.deliveryReceipt?.at,
+                                      action.executionReceipt?.status, action.executionReceipt?.at]
+                                    .compactMap { $0 }.joined(separator: " · "))
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                Section("Source") {
+                    DisclosureGroup("Conversation ID") {
+                        Text(item.conversationId).font(.footnote.monospaced())
+                    }
+                }
+            }
+            .textSelection(.enabled)
+            .gaiaReadableListContent()
+            .navigationTitle("Memory details")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
     }
 }
 
-private struct MemoryRow: View {
-    let memory: Memory
-    let isBusy: Bool
-    let onEdit: () -> Void
-    let onDelete: () -> Void
+private struct MemoryCorrectionView: View {
+    let item: LearnedMemory
+    @ObservedObject var model: MemoryManagementViewModel
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Bool
+    @State private var text: String
+
+    init(item: LearnedMemory, model: MemoryManagementViewModel) {
+        self.item = item
+        self.model = model
+        _text = State(initialValue: item.quote)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(memory.content)
-                .font(.body)
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Updated \(MemoryDateFormatter.display(memory.updatedAt))")
-                Text("Created \(MemoryDateFormatter.display(memory.createdAt))")
+        NavigationStack {
+            Form {
+                Section {
+                    TextEditor(text: $text).focused($focused).frame(minHeight: 140)
+                        .accessibilityLabel("Corrected memory").disabled(model.learningBusy)
+                } footer: {
+                    Text("\(text.count)/1200").foregroundStyle(text.count > 1200 ? Color.red : .secondary)
+                }
+                if let error = model.mutationErrorMessage { Text(error).foregroundStyle(.red) }
             }
-            .font(.caption)
-            .foregroundStyle(Color.gaiaMutedText)
-
-            HStack(spacing: 10) {
-                Button(action: onEdit) {
-                    Label("Edit", systemImage: "pencil")
-                        .frame(maxWidth: .infinity)
+            .onAppear { focused = true }
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle("Correct memory")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(model.learningBusy)
                 }
-                .buttonStyle(.bordered)
-                .disabled(isBusy)
-
-                Button(role: .destructive, action: onDelete) {
-                    if isBusy {
-                        ProgressView()
-                            .controlSize(.small)
-                            .frame(maxWidth: .infinity)
-                    } else {
-                        Label("Delete", systemImage: "trash")
-                            .frame(maxWidth: .infinity)
+                ToolbarItem(placement: .confirmationAction) {
+                    let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Button("Save") {
+                        Task {
+                            if await model.changeLearned(item.id, content: value) { dismiss() }
+                        }
                     }
+                    .disabled(model.learningBusy || value.isEmpty || value == item.quote || text.count > 1200)
                 }
-                .buttonStyle(.bordered)
-                .tint(.red)
-                .disabled(isBusy)
             }
         }
-        .padding(16)
-        .memoryCard()
+        .interactiveDismissDisabled(model.learningBusy)
+        .onDisappear { model.clearMutationError() }
     }
 }
 
@@ -533,29 +629,6 @@ private struct KeyboardDismissTapView: UIViewRepresentable {
             }
             return true
         }
-    }
-}
-
-private struct MemoryCardModifier: ViewModifier {
-    let cornerRadius: CGFloat
-
-    func body(content: Content) -> some View {
-        content
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(Color(uiColor: .separator).opacity(0.16), lineWidth: 1)
-            )
-    }
-}
-
-private extension View {
-    func memoryCard(cornerRadius: CGFloat = 18) -> some View {
-        modifier(MemoryCardModifier(cornerRadius: cornerRadius))
     }
 }
 

@@ -56,6 +56,25 @@ struct ChatSettingsView: View {
                     }
                 }
                 
+                Section {
+                    if let fresh = viewModel.fresh {
+                        Toggle("Fresh chat", isOn: Binding(
+                            get: { fresh }, set: { value in Task { await viewModel.saveFresh(value) } }
+                        ))
+                        .disabled(viewModel.isLoading || viewModel.savingFresh || viewModel.isSavingDelegation)
+                    } else if viewModel.isLoading {
+                        ProgressView("Checking memory…")
+                    } else {
+                        Text("Fresh setting unavailable").foregroundStyle(.secondary)
+                        Button("Refresh memory setting") { viewModel.fetchChatSettings() }
+                    }
+                    if let error = viewModel.freshError { Text(error).font(.footnote).foregroundStyle(.secondary) }
+                } header: {
+                    Text("Memory")
+                } footer: {
+                    Text("A Fresh chat stays in history but doesn’t use memory, recall other chats or teach GAIA. Turning Fresh off makes this chat available for recall again.")
+                }
+
                 Section("Subagents") {
                     if let openSubagents {
                         Button(action: openSubagents) {

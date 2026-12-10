@@ -125,7 +125,7 @@ final class MediaLibraryService { func editingCapabilities() async throws -> Nat
 final class AuthService {}
 final class SpeechService { func fetchSpeech(from: String, voiceName: String, platform: String) async throws -> Data { fatalError("Not exercised") } }
 final class ConversationService {
- func createConversation(title: String, model: String, instructions: String?, assistantId: String?, delegation: DelegationSettings? = nil) async throws -> Chat { fatalError("Not exercised") }
+ func createConversation(title: String, model: String, instructions: String?, assistantId: String?, fresh: Bool? = nil, delegation: DelegationSettings? = nil) async throws -> Chat { fatalError("Not exercised") }
  func fetchChat(chatId: String) async throws -> Chat { fatalError("Not exercised") }
 }
 final class MessageService { func fetchMessages(chatId: String, includeIntermediate: Bool) async throws -> [Message] { fatalError("Not exercised") } }

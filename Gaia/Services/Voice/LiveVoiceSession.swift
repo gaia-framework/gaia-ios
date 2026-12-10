@@ -9,7 +9,7 @@ import OSLog
 protocol VoiceConversationServing {
     func fetchChat(chatId: String) async throws -> Chat
     func createConversation(title: String, model: String, instructions: String?,
-                            assistantId: String?, delegation: DelegationSettings?) async throws -> Chat
+                            assistantId: String?, fresh: Bool?, delegation: DelegationSettings?) async throws -> Chat
 }
 
 extension ConversationService: VoiceConversationServing {}
@@ -31,7 +31,7 @@ struct VoiceCallConfiguration {
         }
         return try await service.createConversation(
             title: "Voice conversation", model: reasoningModel, instructions: instructions,
-            assistantId: nil, delegation: delegation
+            assistantId: nil, fresh: nil, delegation: delegation
         )
     }
 }

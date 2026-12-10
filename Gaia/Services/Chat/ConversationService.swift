@@ -10,6 +10,7 @@ import Foundation
 
 protocol ConversationPolicyServing {
     func fetchChat(chatId: String) async throws -> Chat
+    func updateFresh(chatId: String, fresh: Bool) async throws
     func updateDelegation(chatId: String, delegation: DelegationSettings?) async throws
 }
 

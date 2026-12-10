@@ -504,5 +504,6 @@ private final class ProjectConversationFixture: ConversationPolicyServing {
         if let failure { throw failure }
         return chat
     }
+    func updateFresh(chatId: String, fresh: Bool) async throws {}
     func updateDelegation(chatId: String, delegation: DelegationSettings?) async throws { }
 }

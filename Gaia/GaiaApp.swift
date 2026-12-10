@@ -1,5 +1,6 @@
 import SwiftUI
 import LiveKit
+import GaiaSDK
 
 @main
 struct GaiaApp: App {
@@ -21,6 +22,8 @@ struct GaiaApp: App {
                     .environmentObject(settingsManager)
             } else if ProcessInfo.processInfo.arguments.contains("--text-draft-acceptance") {
                 TextMessageDraftSheet(draft: TextMessageDraft(body: "Draft for review"))
+            } else if let memoryFixture {
+                NavigationStack { MemoryManagementView(memoryService: MemoryService(apiClient: memoryFixture), projects: ProjectsClient(api: memoryFixture)) }
             } else {
                 normalRoot
             }
@@ -29,6 +32,22 @@ struct GaiaApp: App {
             #endif
         }
     }
+
+    #if DEBUG
+    private var memoryFixture: GaiaClient? {
+        #if targetEnvironment(simulator)
+        let process = ProcessInfo.processInfo
+        guard process.arguments.contains("--memory-settings-acceptance"),
+              let raw = process.environment["GAIA_MEMORY_UI_PORT"], let port = UInt16(raw), port > 0,
+              let endpoint = URL(string: "http://127.0.0.1:\(port)/api/v1") else { return nil }
+        // The test relay owns its disposable session. Never load the signed-in user's credentials.
+        let client = GaiaClient(endpoint: endpoint, apiKey: "", session: URLSession(configuration: .ephemeral)) { _ in "simulator-fixture" }
+        return client
+        #else
+        return nil
+        #endif
+    }
+    #endif
 
     private var normalRoot: some View {
         MainView(viewModel: login, appRouter: login.appRouter)

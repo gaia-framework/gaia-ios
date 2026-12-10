@@ -14,6 +14,7 @@ enum RunApprovalDecisionInFlight: String {
 @MainActor
 class ChatViewModel: ObservableObject {
     @Published var messages: [ChatMessage] = []
+    @Published var draftFresh: Bool? = nil
     @Published var draftDelegationEnabled = false
     @Published private(set) var delegationPolicyReady = true
     @Published private(set) var resolvedDelegationEnabled = false
@@ -563,6 +564,7 @@ class ChatViewModel: ObservableObject {
             model: selectedModel,
             instructions: instructions,
             assistantId: currentAssistantContextId,
+            fresh: draftFresh,
             delegation: currentAssistantContextId == nil ? DelegationSettings(enabled: draftDelegationEnabled) : nil
         )
 
@@ -1085,6 +1087,7 @@ class ChatViewModel: ObservableObject {
                         model: runModel,
                         instructions: instructions,
                         assistantId: selectedAssistant?.id,
+                        fresh: draftFresh,
                         delegation: selectedAssistant == nil ? DelegationSettings(enabled: draftDelegationEnabled) : nil
                     )
                     guard isObservingChat, generation == runGeneration, !Task.isCancelled else { return }

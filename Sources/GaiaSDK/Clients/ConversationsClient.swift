@@ -20,6 +20,7 @@ open class ConversationsClient: @unchecked Sendable {
         model: String,
         instructions: String? = nil,
         assistantId: String? = nil,
+        fresh: Bool? = nil,
         delegation: DelegationSettings? = nil
     ) async throws -> Chat {
         try await apiClient.requestJSON(
@@ -30,6 +31,7 @@ open class ConversationsClient: @unchecked Sendable {
                 model: model,
                 instructions: instructions,
                 assistantId: assistantId,
+                fresh: fresh,
                 delegation: delegation
             ),
             headers: noCacheHeaders()
@@ -56,6 +58,10 @@ open class ConversationsClient: @unchecked Sendable {
             body: try apiClient.encode(UpdateConversationInstructionsRequest(instructions: instructions)),
             headers: noCacheHeaders()
         )
+    }
+
+    public func updateFresh(chatId: String, fresh: Bool) async throws {
+        try await apiClient.requestVoid("/conversations/\(chatId)", method: .PUT, payload: ["fresh": fresh])
     }
 
     public func updateDelegation(chatId: String, delegation: DelegationSettings?) async throws {
@@ -109,6 +115,7 @@ private struct CreateConversationRequest: Codable {
     let model: String
     let instructions: String?
     let assistantId: String?
+    let fresh: Bool?
     let delegation: DelegationSettings?
 }
 

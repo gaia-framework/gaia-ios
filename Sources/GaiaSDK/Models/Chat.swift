@@ -20,6 +20,7 @@ public struct Chat: Identifiable, Codable, Sendable {
     public let source: String?
     public let sourceConversationId: String?
     public let tools: [ToolReference]?
+    public let fresh: Bool?
     public let delegation: DelegationSettings?
 
     enum CodingKeys: String, CodingKey {
@@ -39,6 +40,7 @@ public struct Chat: Identifiable, Codable, Sendable {
         case source
         case sourceConversationId
         case tools
+        case fresh
         case delegation
         case timestamp
     }
@@ -69,6 +71,7 @@ public struct Chat: Identifiable, Codable, Sendable {
         self.source = try container.decodeIfPresent(String.self, forKey: .source)
         self.sourceConversationId = try container.decodeIfPresent(String.self, forKey: .sourceConversationId)
         self.tools = try container.decodeIfPresent([ToolReference].self, forKey: .tools)
+        self.fresh = try container.decodeIfPresent(Bool.self, forKey: .fresh)
         self.delegation = try container.decodeIfPresent(DelegationSettings.self, forKey: .delegation)
     }
 
@@ -91,6 +94,7 @@ public struct Chat: Identifiable, Codable, Sendable {
         source: String? = nil,
         sourceConversationId: String? = nil,
         tools: [ToolReference]? = nil,
+        fresh: Bool? = nil,
         delegation: DelegationSettings? = nil
     ) {
         self.id = id
@@ -111,6 +115,7 @@ public struct Chat: Identifiable, Codable, Sendable {
         self.source = source
         self.sourceConversationId = sourceConversationId
         self.tools = tools
+        self.fresh = fresh
         self.delegation = delegation
     }
 
@@ -171,6 +176,7 @@ public struct Chat: Identifiable, Codable, Sendable {
         try container.encodeIfPresent(source, forKey: .source)
         try container.encodeIfPresent(sourceConversationId, forKey: .sourceConversationId)
         try container.encodeIfPresent(tools, forKey: .tools)
+        try container.encodeIfPresent(fresh, forKey: .fresh)
         try container.encodeIfPresent(delegation, forKey: .delegation)
     }
 

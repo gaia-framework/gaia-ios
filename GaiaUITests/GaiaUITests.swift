@@ -31,6 +31,57 @@ final class GaiaUITests: XCTestCase {
         // Use XCTAssert and related functions to verify your tests produce the correct results.
     }
 
+    func testMemorySettingsPersistOnSimulator() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let port = environment["GAIA_MEMORY_UI_PORT"], UInt16(port) != nil else {
+            throw XCTSkip("Requires the loopback memory acceptance fixture")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--memory-settings-acceptance"]
+        app.launchEnvironment["GAIA_MEMORY_UI_PORT"] = port
+        app.launch()
+
+        let fresh = app.switches["Start new chats Fresh by default"]
+        let learning = app.switches["Learn from future conversations"]
+        func waitFor(_ element: XCUIElement, value: String) {
+            let condition = NSPredicate(format: "exists == true AND enabled == true AND value == %@", value)
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: condition, object: element)], timeout: 12), .completed)
+        }
+        waitFor(fresh, value: "0")
+        waitFor(learning, value: "1")
+        let organize = app.buttons["Organize now"]
+        XCTAssertTrue(organize.waitForExistence(timeout: 12))
+        organize.tap()
+        XCTAssertTrue(app.staticTexts["Personal · Nothing pending."].waitForExistence(timeout: 12))
+        app.buttons["organizeScope"].tap()
+        app.buttons["Calendar fixture"].firstMatch.tap()
+        organize.tap()
+        XCTAssertTrue(app.staticTexts["Calendar fixture · Nothing pending."].waitForExistence(timeout: 12))
+        func tapSwitch(_ element: XCUIElement) {
+            // SwiftUI exposes the whole labelled row as a switch. Tap the trailing native control.
+            element.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        }
+        tapSwitch(fresh)
+        waitFor(fresh, value: "1")
+        tapSwitch(learning)
+        waitFor(learning, value: "0")
+        app.terminate()
+        app.launch()
+        waitFor(fresh, value: "1")
+        waitFor(learning, value: "0")
+        tapSwitch(learning)
+        waitFor(learning, value: "1")
+        let disclosure = app.buttons["Review learned memories"].firstMatch
+        XCTAssertTrue(disclosure.waitForExistence(timeout: 8))
+        disclosure.tap()
+        app.buttons["memory.learned.actions"].firstMatch.tap()
+        let pin = app.buttons["Pin"].firstMatch
+        XCTAssertTrue(pin.waitForExistence(timeout: 8))
+        pin.tap()
+        app.buttons["memory.learned.actions"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Unpin"].firstMatch.waitForExistence(timeout: 8))
+    }
+
     func testSubagentCandidateLaunch() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_SUBAGENT_LAUNCH"] == "1")
         XCUIDevice.shared.orientation = .portrait
@@ -3200,9 +3251,20 @@ final class SelfHostedSignInTests: XCTestCase {
         let environment = ProcessInfo.processInfo.environment
         try XCTSkipIf(environment["GAIA_QA_SERVER"] == nil, "Requires an isolated local deployment")
         let server = try XCTUnwrap(environment["GAIA_QA_SERVER"].flatMap(URL.init(string:)))
-        try XCTSkipUnless(server.scheme == "https" && server.host == "localhost")
+        // Sending fixture credentials outside loopback requires an explicit matching HTTPS origin.
+        let approvedOrigin = environment["GAIA_QA_APPROVED_ORIGIN"]
+        try XCTSkipUnless(server.scheme == "https" && server.host != nil && server.user == nil &&
+                          server.password == nil && server.query == nil && server.fragment == nil &&
+                          (server.path.isEmpty || server.path == "/") &&
+                          (server.host == "localhost" || server.absoluteString == approvedOrigin))
         let account = try XCTUnwrap(environment["GAIA_QA_EMAIL"])
         let password = try XCTUnwrap(environment["GAIA_QA_PASSWORD"])
+        addUIInterruptionMonitor(withDescription: "Dismiss an optional save-password prompt") { alert in
+            let later = alert.buttons["Not Now"].firstMatch
+            guard later.exists else { return false }
+            later.tap()
+            return true
+        }
         continueAfterFailure = false
 
         let app = XCUIApplication()
@@ -3222,7 +3284,9 @@ final class SelfHostedSignInTests: XCTestCase {
             settings.tap()
             let website = app.descendants(matching: .any).matching(identifier: "server.website").firstMatch
             XCTAssertTrue(website.waitForExistence(timeout: 5))
-            try XCTSkipUnless(website.value as? String == server.absoluteString, "Use a dedicated localhost test installation")
+            let current = try XCTUnwrap(website.value as? String)
+            let prior = environment["GAIA_QA_PREVIOUS_ORIGIN"]
+            try XCTSkipUnless(current == server.absoluteString || current == prior, "Use a dedicated test installation with an explicitly approved existing server")
             app.buttons["Change server"].tap()
             app.buttons["Sign out and change server"].tap()
         }
@@ -3245,39 +3309,60 @@ final class SelfHostedSignInTests: XCTestCase {
         signIn.tap()
         if system.alerts.buttons["Continue"].waitForExistence(timeout: 4) { system.alerts.buttons["Continue"].tap() }
 
+        // Safari can expose a toolbar WebView before the actual login document. Query the
+        // remote sheet by its actionable controls instead of binding to that first WebView.
         let browser = XCUIApplication(bundleIdentifier: "com.apple.SafariViewService")
-        let web = app.webViews.firstMatch.waitForExistence(timeout: 3) ? app.webViews.firstMatch : browser.webViews.firstMatch
-        if web.waitForExistence(timeout: 8) {
-            let email = web.textFields.firstMatch
-            let emailMethod = web.buttons["Sign In with Email"]
-            if emailMethod.waitForExistence(timeout: 6) {
-                emailMethod.tap()
-                if !email.waitForExistence(timeout: 3), emailMethod.isHittable {
-                    emailMethod.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-                }
-            }
-            if email.waitForExistence(timeout: 6) {
-                let secure = web.secureTextFields.firstMatch
-                XCTAssertTrue(secure.waitForExistence(timeout: 4))
+        let label = "Sign In with Email"
+        let choices = [app, browser]
+        let deadline = Date().addingTimeInterval(35)
+        while Date() < deadline && !app.buttons["Chats"].firstMatch.exists {
+            if let host = choices.first(where: { $0.secureTextFields.firstMatch.exists }) {
+                let secure = host.secureTextFields.firstMatch
+                let email = host.textFields.firstMatch
+                XCTAssertTrue(email.waitForExistence(timeout: 5))
                 secure.tap()
                 secure.typeText(password)
                 email.tap()
                 email.typeText(account)
-                web.staticTexts["Login"].firstMatch.tap()
-                web.buttons["Login"].tap()
-                let passwordPrompt = app.alerts["Save Password?"].firstMatch
-                if passwordPrompt.waitForExistence(timeout: 6) {
-                    let dismiss = passwordPrompt.buttons["Not Now"]
-                    dismiss.tap()
-                    if !passwordPrompt.waitForNonExistence(timeout: 2), dismiss.isHittable {
-                        dismiss.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-                    }
-                }
+                // Move focus off the form so the keyboard does not cover the submit control.
+                let heading = host.staticTexts["Sign in"].firstMatch
+                if heading.exists && heading.isHittable { heading.tap() }
+                host.buttons["Sign in"].firstMatch.tap()
+                break
+            }
+            if let host = choices.first(where: { $0.buttons["Visit Site"].firstMatch.exists }) {
+                host.buttons["Visit Site"].firstMatch.tap()
+            } else if let host = choices.first(where: { $0.buttons[label].firstMatch.exists }) {
+                host.buttons[label].firstMatch.tap()
+            } else {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.5))
             }
         }
         XCTAssertTrue(app.buttons["Chats"].firstMatch.waitForExistence(timeout: 25), "The browser must return to the signed-in app")
         app.terminate()
         app.launch()
         XCTAssertTrue(app.buttons["Chats"].firstMatch.waitForExistence(timeout: 20), "The selected server and session must survive relaunch")
+        if let project = environment["GAIA_QA_MEMORY_PROJECT"] {
+            app.buttons["More"].firstMatch.tap()
+            let memory = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "Memory")).firstMatch
+            // SwiftUI creates offscreen list rows as the user scrolls.
+            for _ in 0..<5 {
+                if memory.exists && memory.isHittable { break }
+                app.swipeUp()
+            }
+            XCTAssertTrue(memory.exists && memory.isHittable, "Memory must be reachable from More")
+            memory.tap()
+            let picker = app.buttons["organizeScope"]
+            XCTAssertTrue(picker.waitForExistence(timeout: 12))
+            if !picker.isHittable { app.swipeUp() }
+            picker.tap()
+            app.buttons[project].firstMatch.tap()
+            app.buttons["Organize now"].tap()
+            XCTAssertTrue(app.staticTexts[project + " · Nothing pending."].waitForExistence(timeout: 12))
+            let image = XCTAttachment(screenshot: app.screenshot())
+            image.name = "Memory settings on the preview server"
+            image.lifetime = .keepAlways
+            add(image)
+        }
     }
 }

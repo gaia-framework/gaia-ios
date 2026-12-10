@@ -4,6 +4,9 @@ import SwiftUI
 
 @MainActor final class ChatSettingsViewModel: ObservableObject {
     @Published var chatId: String?
+    @Published private(set) var fresh: Bool?
+    @Published private(set) var savingFresh = false
+    @Published private(set) var freshError: String?
     @Published var instructions = ""
     @Published var assistant: Assistant?
     @Published private(set) var assistantId: String?
@@ -16,7 +19,7 @@ import SwiftUI
     private let assistants: AssistantPolicyServing
     private var revision = UUID()
     var effectiveDelegationEnabled: Bool { delegation?.enabled ?? assistant?.delegation?.enabled ?? false }
-    var canEditDelegation: Bool { delegationResolved && !isLoading && !isSavingDelegation }
+    var canEditDelegation: Bool { delegationResolved && !isLoading && !isSavingDelegation && !savingFresh }
 
     convenience init(
         services: ServiceBundle, chatId: String?, initialChat: Chat? = nil, initialAssistant: Assistant? = nil
@@ -47,12 +50,16 @@ import SwiftUI
         revision = UUID()
         let expected = revision
         isLoading = true
+        fresh = nil
+        freshError = nil
         delegationResolved = false
         errorMessage = nil
         defer { if revision == expected { isLoading = false } }
         do {
             let chat = try await conversations.fetchChat(chatId: id)
             guard chat.id == id else { throw NetworkError.invalidResponse }
+            guard revision == expected, chatId == id, !Task.isCancelled else { return }
+            fresh = chat.fresh
             var inherited: Assistant?
             if let assistantId = chat.assistantId, chat.delegation == nil {
                 inherited = try await assistants.getAssistant(id: assistantId)
@@ -75,6 +82,25 @@ import SwiftUI
             }
         }
     }
+    func saveFresh(_ value: Bool) async {
+        guard !savingFresh, !isLoading, !isSavingDelegation, fresh != nil, let id = chatId else { return }
+        savingFresh = true
+        defer { savingFresh = false }
+        var uncertain = false
+        do { try await conversations.updateFresh(chatId: id, fresh: value) }
+        catch { uncertain = true }
+        guard chatId == id else { return }
+        await reload()
+        guard chatId == id else { return }
+        if fresh == nil {
+            freshError = "Couldn’t check this chat’s memory setting. Refresh to try again."
+        } else if fresh != value {
+            freshError = "The change didn’t take effect. Try again."
+        } else if uncertain {
+            freshError = "The save was interrupted. GAIA confirmed the setting shown here."
+        }
+    }
+
     func saveDelegation(_ value: DelegationSettings?) async {
         guard canEditDelegation, let id = chatId else { return }
         isSavingDelegation = true

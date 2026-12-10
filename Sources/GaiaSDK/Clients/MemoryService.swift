@@ -7,6 +7,43 @@ public final class MemoryService: Sendable {
         self.apiClient = apiClient
     }
 
+    /// Prioritize eligible pending work in exactly one scope.
+    public func organize(projectId: String?) async throws -> Int {
+        struct Receipt: Decodable { let queued: Int }
+        let result: Receipt = try await apiClient.requestJSON("/memories/organize", method: .POST,
+            payload: ["projectId": projectId] as [String: String?])
+        return result.queued
+    }
+
+    public func chatDefault() async throws -> FreshChatDefault {
+        try await apiClient.requestJSON("/memories/chat-default")
+    }
+    public func setChatDefault(_ fresh: Bool) async throws -> FreshChatDefault {
+        try await apiClient.requestJSON("/memories/chat-default", method: .PUT, payload: ["fresh": fresh])
+    }
+    public func learningPreference() async throws -> MemoryLearningPreference {
+        try await apiClient.requestJSON("/memories/learning")
+    }
+
+    public func setLearning(_ enabled: Bool) async throws -> MemoryLearningPreference {
+        try await apiClient.requestJSON("/memories/learning", method: .PUT, payload: ["enabled": enabled])
+    }
+
+    public func learnedMemories(cursor: String? = nil) async throws -> LearnedMemoryPage {
+        try await apiClient.requestJSON("/memories/learned", queryItems: cursor.map { [URLQueryItem(name: "cursor", value: $0)] } ?? [])
+    }
+
+    @discardableResult
+    public func changeLearnedMemory(_ id: String, content: String? = nil, pinned: Bool? = nil, state: String? = nil) async throws -> String {
+        let result: LearnedMemoryChangeReceipt = try await apiClient.requestJSON("/memories/learned/\(id.memoryURLPathEncoded)",
+            method: .PATCH, payload: LearnedMemoryChange(content: content, pinned: pinned, state: state))
+        return result.id
+    }
+
+    public func forgetLearnedMemory(_ id: String) async throws {
+        _ = try await apiClient.request("/memories/learned/\(id.memoryURLPathEncoded)", method: .DELETE)
+    }
+
     public func listMemories(query: String? = nil, limit: Int = 50, cursor: String? = nil) async throws -> MemoryPage {
         var queryItems = [URLQueryItem(name: "limit", value: String(limit))]
 

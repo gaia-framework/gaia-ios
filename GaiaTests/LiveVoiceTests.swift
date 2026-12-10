@@ -4,6 +4,36 @@ import XCTest
 @testable import Gaia
 
 final class LiveVoiceTests: XCTestCase {
+    func testReturnedConfirmationFinishesNativePlayback() async throws {
+        #if targetEnvironment(simulator)
+        guard let raw = ProcessInfo.processInfo.environment["GAIA_MEMORY_UI_PORT"], let port = UInt16(raw) else {
+            throw XCTSkip("Requires the loopback voice confirmation fixture")
+        }
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/fixture/confirmation.pcm"))
+        let (pcm, response) = try await URLSession.shared.data(from: url)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertGreaterThan(pcm.count, 48_000)
+        let audio = LiveVoiceAudio()
+        _ = try await audio.start(muted: true) { _ in }
+        do {
+            for offset in stride(from: 0, to: pcm.count, by: 1920) {
+                try audio.play(pcm.subdata(in: offset..<min(offset + 1920, pcm.count)))
+                try await Task.sleep(nanoseconds: 35_000_000)
+            }
+            for _ in 0..<120 where audio.position().playedSamples < pcm.count / 2 {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            XCTAssertEqual(audio.position().playedSamples, pcm.count / 2)
+            XCTAssertEqual(audio.position().discardedSamples, 0)
+        } catch {
+            await audio.stop().value
+            throw error
+        }
+        await audio.stop().value
+        #else
+        throw XCTSkip("This fixture runs only on an isolated iOS Simulator")
+        #endif
+    }
     func testStandaloneCallPersistsExplicitDelegationChoiceAndTaskSettings() async throws {
         for enabled in [false, true] {
             let service = VoiceConversationFixture()
@@ -541,7 +571,8 @@ private final class VoiceConversationFixture: VoiceConversationServing {
     }
 
     func createConversation(title: String, model: String, instructions: String?,
-                            assistantId: String?, delegation: DelegationSettings?) async throws -> Chat {
+                            assistantId: String?, fresh: Bool?, delegation: DelegationSettings?) async throws -> Chat {
+        XCTAssertNil(fresh, "Standalone voice chat must inherit the account memory default")
         if failCreation { throw URLError(.cannotConnectToHost) }
         let chat = Chat(id: "new", title: title, model: model, instructions: instructions,
                         assistantId: assistantId, delegation: delegation)

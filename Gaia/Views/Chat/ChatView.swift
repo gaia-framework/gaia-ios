@@ -369,6 +369,15 @@ struct ChatView: View {
                 Form {
                     ChatModelSettingsSection(chat: viewModel)
                     Section {
+                        Picker("Memory", selection: $viewModel.draftFresh) {
+                            Text("Use account default").tag(nil as Bool?)
+                            Text("Fresh chat").tag(true as Bool?)
+                            Text("Use memory").tag(false as Bool?)
+                        }
+                    } footer: {
+                        Text("Fresh chats stay in history but don’t use or add memories.")
+                    }
+                    Section {
                         if viewModel.draftAssistant == nil {
                             Toggle("Allow subagents", isOn: $viewModel.draftDelegationEnabled)
                         } else {

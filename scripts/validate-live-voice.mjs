@@ -141,7 +141,7 @@ final class RealtimeService {
 }
 final class ConversationService {
  func fetchChat(chatId: String) async throws -> Chat { Chat(id: chatId, title: "Conversation", model: "fixture") }
- func createConversation(title: String, model: String, instructions: String? = nil, assistantId: String? = nil, delegation: DelegationSettings? = nil) async throws -> Chat { Chat(id: "conversation", title: title, model: model) }
+ func createConversation(title: String, model: String, instructions: String? = nil, assistantId: String? = nil, fresh: Bool? = nil, delegation: DelegationSettings? = nil) async throws -> Chat { Chat(id: "conversation", title: title, model: model) }
 }
 final class AuthService {
  static func refreshSocketCredential(apiRoot: String) async throws -> String { "not-a-credential" }

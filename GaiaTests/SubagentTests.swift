@@ -1421,6 +1421,25 @@ final class SubagentApprovalPresentationTests: XCTestCase {
         XCTAssertEqual(model.assistant?.id, "assistant")
     }
 
+    func testFreshWriteReloadsServerStateAndKeepsFailureVisible() async {
+        let policy = SubagentPolicyFixture()
+        policy.chat = Chat(id: "fresh", title: "Chat", model: "model", fresh: false)
+        let model = ChatSettingsViewModel(conversations: policy, assistants: policy, chatId: "fresh", loadImmediately: false)
+        await model.reload()
+        policy.failFreshWrite = true
+        await model.saveFresh(true)
+        XCTAssertEqual(model.fresh, false)
+        XCTAssertNotNil(model.freshError)
+        policy.failFreshWrite = false
+        await model.saveFresh(true)
+        XCTAssertEqual(model.fresh, true)
+        XCTAssertNil(model.freshError)
+        policy.failChat = true
+        await model.saveFresh(false)
+        XCTAssertNil(model.fresh)
+        XCTAssertNotNil(model.freshError)
+    }
+
     func testUncertainPolicyWriteRecoversCanonicalValueRatherThanRollingBack() async {
         let policy = SubagentPolicyFixture()
         policy.throwAfterWrite = true
@@ -1478,6 +1497,11 @@ private final class SubagentPolicyFixture: ConversationPolicyServing, AssistantP
         if failAssistant { throw URLError(.notConnectedToInternet) }
         return Assistant(id: id, name: "Assistant", description: "", model: "model", instructions: "", instructionsId: nil,
             createdAt: "", externalId: nil, createdBy: "owner", tools: nil, delegation: DelegationSettings(enabled: true))
+    }
+    var failFreshWrite = false
+    func updateFresh(chatId: String, fresh: Bool) async throws {
+        if failFreshWrite { throw URLError(.networkConnectionLost) }
+        chat = Chat(id: chatId, title: "Chat", model: "model", fresh: fresh)
     }
     func updateDelegation(chatId: String, delegation: DelegationSettings?) async throws {
         chat = Chat(id: chatId, title: "Chat", model: "model", assistantId: "assistant", delegation: delegation)

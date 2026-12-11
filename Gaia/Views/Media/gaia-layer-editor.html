@@ -2,49 +2,175 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-MbZYs/mVfGy7Uj87+lcIDwlgso1AlGWpQvCcQbaMgVk='; style-src 'sha256-JKsX5tjxkF0gG8pTVJKXzlYH1+GrpiN1B081Gt+Dgtk='; img-src blob: data:; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-DnUMiv/48X/8dUQzHhM1N2XfghNIyBcA9X4JhbK4ifc='; style-src 'sha256-kgtQOLXeiMca4RiV0yvn6D3UWtLoFJD6yVbPvGYX3ak='; img-src blob: data:; base-uri 'none'; form-action 'none'">
 <title>Edit layers</title>
 <style>
-:root { color-scheme: light dark; font: 100% system-ui,sans-serif; }
+:root {
+  color-scheme: light dark;
+  font: 100%/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  --page: #f8f9fa;
+  --panel: #fff;
+  --field: #f8f9fa;
+  --ink: #202328;
+  --muted: #4f5964;
+  --line: #b7bec6;
+  --edge: #d5d9de;
+  --stage: #e4e7ea;
+  --accent: #006395;
+  --on-accent: #fff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #202124;
+    --panel: #292b2f;
+    --field: #202226;
+    --ink: #f1f2f3;
+    --muted: #bec4ca;
+    --line: #5b6068;
+    --edge: #42464d;
+    --stage: #17191c;
+    --accent: #85cfff;
+    --on-accent: #062c43;
+  }
+}
 * { box-sizing: border-box; }
-body { max-width: 66rem; margin: auto; padding: .75rem; background: Canvas; color: CanvasText; }
-button,input,select { font: inherit; color: inherit; max-width: 100%; min-height: 2.75rem; border: 1px solid GrayText; border-radius: .45rem; padding: .4rem .6rem; background: Canvas; }
-button:disabled { opacity: .5; }
-:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
-main { display: grid; gap: 1rem; grid-template-columns: minmax(0,1fr) minmax(13rem,18rem); }
 [hidden] { display: none !important; }
-#surface { display: block; width: fit-content; max-width: 100%; padding: 0; margin: auto; border: 0; background: transparent; touch-action: none; }
-#picture { display: block; max-height: 60vh; max-width: 100%; object-fit: contain; user-select: none; pointer-events: none; }
-aside,label { display: grid; min-width: 0; align-content: start; gap: .35rem; }
-aside { gap: .75rem; }
-.row,footer { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
-.row label { flex: 1 1 4rem; }
-.row input { min-width: 0; width: 100%; }
-footer { border-top: 1px solid GrayText; padding-top: .75rem; margin-top: .75rem; }
-#save { background: Highlight; color: HighlightText; }
-#status { min-height: 1.25em; margin-block: .5rem; }
-@media(max-width: 43rem) { main { grid-template-columns: minmax(0,1fr); } #picture { max-height: 40vh; } }
+body {
+  margin: 0;
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--page);
+  color: var(--ink);
+}
+button, input, select {
+  font: inherit;
+  color: var(--ink);
+  min-width: 0;
+  max-width: 100%;
+  min-height: 2.5rem;
+  padding: .4rem .7rem;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+}
+button { cursor: pointer; font-weight: 550; }
+button:hover:enabled { border-color: var(--accent); }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+main {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(14rem, 18rem);
+  gap: 1rem;
+  padding: 1rem;
+  overflow-y: auto;
+}
+.preview {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  gap: .5rem;
+}
+.toolbar, .row, .commands, footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+.toolbar { justify-content: space-between; }
+.stage {
+  flex: 1;
+  min-height: 7rem;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  border-radius: .65rem;
+  border: 1px solid var(--edge);
+  background: var(--stage);
+}
+#surface { display: block; margin: 0; padding: 0; min-height: 0; border: 0; border-radius: 0; background: transparent; touch-action: none; cursor: grab; }
+#surface:active { cursor: grabbing; }
+#surface:focus-visible { outline-offset: -3px; }
+#picture { display: block; max-width: 100%; user-select: none; pointer-events: none; }
+.help, #group, #status { color: var(--muted); font-size: .85rem; }
+.help { margin: 0; }
+aside {
+  align-self: start;
+  padding: .9rem;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: .65rem;
+  display: grid;
+  gap: .95rem;
+  min-width: 0;
+}
+label, .group { display: grid; gap: .4rem; min-width: 0; font-size: .92rem; font-weight: 600; }
+label input, label select { width: 100%; font-weight: 400; }
+#group:empty { display: none; }
+.color-row { display: grid; grid-template-columns: 2.8rem minmax(0, 1fr); gap: .5rem; }
+#color { padding: .25rem; cursor: pointer; }
+#hex, .coordinates input { font-variant-numeric: tabular-nums; }
+.coordinates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
+footer {
+  flex-shrink: 0;
+  justify-content: flex-end;
+  padding: .65rem 1rem;
+  padding-bottom: max(.65rem, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--edge);
+  background: var(--panel);
+}
+#status { margin: 0 auto 0 0; }
+#status:empty, #error:empty { display: none; }
+#error { padding: 1rem; margin: 0; }
+#save { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+@media (max-width: 43rem) {
+  main { display: block; padding: .75rem; }
+  .stage { flex: none; height: clamp(9rem, 35vh, 21rem); }
+  aside { margin-top: .75rem; }
+  footer { padding-inline: .75rem; }
+  #status:not(:empty) { flex-basis: 100%; }
+}
+@media (pointer: coarse) { button, input, select { min-height: 2.75rem; } }
+@media (max-width: 22rem) {
+  .commands { width: 100%; gap: .35rem; }
+  .commands button { flex: 1; padding-inline: .25rem; font-size: .9rem; }
+}
+@media (forced-colors: active) { button, input, select, .stage, aside { border: 1px solid ButtonText; } }
 </style>
 </head>
 <body>
 <main id="editor" hidden>
-<section aria-label="Layer preview">
-<button type="button" id="surface" aria-label="Select and move layers. Use arrow keys to nudge the selected layer."><img id="picture" alt="Edited image"></button>
-<p>Select a layer in the image or list. Drag to move it, or use the arrow keys.</p>
-</section>
-<aside>
-<label>Layer<select id="layer"></select></label>
-<div class="row"><button id="link">Link layers</button><button id="unlink">Unlink layer</button></div>
-<small id="group"></small>
-<label id="textField">Text<input id="textValue" maxlength="4000"></label>
-<label id="paintField"><span id="paintLabel">Color</span><span class="row"><input type="color" id="color"><input aria-label="Hex color" id="hex" maxlength="7"></span></label>
-<div class="row"><label>X offset<input type="number" step="any" id="x"></label><label>Y offset<input type="number" step="any" id="y"></label></div>
-<div class="row"><button id="undo">Undo</button><button id="original">View original</button></div>
-</aside>
+  <section class="preview" aria-label="Layer preview">
+    <div class="toolbar">
+      <button id="original" type="button">View original</button>
+      <button id="undo" type="button">Undo</button>
+    </div>
+    <div class="stage" id="stage">
+      <button type="button" id="surface" aria-label="Select or move a layer" aria-describedby="canvas-help"><img id="picture" alt="Edited image"></button>
+    </div>
+    <p class="help" id="canvas-help">Drag a layer to move it. Use the arrow keys for fine adjustments.</p>
+  </section>
+  <aside aria-label="Layer properties">
+    <div class="group">
+      <label>Layer<select id="layer"></select></label>
+      <span id="group"></span>
+      <div class="row"><button id="link" type="button">Link layers</button><button id="unlink" type="button">Unlink layer</button></div>
+    </div>
+    <label id="textField">Text<input id="textValue" maxlength="4000"></label>
+    <div id="paintField" class="group"><label for="color" id="paintLabel">Fill color</label><div class="color-row"><input type="color" id="color"><input aria-label="Hex color" id="hex" maxlength="7" spellcheck="false"></div></div>
+    <div class="coordinates"><label>X offset<input type="number" step="any" id="x"></label><label>Y offset<input type="number" step="any" id="y"></label></div>
+  </aside>
 </main>
-<p id="status" role="status" aria-live="polite"></p>
-<footer id="actions" hidden><button id="save">Save edits</button><button id="svg">Export SVG</button><button id="png">Export PNG</button></footer>
+<p id="error" role="alert"></p>
+<footer id="actions" hidden>
+  <p id="status" role="status"></p>
+  <div class="commands"><button id="svg" type="button">Export SVG</button><button id="png" type="button">Export PNG</button><button id="save" type="button">Save edits</button></div>
+</footer>
 <script>
 "use strict";
 (() => {
@@ -382,6 +508,21 @@ function say(message) {
   byId('status').textContent = message;
 }
 
+function fitArtwork() {
+  if (!scene) return;
+  const stage = byId('stage');
+  const scale = Math.min(stage.clientWidth / scene.width, stage.clientHeight / scene.height);
+  if (scale <= 0) return;
+  picture.width = Math.max(1, Math.floor(scene.width * scale));
+  picture.height = Math.max(1, Math.floor(scene.height * scale));
+}
+
+if (typeof ResizeObserver === 'function') {
+  new ResizeObserver(fitArtwork).observe(byId('stage'));
+} else {
+  window.addEventListener('resize', fitArtwork);
+}
+
 function showImage(state) {
   const url = URL.createObjectURL(new Blob([renderScene(scene, state)], { type: 'image/svg+xml' }));
   const previous = previewUrl;
@@ -405,7 +546,7 @@ function setFields() {
   const group = peers(edits, selected).filter(index => index !== selected);
   const companions = scene.layers.filter(item => group.includes(item.index)).map(item => item.label);
   byId('group').textContent = companions.length ? 'Linked to ' + companions.join(', ') : '';
-  byId('unlink').disabled = !group.length;
+  byId('unlink').hidden = !group.length;
   byId('link').disabled = !!scene.elements[selected].closest('defs');
   byId('link').textContent = linking ? 'Cancel linking' : 'Link layers';
   byId('undo').disabled = !undoStack.length;
@@ -469,13 +610,16 @@ function open({svg, edits: draft}) {
     linking = false;
     picker.replaceChildren(...scene.layers.map(item => new Option(item.label, String(item.index))));
     byId('editor').hidden = byId('actions').hidden = false;
+    byId('error').textContent = '';
+    byId('save').disabled = false;
+    fitArtwork();
     setFields();
     showImage(edits);
     say('');
     return true;
   } catch {
     byId('editor').hidden = byId('actions').hidden = true;
-    say('This image does not contain a supported layer document.');
+    byId('error').textContent = 'This image does not contain a supported layer document.';
     return false;
   }
 }

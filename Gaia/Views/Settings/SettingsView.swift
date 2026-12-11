@@ -81,6 +81,7 @@ struct SettingsView: View {
                     } label: {
                         GaiaDetailLabel(title: "Memory", value: "Durable facts")
                     }
+                    NavigationLink("GAIA Identity") { AdaptiveIdentityView(services: services) }
                 }
 
                 Section(header: Text("CHAT")) {

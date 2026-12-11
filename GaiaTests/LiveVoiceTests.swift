@@ -3,7 +3,164 @@ import Foundation
 import XCTest
 @testable import Gaia
 
+#if targetEnvironment(simulator)
+struct IdentityVoiceFixture: Decodable {
+    let assistant: String
+    let regular: String
+    let fresh: String
+    let pcm: Data
+    let model: VoiceModel
+
+    static func load(port: UInt16) async throws -> Self {
+        let base = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/fixture"))
+        var request = URLRequest(url: base)
+        request.setValue("Bearer simulator-fixture", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let fixture = try JSONDecoder().decode(Self.self, from: data)
+        XCTAssertGreaterThan(fixture.pcm.count, 48_000)
+        XCTAssertLessThanOrEqual(fixture.pcm.count, 30 * 48_000)
+        return fixture
+    }
+
+    func verifyJournal(port: UInt16, startedAt: Date) async throws {
+        let api = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/api/v1"))
+        let identity = GaiaClient(endpoint: api) { _ in "simulator-fixture" }.adaptiveIdentity
+        let deadline = Date().addingTimeInterval(90)
+        while Date() < deadline {
+            let page = try await identity.journal(for: .assistant(assistant), limit: 100)
+            let recorded = page.entries.filter {
+                let when = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse($0.recordedAt)
+                return $0.conversationId == regular && (when ?? .distantPast) >= startedAt.addingTimeInterval(-1)
+            }
+            XCTAssertFalse(page.entries.contains { $0.conversationId == fresh })
+            if !recorded.isEmpty {
+                XCTAssertTrue(recorded.allSatisfy { !$0.evidence.isEmpty })
+                return
+            }
+            try await Task.sleep(for: .seconds(1))
+        }
+        XCTFail("No new grounded journal entry for the regular voice chat")
+    }
+}
+
+private actor VoiceIdentityReceiver {
+    private let conversation: String
+    private var wire: LiveVoiceProtocol
+    private var ready = false
+    private var closed = false
+    private var caller = false
+    private var receivedSamples = 0
+    private var lastAudio: Date?
+    private var failure: Error?
+
+    init(conversation: String) {
+        self.conversation = conversation
+        wire = LiveVoiceProtocol(conversationId: conversation)
+    }
+
+    func configure(_ model: VoiceModel) throws -> Data {
+        try wire.configure(model: model, conversationId: conversation, voice: "marin", recoverSessionId: nil,
+                           toolNames: [], voiceInstructions: "Acknowledge the caller briefly.")
+    }
+
+    func unmute() throws -> Data { try wire.command("voice.microphone.mute", payload: ["muted": .bool(false)]) }
+    func frame(_ pcm: Data, offset: Int) throws -> Data { try wire.audio(pcm, capturedAtMs: Double(offset) / 48) }
+    func end() throws -> Data { try wire.command("voice.session.close") }
+
+    func receive(_ data: Data) {
+        do {
+            guard let event = try wire.accept(data) else { return }
+            switch event.type {
+            case "voice.session.ready": ready = true
+            case "voice.session.closed": closed = true
+            case "voice.audio.delta":
+                let pcm = try event.decodeOutputAudio().pcm
+                receivedSamples += pcm.count / 2
+                let audible = pcm.withUnsafeBytes { bytes in
+                    stride(from: 0, to: bytes.count, by: 2).contains {
+                        abs(Int(Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: $0, as: Int16.self)))) > 64
+                    }
+                }
+                if audible { lastAudio = Date() }
+            case "conversation.entry.added", "conversation.entry.updated":
+                if let entry = event.payload["entry"]?.objectValue, entry["role"]?.stringValue == "user",
+                   entry["text"]?.stringValue?.isEmpty == false { caller = true }
+            case "voice.error":
+                failure = NSError(domain: "ManagedVoiceFixture", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: event.payload["code"]?.stringValue ?? "Unknown voice error"
+                ])
+            default: break
+            }
+        } catch { failure = error }
+    }
+
+    func fail(_ error: Error) { if !closed { failure = error } }
+    func waitForReady() async throws { try await wait { ready } }
+    func waitForClose() async throws { try await wait { closed } }
+
+    func receivedReply() throws -> Bool {
+        if let failure { throw failure }
+        return caller && receivedSamples > 12_000 && (lastAudio?.timeIntervalSinceNow ?? 0) < -1.5
+    }
+
+    private func wait(_ condition: () -> Bool) async throws {
+        for _ in 0..<450 {
+            if condition() { return }
+            if let failure { throw failure }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        throw URLError(.timedOut)
+    }
+}
+#endif
+
 final class LiveVoiceTests: XCTestCase {
+    /// The opt-in fixture supplies a synthetic microphone clip and authorizes two disposable chats.
+    func testAdaptiveIdentityVoiceInRegularAndFreshChats() async throws {
+        #if targetEnvironment(simulator)
+        let env = ProcessInfo.processInfo.environment
+        guard let rawPort = env["GAIA_IDENTITY_VOICE_PORT"], let port = UInt16(rawPort) else {
+            throw XCTSkip("Requires a disposable managed voice backend on loopback")
+        }
+        let startedAt = Date()
+        let fixture = try await IdentityVoiceFixture.load(port: port)
+        for conversation in [fixture.fresh, fixture.regular] {
+            let socket = LiveVoiceSocket()
+            let receiver = VoiceIdentityReceiver(conversation: conversation)
+            var request = URLRequest(url: try XCTUnwrap(URL(string: "ws://127.0.0.1:\(port)/live")))
+            request.setValue("Bearer simulator-fixture", forHTTPHeaderField: "Authorization")
+            try await socket.open(request: request, onEvent: { await receiver.receive($0) },
+                                  onFailure: { await receiver.fail($0) })
+            do {
+                try await socket.send(receiver.configure(fixture.model))
+                try await receiver.waitForReady()
+                try await socket.send(receiver.unmute())
+                var complete = false
+                // Silence after the speech lets turn detection finish without disconnecting the microphone.
+                let silence = Data(repeating: 0, count: 960)
+                for offset in stride(from: 0, to: fixture.pcm.count + 48_000 * 45, by: 960) {
+                    let input = offset < fixture.pcm.count
+                        ? fixture.pcm.subdata(in: offset..<min(offset + 960, fixture.pcm.count)) : silence
+                    try await socket.send(receiver.frame(input, offset: offset), binary: true)
+                    try await Task.sleep(for: .milliseconds(20))
+                    if offset >= fixture.pcm.count, try await receiver.receivedReply() { complete = true; break }
+                }
+                XCTAssertTrue(complete, "Expected a spoken reply and a caller transcript")
+                try await socket.send(receiver.end())
+                try await receiver.waitForClose()
+            } catch {
+                await socket.close()
+                throw error
+            }
+            await socket.close()
+        }
+        try await fixture.verifyJournal(port: port, startedAt: startedAt)
+        #else
+        throw XCTSkip("Requires an isolated iOS Simulator")
+        #endif
+    }
+
     func testReturnedConfirmationFinishesNativePlayback() async throws {
         #if targetEnvironment(simulator)
         guard let raw = ProcessInfo.processInfo.environment["GAIA_MEMORY_UI_PORT"], let port = UInt16(raw) else {

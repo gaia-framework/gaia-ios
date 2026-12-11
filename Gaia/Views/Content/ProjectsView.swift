@@ -395,6 +395,7 @@ struct ProjectChatDestination: View {
     let services: ServiceBundle
     let chatID: String
     let authority: UUID
+    var sourceMessageID: String? = nil
 
     @EnvironmentObject private var appSession: AppSessionStore
     @State private var viewModel: ChatViewModel?
@@ -404,7 +405,8 @@ struct ProjectChatDestination: View {
     var body: some View {
         Group {
             if let viewModel {
-                ChatView(viewModel: viewModel, services: services, initialConversation: conversation)
+                ChatView(viewModel: viewModel, services: services, initialConversation: conversation,
+                         sourceMessageID: sourceMessageID)
             } else if let error {
                 ContentUnavailableView {
                     Label("Couldn’t open conversation", systemImage: "bubble.left")
@@ -511,6 +513,7 @@ private struct ProjectForm: View {
     @State private var error: String?
     @State private var saving = false
     @State private var initialized = false
+    @State private var confirmProjectOnly = false
 
     var body: some View {
         NavigationStack {
@@ -534,13 +537,20 @@ private struct ProjectForm: View {
                                 Text("Project-only").tag("project-only")
                             }
                         } footer: {
-                            Text(memoryScopeDescription + " This cannot be changed after creation.")
+                            Text(memoryScopeDescription + " Once saved as project-only, the project cannot return to Default.")
                         }
                     } else {
                         Section {
                             LabeledContent("Memory scope", value: values.mode == "project-only" ? "Project only" : "Default")
+                            if project?.memoryMode == "default" {
+                                if values.mode == "default" {
+                                    Button("Change to project-only…") { confirmProjectOnly = true }
+                                } else {
+                                    Button("Undo scope change") { values.mode = "default" }
+                                }
+                            }
                         } footer: {
-                            Text(memoryScopeDescription + " Set when the project was created.")
+                            Text(memoryScopeDescription + (values.mode == "project-only" ? " A saved project-only scope cannot be widened." : ""))
                         }
                     }
                 }
@@ -627,6 +637,12 @@ private struct ProjectForm: View {
                 }
             }
             .interactiveDismissDisabled(saving)
+            .confirmationDialog("Change to project-only memory?", isPresented: $confirmProjectOnly, titleVisibility: .visible) {
+                Button("Use project-only memory") { values.mode = "project-only" }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("After saving, this project’s memories and identity experiences stay within this project. You cannot switch it back to Default.")
+            }
             .onAppear {
                 guard !initialized else { return }
                 initialized = true

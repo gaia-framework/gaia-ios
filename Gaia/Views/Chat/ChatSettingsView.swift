@@ -8,6 +8,7 @@ struct ChatSettingsView: View {
     @StateObject var viewModel: ChatSettingsViewModel
     @EnvironmentObject var settingsManager: SettingsManager
     
+    let services: ServiceBundle
     var openSubagents: (() -> Void)? = nil
 
     var body: some View {
@@ -68,11 +69,19 @@ struct ChatSettingsView: View {
                         Text("Fresh setting unavailable").foregroundStyle(.secondary)
                         Button("Refresh memory setting") { viewModel.fetchChatSettings() }
                     }
+                    if viewModel.delegationResolved {
+                        let identityName = viewModel.assistant?.name ?? (viewModel.assistantId == nil ? "GAIA" : "Assistant")
+                        NavigationLink("View \(identityName)’s identity") {
+                            AdaptiveIdentityView(
+                                owner: viewModel.assistantId.map(AdaptiveIdentityOwner.assistant) ?? .builtIn,
+                                name: identityName, services: services)
+                        }
+                    }
                     if let error = viewModel.freshError { Text(error).font(.footnote).foregroundStyle(.secondary) }
                 } header: {
                     Text("Memory")
                 } footer: {
-                    Text("A Fresh chat stays in history but doesn’t use memory, recall other chats or teach GAIA. Turning Fresh off makes this chat available for recall again.")
+                    Text("A Fresh chat keeps its transcript and authored personality. It does not recall other chats, use a learned identity, or add experiences to a journal. Turning Fresh off makes this chat available for recall again.")
                 }
 
                 Section("Subagents") {

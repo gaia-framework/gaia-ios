@@ -112,7 +112,10 @@
 		09630989B03144A6BA69E898 /* ComputersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10A47BAF535A43C7865AEBE6 /* ComputersView.swift */; };
 		5BA000012FB0000100000001 /* GaiaTabShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BA000022FB0000100000002 /* GaiaTabShellView.swift */; };
 		5BF000052FC0000100000005 /* MemoryManagementViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BF000062FC0000100000006 /* MemoryManagementViewModel.swift */; };
+		AD0123091200000000000005 /* AdaptiveIdentityViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD0123091200000000000006 /* AdaptiveIdentityViewModel.swift */; };
 		5BF000072FC0000100000007 /* MemoryManagementView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BF000082FC0000100000008 /* MemoryManagementView.swift */; };
+		AD0123091200000000000003 /* IdentityEntryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD0123091200000000000004 /* IdentityEntryView.swift */; };
+		AD0123091200000000000001 /* AdaptiveIdentityView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD0123091200000000000002 /* AdaptiveIdentityView.swift */; };
 		5A676B3E2C06C13E005F1B53 /* VoiceSelectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A676B3D2C06C13E005F1B53 /* VoiceSelectionView.swift */; };
 		5A676B402C06C29A005F1B53 /* VoiceSelectionViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A676B3F2C06C29A005F1B53 /* VoiceSelectionViewModel.swift */; };
 		5A676B442C06C9B8005F1B53 /* SettingsItemView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A676B432C06C9B8005F1B53 /* SettingsItemView.swift */; };
@@ -461,7 +464,10 @@
 		10A47BAF535A43C7865AEBE6 /* ComputersView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComputersView.swift; sourceTree = "<group>"; };
 		5BA000022FB0000100000002 /* GaiaTabShellView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GaiaTabShellView.swift; sourceTree = "<group>"; };
 		5BF000062FC0000100000006 /* MemoryManagementViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryManagementViewModel.swift; sourceTree = "<group>"; };
+		AD0123091200000000000006 /* AdaptiveIdentityViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveIdentityViewModel.swift; sourceTree = "<group>"; };
 		5BF000082FC0000100000008 /* MemoryManagementView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryManagementView.swift; sourceTree = "<group>"; };
+		AD0123091200000000000004 /* IdentityEntryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IdentityEntryView.swift; sourceTree = "<group>"; };
+		AD0123091200000000000002 /* AdaptiveIdentityView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveIdentityView.swift; sourceTree = "<group>"; };
 		5D1000192F81000100000019 /* ImageSaver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageSaver.swift; sourceTree = "<group>"; };
 		5C9000012F80000100000001 /* GaiaWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GaiaWidgets.swift; sourceTree = "<group>"; };
 		5C9000032F80000100000003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -699,6 +705,8 @@
 					5B5000022F30000100000002 /* AccountAccessView.swift */,
 					5A5629E72BF9A9F30008B12C /* LoginView.swift */,
 					5BF000082FC0000100000008 /* MemoryManagementView.swift */,
+					AD0123091200000000000004 /* IdentityEntryView.swift */,
+					AD0123091200000000000002 /* AdaptiveIdentityView.swift */,
 					5A8D7BD22D4958A20081D36C /* SignUpView.swift */,
 				);
 			path = Account;
@@ -879,6 +887,7 @@
 					5B5000042F30000100000004 /* AccountAccessViewModel.swift */,
 					5A5629CB2BF9A2250008B12C /* LoginViewModel.swift */,
 					5BF000062FC0000100000006 /* MemoryManagementViewModel.swift */,
+					AD0123091200000000000006 /* AdaptiveIdentityViewModel.swift */,
 				);
 			path = Account;
 			sourceTree = "<group>";
@@ -1386,7 +1395,10 @@
 				5D0900020000000000000004 /* RealtimeMediaViewer.swift in Sources */,
 				5D0900020000000000000006 /* RealtimeMediaFleetViewModel.swift in Sources */,
 				5BF000072FC0000100000007 /* MemoryManagementView.swift in Sources */,
+				AD0123091200000000000003 /* IdentityEntryView.swift in Sources */,
+				AD0123091200000000000001 /* AdaptiveIdentityView.swift in Sources */,
 				5BF000052FC0000100000005 /* MemoryManagementViewModel.swift in Sources */,
+				AD0123091200000000000005 /* AdaptiveIdentityViewModel.swift in Sources */,
 				5B3000022F10000100000002 /* ExpandedComposerSheet.swift in Sources */,
 				5B5000092F30000100000009 /* AccountAccessSheets.swift in Sources */,
 				5B5000032F30000100000003 /* AccountAccessViewModel.swift in Sources */,

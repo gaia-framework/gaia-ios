@@ -8,7 +8,7 @@ OUTPUT = Path(__file__).resolve().parents[1] / "Sources/GaiaSDK/Contract/Operati
 METHODS = {"get", "post", "put", "patch", "delete", "head"}
 # New service roles require review before their routes become public Swift API.
 USER_TAGS = {
-    "Assistants", "Authentication", "Computers", "Connected devices", "Conversations",
+    "Adaptive Identity", "Assistants", "Authentication", "Computers", "Connected devices", "Conversations",
     "Embeddings", "Executions", "Images", "Integrations", "Local agent sessions", "Media",
     "Memories", "Models", "Notifications", "Projects", "Prompts", "Realtime", "Realtime media",
     "Runs", "Speech", "Subagents", "Tasks", "Tools", "Users", "Videos", "Voice sessions",

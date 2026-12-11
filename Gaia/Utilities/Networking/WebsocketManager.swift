@@ -107,7 +107,15 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
     private var pendingPlaybackContinuationIds: [String] = []
     private var acknowledgedPlaybackContinuationIds: Set<String> = []
     
-    override init() {
+    private let capturesDeviceAudio: Bool
+
+    override convenience init() {
+        self.init(capturesDeviceAudio: true)
+    }
+
+    /// External PCM input is used for transport verification without opening a device microphone.
+    init(capturesDeviceAudio: Bool) {
+        self.capturesDeviceAudio = capturesDeviceAudio
         super.init()
         print("[WebSocketManager] Initialized")
         
@@ -818,7 +826,7 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
 
         print("[WebSocketManager] Realtime call became active from \(trigger).")
         startCallTimer()
-        startRecording()
+        if capturesDeviceAudio { startRecording() }
     }
 
     private func sendRealtimeConfigureIfNeeded() {

@@ -69,6 +69,7 @@ struct ChatView: View {
     
     let services: ServiceBundle
     private let initialConversation: Chat?
+    private let sourceMessageID: String?
     let draftAssistant: Assistant?
     let draftInstructions: String?
     let opensCameraOnAppear: Bool
@@ -77,6 +78,7 @@ struct ChatView: View {
         viewModel: ChatViewModel,
         services: ServiceBundle,
         initialConversation: Chat? = nil,
+        sourceMessageID: String? = nil,
         draftAssistant: Assistant? = nil,
         draftInstructions: String? = nil,
         opensCameraOnAppear: Bool = false
@@ -87,6 +89,7 @@ struct ChatView: View {
         _conversationRuns = StateObject(wrappedValue: ConversationRunsViewModel(service: services.runsService))
         self.services = services
         self.initialConversation = initialConversation
+        self.sourceMessageID = sourceMessageID
         self.draftAssistant = draftAssistant
         self.draftInstructions = draftInstructions
         self.opensCameraOnAppear = opensCameraOnAppear
@@ -407,6 +410,7 @@ struct ChatView: View {
                     initialChat: currentConversation,
                     initialAssistant: viewModel.activeAssistant
                 ),
+                services: services,
                 openSubagents: {
                     guard let conversationId = viewModel.currentChatId else { return }
                     pendingSubagentSelection = SubagentInspectionSelection(conversationId: conversationId)
@@ -711,6 +715,11 @@ struct ChatView: View {
                         RunStatusRow(run: run, context: runStatusContext)
                             .padding(.horizontal, 10)
                     }
+                    if message.id == sourceMessageID {
+                        Label("Source message", systemImage: "link").font(.subheadline.bold())
+                            .foregroundStyle(.tint)
+                            .accessibilityIdentifier("identity.source." + message.id)
+                    }
                     chatRowView(for: message)
                 }
                     .frame(maxWidth: .infinity)
@@ -806,13 +815,19 @@ struct ChatView: View {
                     viewModel.recoveryRunId == nil && !isShowingInlineVoiceCall {
                     emptyChatGuidance
                 }
+                if let sourceMessageID, isInitialConversationContentReady,
+                   !displayMessages.contains(where: { $0.id == sourceMessageID }) {
+                    Label("This source message is no longer available in the conversation.", systemImage: "info.circle")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 messageList(proxy: proxy)
                     .padding(.horizontal)
                     .padding(.top, 8)
                     .gaiaReadableContent()
 
                 InitialBottomScrollCorrector(
-                    isActive: isInitialConversationContentReady && shouldHideScrollContentForInitialPositioning && messageInputHeight > 0,
+                    isActive: sourceMessageID == nil && isInitialConversationContentReady &&
+                        shouldHideScrollContentForInitialPositioning && messageInputHeight > 0,
                     trigger: initialBottomCorrectionTrigger,
                     onSettledAtBottom: {
                         completeInitialConversationScroll()
@@ -1504,6 +1519,14 @@ struct ChatView: View {
 
             guard !Task.isCancelled,
             !scrollState.hasPerformedInitialConversationScroll else {
+                return
+            }
+
+            if let sourceMessageID, historyWindow.reveal(sourceMessageID, in: displayMessages.map(\.id)) {
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                proxy.scrollTo(sourceMessageID, anchor: .center)
+                applyScrollToBottomButtonVisibility(scrollState.completeInitialConversationScroll(focusingSource: true))
                 return
             }
 

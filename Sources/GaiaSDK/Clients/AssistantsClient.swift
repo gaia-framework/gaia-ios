@@ -33,6 +33,11 @@ open class AssistantsClient: @unchecked Sendable {
             payload: ["delegation": DelegationSettings(enabled: enabled)])
     }
 
+    public func updateInstructions(id: String, instructions: String) async throws -> Assistant {
+        try await apiClient.requestJSON("/assistants/\(try GaiaOperation.segment(id))", method: .PATCH,
+                                        payload: ["instructions": instructions])
+    }
+
     /// Send a message to an assistant
     public func sendAssistantMessage(params: SendAssistantMessageParams) async throws -> String {
         let response: AssistantChatResponse = try await apiClient.requestJSON(

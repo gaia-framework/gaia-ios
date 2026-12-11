@@ -375,6 +375,11 @@ struct AssistantsView: View {
                 .padding(.vertical, 4)
             }
 
+            Section {
+                NavigationLink("View identity") {
+                    AdaptiveIdentityView(owner: .assistant(assistant.id), name: assistant.name, services: services)
+                }
+            }
             Section("Configuration") {
                 Toggle("Allow subagents", isOn: Binding(
                     get: { (viewModel.assistants.first { $0.id == assistant.id } ?? assistant).delegation?.enabled == true },

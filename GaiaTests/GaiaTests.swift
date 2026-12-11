@@ -3,6 +3,7 @@ import XCTest
 import SwiftUI
 import AVFoundation
 import Combine
+import WebKit
 @testable import Gaia
 
 final class DirectPushConfigurationTests: XCTestCase {
@@ -55,6 +56,70 @@ final class DirectPushConfigurationTests: XCTestCase {
             XCTAssertEqual(PushNotificationManager.environment(inProvisioningProfile: Data([0xff]) + xml + Data([0xfe])), expected)
         }
         XCTAssertNil(PushNotificationManager.environment(inProvisioningProfile: Data()))
+    }
+}
+
+@MainActor
+final class LibraryLayerCanvasTests: XCTestCase {
+    func testNativeCanvasOpensPassiveLayersLinksAndExports() async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 100">
+          <defs><filter id="soft"><feGaussianBlur stdDeviation="3"/></filter></defs>
+          <rect id="glow" x="10" y="10" width="25" height="25" fill="#ffa500" filter="url(#soft)"/>
+          <circle id="lamp" cx="22" cy="22" r="9" fill="#ffffff"/>
+          <script>throw Error("untrusted")</script>
+        </svg>
+        """
+        let opened = expectation(description: "Native bridge receives sanitized scene")
+        let exported = expectation(description: "Native bridge receives edited SVG")
+        var browser: WKWebView?
+        let view = LayerCanvas(draft: try LayerDraft(svg: svg, edits: [:]), onMessage: { message, web in
+            switch message["type"] as? String {
+            case "save":
+                XCTAssertFalse((message["svg"] as? String)?.contains("<script") ?? true)
+                browser = web
+                opened.fulfill()
+            case "export":
+                let xml = message["data"] as? String ?? ""
+                XCTAssertTrue(xml.contains("feGaussianBlur"))
+                XCTAssertTrue(xml.contains("data-gaia-link"))
+                XCTAssertEqual(xml.components(separatedBy: "translate(8 0)").count - 1, 2)
+                exported.fulfill()
+            default: break
+            }
+        }, onError: { XCTFail($0) })
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let controller = UIHostingController(rootView: view)
+        window.rootViewController = controller
+        window.isHidden = false
+        defer { window.isHidden = true }
+        await fulfillment(of: [opened], timeout: 30)
+        let web = try XCTUnwrap(browser)
+        _ = try await web.evaluateJavaScript("""
+            document.getElementById('link').click();
+            const picker = document.getElementById('layer');
+            picker.selectedIndex = 1;
+            picker.dispatchEvent(new Event('change'));
+            const offset = document.getElementById('x');
+            offset.value = '8';
+            offset.dispatchEvent(new Event('change'));
+            document.getElementById('svg').click();
+            """)
+        await fulfillment(of: [exported], timeout: 10)
+        let image = try await web.takeSnapshot(configuration: nil)
+        let attachment = XCTAttachment(image: image)
+        attachment.name = "Linked lamp and glow in iOS WebKit"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func testLibraryVideoNotificationResolvesOnlyOnSelectedServer() throws {
+        let server = URL(string: "https://preview.example")!
+        XCTAssertEqual(AppRouter.libraryDestination("/library?video=clip-1&notificationId=saved", frontend: server)?.mediaId, "clip-1")
+        XCTAssertNotNil(AppRouter.libraryDestination("/library", frontend: server))
+        XCTAssertNil(AppRouter.libraryDestination("https://other.example/library?video=clip-1", frontend: server))
+        XCTAssertNil(AppRouter.libraryDestination("/library?video=a&video=b", frontend: server))
     }
 }
 

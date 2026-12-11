@@ -20,6 +20,11 @@ class AppRouter: ObservableObject {
     @Published var voiceCallRequestId: UUID?
     @Published var newChatRequest: NewChatRequest?
     @Published var watcherRequest: String?
+    struct LibraryDestination: Hashable {
+        let mediaId: String?
+        let request = UUID()
+    }
+    @Published var libraryRequest: LibraryDestination?
     enum WorkflowDestination: Hashable { case definition(String), execution(String) }
     @Published var workflowRequest: WorkflowDestination?
     @Published var connectedDevicesRequestId: UUID?
@@ -93,6 +98,10 @@ class AppRouter: ObservableObject {
             return
         }
 
+        if let library = Self.libraryDestination(url.absoluteString, frontend: ServerProfile.current?.frontend) {
+            libraryRequest = library
+            return
+        }
         if let destination = Self.workflowDestination(url.absoluteString, frontend: ServerProfile.current?.frontend) {
             workflowRequest = destination
             return
@@ -146,6 +155,10 @@ class AppRouter: ObservableObject {
 
     private func handlePushNotificationOpen(_ userInfo: [AnyHashable: Any]?) {
         guard let rawURL = userInfo?[PushNotificationManager.notificationURLUserInfoKey] as? String else { return }
+        if let library = Self.libraryDestination(rawURL, frontend: ServerProfile.current?.frontend) {
+            libraryRequest = library
+            return
+        }
         if let destination = Self.workflowDestination(rawURL, frontend: ServerProfile.current?.frontend) {
             workflowRequest = destination
             return
@@ -168,6 +181,19 @@ class AppRouter: ObservableObject {
         guard let origin = components.url, ServerProfile.sharesHTTPSOrigin(origin, frontend),
               identifiers.count == 1, let id = identifiers.first?.value, !id.isEmpty else { return nil }
         return id
+    }
+
+    nonisolated static func libraryDestination(_ link: String, frontend: URL?) -> LibraryDestination? {
+        guard let frontend, let url = URL(string: link, relativeTo: frontend)?.absoluteURL,
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.path == "/library", parts.fragment == nil else { return nil }
+        let ids = parts.queryItems?.filter { $0.name == "video" || $0.name == "image" } ?? []
+        parts.query = nil
+        guard let origin = parts.url, ServerProfile.sharesHTTPSOrigin(origin, frontend) else { return nil }
+        if ids.isEmpty { return LibraryDestination(mediaId: nil) }
+        guard ids.count == 1, let id = ids[0].value,
+              id.range(of: #"^[a-zA-Z0-9_-]{1,160}$"#, options: .regularExpression) != nil else { return nil }
+        return LibraryDestination(mediaId: id)
     }
 
     nonisolated static func workflowDestination(_ link: String, frontend: URL?) -> WorkflowDestination? {

@@ -12,42 +12,59 @@ final class MediaLibraryViewModel: ObservableObject {
     @Published private(set) var nextCursor: String?
 
     private let mediaLibraryService: MediaLibraryService
+    private var filter = Query()
+    private var generation = UUID()
+    struct Query: Hashable {
+        var type: MediaType?
+        var search = ""
+        var sort = "newest"
+    }
 
     init(services: ServiceBundle) {
         self.mediaLibraryService = services.mediaLibraryService
     }
 
-    func fetchMedia() async {
-        guard !isLoading else { return }
+    func fetchMedia(_ query: Query? = nil) async {
+        let current = UUID()
+        generation = current
+        if let query, query != filter { filter = query; items = []; nextCursor = nil }
         isLoading = true
-        defer { isLoading = false }
+        defer { if generation == current { isLoading = false } }
 
         do {
-            let page = try await mediaLibraryService.listMedia()
+            let page = try await mediaLibraryService.listMedia(type: filter.type, search: filter.search, sort: filter.sort)
+            guard generation == current, !Task.isCancelled else { return }
             items = page.items
             nextCursor = page.nextCursor
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            if generation == current, !Task.isCancelled { errorMessage = error.localizedDescription }
         }
     }
 
     func loadMore() async {
         guard !isLoading, let cursor = nextCursor else { return }
+        let current = generation
         isLoading = true
-        defer { isLoading = false }
+        defer { if generation == current { isLoading = false } }
         do {
-            let page = try await mediaLibraryService.listMedia(cursor: cursor)
+            let page = try await mediaLibraryService.listMedia(cursor: cursor, type: filter.type, search: filter.search, sort: filter.sort)
+            guard generation == current, !Task.isCancelled else { return }
             let existing = Set(items.map(\.id))
             items.append(contentsOf: page.items.filter { !existing.contains($0.id) })
             nextCursor = page.nextCursor
             errorMessage = nil
-        } catch { errorMessage = "Could not load more media. Try again." }
+        } catch { if generation == current, !Task.isCancelled { errorMessage = "Could not load more media. Try again." } }
     }
 
     func deleteMedia(id: String) async throws {
         try await mediaLibraryService.deleteMedia(id: id)
         items.removeAll { $0.id == id }
+    }
+
+    func receive(_ saved: [MediaItem]) {
+        let ids = Set(saved.map(\.id))
+        items = saved + items.filter { !ids.contains($0.id) }
     }
 
     func prepareDownload(for item: MediaItem) async throws -> URL {

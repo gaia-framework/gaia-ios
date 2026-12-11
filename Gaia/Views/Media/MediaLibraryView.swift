@@ -5,7 +5,7 @@ import AVKit
 
 private struct MediaImageViewerContext: Identifiable, Hashable {
     let id = UUID()
-    let urls: [URL]
+    let ids: [String]
     let startIndex: Int
 }
 
@@ -40,6 +40,15 @@ struct MediaLibraryView: View {
     @State private var imageEditDraft: SavedImageReference?
 
     @StateObject private var viewModel: MediaLibraryViewModel
+    @ObservedObject private var renders: MediaRenderStore
+    @State private var imageModels: [GenerationModel] = []
+    @State private var videoModels: [GenerationModel] = []
+    @State private var composer: LibraryAction?
+    @State private var catalogError: String?
+    private enum LibraryAction: String, Identifiable {
+        case upload, image, video
+        var id: String { rawValue }
+    }
     @State private var searchText = ""
     @State private var selectedType: MediaType?
     @State private var sortOrder: SortOrder = .newest
@@ -50,10 +59,15 @@ struct MediaLibraryView: View {
         self.services = services
         self.initialMediaId = initialMediaId
         _viewModel = StateObject(wrappedValue: MediaLibraryViewModel(services: services))
+        _renders = ObservedObject(wrappedValue: services.mediaLibraryService.renders)
     }
 
     private var availableTypes: [MediaType] {
-        Array(Set(viewModel.items.map(\.type))).sorted { $0.rawValue < $1.rawValue }
+        MediaType.allCases
+    }
+
+    private var libraryQuery: MediaLibraryViewModel.Query {
+        .init(type: selectedType, search: searchText.trimmingCharacters(in: .whitespacesAndNewlines), sort: sortOrder.rawValue)
     }
 
     private var filteredItems: [MediaItem] {
@@ -71,6 +85,7 @@ struct MediaLibraryView: View {
 
                 return [
                     item.prompt,
+                    item.fileName,
                     item.generationModel,
                     item.format,
                     item.origin.rawValue,
@@ -108,12 +123,13 @@ struct MediaLibraryView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 summaryHeader
+                creationActions
                 toolbarSection
 
                 if viewModel.isLoading && viewModel.items.isEmpty {
                     ProgressView()
                         .frame(maxWidth: .infinity, minHeight: 240)
-                } else if viewModel.items.isEmpty {
+                } else if viewModel.items.isEmpty && libraryQuery.type == nil && libraryQuery.search.isEmpty {
                     ContentUnavailableView(
                         "No Media Yet",
                         systemImage: "photo.stack",
@@ -132,7 +148,7 @@ struct MediaLibraryView: View {
                 }
                 if viewModel.nextCursor != nil {
                     Button { Task { await viewModel.loadMore() } } label: {
-                        Label(viewModel.isLoading ? "Loading…" : "Load More Media", systemImage: "arrow.down.circle")
+                        Label(viewModel.isLoading ? "Loadingâ€¦" : "Load More Media", systemImage: "arrow.down.circle")
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }.disabled(viewModel.isLoading)
                 }
@@ -148,14 +164,30 @@ struct MediaLibraryView: View {
         .task {
             guard !hasLoaded else { return }
             hasLoaded = true
-            await viewModel.fetchMedia()
             if let initialMediaId {
                 do { selectedItem = try await services.mediaLibraryService.getMedia(id: initialMediaId) }
                 catch { viewModel.errorMessage = "The requested media item could not be loaded." }
             }
         }
+        .task(id: libraryQuery) {
+            if !libraryQuery.search.isEmpty {
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            }
+            await viewModel.fetchMedia(libraryQuery)
+        }
         .refreshable {
             await viewModel.fetchMedia()
+            await fetchModels()
+        }
+        .task { await fetchModels() }
+        .onChange(of: renders.revision) { _, _ in Task { await viewModel.fetchMedia() } }
+        .sheet(item: $composer) { action in
+            if action == .upload {
+                LibraryImageUpload(service: services.mediaLibraryService) { viewModel.receive([$0]) }
+            } else {
+                MediaGenerationComposer(kind: action == .image ? .image : .video, models: action == .image ? imageModels : videoModels,
+                                       services: services, onSaved: viewModel.receive)
+            }
         }
         .sheet(item: $selectedItem, onDismiss: {
             imageEditDraft = pendingImageEdit
@@ -174,6 +206,7 @@ struct MediaLibraryView: View {
                     selectedItem = nil
                 },
                 imageService: services.mediaLibraryService,
+                supportsLayerEditor: item.type == .image && imageModels.contains { $0.id == item.generationModel && $0.capabilities?.supportsLayerEditor == true },
                 onUseForEdit: {
                     guard item.type == .image else { return }
                     pendingImageEdit = SavedImageReference(mediaId: item.id, url: item.temporaryUrl, fileName: item.fileName,
@@ -192,6 +225,45 @@ struct MediaLibraryView: View {
         } message: {
             Text(viewModel.errorMessage ?? "An unknown media error occurred.")
         }
+    }
+
+    @ViewBuilder
+    private var creationActions: some View {
+        VStack(alignment: .leading) {
+            ViewThatFits(in: .horizontal) {
+                HStack { creationButtons }
+                VStack(alignment: .leading) { creationButtons }
+            }.buttonStyle(.bordered)
+            if let catalogError {
+                Button(catalogError + " Retry") { Task { await fetchModels() } }.font(.caption)
+            }
+            ForEach(renders.pending) { render in
+                HStack {
+                    ProgressView()
+                    Text(render.prompt).lineLimit(1)
+                    Spacer()
+                    Button("Stop waiting") { renders.cancel(render.id) }
+                }.font(.subheadline)
+            }
+            if let notice = renders.notice { Text(notice).font(.subheadline).accessibilityAddTraits(.updatesFrequently) }
+            if let saved = renders.lastSaved {
+                Button("View generated video", systemImage: "play.rectangle") { selectedItem = saved }
+            }
+        }
+    }
+
+    @ViewBuilder private var creationButtons: some View {
+        Button("Upload images", systemImage: "square.and.arrow.up") { composer = .upload }
+        if !imageModels.isEmpty { Button("Create image", systemImage: "photo") { composer = .image } }
+        if !videoModels.isEmpty { Button("Create video", systemImage: "video") { composer = .video } }
+    }
+
+    private func fetchModels() async {
+        async let images = services.mediaLibraryService.generationModels(.image)
+        async let videos = services.mediaLibraryService.generationModels(.video)
+        catalogError = nil
+        do { imageModels = try await images } catch { catalogError = "Image models unavailable." }
+        do { videoModels = try await videos } catch { catalogError = "Video models unavailable." }
     }
 
     @ViewBuilder
@@ -349,15 +421,11 @@ struct MediaLibraryView: View {
             return nil
         }
 
-        let imageURLs = filteredItems
-            .filter { $0.type == .image }
-            .compactMap(\.temporaryURLValue)
-        guard let currentURL = item.temporaryURLValue,
-              let currentIndex = imageURLs.firstIndex(of: currentURL) else {
-            return nil
+        let ids = filteredItems.filter { $0.type == .image }.map(\.id)
+        guard let index = ids.firstIndex(of: item.id) else {
+            return MediaImageViewerContext(ids: [item.id], startIndex: 0)
         }
-
-        return MediaImageViewerContext(urls: imageURLs, startIndex: currentIndex)
+        return MediaImageViewerContext(ids: ids, startIndex: index)
     }
 
     private var libraryErrorBinding: Binding<Bool> {
@@ -388,6 +456,7 @@ private struct MediaGridTile: View {
                 } else { tilePreview }
 
                 VStack(alignment: .leading, spacing: 8) {
+                    if let name = item.fileName { Text(name).font(.caption.weight(.semibold)).lineLimit(2) }
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 6) {
                             tileBadge(item.uppercaseFormat)
@@ -503,7 +572,7 @@ private struct MediaListRow: View {
                             .foregroundStyle(Color.gaiaMutedText)
                     }
 
-                    Text(item.generationModel ?? item.prompt ?? item.origin.title)
+                    Text(item.fileName ?? item.prompt ?? item.generationModel ?? item.origin.title)
                         .font(.caption)
                         .foregroundStyle(Color.gaiaMutedText)
                         .lineLimit(2)
@@ -543,7 +612,7 @@ private struct MediaListRow: View {
         if let duration = item.duration, duration > 0 {
             entries.append(formatDuration(duration))
         }
-        return entries.joined(separator: "  •  ")
+        return entries.joined(separator: "  â€¢  ")
     }
 
     private func formatFileSize(_ fileSize: Int?) -> String? {
@@ -572,6 +641,7 @@ private struct MediaDetailSheet: View {
     let onPrepareDownload: () async throws -> URL
     let onDelete: () async throws -> Void
     let imageService: MediaLibraryService
+    var supportsLayerEditor = false
     var onUseForEdit: (() -> Void)? = nil
 
     @State private var imageViewerContext: MediaImageViewerContext?
@@ -579,6 +649,7 @@ private struct MediaDetailSheet: View {
     @State private var feedbackMessage: String?
     @State private var isShowingDeleteConfirmation = false
     @State private var isShowingPlayback = false
+    @State private var editingLayers = false
 
     var body: some View {
         NavigationStack {
@@ -609,16 +680,17 @@ private struct MediaDetailSheet: View {
             }
         }
         .sheet(item: $imageViewerContext) { context in
-            MediaImageViewer(urls: context.urls, startIndex: context.startIndex)
+            MediaImageViewer(ids: context.ids, startIndex: context.startIndex, service: imageService)
         }
         .sheet(item: $sharePreviewItem) { item in
-            ActivityViewController(items: [item.url])
+            LibraryShareSheet(items: [item.url])
         }
         .sheet(isPresented: $isShowingPlayback) {
             MediaPlaybackSheet {
                 try await MediaLibraryViewModel.prepareVideoPlayback(id: item.id, service: imageService)
             }
         }
+        .fullScreenCover(isPresented: $editingLayers) { NativeLayerEditor(item: item, service: imageService) }
         .alert("Delete Media", isPresented: $isShowingDeleteConfirmation) {
             Button("Delete", role: .destructive) {
                 Task {
@@ -645,6 +717,8 @@ private struct MediaDetailSheet: View {
     }
 
     private func detailContent(previewHeightCap: CGFloat) -> some View {
+        VStack(alignment: .leading) {
+        if supportsLayerEditor { Button("Edit layers", systemImage: "square.3.layers.3d") { editingLayers = true }.buttonStyle(.bordered) }
         MediaCard(
             item: item,
             isDownloading: isDownloading,
@@ -655,7 +729,7 @@ private struct MediaDetailSheet: View {
             onDelete: { isShowingDeleteConfirmation = true },
             imageService: imageService
         )
-        .padding(16)
+        }.padding(16)
     }
 
     private func openMedia() {
@@ -680,18 +754,6 @@ private struct MediaDetailSheet: View {
 
     private func handleDownload() async {
         do {
-            if item.type == .image,
-               let sourceURL = item.temporaryURLValue {
-                let (data, _) = try await URLSession.shared.data(from: sourceURL)
-                guard let image = UIImage(data: data) else {
-                    throw NetworkError.invalidResponse
-                }
-
-                UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
-                feedbackMessage = "Image saved to Photos."
-                return
-            }
-
             let localURL = try await onPrepareDownload()
             sharePreviewItem = MediaSharePreviewItem(url: localURL)
         } catch {
@@ -724,7 +786,7 @@ struct MediaPlaybackSheet: View {
             ZStack {
                 Color.black
                 VideoPlayer(player: model.player)
-                if model.isLoading { ProgressView("Loading video…").tint(.white).foregroundStyle(.white) }
+                if model.isLoading { ProgressView("Loading videoâ€¦").tint(.white).foregroundStyle(.white) }
                 if let message = model.errorMessage {
                     VStack(spacing: 12) {
                         Text(message).foregroundStyle(.white)
@@ -806,8 +868,10 @@ private struct MediaCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if item.type == .image, let imageService {
-                SavedImageView(reference: SavedImageReference(mediaId: item.id, mimeType: item.mimeType), service: imageService,
-                               showActions: false, maximumHeight: previewHeight)
+                Button(action: onOpen) {
+                    SavedImageView(reference: SavedImageReference(mediaId: item.id, mimeType: item.mimeType), service: imageService,
+                                   showActions: false, maximumHeight: previewHeight).allowsHitTesting(false)
+                }.buttonStyle(.plain).accessibilityLabel("View image")
             } else { mediaPreview }
 
             HStack(alignment: .top) {
@@ -853,6 +917,13 @@ private struct MediaCard: View {
                 }
                 .font(.subheadline)
             }
+            if let fileName = item.fileName {
+                LabeledContent("Filename") {
+                    Text(fileName).textSelection(.enabled)
+                    Button("Copy filename", systemImage: "doc.on.doc") { UIPasteboard.general.string = fileName }.labelStyle(.iconOnly)
+                }.font(.subheadline)
+            }
+            if let mime = item.mimeType { LabeledContent("Type", value: mime).font(.subheadline) }
 
             if let promptText, !promptText.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -1042,7 +1113,7 @@ private struct MediaCard: View {
         if let duration = item.duration, duration > 0 {
             entries.append(formatDuration(duration))
         }
-        return entries.joined(separator: "  •  ")
+        return entries.joined(separator: "  â€¢  ")
     }
 
     private func badge(_ text: String) -> some View {
@@ -1135,61 +1206,61 @@ private struct MediaActionItem: Identifiable {
 }
 
 private struct MediaImageViewer: View {
-    let urls: [URL]
-    let startIndex: Int
-
+    let ids: [String]
+    let service: MediaLibraryService
     @Environment(\.dismiss) private var dismiss
     @State private var selection: Int
 
-    init(urls: [URL], startIndex: Int) {
-        self.urls = urls
-        self.startIndex = startIndex
+    init(ids: [String], startIndex: Int, service: MediaLibraryService) {
+        self.ids = ids
+        self.service = service
         _selection = State(initialValue: startIndex)
     }
 
     var body: some View {
         NavigationStack {
             TabView(selection: $selection) {
-                ForEach(Array(urls.enumerated()), id: \.offset) { index, url in
-                    ZStack {
-                        Color.black.ignoresSafeArea()
-                        AsyncImage(url: url) { phase in
-                            switch phase {
-                            case .empty:
-                                ProgressView()
-                                    .tint(.white)
-                            case .success(let image):
-                                image
-                                    .resizable()
-                                    .scaledToFit()
-                                    .padding()
-                            case .failure:
-                                Image(systemName: "photo.badge.exclamationmark")
-                                    .font(.system(size: 40))
-                                    .foregroundStyle(.white.opacity(0.8))
-                            @unknown default:
-                                EmptyView()
-                            }
-                        }
-                    }
-                    .tag(index)
+                ForEach(Array(ids.enumerated()), id: \.element) { index, id in
+                    LibraryZoomImage(id: id, service: service).tag(index)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .always))
-            .navigationTitle("Image \(selection + 1) of \(urls.count)")
+            .background(.black)
+            .navigationTitle("Image \(selection + 1) of \(ids.count)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Close") {
-                        dismiss()
-                    }
-                }
+                ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
             }
         }
     }
 }
 
-private struct ActivityViewController: UIViewControllerRepresentable {
+private struct LibraryZoomImage: View {
+    let id: String
+    let service: MediaLibraryService
+    @State private var image: UIImage?
+    @State private var failed = false
+    @State private var attempt = 0
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if let image { NativeZoomImage(image: image) }
+            else if failed { Button("Retry image") { attempt += 1 } }
+            else { ProgressView().tint(.white) }
+        }.task(id: attempt) {
+            do {
+                failed = false
+                let source = try await service.originalImage(id: id)
+                let preview = try await Task.detached { try source.preview(maximumDimension: 4096) }.value
+                try Task.checkCancellation()
+                image = UIImage(cgImage: preview)
+            } catch { if !Task.isCancelled { failed = true } }
+        }
+    }
+}
+
+struct LibraryShareSheet: UIViewControllerRepresentable {
     let items: [Any]
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
@@ -1240,7 +1311,7 @@ struct CameraMediaResultView: View {
                 }.foregroundStyle(.white).padding()
             } else if item?.type == .video {
                 VideoPlayer(player: playback.player)
-                if playback.isLoading { ProgressView("Loading recording…").tint(.white).foregroundStyle(.white) }
+                if playback.isLoading { ProgressView("Loading recordingâ€¦").tint(.white).foregroundStyle(.white) }
                 if let error = playback.errorMessage {
                     VStack(spacing: 16) {
                         Text(error)
@@ -1249,7 +1320,7 @@ struct CameraMediaResultView: View {
                 }
             } else if let localURL, let image = UIImage(contentsOfFile: localURL.path) {
                 Image(uiImage: image).resizable().scaledToFit().accessibilityLabel("Camera snapshot")
-            } else { ProgressView("Loading media…").tint(.white).foregroundStyle(.white) }
+            } else { ProgressView("Loading mediaâ€¦").tint(.white).foregroundStyle(.white) }
         }
         .toolbar(.hidden, for: .tabBar)
         .navigationTitle(item?.type == .video ? "Recording" : "Snapshot")

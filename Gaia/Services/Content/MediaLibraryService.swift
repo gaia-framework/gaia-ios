@@ -15,6 +15,26 @@ final class MediaLibraryService: MediaClient, @unchecked Sendable {
 
     var authorizationGeneration: UUID { apiClient.authorizationGeneration }
 
+    @MainActor lazy var renders = MediaRenderStore(service: self)
+    @MainActor private var layerCatalog: (authority: UUID, expires: Date, task: Task<Set<String>, Error>)?
+
+    @MainActor func supportsLayers(_ model: String) async -> Bool {
+        let authority = authorizationGeneration
+        if layerCatalog?.authority != authority || (layerCatalog?.expires ?? .distantPast) < Date() {
+            let task = Task {
+                Set(try await generationModels(.image).filter { $0.capabilities?.supportsLayerEditor == true }.map(\.id))
+            }
+            layerCatalog = (authority, Date().addingTimeInterval(60), task)
+        }
+        let ids = try? await layerCatalog?.task.value
+        return authorizationGeneration == authority && ids?.contains(model) == true
+    }
+
+    func layerDraftScope() async throws -> [String] {
+        let account = try await apiClient.users.currentAccountID()
+        return [apiClient.apiRoot, account]
+    }
+
     @MainActor private var imageReads: [String: ImageRead] = [:]
     @MainActor private var pendingImageReads: [String] = []
     private struct ImageRead {

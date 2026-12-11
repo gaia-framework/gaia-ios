@@ -70,6 +70,7 @@ struct GaiaTabShellView: View {
         case prompts
         case speech
         case mediaLibrary
+        case libraryNotification(AppRouter.LibraryDestination)
     }
 
     enum MoreRoute: Hashable {
@@ -154,6 +155,14 @@ struct GaiaTabShellView: View {
                     // A second tap on the same alert can reopen a previously dismissed detail.
                     morePath = [.watchers(id: id, notificationRequest: UUID())]
                     appRouter.watcherRequest = nil
+                }
+            }
+            .onChange(of: appRouter.libraryRequest, initial: true) { _, destination in
+                if let destination {
+                    selectedTab = .create
+                    preferredCompactColumn = .detail
+                    createPath = [.libraryNotification(destination)]
+                    appRouter.libraryRequest = nil
                 }
             }
             .onChange(of: appRouter.workflowRequest, initial: true) { _, destination in
@@ -360,6 +369,8 @@ struct GaiaTabShellView: View {
                     SpeechToolsView(services: services)
                 case .mediaLibrary:
                     MediaLibraryView(services: services)
+                case .libraryNotification(let destination):
+                    MediaLibraryView(services: services, initialMediaId: destination.mediaId).id(destination.request)
                 }
             }
         }

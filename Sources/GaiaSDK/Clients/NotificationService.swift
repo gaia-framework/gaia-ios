@@ -9,6 +9,26 @@ public final class NotificationService: Sendable {
 
     public var apiRoot: String { apiClient.apiRoot }
 
+    public func notifyVideoResult(mediaId: String?, preview: String) async throws {
+        var action = ["type": "open_url", "label": "Open library", "href": "/library"]
+        var payload: [String: JSONValue] = [
+            "type": .string(mediaId == nil ? "media.video_failed" : "media.video_saved"),
+            "title": .string(mediaId == nil ? "Video generation needs attention" : "Video saved"),
+            "preview": .string(String(preview.prefix(160)))
+        ]
+        if let mediaId {
+            var destination = URLComponents()
+            destination.path = "/library"
+            destination.queryItems = [URLQueryItem(name: "video", value: mediaId)]
+            action["href"] = destination.string
+            action["label"] = "View video"
+            payload["sourceId"] = .string(mediaId)
+            payload["sourceType"] = .string("media")
+        }
+        payload["action"] = .object(action.mapValues(JSONValue.string))
+        try await apiClient.requestVoid("/notifications", method: .POST, payload: payload)
+    }
+
     public func getPushConfig() async throws -> NotificationPushConfig {
         return try await apiClient.requestJSON("/notifications/push/config")
     }

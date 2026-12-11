@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		A18000000000000000000001 /* GaiaSDK in Frameworks */ = {isa = PBXBuildFile; productRef = A18000000000000000000002 /* GaiaSDK */; };
         D35000000000000000000003 /* DesktopVP8Notices.txt in Resources */ = {isa = PBXBuildFile; fileRef = D35000000000000000000004 /* DesktopVP8Notices.txt */; };
+        6CF100042F50000100000004 /* gaia-layer-editor.html in Resources */ = {isa = PBXBuildFile; fileRef = 6CF200042F50000100000004 /* gaia-layer-editor.html */; };
         D35000000000000000000001 /* DesktopVP8.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = D35000000000000000000002 /* DesktopVP8.xcframework */; };
 		E8424AF645C9440AA9C2F527 /* GoogleIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C925102C40843F4AF03176C /* GoogleIntegrationTests.swift */; };
 		880A37FF6BF7581ABF08FF6B /* MCPManagementTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCDDB6AFDFBC57F5A04DABF9 /* MCPManagementTests.swift */; };
@@ -198,6 +199,9 @@
 		5BD100022F50000100000002 /* MediaLibraryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BD200022F50000100000002 /* MediaLibraryService.swift */; };
 		5BD100032F50000100000003 /* MediaLibraryViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BD200032F50000100000003 /* MediaLibraryViewModel.swift */; };
 		5BD100042F50000100000004 /* MediaLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BD200042F50000100000004 /* MediaLibraryView.swift */; };
+		6CF100042F50000100000001 /* LibraryImageUpload.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CF200042F50000100000001 /* LibraryImageUpload.swift */; };
+		6CF100042F50000100000002 /* MediaGenerationComposer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CF200042F50000100000002 /* MediaGenerationComposer.swift */; };
+		6CF100042F50000100000003 /* NativeLayerEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CF200042F50000100000003 /* NativeLayerEditor.swift */; };
 		5BE000012F70000100000001 /* RealtimeTranslationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BE000022F70000100000002 /* RealtimeTranslationManager.swift */; };
 		5BE000032F70000100000003 /* TranslationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BE000042F70000100000004 /* TranslationView.swift */; };
 		5C9000022F80000100000002 /* GaiaWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C9000012F80000100000001 /* GaiaWidgets.swift */; };
@@ -452,6 +456,10 @@
 		5BD200022F50000100000002 /* MediaLibraryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaLibraryService.swift; sourceTree = "<group>"; };
 		5BD200032F50000100000003 /* MediaLibraryViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaLibraryViewModel.swift; sourceTree = "<group>"; };
 		5BD200042F50000100000004 /* MediaLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaLibraryView.swift; sourceTree = "<group>"; };
+		6CF200042F50000100000001 /* LibraryImageUpload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryImageUpload.swift; sourceTree = "<group>"; };
+		6CF200042F50000100000002 /* MediaGenerationComposer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaGenerationComposer.swift; sourceTree = "<group>"; };
+		6CF200042F50000100000003 /* NativeLayerEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeLayerEditor.swift; sourceTree = "<group>"; };
+		6CF200042F50000100000004 /* gaia-layer-editor.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = gaia-layer-editor.html; sourceTree = "<group>"; };
 		5BE000022F70000100000002 /* RealtimeTranslationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RealtimeTranslationManager.swift; sourceTree = "<group>"; };
 		5BE000042F70000100000004 /* TranslationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranslationView.swift; sourceTree = "<group>"; };
 		2312BA8C7CAE42F6B4A2D8B5 /* DesktopInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopInput.swift; sourceTree = "<group>"; };
@@ -750,6 +758,10 @@
 				C92900000000000000000002 /* PaintedImageEditor.swift */,
 				5A6A079F2BFD92C800141AAC /* ImagesView.swift */,
 				5BD200042F50000100000004 /* MediaLibraryView.swift */,
+				6CF200042F50000100000001 /* LibraryImageUpload.swift */,
+				6CF200042F50000100000002 /* MediaGenerationComposer.swift */,
+				6CF200042F50000100000003 /* NativeLayerEditor.swift */,
+				6CF200042F50000100000004 /* gaia-layer-editor.html */,
 			);
 			path = Media;
 			sourceTree = "<group>";
@@ -1325,6 +1337,7 @@
 				5A56299D2BF950740008B12C /* Preview Assets.xcassets in Resources */,
 				5A56299A2BF950740008B12C /* Assets.xcassets in Resources */,
 				D35000000000000000000003 /* DesktopVP8Notices.txt in Resources */,
+				6CF100042F50000100000004 /* gaia-layer-editor.html in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1404,6 +1417,9 @@
 				5B5000032F30000100000003 /* AccountAccessViewModel.swift in Sources */,
 				5B5000052F30000100000005 /* AccountAccessModels.swift in Sources */,
 				5BD100042F50000100000004 /* MediaLibraryView.swift in Sources */,
+				6CF100042F50000100000001 /* LibraryImageUpload.swift in Sources */,
+				6CF100042F50000100000002 /* MediaGenerationComposer.swift in Sources */,
+				6CF100042F50000100000003 /* NativeLayerEditor.swift in Sources */,
 				5BD100032F50000100000003 /* MediaLibraryViewModel.swift in Sources */,
 				5BD100022F50000100000002 /* MediaLibraryService.swift in Sources */,
 				5BC100042F40000100000004 /* PromptsView.swift in Sources */,

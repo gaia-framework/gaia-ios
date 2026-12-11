@@ -359,6 +359,8 @@ struct NotificationsView: View {
                     selectedWatcherID = id
                 case .workflow(let destination, _):
                     appRouter.workflowRequest = destination
+                case .library(let destination, _):
+                    appRouter.libraryRequest = destination
                 case .connectedDevices:
                     appRouter.requestConnectedDevices()
                 case .web(let url, _):
@@ -456,6 +458,9 @@ struct NotificationsView: View {
 
     private func resolvedAction(for notification: AppNotification) -> NotificationListAction? {
         if let action = notification.action {
+            if let href = action.href, let destination = AppRouter.libraryDestination(href, frontend: ServerProfile.current?.frontend) {
+                return .library(destination, label: actionLabel(for: action))
+            }
             if let href = action.href, let destination = AppRouter.workflowDestination(href, frontend: ServerProfile.current?.frontend) {
                 return .workflow(destination, label: actionLabel(for: action))
             }
@@ -578,6 +583,7 @@ struct NotificationsView: View {
 }
 
 private enum NotificationListAction {
+    case library(AppRouter.LibraryDestination, label: String)
     case conversation(destination: NotificationsView.ConversationDestination, label: String)
     case watcher(id: String, label: String)
     case workflow(AppRouter.WorkflowDestination, label: String)
@@ -586,7 +592,7 @@ private enum NotificationListAction {
 
     var label: String {
         switch self {
-        case .conversation(_, let label), .connectedDevices(let label), .watcher(_, let label), .workflow(_, let label), .web(_, let label):
+        case .library(_, let label), .conversation(_, let label), .connectedDevices(let label), .watcher(_, let label), .workflow(_, let label), .web(_, let label):
             return label
         }
     }

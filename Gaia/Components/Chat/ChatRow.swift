@@ -2,6 +2,7 @@ import GaiaSDK
 import SwiftUI
 import MarkdownUI
 import ImageIO
+import AVKit
 
 /// A separate ephemeral session prevents GAIA credentials, cookies and disk cache reuse.
 enum SourceIconLoader {
@@ -518,6 +519,14 @@ struct ChatRow: View {
                     Text(heading).font(.subheadline.weight(.semibold))
                     ForEach(ImageResultProjection.images(item)) { reference in
                         SavedImageView(reference: reference, service: imageService, onUseForEdit: onUseForEdit)
+                        if item.functionName == "generate_image", let model = reference.generationModel, let imageService {
+                            ChatLayerAction(id: reference.mediaId, model: model, service: imageService)
+                        }
+                    }
+                }
+                ForEach(VideoResultProjection.videos(item), id: \.mediaId) { video in
+                    if let id = video.mediaId, let imageService {
+                        GeneratedVideoView(id: id, service: imageService)
                     }
                 }
             }
@@ -590,6 +599,84 @@ struct ChatRow: View {
                 Label(name, systemImage: "film")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
+        }
+    }
+
+    private struct ChatLayerAction: View {
+        let id: String
+        let model: String
+        let service: MediaLibraryService
+        @State private var supported = false
+        @State private var source: MediaItem?
+        @State private var error: String?
+
+        var body: some View {
+            VStack(alignment: .leading) {
+                if supported {
+                    Button("Edit layers", systemImage: "square.3.layers.3d") {
+                        Task {
+                            do { source = try await service.getMedia(id: id) }
+                            catch { self.error = error.localizedDescription }
+                        }
+                    }.buttonStyle(.bordered)
+                }
+                if let error { Text(error).font(.caption).foregroundStyle(.red) }
+            }.task(id: model) { supported = await service.supportsLayers(model) }
+             .fullScreenCover(item: $source) { NativeLayerEditor(item: $0, service: service) }
+        }
+    }
+
+    private struct GeneratedVideoView: View {
+        let id: String
+        let service: MediaLibraryService
+        @StateObject private var playback = MediaPlaybackModel()
+        @State private var playing = false
+        @State private var attempt = 0
+        @State private var download: IdentifiableURL?
+        @State private var downloadedFile: URL?
+        @State private var saving = false
+        @State private var error: String?
+        @Environment(\.scenePhase) private var scenePhase
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Generated video").font(.subheadline.weight(.semibold))
+                if playing {
+                    VideoPlayer(player: playback.player).aspectRatio(16 / 9, contentMode: .fit)
+                        .overlay { if playback.isLoading { ProgressView().tint(.white) } }
+                        .task(id: attempt) {
+                            playback.setActive(scenePhase == .active)
+                            await playback.load { try await MediaLibraryViewModel.prepareVideoPlayback(id: id, service: service) }
+                        }
+                    if let failure = playback.errorMessage {
+                        Text(failure).font(.caption)
+                        Button("Retry") { attempt += 1 }
+                    }
+                } else {
+                    Button("Play video", systemImage: "play.rectangle") { playing = true }.buttonStyle(.bordered)
+                }
+                Button("Download", systemImage: "square.and.arrow.down") {
+                    Task {
+                        guard !saving else { return }
+                        saving = true
+                        defer { saving = false }
+                        do {
+                            let file = try await MediaLibraryViewModel.prepareVideoPlayback(id: id, service: service)
+                            downloadedFile = file
+                            download = IdentifiableURL(url: file)
+                        } catch { self.error = error.localizedDescription }
+                    }
+                }.disabled(saving)
+                if let error { Text(error).font(.caption).foregroundStyle(.red) }
+            }
+            .sheet(item: $download, onDismiss: cleanDownload) { LibraryShareSheet(items: [$0.url]) }
+            .onChange(of: scenePhase) { _, state in playback.setActive(state == .active) }
+            .onDisappear { playback.close(); playing = false; cleanDownload() }
+        }
+
+        private func cleanDownload() {
+            if let downloadedFile { MediaPlaybackFiles.remove(downloadedFile) }
+            downloadedFile = nil
         }
     }
 

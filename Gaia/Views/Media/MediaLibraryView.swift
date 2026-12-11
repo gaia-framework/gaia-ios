@@ -1087,32 +1087,14 @@ private struct MediaCard: View {
 
     @ViewBuilder
     private func actionButton(title: String, systemImage: String, role: ButtonRole?, isLoading: Bool, action: @escaping () -> Void) -> some View {
+        let button = Button(role: role, action: action) {
+            actionButtonLabel(title: title, systemImage: systemImage, isLoading: isLoading)
+        }
+        .controlSize(.large)
         if #available(iOS 26.0, *) {
-            if role == .destructive {
-                Button(role: role, action: action) {
-                    actionButtonLabel(title: title, systemImage: systemImage, isLoading: isLoading)
-                }
-                    .buttonStyle(GlassButtonStyle())
-                    .controlSize(.large)
-            } else {
-                Button(role: role, action: action) {
-                    actionButtonLabel(title: title, systemImage: systemImage, isLoading: isLoading)
-                }
-                    .buttonStyle(GlassButtonStyle())
-                    .controlSize(.large)
-            }
-        } else if role == .destructive {
-            Button(role: role, action: action) {
-                actionButtonLabel(title: title, systemImage: systemImage, isLoading: isLoading)
-            }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+            button.buttonStyle(.glass)
         } else {
-            Button(role: role, action: action) {
-                actionButtonLabel(title: title, systemImage: systemImage, isLoading: isLoading)
-            }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
+            button.buttonStyle(.bordered)
         }
     }
 

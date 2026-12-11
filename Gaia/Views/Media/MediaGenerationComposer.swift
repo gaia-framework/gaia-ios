@@ -11,6 +11,7 @@ final class MediaRenderStore: ObservableObject {
     @Published private(set) var revision = 0
     @Published private(set) var lastSaved: MediaItem?
     @Published var notice: String?
+    private var noticeOwner: UUID?
     private weak var service: MediaLibraryService?
     private var tasks: [UUID: Task<Void, Never>] = [:]
 
@@ -21,10 +22,15 @@ final class MediaRenderStore: ObservableObject {
         guard let service else { return id }
         let authority = service.authorizationGeneration
         pending.append(Pending(id: id, prompt: request.prompt))
+        noticeOwner = nil
         notice = nil
         lastSaved = nil
         tasks[id] = Task {
-            defer { pending.removeAll { $0.id == id }; tasks[id] = nil }
+            defer {
+                if pending.contains(where: { $0.id == id }) { pending.removeAll { $0.id == id } }
+                tasks[id] = nil
+            }
+            guard !Task.isCancelled, authority == service.authorizationGeneration else { return }
             var mediaId: String?
             var preview = request.prompt
             do {
@@ -40,9 +46,13 @@ final class MediaRenderStore: ObservableObject {
                 preview = error.localizedDescription
                 notice = preview
             }
+            // The render is finished. A slow notification must not leave Stop waiting
+            // enabled or replace a different render's status when it completes.
+            pending.removeAll { $0.id == id }
+            noticeOwner = id
             do { try await notifications.notifyVideoResult(mediaId: mediaId, preview: preview) }
             catch {
-                guard !Task.isCancelled, authority == service.authorizationGeneration else { return }
+                guard !Task.isCancelled, authority == service.authorizationGeneration, noticeOwner == id else { return }
                 notice = (notice ?? "") + " The notification could not be delivered."
             }
         }
@@ -50,7 +60,10 @@ final class MediaRenderStore: ObservableObject {
     }
 
     func cancel(_ id: UUID) {
+        guard pending.contains(where: { $0.id == id }) else { return }
         tasks[id]?.cancel()
+        pending.removeAll { $0.id == id }
+        noticeOwner = nil
         lastSaved = nil
         notice = "Stopped waiting. A submitted render may still finish at the provider."
     }
@@ -58,6 +71,7 @@ final class MediaRenderStore: ObservableObject {
     func reset() {
         for task in tasks.values { task.cancel() }
         pending = []
+        noticeOwner = nil
         lastSaved = nil
         notice = nil
     }

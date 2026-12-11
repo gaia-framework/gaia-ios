@@ -1217,6 +1217,31 @@ final class ConnectedDeviceHTTPTests: ConfiguredServerTestCase {
         else { KeychainHelper.deleteFromKeychain(key: "BEARER_TOKEN") }
         super.tearDown()
     }
+    @MainActor
+    func testCompletedRenderCannotBeCancelledWhileNotificationIsPending() async throws {
+        let notifying = expectation(description: "Saved video is being announced")
+        let finish = DispatchSemaphore(value: 0)
+        defer { finish.signal() }
+        StubDeviceURLProtocol.handler = { request in
+            if request.url?.path == "/api/v1/videos" {
+                return (200, Data(#"{"media":[{"id":"clip","type":"video","origin":"generated","createdAt":"2026-12-01T12:00:00Z"}]}"#.utf8))
+            }
+            XCTAssertEqual(request.url?.path, "/api/v1/notifications")
+            notifying.fulfill()
+            _ = finish.wait(timeout: .now() + 8)
+            return (204, Data())
+        }
+        let api = client()
+        let service = MediaLibraryService(apiClient: api)
+        let renders = service.renders
+        let id = renders.start(.init(model: "fixture", prompt: "Test clip"), notifications: NotificationService(apiClient: api))
+        await fulfillment(of: [notifying], timeout: 5)
+        XCTAssertTrue(renders.pending.isEmpty)
+        renders.cancel(id)
+        XCTAssertEqual(renders.lastSaved?.id, "clip")
+        XCTAssertEqual(renders.notice, "Video saved to your library.")
+    }
+
     func testCurrentMediaContractAndPagination() async throws {
         StubDeviceURLProtocol.handler = { request in
             XCTAssertEqual(request.url?.path, "/api/v1/media")

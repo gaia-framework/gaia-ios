@@ -31,6 +31,30 @@ final class GaiaUITests: XCTestCase {
         // Use XCTAssert and related functions to verify your tests produce the correct results.
     }
 
+    func testWithdrawAdaptiveIdentityConsentWhileUnavailable() throws {
+        guard let port = ProcessInfo.processInfo.environment["GAIA_IDENTITY_DISABLED_UI_PORT"], UInt16(port) != nil else {
+            throw XCTSkip("Requires a disabled, disposable deployment with previously active identity consent")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--identity-acceptance"]
+        app.launchEnvironment["GAIA_IDENTITY_UI_PORT"] = port
+        app.launch()
+        let mode = app.buttons["identity.mode"]
+        XCTAssertTrue(mode.waitForExistence(timeout: 15))
+        let active = NSPredicate(format: "enabled == true AND value != %@", "Off")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: active, object: mode)], timeout: 10), .completed)
+        mode.tap()
+        XCTAssertFalse(app.buttons["Recall only"].firstMatch.isEnabled)
+        XCTAssertFalse(app.buttons["Recall and form new memories"].firstMatch.isEnabled)
+        app.buttons["Off"].firstMatch.tap()
+        let disabled = NSPredicate(format: "enabled == false AND value == %@", "Off")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: disabled, object: mode)], timeout: 10), .completed)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(mode.waitForExistence(timeout: 15))
+        XCTAssertEqual(mode.value as? String, "Off")
+    }
+
     func testAdaptiveIdentityJournalOnSimulator() throws {
         let environment = ProcessInfo.processInfo.environment
         guard let port = environment["GAIA_IDENTITY_UI_PORT"] else {

@@ -66,6 +66,20 @@ final class AdaptiveIdentityTests: XCTestCase {
         }
     }
 
+    func testWithdrawConsentWhenDeploymentIsUnavailable() throws {
+        for available in [true, false] {
+            for learning in [true, false] {
+                let data = Data("""
+                {"mode":"learn","available":\(available),"learningAvailable":\(learning),"revision":4}
+                """.utf8)
+                let settings = try JSONDecoder().decode(AdaptiveIdentitySettings.self, from: data)
+                XCTAssertTrue(settings.allows(.off))
+                XCTAssertEqual(settings.allows(.use), available)
+                XCTAssertEqual(settings.allows(.learn), available && learning)
+            }
+        }
+    }
+
     func testStaleRevisionRejected() async throws {
         do {
             _ = try await client().adaptiveIdentity.setMode(.off, for: .builtIn, revision: 0)

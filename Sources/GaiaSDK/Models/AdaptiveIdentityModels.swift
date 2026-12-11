@@ -28,6 +28,15 @@ public struct AdaptiveIdentitySettings: Decodable, Sendable {
     public let voiceRoutes: IdentityVoiceRoutes?
     public let worker: IdentityReflectionWorker?
     public let revision: Int
+
+    /// The owner can always withdraw consent, including while a deployment is disabled.
+    public func allows(_ mode: AdaptiveIdentityMode) -> Bool {
+        switch mode {
+        case .off: return true
+        case .use: return available
+        case .learn: return available && learningAvailable
+        }
+    }
 }
 
 public struct IdentityJournalEntry: Decodable, Identifiable, Sendable {

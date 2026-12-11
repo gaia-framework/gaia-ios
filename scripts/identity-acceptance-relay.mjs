@@ -4,6 +4,7 @@ import http from 'node:http';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { once } from 'node:events';
+import { createFixtureRoutes } from './identity-relay-routes.mjs';
 
 const required = name => {
   const value = process.env[name];
@@ -11,15 +12,15 @@ const required = name => {
   return value;
 };
 const api = new URL(required('GAIA_IDENTITY_FIXTURE_API'));
-if (api.protocol !== 'http:' || api.hostname !== '127.0.0.1' || api.pathname !== '/api/v1') {
+if (api.protocol !== 'http:' || api.hostname !== '127.0.0.1' || api.pathname !== '/api/v1' ||
+    api.username || api.password || api.search || api.hash) {
   throw new Error('Expected http://127.0.0.1:<port>/api/v1 on a disposable backend');
 }
 const assistant = required('GAIA_IDENTITY_FIXTURE_ASSISTANT');
 const regular = required('GAIA_IDENTITY_REGULAR_CHAT');
 const fresh = required('GAIA_IDENTITY_FRESH_CHAT');
 const tightenProject = process.env.GAIA_IDENTITY_TIGHTEN_PROJECT;
-const ids = [assistant, regular, fresh, ...(tightenProject ? [tightenProject] : [])];
-if (ids.some(id => !/^[a-f0-9-]{36}$/i.test(id)) || regular === fresh) throw new Error('Invalid fixture IDs');
+const routes = createFixtureRoutes({ assistant, regular, fresh, tightenProject });
 const tokenFile = required('GAIA_IDENTITY_FIXTURE_TOKEN_FILE');
 const authorization = async () => {
   const text = (await readFile(tokenFile, 'utf8')).trim();
@@ -44,19 +45,21 @@ const model = (await json('/voice/models')).models.find(item => item.id === 'ope
 if (!model) throw new Error('Enable the managed GPT-Live model on this test deployment');
 const authorized = req => req.headers.authorization === 'Bearer simulator-fixture';
 const reply = (res, status, data) => res.writeHead(status, { 'content-type': 'application/json' }).end(data);
-const roots = ['/api/v1/me/identity', '/api/v1/assistants/' + assistant + '/identity'];
+// Keep the TCP destination separate from the HTTP request target. No client can select the host.
+const destination = { hostname: '127.0.0.1', port: api.port || 80 };
+const forward = (method, path, headers, body) => new Promise((resolve, reject) => {
+  const upstream = http.request({ ...destination, method, path, headers }, resolve);
+  upstream.on('error', reject);
+  upstream.end(body);
+});
 const server = http.createServer(async (req, res) => {
   try {
     if (!authorized(req)) return reply(res, 401);
-    const url = new URL(req.url, 'http://127.0.0.1');
-    if (req.method === 'GET' && url.pathname === '/fixture') {
+    if (req.method === 'GET' && req.url === '/fixture') {
       return reply(res, 200, JSON.stringify({ assistant, regular, fresh, pcm: pcm.toString('base64'), model }));
     }
-    const pathname = decodeURIComponent(url.pathname);
-    const permitted = roots.some(root => pathname === root || pathname.startsWith(root + '/'));
-    const listProjects = req.method === 'GET' && pathname === '/api/v1/projects';
-    const updateFixtureProject = tightenProject && req.method === 'PATCH' && pathname === '/api/v1/projects/' + tightenProject;
-    if (!permitted && !listProjects && !updateFixtureProject) return reply(res, 403);
+    const path = routes.apiPath(req.method, req.url);
+    if (!path) return reply(res, 403);
     const chunks = [];
     let size = 0;
     for await (const chunk of req) {
@@ -64,23 +67,22 @@ const server = http.createServer(async (req, res) => {
       if (size > 16_384) return reply(res, 413);
       chunks.push(chunk);
     }
-    const response = await fetch(api.origin + url.pathname + url.search, {
-      method: req.method, headers: { authorization: await authorization(), 'content-type': 'application/json' },
-      ...(chunks.length ? { body: Buffer.concat(chunks) } : {}), redirect: 'error'
-    });
-    reply(res, response.status, Buffer.from(await response.arrayBuffer()));
+    const headers = { authorization: await authorization(), 'content-type': 'application/json' };
+    const response = await forward(req.method, path, headers, Buffer.concat(chunks));
+    res.writeHead(response.statusCode, { 'content-type': 'application/json' });
+    response.on('error', () => res.destroy());
+    response.pipe(res);
   } catch { reply(res, 502); }
 });
 const sockets = new WebSocketServer({ noServer: true, maxPayload: 16_384 });
 server.on('upgrade', async (req, socket, head) => {
   try {
-    const url = new URL(req.url, 'http://127.0.0.1');
-    const gateway = url.pathname === '/realtime';
-    if (!authorized(req) || (!gateway && req.url !== '/live')) return socket.destroy();
-    if (gateway && (url.searchParams.get('platform') !== 'openai' || ![regular, fresh].includes(url.searchParams.get('conversationId')))) return socket.destroy();
+    const path = routes.voicePath(req.url);
+    if (!authorized(req) || !path) return socket.destroy();
+    const gateway = path !== '/live';
     const headers = { authorization: await authorization(), origin: api.origin };
     sockets.handleUpgrade(req, socket, head, client => {
-      const upstream = new WebSocket(api.origin.replace('http:', 'ws:') + req.url, { headers });
+      const upstream = new WebSocket('ws://127.0.0.1:' + destination.port + path, { headers });
       const queue = [];
       let configured = false;
       const close = () => { upstream.terminate(); client.terminate(); };

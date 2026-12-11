@@ -70,13 +70,17 @@ Overview reports the reflection worker’s last check-in and the age of its olde
 
 Removal previews show which current tendencies would be affected. A scrollable review lists the named tendencies and warns when the server capped the list. Cancelling leaves the journal unchanged. Related evidence opens its own entry. The source conversation opens at the exact caller message when available, including messages before the initially visible history window.
 
+The owner can always select Off to withdraw consent, including when a deployment disables identity after consent was granted. Check `settings.allows(_:)` before offering Recall only or Recall and form new memories.
+
 ### Simulator acceptance
 
 Run `swift test` for the Swift SDK contract and `python3 scripts/test-sdk-operation-scope.py` for the generated API boundary. The optional live tests require a **disposable** GAIA deployment. They edit a journal and make billable provider calls.
 
 The native `SelfHostedSignInTests/testLocalBrowserRoundTrip` also exercises production OAuth server discovery and restoration on a disposable preview. The optional identity correction requires `GAIA_QA_IDENTITY_SEARCH`, `GAIA_QA_IDENTITY_ENTRY_ID`, and `GAIA_QA_IDENTITY_CORRECTION`. Use a disposable record. Set `GAIA_QA_APPROVED_ORIGIN` to the exact expected HTTPS website before supplying preview credentials. The read-only `testSignedInIdentityPreviews` checks the configured server on an already signed-in installation, opens the identity screens and cancels both deletion previews. Set its search term to match the current wording. The runner retains screenshots as XCTest attachments.
 
-For a repeatable native transport check, run `node scripts/identity-acceptance-relay.mjs` on the backend host. Set the following environment variables first.
+To exercise consent withdrawal after a deployment is disabled, set `GAIA_IDENTITY_DISABLED_UI_PORT` to a disposable loopback fixture with previously active consent and run `GaiaUITests/testWithdrawAdaptiveIdentityConsentWhileUnavailable`. The test turns identity off, relaunches the app and verifies that the change persisted.
+
+For a repeatable native transport check, run `node scripts/identity-acceptance-relay.mjs` on the backend host. It accepts only the configured loopback backend, enumerated identity and project operations, and the two configured voice chats. Run `node --test scripts/test-identity-relay-routes.mjs` to check this boundary. Set the following environment variables first.
 
 | Variable | Fixture value |
 | --- | --- |

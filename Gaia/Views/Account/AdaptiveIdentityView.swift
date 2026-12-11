@@ -149,10 +149,11 @@ struct AdaptiveIdentityView: View {
                         })) {
                             Text("Off").tag(AdaptiveIdentityMode.off)
                             Text("Recall only").tag(AdaptiveIdentityMode.use)
+                                .disabled(!status.allows(.use))
                             Text("Recall and form new memories").tag(AdaptiveIdentityMode.learn)
-                                .disabled(!status.learningAvailable)
+                                .disabled(!status.allows(.learn))
                         }
-                        .disabled(model.busy || !status.available || model.loading)
+                        .disabled(model.busy || model.loading || (!status.available && status.mode == .off))
                         .accessibilityIdentifier("identity.mode")
                     } footer: {
                         Text(modeDescription(status))
@@ -478,7 +479,11 @@ struct AdaptiveIdentityView: View {
     }
 
     private func modeDescription(_ status: AdaptiveIdentitySettings) -> String {
-        if !status.available { return "Adaptive identity is unavailable on this deployment." }
+        if !status.available {
+            return status.mode == .off
+                ? "Adaptive identity is unavailable on this deployment."
+                : "Adaptive identity is unavailable on this deployment. You can still turn it off."
+        }
         if status.mode == .off { return "GAIA won’t use or learn from this identity. You can still review its journal." }
         if status.mode == .use { return "Eligible chats and calls use this identity. New learning is paused." }
         if !status.learningAvailable || status.shadow == true {

@@ -179,7 +179,7 @@ final class AdaptiveIdentityViewModel: ObservableObject {
     }
 
     func setMode(_ mode: AdaptiveIdentityMode) async {
-        guard let settings, settings.mode != mode, !loading else { return }
+        guard let settings, settings.mode != mode, settings.allows(mode), !loading else { return }
         await mutate {
             self.settings = try await self.client.setMode(mode, for: self.owner, revision: settings.revision)
         }

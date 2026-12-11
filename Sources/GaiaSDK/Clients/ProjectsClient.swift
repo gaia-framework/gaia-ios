@@ -17,6 +17,7 @@ public final class ProjectsClient: Sendable {
         var body: [String: JSONValue] = ["name": .string(name), "instructions": .string(instructions)]
         if let original {
             body["expectedRevision"] = .number(Double(original.revision))
+            if mode != original.memoryMode { body["memoryMode"] = .string(mode) }
             body["defaultAssistantId"] = assistant.map(JSONValue.string) ?? .null
             return try await api.requestJSON("/projects/\(original.id)", method: .PATCH, payload: body)
         }

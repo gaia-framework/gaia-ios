@@ -22,6 +22,13 @@ struct GaiaApp: App {
                     .environmentObject(settingsManager)
             } else if ProcessInfo.processInfo.arguments.contains("--text-draft-acceptance") {
                 TextMessageDraftSheet(draft: TextMessageDraft(body: "Draft for review"))
+            } else if let identityFixture {
+                let assistantId = ProcessInfo.processInfo.environment["GAIA_IDENTITY_UI_ASSISTANT"]
+                NavigationStack {
+                    AdaptiveIdentityView(owner: assistantId.map(AdaptiveIdentityOwner.assistant) ?? .builtIn,
+                                         name: assistantId == nil ? "GAIA" : "Atlas", client: identityFixture.adaptiveIdentity,
+                                         projects: identityFixture.projects)
+                }
             } else if let memoryFixture {
                 NavigationStack { MemoryManagementView(memoryService: MemoryService(apiClient: memoryFixture), projects: ProjectsClient(api: memoryFixture)) }
             } else {
@@ -34,6 +41,18 @@ struct GaiaApp: App {
     }
 
     #if DEBUG
+    private var identityFixture: GaiaClient? {
+        #if targetEnvironment(simulator)
+        let process = ProcessInfo.processInfo
+        guard process.arguments.contains("--identity-acceptance"),
+              let value = process.environment["GAIA_IDENTITY_UI_PORT"], let port = UInt16(value), port > 0,
+              let endpoint = URL(string: "http://127.0.0.1:\(port)/api/v1") else { return nil }
+        return GaiaClient(endpoint: endpoint, session: .init(configuration: .ephemeral)) { _ in "simulator-fixture" }
+        #else
+        return nil
+        #endif
+    }
+
     private var memoryFixture: GaiaClient? {
         #if targetEnvironment(simulator)
         let process = ProcessInfo.processInfo

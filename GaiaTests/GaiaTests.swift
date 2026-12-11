@@ -1841,6 +1841,23 @@ private actor SuspendedNativeImageLoader {
 
 #if canImport(UIKit)
 final class ChatHistoryWindowTests: XCTestCase {
+    func testSourceMessageCanOpenBeforeTheVisibleBatchWithoutFollowingTheBottom() {
+        let ids = (1...75).map { String($0) }
+        var window = ChatHistoryWindow(batchSize: 20)
+        window.synchronize(with: ids)
+        XCTAssertEqual(window.startIndex(in: ids), 55)
+        XCTAssertTrue(window.reveal("2", in: ids))
+        XCTAssertEqual(window.startIndex(in: ids), 1)
+        XCTAssertFalse(window.reveal("deleted", in: ids))
+        XCTAssertEqual(window.startIndex(in: ids), 1)
+
+        var state = ChatScrollControllerState()
+        _ = state.completeInitialConversationScroll(focusingSource: true)
+        XCTAssertTrue(state.hasPerformedInitialConversationScroll)
+        XCTAssertFalse(state.shouldAutoFollowStreaming)
+        XCTAssertTrue(state.shouldShowScrollToBottomButton)
+    }
+
     func testInitialWindowAndEarlierBatchesReachEntireHistory() {
         let ids = (0..<95).map(String.init)
         var window = ChatHistoryWindow()

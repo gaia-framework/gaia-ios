@@ -27,6 +27,7 @@ open class GaiaClient: @unchecked Sendable {
     public var workflows: WorkflowsService { WorkflowsService(api: self) }
     public var tasks: ScheduledTasksService { ScheduledTasksService(apiClient: self) }
     public var memories: MemoryService { MemoryService(apiClient: self) }
+    public var adaptiveIdentity: AdaptiveIdentityClient { AdaptiveIdentityClient(api: self) }
     public var connectedDevices: ConnectedDeviceService { ConnectedDeviceService(apiClient: self) }
     public var realtimeMedia: RealtimeMediaService { RealtimeMediaService(apiClient: self) }
     public var prompts: PromptsService { PromptsService(apiClient: self) }

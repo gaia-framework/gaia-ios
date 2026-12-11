@@ -247,6 +247,9 @@ public extension GaiaOperation {
     /// Embed and persist text chunks
     static var createEmbeddings: Self { Self(.POST, "/embeddings", access: .bearerOrKey) }
 
+    /// Prepare editable layers for an owned supported image
+    static var createImageLayerDocument: Self { Self(.POST, "/images/layer-documents", access: .bearerOrKey) }
+
     /// Create a local-agent session
     static var createLocalAgentSession: Self { Self(.POST, "/sessions/local-agent", access: .bearerOrKey) }
 
@@ -402,6 +405,16 @@ public extension GaiaOperation {
         Self(.GET, "/media/\(try segment(id))/download", access: .bearerOrKey)
     }
 
+    /// Correct, pin or retire an entry
+    static func editAssistantIdentityEntry(assistantId: String, id: String) throws -> Self {
+        Self(.PATCH, "/assistants/\(try segment(assistantId))/identity/journal/\(try segment(id))", access: .bearerOrKey)
+    }
+
+    /// Correct, pin or retire an entry
+    static func editGaiaIdentityEntry(id: String) throws -> Self {
+        Self(.PATCH, "/me/identity/journal/\(try segment(id))", access: .bearerOrKey)
+    }
+
     /// Edit existing media images
     static var editImages: Self { Self(.POST, "/images/edits", access: .bearerOrKey) }
 
@@ -436,6 +449,21 @@ public extension GaiaOperation {
         Self(.POST, "/runs/\(try segment(runId))/budget/extend", access: .bearerOrKey)
     }
 
+    /// Forget an entry and its history
+    static func forgetAssistantIdentityEntry(assistantId: String, id: String) throws -> Self {
+        Self(.DELETE, "/assistants/\(try segment(assistantId))/identity/journal/\(try segment(id))", access: .bearerOrKey)
+    }
+
+    /// Forget an entry and its history
+    static func forgetGaiaIdentityEntry(id: String) throws -> Self {
+        Self(.DELETE, "/me/identity/journal/\(try segment(id))", access: .bearerOrKey)
+    }
+
+    /// Forget one observation and prevent replay from its source turn
+    static func forgetLearnedMemory(memoryId: String) throws -> Self {
+        Self(.DELETE, "/memories/learned/\(try segment(memoryId))", access: .bearerOrKey)
+    }
+
     /// Generate images from a prompt
     static var generateImages: Self { Self(.POST, "/images", access: .bearerOrKey) }
 
@@ -445,6 +473,21 @@ public extension GaiaOperation {
     /// Get an owned assistant
     static func getAssistant(assistantId: String) throws -> Self {
         Self(.GET, "/assistants/\(try segment(assistantId))", access: .bearerOrKey)
+    }
+
+    /// Read settings for the named Assistant
+    static func getAssistantIdentity(assistantId: String) throws -> Self {
+        Self(.GET, "/assistants/\(try segment(assistantId))/identity", access: .bearerOrKey)
+    }
+
+    /// Inspect the source, related entries and recorded actions
+    static func getAssistantIdentityEntry(assistantId: String, id: String) throws -> Self {
+        Self(.GET, "/assistants/\(try segment(assistantId))/identity/journal/\(try segment(id))", access: .bearerOrKey)
+    }
+
+    /// Read the identity tendencies supported in a destination
+    static func getAssistantIdentityProfile(assistantId: String) throws -> Self {
+        Self(.GET, "/assistants/\(try segment(assistantId))/identity/profile", access: .bearerOrKey)
     }
 
     /// Get an owned device
@@ -460,6 +503,20 @@ public extension GaiaOperation {
     /// Get conversation recall preferences
     static var getConversationRecallPreferences: Self { Self(.GET, "/conversations/recall/preferences", access: .bearerOrKey) }
 
+    /// Read default for new chats
+    static var getFreshChatDefault: Self { Self(.GET, "/memories/chat-default", access: .bearerOrKey) }
+
+    /// Read settings for the account GAIA
+    static var getGaiaIdentity: Self { Self(.GET, "/me/identity", access: .bearerOrKey) }
+
+    /// Inspect the source, related entries and recorded actions
+    static func getGaiaIdentityEntry(id: String) throws -> Self {
+        Self(.GET, "/me/identity/journal/\(try segment(id))", access: .bearerOrKey)
+    }
+
+    /// Read the identity tendencies supported in a destination
+    static var getGaiaIdentityProfile: Self { Self(.GET, "/me/identity/profile", access: .bearerOrKey) }
+
     /// Get image editing capabilities
     static var getImageEditCapabilities: Self { Self(.GET, "/images/edits/capabilities", access: .bearerOrKey) }
 
@@ -472,6 +529,9 @@ public extension GaiaOperation {
     static func getMedia(id: String) throws -> Self {
         Self(.GET, "/media/\(try segment(id))", access: .bearerOrKey)
     }
+
+    /// Read background learning preference
+    static var getMemoryLearningPreference: Self { Self(.GET, "/memories/learning", access: .bearerOrKey) }
 
     /// Get an owned project
     static func getProject(id: String) throws -> Self {
@@ -747,6 +807,16 @@ public extension GaiaOperation {
         Self(.POST, "/integrations/mcp/servers/\(try segment(serverId))/connect", access: .bearer)
     }
 
+    /// Review changes to supported tendencies
+    static func listAssistantIdentityChanges(assistantId: String) throws -> Self {
+        Self(.GET, "/assistants/\(try segment(assistantId))/identity/changes", access: .bearerOrKey)
+    }
+
+    /// Page through retained journal entries
+    static func listAssistantIdentityJournal(assistantId: String) throws -> Self {
+        Self(.GET, "/assistants/\(try segment(assistantId))/identity/journal", access: .bearerOrKey)
+    }
+
     /// List owned assistants
     static var listAssistants: Self { Self(.GET, "/assistants", access: .bearerOrKey) }
 
@@ -801,11 +871,20 @@ public extension GaiaOperation {
     /// List device events across the fleet
     static var listFleetDeviceEvents: Self { Self(.GET, "/connected-devices/events", access: .bearerOrKey) }
 
+    /// Review changes to supported tendencies
+    static var listGaiaIdentityChanges: Self { Self(.GET, "/me/identity/changes", access: .bearerOrKey) }
+
+    /// Page through retained journal entries
+    static var listGaiaIdentityJournal: Self { Self(.GET, "/me/identity/journal", access: .bearerOrKey) }
+
     /// List documents and legacy text references for the authenticated owner
     static var listKnowledgeDocuments: Self { Self(.GET, "/embeddings/documents", access: .bearerOrKey) }
 
     /// List the signed-in user’s knowledge imports
     static var listKnowledgeImports: Self { Self(.GET, "/embeddings/imports", access: .bearerOrKey) }
+
+    /// Page through matching source-backed observations, newest first
+    static var listLearnedMemories: Self { Self(.GET, "/memories/learned", access: .bearerOrKey) }
 
     /// List the user’s local-agent sessions
     static var listLocalAgentSessions: Self { Self(.GET, "/sessions/local-agent", access: .bearerOrKey) }
@@ -815,6 +894,11 @@ public extension GaiaOperation {
 
     /// List or search memories
     static var listMemories: Self { Self(.GET, "/memories", access: .bearerOrKey) }
+
+    /// Review recent saved versions
+    static func listMemoryRevisions(memoryId: String) throws -> Self {
+        Self(.GET, "/memories/\(try segment(memoryId))/revisions", access: .bearerOrKey)
+    }
 
     /// List configured models
     static var listModels: Self { Self(.GET, "/models", access: .bearerOrKey) }
@@ -919,6 +1003,11 @@ public extension GaiaOperation {
 
     /// List accessible workflows
     static var listWorkflows: Self { Self(.GET, "/workflows", access: .bearerOrKey) }
+
+    /// Correct or pin a current learned record
+    static func manageLearnedMemory(memoryId: String) throws -> Self {
+        Self(.PATCH, "/memories/learned/\(try segment(memoryId))", access: .bearerOrKey)
+    }
 
     /// Advance the read position
     static func markConversationRead(conversationId: String) throws -> Self {
@@ -1052,6 +1141,9 @@ public extension GaiaOperation {
     /// Revoke a refresh token
     static var oauthRevokeToken: Self { Self(.POST, "/oauth/revoke", access: .anonymous) }
 
+    /// Prioritize pending learning in one destination
+    static var organizeMemories: Self { Self(.POST, "/memories/organize", access: .bearerOrKey) }
+
     /// Pause an owned task
     static func pauseTask(taskId: String) throws -> Self {
         Self(.POST, "/tasks/\(try segment(taskId))/pause", access: .bearerOrKey)
@@ -1061,6 +1153,24 @@ public extension GaiaOperation {
     static func pauseWatcher(id: String) throws -> Self {
         Self(.POST, "/watchers/\(try segment(id))/pause", access: .bearerOrKey)
     }
+
+    /// Preview forgetting this entry
+    static func previewAssistantIdentityForget(assistantId: String, id: String) throws -> Self {
+        Self(.GET, "/assistants/\(try segment(assistantId))/identity/journal/\(try segment(id))/impact", access: .bearerOrKey)
+    }
+
+    /// Preview a journal reset
+    static func previewAssistantIdentityReset(assistantId: String) throws -> Self {
+        Self(.GET, "/assistants/\(try segment(assistantId))/identity/journal/impact", access: .bearerOrKey)
+    }
+
+    /// Preview forgetting this entry
+    static func previewGaiaIdentityForget(id: String) throws -> Self {
+        Self(.GET, "/me/identity/journal/\(try segment(id))/impact", access: .bearerOrKey)
+    }
+
+    /// Preview a journal reset
+    static var previewGaiaIdentityReset: Self { Self(.GET, "/me/identity/journal/impact", access: .bearerOrKey) }
 
     /// Publish a draft revision
     static func publishWorkflow(id: String) throws -> Self {
@@ -1072,6 +1182,14 @@ public extension GaiaOperation {
 
     /// Transcribe uploaded audio
     static var recognizeSpeechAudioAlias: Self { Self(.POST, "/audio/speech/stt/recognize", access: .bearerOrKey) }
+
+    /// Prioritize pending reflection
+    static func reflectAssistantIdentity(assistantId: String) throws -> Self {
+        Self(.POST, "/assistants/\(try segment(assistantId))/identity/reflect", access: .bearerOrKey)
+    }
+
+    /// Prioritize pending reflection
+    static var reflectGaiaIdentity: Self { Self(.POST, "/me/identity/reflect", access: .bearerOrKey) }
 
     /// Reject pending tool calls
     static func rejectRunToolCalls(runId: String, approvalRequestId: String) throws -> Self {
@@ -1092,6 +1210,14 @@ public extension GaiaOperation {
     static func rerunWorkflowExecution(id: String) throws -> Self {
         Self(.POST, "/workflow-executions/\(try segment(id))/reruns", access: .bearerOrKey)
     }
+
+    /// Clear the identity journal
+    static func resetAssistantIdentityJournal(assistantId: String) throws -> Self {
+        Self(.DELETE, "/assistants/\(try segment(assistantId))/identity/journal", access: .bearerOrKey)
+    }
+
+    /// Clear the identity journal
+    static var resetGaiaIdentityJournal: Self { Self(.DELETE, "/me/identity/journal", access: .bearerOrKey) }
 
     /// Record evidence for an uncertain outcome
     static func resolveWorkflowStep(id: String) throws -> Self {
@@ -1123,6 +1249,16 @@ public extension GaiaOperation {
         Self(.POST, "/embeddings/documents/\(try segment(id))/retry", access: .bearerOrKey)
     }
 
+    /// Inspect journal entry revisions
+    static func reviewAssistantIdentityRevisions(assistantId: String, id: String) throws -> Self {
+        Self(.GET, "/assistants/\(try segment(assistantId))/identity/journal/\(try segment(id))/revisions", access: .bearerOrKey)
+    }
+
+    /// Inspect journal entry revisions
+    static func reviewGaiaIdentityRevisions(id: String) throws -> Self {
+        Self(.GET, "/me/identity/journal/\(try segment(id))/revisions", access: .bearerOrKey)
+    }
+
     /// Revoke a connected device
     static func revokeConnectedDevice(deviceId: String) throws -> Self {
         Self(.POST, "/connected-devices/\(try segment(deviceId))/revoke", access: .bearerOrKey)
@@ -1141,9 +1277,28 @@ public extension GaiaOperation {
     /// Find similar owned embedding chunks
     static var searchEmbeddings: Self { Self(.POST, "/embeddings/search", access: .bearerOrKey) }
 
+    /// Update the identity mode
+    static func setAssistantIdentity(assistantId: String) throws -> Self {
+        Self(.PUT, "/assistants/\(try segment(assistantId))/identity", access: .bearerOrKey)
+    }
+
+    /// Choose whether future chats start Fresh
+    static var setFreshChatDefault: Self { Self(.PUT, "/memories/chat-default", access: .bearerOrKey) }
+
+    /// Update the identity mode
+    static var setGaiaIdentity: Self { Self(.PUT, "/me/identity", access: .bearerOrKey) }
+
+    /// Enable or pause learning from future owner messages
+    static var setMemoryLearningPreference: Self { Self(.PUT, "/memories/learning", access: .bearerOrKey) }
+
     /// Pause or reactivate a trigger binding
     static func setWorkflowBindingState(id: String, bindingId: String) throws -> Self {
         Self(.PATCH, "/workflows/\(try segment(id))/bindings/\(try segment(bindingId))", access: .bearerOrKey)
+    }
+
+    /// Share a named Assistant lesson with the owner’s GAIA
+    static func shareAssistantIdentityLesson(assistantId: String, id: String) throws -> Self {
+        Self(.POST, "/assistants/\(try segment(assistantId))/identity/journal/\(try segment(id))/share", access: .bearerOrKey)
     }
 
     /// Record a decision for the active wait

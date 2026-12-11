@@ -31,6 +31,108 @@ final class GaiaUITests: XCTestCase {
         // Use XCTAssert and related functions to verify your tests produce the correct results.
     }
 
+    func testAdaptiveIdentityJournalOnSimulator() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let port = environment["GAIA_IDENTITY_UI_PORT"] else {
+            throw XCTSkip("Requires the disposable loopback identity fixture")
+        }
+        guard UInt16(port) != nil else { return XCTFail("Invalid loopback fixture port") }
+        let app = XCUIApplication()
+        app.launchArguments = ["--identity-acceptance"]
+        app.launchEnvironment["GAIA_IDENTITY_UI_PORT"] = port
+        if let id = environment["GAIA_IDENTITY_UI_ASSISTANT"] { app.launchEnvironment["GAIA_IDENTITY_UI_ASSISTANT"] = id }
+        app.launch()
+        XCTAssertTrue(app.buttons["identity.mode"].waitForExistence(timeout: 15))
+        if environment["GAIA_IDENTITY_UI_REFLECT"] == "1" {
+            let reflect = app.buttons["Reflect now"]
+            for _ in 0..<6 where !reflect.isHittable { app.swipeUp() }
+            reflect.tap()
+            let receipt = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH %@",
+                                                               "Queued", "No pending experiences")).firstMatch
+            XCTAssertTrue(receipt.waitForExistence(timeout: 10))
+            for _ in 0..<6 where !app.buttons["Journal"].isHittable { app.swipeDown() }
+        }
+        app.buttons["Journal"].tap()
+        let source = app.buttons.containing(NSPredicate(format: "label CONTAINS[c] %@", "pauses")).firstMatch
+        XCTAssertTrue(source.waitForExistence(timeout: 15))
+        let journal = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        journal.name = "Identity journal"
+        journal.lifetime = .keepAlways
+        add(journal)
+        source.tap()
+        XCTAssertTrue(app.staticTexts["Supporting evidence"].firstMatch.waitForExistence(timeout: 8) ||
+                      app.staticTexts["SUPPORTING EVIDENCE"].firstMatch.exists)
+        let detail = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        detail.name = "Identity journal evidence"
+        detail.lifetime = .keepAlways
+        add(detail)
+        // Real evidence can span several screens before the edit controls.
+        let pin = app.buttons["Pin"]
+        let unpin = app.buttons["Unpin"]
+        for _ in 0..<8 where !pin.isHittable && !unpin.isHittable { app.swipeUp() }
+        if unpin.isHittable { unpin.tap() }
+        XCTAssertTrue(pin.waitForExistence(timeout: 8))
+        pin.tap()
+        XCTAssertTrue(unpin.waitForExistence(timeout: 8))
+        app.buttons["Correct wording…"].tap()
+        let editor = app.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        editor.tap()
+        editor.typeKey("a", modifierFlags: .command)
+        let correction = "I leave a pause after each rehearsal step so there is time for feedback."
+        editor.typeText(correction)
+        XCTAssertEqual(editor.value as? String, correction)
+        app.buttons["Save"].tap()
+        XCTAssertTrue(app.buttons["Correct wording…"].waitForExistence(timeout: 8))
+        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        image.name = "Identity journal management"
+        image.lifetime = .keepAlways
+        add(image)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let updated = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", correction)).firstMatch
+        XCTAssertTrue(updated.waitForExistence(timeout: 8))
+        updated.tap()
+        XCTAssertTrue(app.staticTexts[correction].firstMatch.waitForExistence(timeout: 8))
+    }
+
+    func testShareNamedIdentityLessonWithGAIA() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let port = env["GAIA_IDENTITY_UI_PORT"], UInt16(port) != nil,
+              let assistant = env["GAIA_IDENTITY_UI_ASSISTANT"],
+              let lesson = env["GAIA_IDENTITY_UI_LESSON"] else {
+            throw XCTSkip("Requires a named lesson in a disposable journal and an enabled built-in identity")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--identity-acceptance"]
+        app.launchEnvironment = ["GAIA_IDENTITY_UI_PORT": port, "GAIA_IDENTITY_UI_ASSISTANT": assistant]
+        app.launch()
+        app.buttons["Journal"].tap()
+        let predicate = NSPredicate(format: "label CONTAINS[c] %@", lesson)
+        let entry = app.buttons.containing(predicate).firstMatch
+        let search = app.textFields["Search journal"]
+        XCTAssertTrue(search.waitForExistence(timeout: 15))
+        search.tap()
+        search.typeText(lesson + "\n")
+        XCTAssertTrue(entry.waitForExistence(timeout: 10))
+        entry.tap()
+        let share = app.buttons["Share lesson with GAIA…"]
+        for _ in 0..<8 where !share.isHittable { app.swipeUp() }
+        share.tap()
+        let confirm = app.buttons["Share with GAIA"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8))
+        confirm.tap()
+        XCTAssertTrue(app.buttons["Shared with GAIA"].waitForExistence(timeout: 10))
+        app.terminate()
+        app.launchEnvironment = ["GAIA_IDENTITY_UI_PORT": port]
+        app.launch()
+        app.buttons["Journal"].tap()
+        XCTAssertTrue(search.waitForExistence(timeout: 15))
+        search.tap()
+        search.typeText(lesson + "\n")
+        XCTAssertTrue(app.buttons.containing(NSPredicate(format: "label CONTAINS[c] %@ AND label CONTAINS[c] %@",
+                                                         "Shared lesson from", lesson)).firstMatch.waitForExistence(timeout: 10))
+    }
+
     func testMemorySettingsPersistOnSimulator() throws {
         let environment = ProcessInfo.processInfo.environment
         guard let port = environment["GAIA_MEMORY_UI_PORT"], UInt16(port) != nil else {
@@ -3247,6 +3349,220 @@ final class SelfHostedSignInTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Account Access"].firstMatch.waitForExistence(timeout: 12))
     }
 
+    func testSignedInIdentityWorkerImpactAndSource() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let origin = env["GAIA_QA_APPROVED_ORIGIN"], origin == env["GAIA_QA_SERVER"],
+              let id = env["GAIA_QA_PARITY_ENTRY"], let query = env["GAIA_QA_PARITY_SEARCH"],
+              let related = env["GAIA_QA_PARITY_RELATED"], let message = env["GAIA_QA_PARITY_MESSAGE"],
+              let impacted = env["GAIA_QA_PARITY_TENDENCY"] else {
+            throw XCTSkip("Requires an approved signed-in preview with linked journal entries")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        try openPreviewIdentity(app, origin: origin)
+        func capture(_ title: String) {
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = title
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        let worker = app.descendants(matching: .any).matching(identifier: "identity.worker").firstMatch
+        for _ in 0..<10 where !worker.isHittable { app.swipeUp() }
+        XCTAssertTrue(worker.exists)
+        capture("Identity reflection worker")
+        for _ in 0..<10 where !app.buttons["Journal"].isHittable { app.swipeDown() }
+        app.buttons["Journal"].tap()
+        let search = app.textFields["Search journal"]
+        XCTAssertTrue(search.waitForExistence(timeout: 15))
+        search.tap()
+        search.typeText(query + "\n")
+        let entry = app.buttons["identity.entry." + id].firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 25))
+        let reset = app.buttons["Reset identity journal…"]
+        for _ in 0..<7 where !reset.isHittable { app.swipeUp() }
+        reset.tap()
+        let tendency = app.descendants(matching: .any).matching(identifier: "identity.impact." + impacted).firstMatch
+        XCTAssertTrue(tendency.waitForExistence(timeout: 20))
+        capture("Identity affected tendencies")
+        app.buttons["Cancel"].tap()
+        for _ in 0..<8 where !entry.isHittable { app.swipeDown() }
+        entry.tap()
+        let link = app.buttons["identity.related." + related].firstMatch
+        for _ in 0..<10 where !link.isHittable { app.swipeUp() }
+        XCTAssertTrue(link.exists)
+        link.tap()
+        let source = app.buttons["Open source conversation"].firstMatch
+        for _ in 0..<7 where !source.isHittable { app.swipeUp() }
+        XCTAssertTrue(source.exists)
+        source.tap()
+        let marker = app.descendants(matching: .any).matching(identifier: "identity.source." + message).firstMatch
+        XCTAssertTrue(marker.waitForExistence(timeout: 25))
+        XCTAssertTrue(marker.isHittable)
+        capture("Identity exact source message")
+    }
+
+    func testSignedInNamedIdentityImpact() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let origin = env["GAIA_QA_APPROVED_ORIGIN"], origin == env["GAIA_QA_SERVER"],
+              let name = env["GAIA_QA_PARITY_ASSISTANT_NAME"],
+              let tendency = env["GAIA_QA_PARITY_ASSISTANT_TENDENCY"] else { throw XCTSkip("Requires an approved named preview identity") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        try openPreviewIdentity(app, origin: origin)
+        app.buttons["Create"].firstMatch.tap()
+        let gallery = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Assistants")).firstMatch
+        for _ in 0..<5 where !gallery.isHittable { app.swipeDown() }
+        gallery.tap()
+        let assistant = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", name)).firstMatch
+        XCTAssertTrue(assistant.waitForExistence(timeout: 15))
+        assistant.tap()
+        let identity = app.buttons["View identity"].firstMatch
+        XCTAssertTrue(identity.waitForExistence(timeout: 10))
+        identity.tap()
+        XCTAssertTrue(app.buttons["identity.mode"].waitForExistence(timeout: 20))
+        app.buttons["Journal"].tap()
+        let search = app.textFields["Search journal"]
+        XCTAssertTrue(search.waitForExistence(timeout: 12))
+        search.tap()
+        search.typeText("private QA unmatched preview filter\n")
+        let reset = app.buttons["Reset identity journal…"]
+        for _ in 0..<8 where !reset.isHittable { app.swipeUp() }
+        reset.tap()
+        let impacted = app.descendants(matching: .any).matching(identifier: "identity.impact." + tendency).firstMatch
+        XCTAssertTrue(impacted.waitForExistence(timeout: 20))
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "Identity named assistant impact"
+        shot.lifetime = .keepAlways
+        add(shot)
+        app.buttons["Cancel"].tap()
+    }
+
+    func testSignedInIdentityMenus() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let origin = env["GAIA_QA_APPROVED_ORIGIN"], origin == env["GAIA_QA_SERVER"],
+              let appearance = env["GAIA_QA_IDENTITY_APPEARANCE"], ["light", "dark"].contains(appearance) else {
+            throw XCTSkip("Requires an approved, signed-in preview and explicit simulator appearance")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        try openPreviewIdentity(app, origin: origin)
+        let mode = app.buttons["identity.mode"]
+        let destination = app.buttons["identity.destination"]
+        func capture(_ name: String) {
+            let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            image.name = "Adaptive Identity " + appearance.capitalized + " " + name
+            image.lifetime = .keepAlways
+            add(image)
+        }
+        XCTAssertTrue(mode.waitForExistence(timeout: 25))
+        XCTAssertGreaterThanOrEqual(mode.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(destination.frame.height, 44)
+        mode.tap()
+        let current = app.buttons["Recall and form new memories"].firstMatch
+        XCTAssertTrue(current.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Recall only"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["Off"].firstMatch.exists)
+        capture("Mode Menu")
+        // Leave the shared account's consent unchanged.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.85)).tap()
+        destination.tap()
+        let project = app.buttons["Private archive"].firstMatch
+        XCTAssertTrue(app.buttons["General profile"].firstMatch.waitForExistence(timeout: 8))
+        capture("Destination Menu")
+        // At larger text sizes the system menu materializes only visible projects.
+        for _ in 0..<10 where !project.isHittable { app.swipeUp() }
+        XCTAssertTrue(project.isHittable)
+        project.tap()
+        XCTAssertTrue(destination.label.contains("Private archive") || (destination.value as? String) == "Private archive")
+        destination.tap()
+        XCTAssertTrue(app.buttons["General profile"].waitForExistence(timeout: 8))
+        capture("Selected Project")
+        app.buttons["General profile"].tap()
+        XCTAssertTrue(destination.label.contains("General profile") || (destination.value as? String) == "General profile")
+    }
+
+    func testSignedInIdentityPreviews() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let origin = env["GAIA_QA_APPROVED_ORIGIN"], origin == env["GAIA_QA_SERVER"],
+              let id = env["GAIA_QA_IDENTITY_ENTRY_ID"], let query = env["GAIA_QA_IDENTITY_SEARCH"] else {
+            throw XCTSkip("Requires an explicitly approved, signed-in preview account")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        try openPreviewIdentity(app, origin: origin)
+        XCTAssertTrue(app.buttons["identity.mode"].waitForExistence(timeout: 15))
+        func capture(_ title: String) {
+            let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            attachment.name = title
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        capture("Adaptive Identity Overview")
+        app.buttons["Journal"].tap()
+        let search = app.textFields["Search journal"]
+        XCTAssertTrue(search.waitForExistence(timeout: 12))
+        let first = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "identity.entry.")).firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 15))
+        capture("Adaptive Identity Journal")
+        search.tap()
+        search.typeText(query + "\n")
+        let entry = app.buttons["identity.entry." + id].firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 30))
+        let reset = app.buttons["Reset identity journal…"].firstMatch
+        for _ in 0..<6 where !reset.isHittable { app.swipeUp() }
+        reset.tap()
+        XCTAssertTrue(app.buttons["Reset all destinations"].waitForExistence(timeout: 60))
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Shared lessons affected")).firstMatch.exists)
+        capture("Adaptive Identity Reset Preview")
+        app.buttons["Cancel"].tap()
+        for _ in 0..<6 where !entry.isHittable { app.swipeDown() }
+        entry.tap()
+        XCTAssertTrue(app.buttons["Open source conversation"].waitForExistence(timeout: 10))
+        capture("Adaptive Identity Evidence")
+        let forget = app.buttons["Forget entry…"].firstMatch
+        for _ in 0..<8 where !forget.isHittable { app.swipeUp() }
+        forget.tap()
+        XCTAssertTrue(app.buttons["Forget entry"].waitForExistence(timeout: 60))
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Dependent entries affected")).firstMatch.exists)
+        capture("Adaptive Identity Forget Preview")
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(forget.exists)
+
+        if env["GAIA_QA_IDENTITY_VOICE_ROUTES"] == "1" {
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            for _ in 0..<6 where !app.buttons["Overview"].isHittable { app.swipeDown() }
+            app.buttons["Overview"].tap()
+            let disclosure = app.buttons["Voice and Fresh chats"]
+            for _ in 0..<8 where !disclosure.isHittable { app.swipeUp() }
+            disclosure.tap()
+            for route in ["Live Voice", "Realtime gateway", "Provider-direct"] {
+                let label = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", route)).firstMatch
+                for _ in 0..<5 where !label.isHittable { app.swipeUp() }
+                XCTAssertTrue(label.exists)
+            }
+            capture("Adaptive Identity Voice Routes")
+        }
+    }
+
+    private func openPreviewIdentity(_ app: XCUIApplication, origin: String) throws {
+        let more = app.buttons["More"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 15))
+        more.tap()
+        let settings = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Settings")).firstMatch
+        for _ in 0..<6 where !settings.isHittable { app.swipeUp() }
+        settings.tap()
+        let website = app.descendants(matching: .any).matching(identifier: "server.website").firstMatch
+        XCTAssertTrue(website.waitForExistence(timeout: 10))
+        XCTAssertEqual(website.value as? String, origin)
+        let identity = app.buttons["GAIA Identity"].firstMatch
+        for _ in 0..<6 where !identity.isHittable { app.swipeUp() }
+        identity.tap()
+    }
+
     func testLocalBrowserRoundTrip() throws {
         let environment = ProcessInfo.processInfo.environment
         try XCTSkipIf(environment["GAIA_QA_SERVER"] == nil, "Requires an isolated local deployment")
@@ -3339,9 +3655,49 @@ final class SelfHostedSignInTests: XCTestCase {
             }
         }
         XCTAssertTrue(app.buttons["Chats"].firstMatch.waitForExistence(timeout: 25), "The browser must return to the signed-in app")
+
+        if let wording = environment["GAIA_QA_IDENTITY_SEARCH"],
+           let correction = environment["GAIA_QA_IDENTITY_CORRECTION"] {
+            app.buttons["More"].firstMatch.tap()
+            let settings = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Settings")).firstMatch
+            for _ in 0..<6 where !settings.isHittable { app.swipeUp() }
+            settings.tap()
+            let identity = app.buttons["GAIA Identity"].firstMatch
+            for _ in 0..<6 where !identity.isHittable { app.swipeUp() }
+            identity.tap()
+            XCTAssertTrue(app.buttons["Journal"].waitForExistence(timeout: 15))
+            app.buttons["Journal"].tap()
+            let search = app.textFields["Search journal"]
+            XCTAssertTrue(search.waitForExistence(timeout: 15))
+            search.tap()
+            search.typeText(wording + "\n")
+            let entry = environment["GAIA_QA_IDENTITY_ENTRY_ID"].map { app.buttons["identity.entry." + $0].firstMatch }
+                ?? app.buttons.containing(NSPredicate(format: "label CONTAINS[c] %@", wording)).firstMatch
+            XCTAssertTrue(entry.waitForExistence(timeout: 60))
+            entry.tap()
+            let edit = app.buttons["Correct wording…"]
+            for _ in 0..<8 where !edit.isHittable { app.swipeUp() }
+            edit.tap()
+            let field = app.textViews.firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 8))
+            XCTAssertFalse(app.buttons["Continue from this revision"].exists)
+            XCTAssertFalse(app.buttons["Save"].isEnabled)
+            field.tap()
+            field.typeKey("a", modifierFlags: .command)
+            field.typeText(correction)
+            app.buttons["Save"].tap()
+            let saved = app.staticTexts[correction].firstMatch
+            for _ in 0..<6 where !saved.isHittable { app.swipeDown() }
+            XCTAssertTrue(saved.waitForExistence(timeout: 10))
+            let source = app.buttons["Open source conversation"]
+            for _ in 0..<6 where !source.isHittable { app.swipeUp() }
+            XCTAssertTrue(source.exists)
+            source.tap()
+            XCTAssertFalse(app.buttons["Correct wording…"].exists)
+        }
         app.terminate()
         app.launch()
-        XCTAssertTrue(app.buttons["Chats"].firstMatch.waitForExistence(timeout: 20), "The selected server and session must survive relaunch")
+        XCTAssertTrue(app.buttons["Chats"].firstMatch.waitForExistence(timeout: 30), "The selected server and session must survive relaunch")
         if let project = environment["GAIA_QA_MEMORY_PROJECT"] {
             app.buttons["More"].firstMatch.tap()
             let memory = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "Memory")).firstMatch

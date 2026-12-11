@@ -18,6 +18,52 @@ import XCTest
         .init(instructions: "  Be brief.  ", toolNames: ["approval_calculator"], voice: "  alloy  ", model: model)
     }
 
+    func testAdaptiveIdentityWithRealtimeGateway() async throws {
+        #if targetEnvironment(simulator)
+        guard let raw = ProcessInfo.processInfo.environment["GAIA_IDENTITY_VOICE_PORT"], let port = UInt16(raw) else {
+            throw XCTSkip("Requires the disposable realtime backend on loopback")
+        }
+        let startedAt = Date()
+        let fixture = try await IdentityVoiceFixture.load(port: port)
+        let pcm = fixture.pcm.withUnsafeBytes { buffer in
+            stride(from: 0, to: buffer.count, by: 2).map {
+                Int16(littleEndian: buffer.loadUnaligned(fromByteOffset: $0, as: Int16.self))
+            }
+        }
+        for chat in [fixture.fresh, fixture.regular] {
+            let client = WebSocketManager(capturesDeviceAudio: false)
+            defer { client.disconnect() }
+            var url = try XCTUnwrap(URLComponents(string: "ws://127.0.0.1:\(port)/realtime"))
+            url.queryItems = [.init(name: "platform", value: "openai"), .init(name: "conversationId", value: chat)]
+            var ws = URLRequest(url: try XCTUnwrap(url.url))
+            ws.setValue("Bearer simulator-fixture", forHTTPHeaderField: "Authorization")
+            var heardCaller = false
+            var heardReply = false
+            var handlers = RealtimeChatEventHandlers()
+            handlers.onUserTranscriptCompleted = { text, _ in heardCaller = !text.isEmpty }
+            handlers.onRealtimeMessageCompleted = { role, _, _, items, _ in
+                if role == "user", !items.isEmpty { heardCaller = true }
+                if role == "assistant", !items.isEmpty { heardReply = true }
+            }
+            handlers.onRealtimeMessageDelta = { text, role, _, _ in
+                if role == "assistant", !text.isEmpty { heardReply = true }
+            }
+            client.connect(with: ws, configuration: .init(instructions: "Acknowledge the caller briefly.",
+                           toolNames: [], voice: "marin", model: "gpt-realtime-2.1"), chatEventHandlers: handlers)
+            try await waitUntil({ client.isSessionCreated }, timeout: 45)
+            for offset in stride(from: 0, to: pcm.count + 48_000, by: 2400) {
+                let samples = offset < pcm.count ? Array(pcm[offset..<min(offset + 2400, pcm.count)]) : Array(repeating: 0, count: 2400)
+                client.sendAudio(pcm16Array: samples)
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            try await waitUntil({ heardCaller && heardReply }, timeout: 45)
+        }
+        try await fixture.verifyJournal(port: port, startedAt: startedAt)
+        #else
+        throw XCTSkip("Requires an isolated iOS Simulator")
+        #endif
+    }
+
     func testSelectedModelAndConfigurationSentOncePerSocket() async throws {
         let server = try RealtimeLoopbackFixture(); defer { server.stop() }
         try await waitUntil { server.port != nil }

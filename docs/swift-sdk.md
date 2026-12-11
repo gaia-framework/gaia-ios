@@ -56,6 +56,45 @@ swift test
 bash scripts/test-swift-sdk-consumer.sh
 ```
 
+## Adaptive Identity
+
+Open **Settings → GAIA Identity** for the signed-in user's built-in identity. Open an Assistant's detail page and choose **View identity** for its separate journal. Overview shows current tendencies. Changes shows when tendencies were added or withdrawn. Journal supports search and filters for destination, kind, author and the dates an experience occurred. Open an entry to see its source evidence, review revisions, or pin, correct, retire or forget it. Sharing a named Assistant's lesson with built-in GAIA requires confirmation and preserves its destination.
+
+Use `client.adaptiveIdentity` with `.builtIn` or `.assistant(id)` from a signed-in session. Read settings before changing a mode and submit the returned revision. A concurrent edit returns a conflict. Fetch the current state before deciding whether to repeat your change. The server supplies the effective capability and learning flags, enforces Fresh and project scope, and admits eligible voice evidence.
+
+The Overview also shows the last recorded reflection in Personal or the selected project. Open **Voice and Fresh chats** for the server's route-specific support for profile context, journal tools and learning from final speech. Fresh excludes all three. The iPhone app uses the managed Live Voice route and the realtime gateway. Select **View or edit instructions** in a named Assistant's Overview to change its authored personality independently of learned tendencies.
+
+Read `removalImpact(for:entryId:)` before forgetting one entry. Omit the entry ID to preview the entire journal. The preview counts entries, dependent records and shared lessons. A reset covers all destinations for that identity, regardless of the selected filter.
+
+Overview reports the reflection worker’s last check-in and the age of its oldest pending experience when the server supplies them. A stale check-in means processing may be delayed. The journal remains available.
+
+Removal previews show which current tendencies would be affected. A scrollable review lists the named tendencies and warns when the server capped the list. Cancelling leaves the journal unchanged. Related evidence opens its own entry. The source conversation opens at the exact caller message when available, including messages before the initially visible history window.
+
+### Simulator acceptance
+
+Run `swift test` for the Swift SDK contract and `python3 scripts/test-sdk-operation-scope.py` for the generated API boundary. The optional live tests require a **disposable** GAIA deployment. They edit a journal and make billable provider calls.
+
+The native `SelfHostedSignInTests/testLocalBrowserRoundTrip` also exercises production OAuth server discovery and restoration on a disposable preview. The optional identity correction requires `GAIA_QA_IDENTITY_SEARCH`, `GAIA_QA_IDENTITY_ENTRY_ID`, and `GAIA_QA_IDENTITY_CORRECTION`. Use a disposable record. Set `GAIA_QA_APPROVED_ORIGIN` to the exact expected HTTPS website before supplying preview credentials. The read-only `testSignedInIdentityPreviews` checks the configured server on an already signed-in installation, opens the identity screens and cancels both deletion previews. Set its search term to match the current wording. The runner retains screenshots as XCTest attachments.
+
+For a repeatable native transport check, run `node scripts/identity-acceptance-relay.mjs` on the backend host. Set the following environment variables first.
+
+| Variable | Fixture value |
+| --- | --- |
+| `GAIA_FRAMEWORK_CHECKOUT` | Framework checkout with its Node dependencies installed |
+| `GAIA_IDENTITY_FIXTURE_API` | Local API root, for example `http://127.0.0.1:3001/api/v1` |
+| `GAIA_IDENTITY_FIXTURE_TOKEN_FILE` | Private file containing the disposable account’s access token, or fixture JSON with a `token` field |
+| `GAIA_IDENTITY_FIXTURE_ASSISTANT` | Disposable named Assistant ID, in **Recall and form new memories** mode |
+| `GAIA_IDENTITY_REGULAR_CHAT`, `GAIA_IDENTITY_FRESH_CHAT` | Two distinct chats of that Assistant, one regular and one Fresh |
+| `GAIA_IDENTITY_VOICE_PCM` | A synthetic 24 kHz mono PCM16LE speech clip under 30 seconds, discussing a shared experience |
+| `GAIA_IDENTITY_RELAY_PORT` | Optional fixed loopback port. The relay otherwise prints its allocated port. |
+| `GAIA_IDENTITY_TIGHTEN_PROJECT` | Optional disposable Default project. The SDK test converts it to project-only and verifies the new revision. |
+
+Enable conversation learning, identity reflection and both voice runtimes on the backend. Seed the named journal with a disposable entry mentioning “pauses” for the journal editing test. Keep the relay on loopback. Forward that port over SSH when the Simulator and backend are on different machines.
+
+Set `GAIA_IDENTITY_VOICE_PORT` to the relay’s port in the Xcode test environment for `LiveVoiceTests/testAdaptiveIdentityVoiceInRegularAndFreshChats` and `RealtimeSocketLifecycleTests/testAdaptiveIdentityWithRealtimeGateway`. Set `GAIA_IDENTITY_UI_PORT` and optionally `GAIA_IDENTITY_UI_ASSISTANT` for `GaiaUITests/testAdaptiveIdentityJournalOnSimulator`. The voice tests send synthetic audio through GAIA’s managed WebSocket and realtime gateway respectively. They require a caller transcript and a reply. After reflection, verify that the regular journal has grounded entries for its conversation ID and the Fresh chat has none. A Simulator run does not exercise a physical microphone or speaker.
+
+To verify explicit sharing, supply `GAIA_IDENTITY_UI_LESSON` with distinctive wording from an active named Assistant lesson and run `GaiaUITests/testShareNamedIdentityLessonWithGAIA`. It confirms the share in the Assistant’s journal and checks the copy in GAIA’s journal. The voice tests poll the journal for new regular-chat reflections and verify that Fresh produced no entries.
+
 ## Versions and publishing
 
 | What ships | Authoritative version | How it is distributed |

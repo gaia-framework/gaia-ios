@@ -40,19 +40,19 @@ struct ChatScrollControllerState: Equatable {
         return .set(isVisible: false, animated: false)
     }
 
-    mutating func completeInitialConversationScroll() -> ChatScrollToBottomButtonVisibilityChange {
+    mutating func completeInitialConversationScroll(focusingSource: Bool = false) -> ChatScrollToBottomButtonVisibilityChange {
         guard !hasPerformedInitialConversationScroll else {
             return .none
         }
 
         hasPerformedInitialConversationScroll = true
         isInitialConversationPositioning = false
-        shouldAutoFollowStreaming = true
-        isNearBottom = true
-        shouldShowScrollToBottomButton = false
+        shouldAutoFollowStreaming = !focusingSource
+        isNearBottom = !focusingSource
+        shouldShowScrollToBottomButton = focusingSource
         isProgrammaticScrollToBottomInProgress = false
-        isAwayFromBottomForSettleChecks = false
-        return .set(isVisible: false, animated: false)
+        isAwayFromBottomForSettleChecks = focusingSource
+        return .set(isVisible: focusingSource, animated: false)
     }
 
     func updateViewport(
@@ -236,6 +236,12 @@ struct ChatHistoryWindow {
     mutating func synchronize(with ids: [String]) {
         guard !ids.isEmpty else { return }
         firstVisibleID = ids[startIndex(in: ids)]
+    }
+
+    mutating func reveal(_ messageID: String, in ids: [String]) -> Bool {
+        guard let index = ids.firstIndex(of: messageID) else { return false }
+        firstVisibleID = ids[min(index, startIndex(in: ids))]
+        return true
     }
 
     mutating func revealEarlier(in ids: [String]) {

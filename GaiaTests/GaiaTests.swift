@@ -77,16 +77,23 @@ final class LibraryLayerCanvasTests: XCTestCase {
     func testNativeCanvasOpensPassiveLayersLinksAndExports() async throws {
         let svg = """
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 100">
-          <defs><filter id="soft"><feGaussianBlur stdDeviation="3"/></filter></defs>
+          <defs>
+            <g id="subject-lamp"><circle cx="22" cy="22" r="9" fill="#ffffff"/></g>
+            <text id="title" x="65" y="60">Studio</text>
+            <filter id="soft"><feGaussianBlur stdDeviation="3"/></filter>
+          </defs>
           <rect id="glow" x="10" y="10" width="25" height="25" fill="#ffa500" filter="url(#soft)"/>
-          <circle id="lamp" cx="22" cy="22" r="9" fill="#ffffff"/>
+          <g id="pendant-lamp"><use href="#subject-lamp"/></g>
+          <use href="#title"/>
           <script>throw Error("untrusted")</script>
         </svg>
         """
         let opened = expectation(description: "Native bridge receives sanitized scene")
         let exported = expectation(description: "Native bridge receives edited SVG")
         var browser: WKWebView?
-        let view = LayerCanvas(draft: try LayerDraft(svg: svg, edits: [:]), onMessage: { message, web in
+        // Older editors could save a movement on the definition at DOM index 1.
+        let draft = try LayerDraft(svg: svg, edits: ["1": ["x": 3]])
+        let view = LayerCanvas(draft: draft, onMessage: { message, web in
             switch message["type"] as? String {
             case "save":
                 XCTAssertFalse((message["svg"] as? String)?.contains("<script") ?? true)
@@ -96,6 +103,8 @@ final class LibraryLayerCanvasTests: XCTestCase {
                 let xml = message["data"] as? String ?? ""
                 XCTAssertTrue(xml.contains("feGaussianBlur"))
                 XCTAssertTrue(xml.contains("data-gaia-link"))
+                XCTAssertTrue(xml.contains("translate(3 0)"))
+                XCTAssertTrue(xml.contains(">Edited title</text>"))
                 XCTAssertEqual(xml.components(separatedBy: "translate(8 0)").count - 1, 2)
                 exported.fulfill()
             default: break
@@ -111,10 +120,23 @@ final class LibraryLayerCanvasTests: XCTestCase {
         await fulfillment(of: [opened], timeout: 30)
         let web = try XCTUnwrap(browser)
         _ = try await web.evaluateJavaScript("""
-            document.getElementById('link').click();
             const picker = document.getElementById('layer');
-            picker.selectedIndex = 1;
-            picker.dispatchEvent(new Event('change'));
+            const options = Array.from(picker.options);
+            const selectLabel = label => {
+              const option = options.find(item => item.text.includes(label));
+              if (!option) throw Error('Missing layer: ' + label);
+              picker.value = option.value;
+              picker.dispatchEvent(new Event('change'));
+            };
+            if (options.some(item => item.text === 'subject lamp')) throw Error('Template group is selectable');
+            if (Number(picker.value) < 6) throw Error('A definition was selected on open');
+            selectLabel('Studio');
+            const title = document.getElementById('textValue');
+            title.value = 'Edited title';
+            title.dispatchEvent(new Event('change'));
+            selectLabel('glow');
+            document.getElementById('link').click();
+            selectLabel('pendant lamp');
             const offset = document.getElementById('x');
             offset.value = '8';
             offset.dispatchEvent(new Event('change'));

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-DnUMiv/48X/8dUQzHhM1N2XfghNIyBcA9X4JhbK4ifc='; style-src 'sha256-+rtKKiyED/5kPwdlGoW6IWA0DbsgqQyXcCe9SM6kFLU='; img-src blob: data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-X1HdmwoRk+Pb9hbqvPOCYYILYauW7t8sItoZEovO2s8='; style-src 'sha256-+rtKKiyED/5kPwdlGoW6IWA0DbsgqQyXcCe9SM6kFLU='; img-src blob: data:; base-uri 'none'; form-action 'none'">
 <title>Edit layers</title>
 <style>
 :root {
@@ -533,6 +533,30 @@ function showImage(state) {
   if (previous) URL.revokeObjectURL(previous);
 }
 
+function isDefinition(index) {
+  return !!scene.elements[index].closest('defs');
+}
+
+// A referenced title can be edited in place. Moving or linking always targets the painted instance.
+function referencedTitle(index) {
+  const element = scene.elements[index];
+  const uses = element.localName === 'use' ? [element] : Array.from(element.querySelectorAll('use'));
+  if (!uses.length) return;
+  const titles = new Set();
+  for (const use of uses) {
+    const id = use.getAttribute('href')?.slice(1);
+    const template = id && scene.elements.find(candidate => candidate.id === id);
+    if (!template || template.querySelector('image,path,rect,polygon,circle,ellipse,line,polyline')) return;
+    const texts = template.localName === 'text' ? [template] : Array.from(template.querySelectorAll('text'));
+    if (texts.length !== 1) return;
+    const text = texts[0].querySelector('tspan') || texts[0];
+    const layer = scene.layers.find(item => scene.elements[item.index] === text && item.text !== undefined);
+    if (!layer) return;
+    titles.add(layer.index);
+  }
+  if (titles.size === 1) return titles.values().next().value;
+}
+
 function setFields() {
   const layer = scene.layers.find(item => item.index === selected);
   const current = edits[selected] || {};
@@ -545,12 +569,16 @@ function setFields() {
   context.fillStyle = current.color || layer.paint || '#000000';
   const hex = /^#[0-9a-f]{6}$/i.test(context.fillStyle) ? context.fillStyle : '#000000';
   byId('color').value = byId('hex').value = hex;
-  for (const axis of ['x', 'y']) byId(axis).value = String(current[axis] ?? 0);
+  const definition = isDefinition(selected);
+  for (const axis of ['x', 'y']) {
+    byId(axis).value = String(current[axis] ?? 0);
+    byId(axis).disabled = definition;
+  }
   const group = peers(edits, selected).filter(index => index !== selected);
   const companions = scene.layers.filter(item => group.includes(item.index)).map(item => item.label);
   byId('group').textContent = companions.length ? 'Linked to ' + companions.join(', ') : '';
   byId('unlink').hidden = !group.length;
-  byId('link').disabled = !!scene.elements[selected].closest('defs');
+  byId('link').disabled = definition;
   byId('link').textContent = linking ? 'Cancel linking' : 'Link layers';
   byId('undo').disabled = !undoStack.length;
 }
@@ -608,10 +636,19 @@ function open({svg, edits: draft}) {
     }
     edits = savedEdits = restored;
     submitted = undefined;
-    selected = scene.layers[0].index;
+    const rendered = scene.layers.filter(item => !isDefinition(item.index));
+    const properties = scene.layers.filter(item => isDefinition(item.index) && (item.text !== undefined || item.paintAttribute));
+    if (!rendered.length) throw new Error('No rendered layers.');
+    selected = rendered[0].index;
     undoStack = [];
     linking = false;
-    picker.replaceChildren(...scene.layers.map(item => new Option(item.label, String(item.index))));
+    picker.replaceChildren(...rendered.map(item => new Option(item.label, String(item.index))));
+    if (properties.length) {
+      const group = document.createElement('optgroup');
+      group.label = 'Referenced text and colors';
+      group.append(...properties.map(item => new Option(item.label, String(item.index))));
+      picker.append(group);
+    }
     byId('editor').hidden = byId('actions').hidden = false;
     byId('error').textContent = '';
     byId('save').disabled = false;
@@ -671,13 +708,13 @@ function applyColor(event) {
 byId('hex').onchange = byId('color').onchange = applyColor;
 for (const axis of ['x', 'y']) byId(axis).onchange = event => {
   const value = event.target.valueAsNumber;
-  if (!Number.isFinite(value)) { setFields(); return; }
+  if (isDefinition(selected) || !Number.isFinite(value)) { setFields(); return; }
   const delta = value - (edits[selected]?.[axis] || 0);
   commit(moveLayers(scene, edits, selected, axis === 'x' ? delta : 0, axis === 'y' ? delta : 0, true));
 };
 surface.onkeydown = event => {
   const vector = {ArrowLeft:[-1,0], ArrowRight:[1,0], ArrowUp:[0,-1], ArrowDown:[0,1]}[event.key];
-  if (!vector) return;
+  if (!vector || isDefinition(selected)) return;
   event.preventDefault();
   const step = event.shiftKey ? 10 : 1;
   commit(moveLayers(scene, edits, selected, step * vector[0], step * vector[1]));
@@ -693,7 +730,7 @@ surface.onpointerdown = async event => {
   gesture = current;
   surface.setPointerCapture(event.pointerId);
   try {
-    const hit = await pickLayer(scene, edits, (start.x-area.left)/area.width, (start.y-area.top)/area.height, controller.signal, linking);
+    const hit = await pickLayer(scene, edits, (start.x-area.left)/area.width, (start.y-area.top)/area.height, controller.signal, true);
     if (gesture !== current || hit === undefined) return;
     if (!linking) select(hit);
     const initial = edits;
@@ -704,7 +741,11 @@ surface.onpointerdown = async event => {
         return;
       }
       if (Math.hypot(current.dx,current.dy) < 3) {
-        if (current.released) showImage(edits);
+        if (current.released) {
+          const title = referencedTitle(hit);
+          if (title !== undefined) select(title);
+          showImage(edits);
+        }
         return;
       }
       const next = moveLayers(scene, initial, hit, current.dx*scene.width/area.width, current.dy*scene.height/area.height);

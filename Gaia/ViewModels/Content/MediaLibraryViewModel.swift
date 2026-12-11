@@ -62,6 +62,11 @@ final class MediaLibraryViewModel: ObservableObject {
         items.removeAll { $0.id == id }
     }
 
+    func removeFromLibrary(id: String) async throws {
+        try await mediaLibraryService.removeFromLibrary(id: id)
+        items.removeAll { $0.id == id }
+    }
+
     func receive(_ saved: [MediaItem]) {
         let ids = Set(saved.map(\.id))
         items = saved + items.filter { !ids.contains($0.id) }

@@ -205,6 +205,10 @@ struct MediaLibraryView: View {
                     try await viewModel.deleteMedia(id: item.id)
                     selectedItem = nil
                 },
+                onRemove: {
+                    try await viewModel.removeFromLibrary(id: item.id)
+                    selectedItem = nil
+                },
                 imageService: services.mediaLibraryService,
                 supportsLayerEditor: item.type == .image && imageModels.contains { $0.id == item.generationModel && $0.capabilities?.supportsLayerEditor == true },
                 onUseForEdit: {
@@ -640,6 +644,7 @@ private struct MediaDetailSheet: View {
     let onClose: () -> Void
     let onPrepareDownload: () async throws -> URL
     let onDelete: () async throws -> Void
+    let onRemove: () async throws -> Void
     let imageService: MediaLibraryService
     var supportsLayerEditor = false
     var onUseForEdit: (() -> Void)? = nil
@@ -670,7 +675,12 @@ private struct MediaDetailSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    if item.type == .image, let onUseForEdit { Button("Use for edit", action: onUseForEdit) }
+                    Menu {
+                        if item.type == .image, let onUseForEdit { Button("Use for edit", action: onUseForEdit) }
+                        Button("Remove from library") {
+                            Task { do { try await onRemove() } catch { feedbackMessage = error.localizedDescription } }
+                        }
+                    } label: { Label("Media actions", systemImage: "ellipsis.circle") }
                 }
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Close") {

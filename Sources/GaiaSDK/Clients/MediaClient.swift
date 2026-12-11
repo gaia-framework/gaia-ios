@@ -66,6 +66,11 @@ open class MediaClient: @unchecked Sendable {
         _ = try await apiClient.request("/media/\(id)", method: .DELETE)
     }
 
+    public func removeFromLibrary(id: String) async throws {
+        let path = try GaiaOperation.getMedia(id: id).path + "/library"
+        _ = try await apiClient.request(path, method: .DELETE)
+    }
+
     public func editingCapabilities() async throws -> NativeImageEditingCapabilities {
         try await apiClient.requestJSON("/images/edits/capabilities")
     }

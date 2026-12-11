@@ -61,6 +61,19 @@ final class DirectPushConfigurationTests: XCTestCase {
 
 @MainActor
 final class LibraryLayerCanvasTests: XCTestCase {
+    func testMediaProgressEndsWithTheToolAndRun() {
+        var item = MessageContentItem(type: "tool_invocation", text: nil, url: nil,
+                                      functionName: "generate_image", status: "running")
+        XCTAssertEqual(ChatContentVisibility.generationProgress(item), "Generating image…")
+        item.functionName = "generate_video"
+        XCTAssertEqual(ChatContentVisibility.generationProgress(item), "Generating video…")
+        item.status = "completed"
+        XCTAssertNil(ChatContentVisibility.generationProgress(item))
+        item.status = "executing"
+        item.terminalRunStatus = .cancelled
+        XCTAssertNil(ChatContentVisibility.generationProgress(item))
+    }
+
     func testNativeCanvasOpensPassiveLayersLinksAndExports() async throws {
         let svg = """
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 100">
@@ -90,10 +103,11 @@ final class LibraryLayerCanvasTests: XCTestCase {
         }, onError: { XCTFail($0) })
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
+        let previous = scene.keyWindow
         let controller = UIHostingController(rootView: view)
         window.rootViewController = controller
-        window.isHidden = false
-        defer { window.isHidden = true }
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; previous?.makeKey() }
         await fulfillment(of: [opened], timeout: 30)
         let web = try XCTUnwrap(browser)
         _ = try await web.evaluateJavaScript("""
@@ -107,7 +121,14 @@ final class LibraryLayerCanvasTests: XCTestCase {
             document.getElementById('svg').click();
             """)
         await fulfillment(of: [exported], timeout: 10)
-        let image = try await web.takeSnapshot(configuration: nil)
+        _ = try await web.callAsyncJavaScript("""
+            await document.getElementById('picture').decode();
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            return document.getElementById('picture').naturalWidth;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        let configuration = WKSnapshotConfiguration()
+        configuration.afterScreenUpdates = true
+        let image = try await web.takeSnapshot(configuration: configuration)
         let attachment = XCTAttachment(image: image)
         attachment.name = "Linked lamp and glow in iOS WebKit"
         attachment.lifetime = .keepAlways

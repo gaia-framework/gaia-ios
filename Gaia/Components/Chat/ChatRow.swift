@@ -515,6 +515,9 @@ struct ChatRow: View {
                 if settingsManager.showToolInvocations || item.hasPendingToolApproval {
                     ToolInvocationContentView(item: item, onApprovalDecision: realtimeToolApprovalDecisionAction)
                 }
+                if message.isPending, let progress = ChatContentVisibility.generationProgress(item) {
+                    ProgressView(progress).font(.subheadline)
+                }
                 if let heading = ImageResultProjection.heading(item) {
                     Text(heading).font(.subheadline.weight(.semibold))
                     ForEach(ImageResultProjection.images(item)) { reference in

@@ -1205,6 +1205,72 @@ final class AccountDeleteHTTPTests: ConfiguredServerTestCase {
     }
 }
 
+@MainActor
+final class MemoryManagementTests: XCTestCase {
+    private func model() throws -> MemoryManagementViewModel {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubDeviceURLProtocol.self]
+        let endpoint = try XCTUnwrap(URL(string: "https://example.invalid/api/v1"))
+        let client = GaiaClient(endpoint: endpoint, session: URLSession(configuration: config)) { _ in "fixture" }
+        return MemoryManagementViewModel(memoryService: MemoryService(apiClient: client), projects: ProjectsClient(api: client))
+    }
+
+    func testFailedSearchDoesNotRetainActionsOrCursorFromPreviousResults() async throws {
+        let model = try model()
+        defer { StubDeviceURLProtocol.handler = nil }
+        StubDeviceURLProtocol.handler = { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            if request.url?.query?.contains("query=") == true { return (500, Data()) }
+            return (200, Data(#"{"memories":[{"id":"a","content":"Original","userId":"qa"}],"total":2,"nextCursor":"more"}"#.utf8))
+        }
+        await model.loadFirstPage()
+        XCTAssertTrue(model.canClearSaved)
+        model.searchText = "new"
+        XCTAssertTrue(model.searchPending)
+        XCTAssertFalse(model.canClearSaved)
+        await model.loadMore()
+        await model.clearAllMemories()
+        await model.applySearch()
+        XCTAssertNotNil(model.pageErrorMessage)
+        XCTAssertNil(model.nextCursor)
+        XCTAssertTrue(model.memories.isEmpty)
+        XCTAssertEqual(model.total, 0)
+        XCTAssertEqual(model.allTotal, 2)
+        XCTAssertFalse(model.canClearSaved)
+        await model.clearSearch()
+        XCTAssertEqual(model.memories.map(\.id), ["a"])
+        XCTAssertTrue(model.canClearSaved)
+    }
+
+    func testOrganizingScopeOnlyAffectsItsOwnReceipt() async throws {
+        let model = try model()
+        defer { StubDeviceURLProtocol.handler = nil }
+        StubDeviceURLProtocol.handler = { request in
+            let body: String
+            switch request.url?.lastPathComponent {
+            case "chat-default": body = #"{"fresh":false}"#
+            case "learning": body = #"{"enabled":true,"available":true}"#
+            case "projects": body = #"[{"id":"sky","name":"Orchid","revision":1,"pinned":false,"memoryMode":"default"}]"#
+            case "learned", "memories": body = #"{"memories":[],"total":0}"#
+            case "organize": body = #"{"queued":1}"#
+            default: return (404, Data())
+            }
+            return (200, Data(body.utf8))
+        }
+        await model.refresh()
+        XCTAssertEqual(model.organizeScope, "Personal")
+        await model.organize()
+        XCTAssertEqual(model.organizeReceipt, "Personal · 1 pending memory prioritized.")
+        model.organizeProject = "sky"
+        XCTAssertNil(model.organizeReceipt)
+        XCTAssertEqual(model.organizeScope, "Orchid")
+        await model.organize()
+        XCTAssertEqual(model.organizeReceipt, "Orchid · 1 pending memory prioritized.")
+        XCTAssertEqual(model.freshDefault, false)
+        XCTAssertEqual(model.learningPreference?.enabled, true)
+    }
+}
+
 final class ConnectedDeviceHTTPTests: ConfiguredServerTestCase {
     private var oldToken: String?
     override func setUp() {

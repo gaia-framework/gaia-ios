@@ -24,8 +24,15 @@ final class MemoryManagementViewModel: ObservableObject {
     private var loadGeneration = 0
     private var summaryGeneration = 0
 
-    var hasLoaded: Bool {
-        !memories.isEmpty || total > 0 || pageErrorMessage != nil
+    var searchPending: Bool { trimmedSearchText != activeQuery }
+
+    var canClearSaved: Bool {
+        !searchPending && activeQuery.isEmpty && allTotal > 1 && pageErrorMessage == nil &&
+            !isLoading && !isLoadingMore && !isMutating
+    }
+
+    var organizeScope: String {
+        projects.first { $0.id == organizeProject }?.name ?? "Personal"
     }
 
     var isMutating: Bool {
@@ -216,6 +223,12 @@ final class MemoryManagementViewModel: ObservableObject {
 
     func loadFirstPage(query: String? = nil) async {
         let resolvedQuery = query ?? trimmedSearchText
+        if resolvedQuery != activeQuery {
+            // A failed search must never expose actions or a cursor from the previous query.
+            memories = []
+            nextCursor = nil
+            total = 0
+        }
         activeQuery = resolvedQuery
         loadGeneration += 1
         let generation = loadGeneration
@@ -248,7 +261,7 @@ final class MemoryManagementViewModel: ObservableObject {
     }
 
     func loadMore() async {
-        guard let cursor = nextCursor, !cursor.isEmpty, !isLoadingMore, !isMutating else { return }
+        guard let cursor = nextCursor, !cursor.isEmpty, !searchPending, !isLoading, !isLoadingMore, !isMutating else { return }
         loadGeneration += 1
         let generation = loadGeneration
         isLoadingMore = true
@@ -372,6 +385,7 @@ final class MemoryManagementViewModel: ObservableObject {
     }
 
     func clearAllMemories() async {
+        guard canClearSaved else { return }
         busyMemoryId = "clear"
         mutationErrorMessage = nil
         loadGeneration += 1

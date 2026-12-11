@@ -197,13 +197,17 @@ final class GaiaUITests: XCTestCase {
         waitFor(learning, value: "0")
         tapSwitch(learning)
         waitFor(learning, value: "1")
-        let disclosure = app.buttons["Review learned memories"].firstMatch
-        XCTAssertTrue(disclosure.waitForExistence(timeout: 8))
-        disclosure.tap()
+        let review = app.buttons["Review learned memories"].firstMatch
+        XCTAssertTrue(review.waitForExistence(timeout: 8))
+        review.tap()
+        XCTAssertTrue(app.buttons["Show pinned memories"].waitForExistence(timeout: 8))
         app.buttons["memory.learned.actions"].firstMatch.tap()
         let pin = app.buttons["Pin"].firstMatch
         XCTAssertTrue(pin.waitForExistence(timeout: 8))
         pin.tap()
+        app.buttons["Show pinned memories"].tap()
+        XCTAssertTrue(app.buttons["Show all memories"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["memory.learned.actions"].firstMatch.waitForExistence(timeout: 8))
         app.buttons["memory.learned.actions"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Unpin"].firstMatch.waitForExistence(timeout: 8))
     }

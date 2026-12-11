@@ -59,12 +59,17 @@ struct ChatSettingsView: View {
                 
                 Section {
                     if let fresh = viewModel.fresh {
-                        Toggle("Fresh chat", isOn: Binding(
+                        Toggle(isOn: Binding(
                             get: { fresh }, set: { value in Task { await viewModel.saveFresh(value) } }
-                        ))
+                        )) {
+                            HStack {
+                                Text("Fresh chat")
+                                if viewModel.savingFresh { ProgressView().controlSize(.small) }
+                            }
+                        }
                         .disabled(viewModel.isLoading || viewModel.savingFresh || viewModel.isSavingDelegation)
                     } else if viewModel.isLoading {
-                        ProgressView("Checking memory…")
+                        ProgressView(viewModel.savingFresh ? "Updating memory setting…" : "Checking memory…")
                     } else {
                         Text("Fresh setting unavailable").foregroundStyle(.secondary)
                         Button("Refresh memory setting") { viewModel.fetchChatSettings() }
@@ -81,7 +86,7 @@ struct ChatSettingsView: View {
                 } header: {
                     Text("Memory")
                 } footer: {
-                    Text("A Fresh chat keeps its transcript and authored personality. It does not recall other chats, use a learned identity, or add experiences to a journal. Turning Fresh off makes this chat available for recall again.")
+                    Text("Fresh chats keep their history and the personality you set. GAIA won’t use memories or a learned identity, save new memories, or add journal entries. Turn Fresh off to allow recall again.")
                 }
 
                 Section("Subagents") {

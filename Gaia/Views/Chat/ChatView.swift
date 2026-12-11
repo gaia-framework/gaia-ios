@@ -378,7 +378,14 @@ struct ChatView: View {
                             Text("Use memory").tag(false as Bool?)
                         }
                     } footer: {
-                        Text("Fresh chats stay in history but don’t use or add memories.")
+                        switch viewModel.draftFresh {
+                        case true:
+                            Text("This chat will stay in history without using or adding memories.")
+                        case false:
+                            Text("This chat can use memories. Your learning preference still applies.")
+                        case nil:
+                            Text("Your Fresh chat default in Memory applies here. Choose a different setting for this chat only.")
+                        }
                     }
                     Section {
                         if viewModel.draftAssistant == nil {

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-DnUMiv/48X/8dUQzHhM1N2XfghNIyBcA9X4JhbK4ifc='; style-src 'sha256-kgtQOLXeiMca4RiV0yvn6D3UWtLoFJD6yVbPvGYX3ak='; img-src blob: data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-DnUMiv/48X/8dUQzHhM1N2XfghNIyBcA9X4JhbK4ifc='; style-src 'sha256-+rtKKiyED/5kPwdlGoW6IWA0DbsgqQyXcCe9SM6kFLU='; img-src blob: data:; base-uri 'none'; form-action 'none'">
 <title>Edit layers</title>
 <style>
 :root {
@@ -135,7 +135,10 @@ footer {
   footer { padding-inline: .75rem; }
   #status:not(:empty) { flex-basis: 100%; }
 }
-@media (pointer: coarse) { button, input, select { min-height: 2.75rem; } }
+@media (pointer: coarse) {
+  button, input, select { min-height: 2.75rem; }
+  input, select { font-size: max(1rem, 16px); }
+}
 @media (max-width: 22rem) {
   .commands { width: 100%; gap: .35rem; }
   .commands button { flex: 1; padding-inline: .25rem; font-size: .9rem; }

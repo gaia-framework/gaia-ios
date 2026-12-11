@@ -23,7 +23,7 @@ struct LibraryImageUpload: View {
     @State private var photos: [PhotosPickerItem] = []
     @State private var busy = false
     @State private var error: String?
-    private let byteLimit = 20 * 1024 * 1024
+    nonisolated private static let byteLimit = 20 * 1024 * 1024
 
     var body: some View {
         NavigationStack {
@@ -31,7 +31,7 @@ struct LibraryImageUpload: View {
                 Section {
                     Button("Choose files", systemImage: "folder") { pickingFiles = true }
                     PhotosPicker(selection: $photos, maxSelectionCount: max(1, min(50, (maximumCount ?? 50) - entries.count)),
-                                 matching: .images, preferredItemEncoding: .current) {
+                                 matching: .images, preferredItemEncoding: .compatible) {
                         Label("Choose photos", systemImage: "photo.on.rectangle")
                     }
                     PasteButton(supportedContentTypes: [.png, .jpeg, .webP]) { providers in
@@ -44,6 +44,9 @@ struct LibraryImageUpload: View {
                         VStack(alignment: .leading) {
                             HStack {
                                 TextField("File name", text: $entry.name)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .submitLabel(.done)
                                 Text("." + entry.suffix).foregroundStyle(.secondary)
                             }
                             if let failure = entry.failure { Text(failure).font(.caption).foregroundStyle(.red) }
@@ -51,32 +54,39 @@ struct LibraryImageUpload: View {
                         Button("Remove", systemImage: "minus.circle", role: .destructive) {
                             remove(entry)
                         }.labelStyle(.iconOnly).buttonStyle(.borderless)
+                            .accessibilityLabel("Remove " + entry.name)
                     }
                 }.disabled(busy)
                 if let error { Text(error).foregroundStyle(.red) }
-                if busy { ProgressView() }
+                if busy { ProgressView("Processing images…") }
             }
+            .gaiaReadableListContent()
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Upload images")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() }.disabled(busy) }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { Task { await save() } }.disabled(entries.isEmpty || busy)
                 }
             }
-            .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.png, .jpeg, .webP], allowsMultipleSelection: true) { result in
-                do {
+            .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.png, .jpeg, .webP], allowsMultipleSelection: maximumCount != 1) { result in
+                switch result {
+                case .success(let urls):
+                    busy = true
                     error = nil
-                    let urls = try result.get()
-                    for url in urls {
-                        let scoped = url.startAccessingSecurityScopedResource()
-                        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                        do {
-                            let length = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
-                            guard let length, length <= byteLimit else { throw uploadError("Images must be 20 MB or smaller.") }
-                            try add(Data(contentsOf: url, options: .mappedIfSafe), name: url.lastPathComponent)
-                        } catch { self.error = error.localizedDescription }
+                    Task {
+                        defer { busy = false }
+                        for url in urls {
+                            do { try await add(.file(url)) }
+                            catch { self.error = error.localizedDescription }
+                        }
                     }
-                } catch { self.error = error.localizedDescription }
+                case .failure(let failure):
+                    if (failure as? CocoaError)?.code != .userCancelled {
+                        error = failure.localizedDescription
+                    }
+                }
             }
             .onChange(of: photos) { _, chosen in
                 guard !chosen.isEmpty else { return }
@@ -87,7 +97,7 @@ struct LibraryImageUpload: View {
                     for photo in chosen {
                         do {
                             guard let data = try await photo.loadTransferable(type: Data.self) else { throw NativeImageError.unavailable }
-                            try add(data, name: "Photo")
+                            try await add(.bytes(data, "Photo"))
                         } catch { self.error = error.localizedDescription }
                     }
                 }
@@ -97,7 +107,7 @@ struct LibraryImageUpload: View {
         .onDisappear { for entry in entries { try? FileManager.default.removeItem(at: entry.file) } }
     }
 
-    private func uploadError(_ message: String) -> NSError {
+    nonisolated private static func uploadError(_ message: String) -> NSError {
         NSError(domain: "LibraryImageUpload", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
     }
 
@@ -114,21 +124,47 @@ struct LibraryImageUpload: View {
                         else { continuation.resume(throwing: failure ?? NativeImageError.invalid) }
                     }
                 }
-                try add(data, name: provider.suggestedName ?? "Pasted image")
+                try await add(.bytes(data, provider.suggestedName ?? "Pasted image"))
             } catch { self.error = error.localizedDescription }
         }
     }
 
-    private func add(_ data: Data, name: String) throws {
-        guard entries.count < (maximumCount ?? Int.max) else { throw uploadError("The reference limit has been reached.") }
+    private enum Source: Sendable {
+        case file(URL)
+        case bytes(Data, String)
+    }
+
+    private func add(_ source: Source) async throws {
+        guard entries.count < (maximumCount ?? Int.max) else {
+            throw Self.uploadError("The reference limit has been reached.")
+        }
+        let entry = try await Self.prepare(source)
+        entries.append(entry)
+    }
+
+    // Keep file access, ImageIO validation and thumbnail decoding off the main actor.
+    nonisolated private static func prepare(_ source: Source) async throws -> Entry {
+        switch source {
+        case .file(let url):
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let length = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            guard let length, length <= byteLimit else { throw uploadError("Images must be 20 MB or smaller.") }
+            return try stage(Data(contentsOf: url, options: .mappedIfSafe), name: url.lastPathComponent)
+        case .bytes(let data, let name):
+            return try stage(data, name: name)
+        }
+    }
+
+    nonisolated private static func stage(_ data: Data, name: String) throws -> Entry {
         guard data.count <= byteLimit else { throw uploadError("Images must be 20 MB or smaller.") }
         let original = try OriginalNativeImage.validated(data: data, mimeType: nil, fileName: name)
-        let thumbnail = try original.preview(maximumDimension: 100)
+        let thumbnail = try original.preview(maximumDimension: 162)
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try original.data.write(to: file, options: [.atomic, .completeFileProtection])
         let base = (name as NSString).deletingPathExtension
-        entries.append(Entry(file: file, mime: original.mimeType, suffix: (original.fileName as NSString).pathExtension,
-                             preview: UIImage(cgImage: thumbnail), name: base.isEmpty ? "Image" : String(base.prefix(160))))
+        return Entry(file: file, mime: original.mimeType, suffix: (original.fileName as NSString).pathExtension,
+                     preview: UIImage(cgImage: thumbnail), name: base.isEmpty ? "Image" : String(base.prefix(160)))
     }
 
     private func remove(_ entry: Entry) {
@@ -147,7 +183,7 @@ struct LibraryImageUpload: View {
                 let stem = String(entry.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(160))
                 let suffix = "." + entry.suffix
                 let name = stem.lowercased().hasSuffix(suffix) ? stem : (stem.isEmpty ? "Image" : stem) + suffix
-                let item = try await service.uploadImage(data: Data(contentsOf: entry.file), mimeType: entry.mime, fileName: name)
+                let item = try await service.uploadImage(data: Data(contentsOf: entry.file, options: .mappedIfSafe), mimeType: entry.mime, fileName: name)
                 guard service.authorizationGeneration == authority else { return }
                 onSaved(item)
                 remove(entry)

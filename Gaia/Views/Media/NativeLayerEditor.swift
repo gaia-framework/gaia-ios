@@ -43,6 +43,8 @@ struct NativeLayerEditor: View {
     @State private var shareURL: IdentifiableURL?
     @State private var original = false
     @State private var busy = true
+    @State private var preparing = false
+    @State private var restoredFromDisk = false
     @State private var dirty = false
     @State private var confirmClose = false
     @State private var error: String?
@@ -51,9 +53,9 @@ struct NativeLayerEditor: View {
     var body: some View {
         NavigationStack {
             VStack {
-                if busy { ProgressView("Opening layers…") }
+                if busy { ProgressView(preparing ? "Preparing editable layers…" : "Opening layers…") }
                 if let initial {
-                    LayerCanvas(draft: initial, onMessage: handle, onError: { error = $0 })
+                    LayerCanvas(draft: initial, saveOnOpen: !restoredFromDisk, onMessage: handle, onError: { error = $0 })
                 } else if !busy {
                     SavedImageView(reference: SavedImageReference(mediaId: item.id), service: service, showActions: false, maximumHeight: 300)
                     Button("Prepare editable layers") { Task { await prepare() } }.buttonStyle(.borderedProminent)
@@ -63,7 +65,7 @@ struct NativeLayerEditor: View {
             .navigationTitle("Edit layers").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { if dirty { confirmClose = true } else { dismiss() } }
+                    Button("Close") { if dirty { confirmClose = true } else { dismiss() } }.disabled(preparing)
                 }
             }
             .confirmationDialog("Discard unsaved edits?", isPresented: $confirmClose) {
@@ -71,12 +73,21 @@ struct NativeLayerEditor: View {
                 Button("Keep editing", role: .cancel) {}
             }
             .sheet(isPresented: $original) {
-                SavedImageView(reference: SavedImageReference(mediaId: item.id), service: service, showActions: false, maximumHeight: 720)
+                NavigationStack {
+                    SavedImageView(reference: SavedImageReference(mediaId: item.id), service: service, showActions: false, maximumHeight: 720)
+                        .navigationTitle("Original image")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Close") { original = false }
+                            }
+                        }
+                }
             }
             .sheet(item: $shareURL, onDismiss: cleanExport) { file in LibraryShareSheet(items: [file.url]) }
             .task { await restore() }
         }
-        .interactiveDismissDisabled(dirty)
+        .interactiveDismissDisabled(dirty || preparing)
         .onDisappear { cleanExport() }
     }
 
@@ -98,6 +109,7 @@ struct NativeLayerEditor: View {
                 let data = try Data(contentsOf: url)
                 guard let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw NativeImageError.invalid }
                 initial = try LayerDraft(value)
+                restoredFromDisk = true
             }
         } catch { self.error = "Local draft unavailable. You can still prepare and export layers." }
         busy = false
@@ -105,8 +117,8 @@ struct NativeLayerEditor: View {
 
     private func prepare() async {
         guard !busy, authority == service.authorizationGeneration else { return }
-        busy = true; error = nil
-        defer { busy = false }
+        busy = true; preparing = true; error = nil
+        defer { busy = false; preparing = false }
         do {
             let svg = try await service.createLayerDocument(sourceMediaId: item.id)
             guard authority == service.authorizationGeneration else { return }
@@ -149,8 +161,53 @@ struct NativeLayerEditor: View {
     }
 }
 
+// WebKit on iOS can focus a canvas button without forwarding hardware arrow keys.
+private final class LayerKeyboardWebView: WKWebView {
+    private var canvasFocused = false
+
+    func setCanvasFocus(_ focused: Bool) {
+        canvasFocused = focused
+        if focused {
+            becomeFirstResponder()
+        } else if isFirstResponder {
+            resignFirstResponder()
+        }
+    }
+
+    override var canBecomeFirstResponder: Bool { true }
+
+    override var keyCommands: [UIKeyCommand]? {
+        guard canvasFocused && isFirstResponder else { return super.keyCommands }
+        let arrows = [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow,
+                      UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow]
+        return (super.keyCommands ?? []) + arrows.flatMap { arrow in
+            [UIKeyModifierFlags(), .shift].map { flags in
+                let command = UIKeyCommand(input: arrow, modifierFlags: flags, action: #selector(nudge(_:)))
+                command.wantsPriorityOverSystemBehavior = true
+                return command
+            }
+        }
+    }
+
+    @objc private func nudge(_ command: UIKeyCommand) {
+        let step = command.modifierFlags.contains(.shift) ? 10 : 1
+        let dx: Int
+        let dy: Int
+        switch command.input {
+        case UIKeyCommand.inputLeftArrow: (dx, dy) = (-step, 0)
+        case UIKeyCommand.inputRightArrow: (dx, dy) = (step, 0)
+        case UIKeyCommand.inputUpArrow: (dx, dy) = (0, -step)
+        case UIKeyCommand.inputDownArrow: (dx, dy) = (0, step)
+        default: return
+        }
+        callAsyncJavaScript("window.gaiaLayers.nudge(dx, dy)", arguments: ["dx": dx, "dy": dy],
+                            in: nil, in: .page, completionHandler: nil)
+    }
+}
+
 struct LayerCanvas: UIViewRepresentable {
     let draft: LayerDraft
+    var saveOnOpen = true
     let onMessage: ([String: Any], WKWebView) -> Void
     let onError: (String) -> Void
 
@@ -159,7 +216,7 @@ struct LayerCanvas: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.userContentController.add(context.coordinator, name: "gaiaLayers")
-        let web = WKWebView(frame: .zero, configuration: config)
+        let web = LayerKeyboardWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
         let rule = #"[{"trigger":{"url-filter":"^https?:"},"action":{"type":"block"}},{"trigger":{"url-filter":"^wss?:"},"action":{"type":"block"}},{"trigger":{"url-filter":"^file:"},"action":{"type":"block"}}]"#
         WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "GaiaOfflineLayers-v1", encodedContentRuleList: rule) { [weak web] rules, _ in
@@ -200,15 +257,20 @@ struct LayerCanvas: UIViewRepresentable {
                 opened = true
                 Task {
                     do {
+                        // Persist freshly prepared layers once. Reopening a saved draft should
+                        // not copy the entire SVG back across the bridge and rewrite the file.
                         let value = try await web.callAsyncJavaScript(
-                            "if (!window.gaiaLayers.open(documentData)) return null; return window.gaiaLayers.snapshot();",
-                            arguments: ["documentData": host.draft.dictionary], in: nil, contentWorld: .page)
+                            "if (!window.gaiaLayers.open(documentData) || !saveOnOpen) return null; return window.gaiaLayers.snapshot();",
+                            arguments: ["documentData": host.draft.dictionary, "saveOnOpen": host.saveOnOpen],
+                            in: nil, contentWorld: .page)
                         if var snapshot = value as? [String: Any] {
                             snapshot["type"] = "save"
                             host.onMessage(snapshot, web)
                         }
                     } catch { host.onError(error.localizedDescription) }
                 }
+            } else if opened && payload["type"] as? String == "canvasFocus" {
+                (web as? LayerKeyboardWebView)?.setCanvasFocus(payload["active"] as? Bool == true)
             } else if opened { host.onMessage(payload, web) }
         }
     }

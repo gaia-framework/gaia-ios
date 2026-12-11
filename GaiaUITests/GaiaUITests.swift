@@ -3658,14 +3658,22 @@ final class SelfHostedSignInTests: XCTestCase {
         while Date() < deadline && !app.buttons["Chats"].firstMatch.exists {
             if let host = choices.first(where: { $0.secureTextFields.firstMatch.exists }) {
                 let secure = host.secureTextFields.firstMatch
-                let email = host.textFields.firstMatch
+                let labeledEmail = host.textFields["Email"].firstMatch
+                let email = labeledEmail.exists ? labeledEmail : host.textFields.firstMatch
                 XCTAssertTrue(email.waitForExistence(timeout: 5))
-                secure.tap()
-                secure.typeText(password)
                 email.tap()
                 email.typeText(account)
+                // The hosted sheet can resize for the iPad keyboard while the field gains focus.
+                if (email.value as? String) != account {
+                    email.tap()
+                    email.typeKey("a", modifierFlags: .command)
+                    email.typeText(account)
+                }
+                XCTAssertTrue((email.value as? String) == account, "Expected the complete QA email in the hosted form")
+                secure.tap()
+                secure.typeText(password)
                 // Move focus off the form so the keyboard does not cover the submit control.
-                let heading = host.staticTexts["Sign in"].firstMatch
+                let heading = host.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "Sign in with email")).firstMatch
                 if heading.exists && heading.isHittable { heading.tap() }
                 host.buttons["Sign in"].firstMatch.tap()
                 break
@@ -3678,7 +3686,16 @@ final class SelfHostedSignInTests: XCTestCase {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.5))
             }
         }
-        XCTAssertTrue(app.buttons["Chats"].firstMatch.waitForExistence(timeout: 25), "The browser must return to the signed-in app")
+        let chats = app.buttons["Chats"].firstMatch
+        let returnDeadline = Date().addingTimeInterval(25)
+        while !chats.exists && Date() < returnDeadline {
+            if let host = ([system] + choices).first(where: { $0.buttons["Not Now"].firstMatch.isHittable }) {
+                host.buttons["Not Now"].firstMatch.tap()
+            } else {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+            }
+        }
+        XCTAssertTrue(chats.exists, "The browser must return to the signed-in app")
 
         if let wording = environment["GAIA_QA_IDENTITY_SEARCH"],
            let correction = environment["GAIA_QA_IDENTITY_CORRECTION"] {

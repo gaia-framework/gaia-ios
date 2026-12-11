@@ -61,6 +61,16 @@ final class DirectPushConfigurationTests: XCTestCase {
 
 @MainActor
 final class LibraryLayerCanvasTests: XCTestCase {
+    func testCustomImageDimensionsUseAdvertisedLimits() {
+        let limits = NativeImageModelCapabilities.CustomSize(multiple: 16, maxEdge: 5792, minPixels: 262144,
+                                                            maxPixels: 4194304, maxAspectRatio: 8)
+        XCTAssertEqual(NativeImageModelCapabilities.CustomSize.normalized(" 1024 × 512 "), "1024x512")
+        XCTAssertNil(limits.validationMessage(for: "1024 × 512"))
+        for dimensions in ["", "1024x", "0x0", "1025x512", "8192x1024", "16x16", "4096x4096", "4096x128"] {
+            XCTAssertNotNil(limits.validationMessage(for: dimensions), dimensions)
+        }
+    }
+
     func testMediaProgressEndsWithTheToolAndRun() {
         var item = MessageContentItem(type: "tool_invocation", text: nil, url: nil,
                                       functionName: "generate_image", status: "running")
@@ -79,7 +89,7 @@ final class LibraryLayerCanvasTests: XCTestCase {
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 100">
           <defs>
             <g id="subject-lamp"><circle cx="22" cy="22" r="9" fill="#ffffff"/></g>
-            <text id="title" x="65" y="60">Studio</text>
+            <text id="title" x="65" y="60" fill="#111111">Studio</text>
             <filter id="soft"><feGaussianBlur stdDeviation="3"/></filter>
           </defs>
           <rect id="glow" x="10" y="10" width="25" height="25" fill="#ffa500" filter="url(#soft)"/>
@@ -90,6 +100,7 @@ final class LibraryLayerCanvasTests: XCTestCase {
         """
         let opened = expectation(description: "Native bridge receives sanitized scene")
         let exported = expectation(description: "Native bridge receives edited SVG")
+        let pngExported = expectation(description: "Edited scene exported as PNG")
         var browser: WKWebView?
         // Older editors could save a movement on the definition at DOM index 1.
         let draft = try LayerDraft(svg: svg, edits: ["1": ["x": 3]])
@@ -99,13 +110,17 @@ final class LibraryLayerCanvasTests: XCTestCase {
                 XCTAssertFalse((message["svg"] as? String)?.contains("<script") ?? true)
                 browser = web
                 opened.fulfill()
+            case "export" where message["format"] as? String == "png":
+                let data = Data(base64Encoded: message["data"] as? String ?? "")
+                XCTAssertNotNil(data.flatMap { UIImage(data: $0) })
+                pngExported.fulfill()
             case "export":
                 let xml = message["data"] as? String ?? ""
                 XCTAssertTrue(xml.contains("feGaussianBlur"))
                 XCTAssertTrue(xml.contains("data-gaia-link"))
                 XCTAssertTrue(xml.contains("translate(3 0)"))
                 XCTAssertTrue(xml.contains(">Edited title</text>"))
-                XCTAssertEqual(xml.components(separatedBy: "translate(8 0)").count - 1, 2)
+                XCTAssertEqual(xml.components(separatedBy: "translate(9 0)").count - 1, 2)
                 exported.fulfill()
             default: break
             }
@@ -140,9 +155,36 @@ final class LibraryLayerCanvasTests: XCTestCase {
             const offset = document.getElementById('x');
             offset.value = '8';
             offset.dispatchEvent(new Event('change'));
+            document.getElementById('surface').dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowRight', bubbles:true}));
             document.getElementById('svg').click();
             """)
         await fulfillment(of: [exported], timeout: 10)
+        // Select the text layer, edit its wording and fill, and undo only the color.
+        let restoredText = try await web.callAsyncJavaScript("""
+            const byId = id => document.getElementById(id);
+            function change(id, value) {
+              const field = byId(id);
+              field.value = value;
+              field.dispatchEvent(new Event('change'));
+            }
+            const picker = byId('layer');
+            picker.value = Array.from(picker.options).find(item => item.text.includes('Studio')).value;
+            picker.dispatchEvent(new Event('change'));
+            change('textValue', 'Evening light');
+            change('hex', '#00ffaa');
+            byId('hex').dispatchEvent(new KeyboardEvent('keydown', {key:'z', metaKey:true, bubbles:true}));
+            if (byId('hex').value !== '#00ffaa') throw Error('Input undo affected the canvas');
+            document.dispatchEvent(new KeyboardEvent('keydown', {key:'z', metaKey:true, bubbles:true}));
+            const snapshot = window.gaiaLayers.snapshot();
+            if (!window.gaiaLayers.open(snapshot)) return null;
+            picker.value = Array.from(picker.options).find(item => item.text.includes('Studio')).value;
+            picker.dispatchEvent(new Event('change'));
+            return [byId('textValue').value, byId('hex').value];
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(restoredText as? [String], ["Evening light", "#111111"])
+        _ = try await web.evaluateJavaScript("document.getElementById('png').click()")
+        await fulfillment(of: [pngExported], timeout: 12)
+
         _ = try await web.callAsyncJavaScript("""
             await document.getElementById('picture').decode();
             await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -155,6 +197,32 @@ final class LibraryLayerCanvasTests: XCTestCase {
         attachment.name = "Linked lamp and glow in iOS WebKit"
         attachment.lifetime = .keepAlways
         add(attachment)
+
+        // Full-frame cutouts should move without rebuilding the image on each frame.
+        let reused = try await web.callAsyncJavaScript("""
+            const canvas = document.createElement('canvas');
+            canvas.width = canvas.height = 100;
+            canvas.getContext('2d').fillRect(10,10,40,40);
+            const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+              <defs><g id="subject"><image width="100" height="100" href="${canvas.toDataURL()}"/></g></defs>
+              <g id="glow"><use href="#subject"/></g><g id="lamp"><use href="#subject"/></g>
+            </svg>`;
+            if (!gaiaLayers.open({svg, edits:{1:{x:2},3:{link:3},5:{link:3}}})) return false;
+            const layers = [...document.querySelectorAll('#surface > .bitmap')];
+            if (layers.length !== 2) return false;
+            await Promise.all(layers.map(image => image.decode()));
+            const offsets = () => layers.map(image => image.style.transform).join('|');
+            const before = offsets();
+            gaiaLayers.nudge(5,0);
+            if (!layers.every(image => image.isConnected && image.style.transform.includes('7%'))) return false;
+            document.getElementById('undo').click();
+            if (before !== offsets()) return false;
+            // Opacity needs the full SVG renderer, including when reopening from a bitmap stack.
+            gaiaLayers.open({svg:svg.replace('id="lamp"', 'id="lamp" opacity="0.5"'), edits:{}});
+            await document.getElementById('picture').decode();
+            return layers.every(image => !image.isConnected);
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(reused as? Bool, true)
     }
 
     func testLibraryVideoNotificationResolvesOnlyOnSelectedServer() throws {

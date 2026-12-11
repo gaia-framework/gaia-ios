@@ -3,6 +3,18 @@ import SwiftUI
 import UIKit
 import AVKit
 
+extension MediaItem {
+    var libraryTitle: String {
+        let candidates = origin == .generated ? [prompt, fileName] : [fileName, prompt]
+        for candidate in candidates {
+            if let title = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                return title
+            }
+        }
+        return type.title
+    }
+}
+
 private struct MediaImageViewerContext: Identifiable, Hashable {
     let id = UUID()
     let ids: [String]
@@ -16,6 +28,7 @@ private struct MediaSharePreviewItem: Identifiable {
 
 struct MediaLibraryView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @ScaledMetric(relativeTo: .body) private var compactTileWidth: CGFloat = 148
     @ScaledMetric(relativeTo: .body) private var regularTileWidth: CGFloat = 200
     private enum SortOrder: String, CaseIterable, Identifiable {
@@ -60,10 +73,6 @@ struct MediaLibraryView: View {
         self.initialMediaId = initialMediaId
         _viewModel = StateObject(wrappedValue: MediaLibraryViewModel(services: services))
         _renders = ObservedObject(wrappedValue: services.mediaLibraryService.renders)
-    }
-
-    private var availableTypes: [MediaType] {
-        MediaType.allCases
     }
 
     private var libraryQuery: MediaLibraryViewModel.Query {
@@ -121,10 +130,8 @@ struct MediaLibraryView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                summaryHeader
+            VStack(alignment: .leading, spacing: 12) {
                 creationActions
-                toolbarSection
 
                 if viewModel.isLoading && viewModel.items.isEmpty {
                     ProgressView()
@@ -148,19 +155,19 @@ struct MediaLibraryView: View {
                 }
                 if viewModel.nextCursor != nil {
                     Button { Task { await viewModel.loadMore() } } label: {
-                        Label(viewModel.isLoading ? "Loadingâ€¦" : "Load More Media", systemImage: "arrow.down.circle")
+                        Label(viewModel.isLoading ? "Loading…" : "Load More Media", systemImage: "arrow.down.circle")
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }.disabled(viewModel.isLoading)
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 18)
+            .padding(.vertical, verticalSizeClass == .compact ? 6 : 18)
             .gaiaReadableContent(maxWidth: 1200)
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .navigationTitle("Media Library")
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $searchText, placement: .gaiaLibrary(horizontalSizeClass: horizontalSizeClass), prompt: "Prompt, model, format, origin")
+        .searchable(text: $searchText, placement: .gaiaLibrary(horizontalSizeClass: horizontalSizeClass), prompt: "Search media")
         .task {
             guard !hasLoaded else { return }
             hasLoaded = true
@@ -235,9 +242,31 @@ struct MediaLibraryView: View {
     private var creationActions: some View {
         VStack(alignment: .leading) {
             ViewThatFits(in: .horizontal) {
-                HStack { creationButtons }
-                VStack(alignment: .leading) { creationButtons }
-            }.buttonStyle(.bordered)
+                if verticalSizeClass == .compact {
+                    HStack(spacing: 16) {
+                        creationButtons(compact: true)
+                            .buttonStyle(.bordered)
+                        Spacer(minLength: 4)
+                        filterMenu
+                        sortMenu
+                    }
+                    .font(.subheadline.weight(.medium))
+                }
+                VStack(alignment: .leading, spacing: 12) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack { creationButtons(compact: false) }
+                            .controlSize(.large)
+                        HStack { creationButtons(compact: true) }
+                            .font(.subheadline.weight(.medium))
+                        Menu("Add media", systemImage: "plus") {
+                            creationButtons(compact: false)
+                        }
+                        .controlSize(.large)
+                    }
+                    .buttonStyle(.bordered)
+                    toolbarSection
+                }
+            }
             if let catalogError {
                 Button(catalogError + " Retry") { Task { await fetchModels() } }.font(.caption)
             }
@@ -256,10 +285,18 @@ struct MediaLibraryView: View {
         }
     }
 
-    @ViewBuilder private var creationButtons: some View {
-        Button("Upload images", systemImage: "square.and.arrow.up") { composer = .upload }
-        if !imageModels.isEmpty { Button("Create image", systemImage: "photo") { composer = .image } }
-        if !videoModels.isEmpty { Button("Create video", systemImage: "video") { composer = .video } }
+    @ViewBuilder
+    private func creationButtons(compact: Bool) -> some View {
+        Button(compact ? "Upload" : "Upload images", systemImage: "square.and.arrow.up") { composer = .upload }
+            .accessibilityLabel("Upload images")
+        if !imageModels.isEmpty {
+            Button(compact ? "Image" : "Create image", systemImage: "photo") { composer = .image }
+                .accessibilityLabel("Create image")
+        }
+        if !videoModels.isEmpty {
+            Button(compact ? "Video" : "Create video", systemImage: "video") { composer = .video }
+                .accessibilityLabel("Create video")
+        }
     }
 
     private func fetchModels() async {
@@ -274,11 +311,6 @@ struct MediaLibraryView: View {
     private var libraryContent: some View {
         VStack(alignment: .leading, spacing: 18) {
             if imageItems.isEmpty == false {
-                mediaSectionHeader(
-                    title: selectedType == .image ? "Images" : "Gallery",
-                    subtitle: "Tap an item to inspect details and actions."
-                )
-
                 LazyVGrid(columns: galleryColumns, spacing: 12) {
                     ForEach(imageItems) { item in
                         MediaGridTile(item: item, imageService: services.mediaLibraryService) {
@@ -289,10 +321,9 @@ struct MediaLibraryView: View {
             }
 
             if nonImageItems.isEmpty == false {
-                mediaSectionHeader(
-                    title: imageItems.isEmpty ? "Media" : "Other media",
-                    subtitle: "Audio, video, and documents stay compact for faster scanning."
-                )
+                if !imageItems.isEmpty {
+                    Text("Other media").font(.headline).accessibilityAddTraits(.isHeader)
+                }
 
                 LazyVStack(spacing: 12) {
                     ForEach(nonImageItems) { item in
@@ -305,119 +336,49 @@ struct MediaLibraryView: View {
         }
     }
 
-    private var summaryHeader: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Your media archive")
-                .font(.title2.weight(.bold))
-                .foregroundStyle(.primary)
-
-            Text(viewModel.items.isEmpty
-                 ? "Generated images and uploaded assets will appear here."
-                 : "Showing \(filteredItems.count) of \(viewModel.items.count) item\(viewModel.items.count == 1 ? "" : "s").")
-                .font(.subheadline)
-                .foregroundStyle(Color.gaiaMutedText)
-
-            HStack(spacing: 12) {
-                metricCard(title: "Items", value: "\(viewModel.items.count)", systemImage: "square.stack.3d.up")
-                metricCard(title: "Images", value: "\(viewModel.items.filter { $0.type == .image }.count)", systemImage: "photo")
-            }
-        }
-        .mediaPanelStyle(cornerRadius: 28)
-    }
-
     private var toolbarSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    filterChip(title: "All", isSelected: selectedType == nil) {
-                        selectedType = nil
-                    }
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                filterMenu
+                Spacer()
+                sortMenu
+            }
+            VStack(alignment: .leading) {
+                filterMenu
+                sortMenu
+            }
+        }
+        .font(.subheadline.weight(.medium))
+    }
 
-                    ForEach(availableTypes) { type in
-                        filterChip(title: type.title, isSelected: selectedType == type) {
-                            selectedType = type
-                        }
-                    }
+    private var filterMenu: some View {
+        Menu {
+            Picker("Media type", selection: $selectedType) {
+                Text("All media").tag(nil as MediaType?)
+                ForEach(MediaType.allCases) { type in
+                    Label(type.title, systemImage: type.systemImage).tag(Optional(type))
                 }
             }
+        } label: {
+            Label(selectedType?.title ?? "All media", systemImage: "line.3.horizontal.decrease.circle")
+                .frame(minHeight: 44)
+        }
+        .foregroundStyle(.primary)
+        .accessibilityHint("Filter by media type")
+    }
 
-            Menu {
-                Picker("Sort", selection: $sortOrder) {
-                    ForEach(SortOrder.allCases) { order in
-                        Text(order.title).tag(order)
-                    }
+    private var sortMenu: some View {
+        Menu {
+            Picker("Sort", selection: $sortOrder) {
+                ForEach(SortOrder.allCases) { order in
+                    Text(order.title).tag(order)
                 }
-            } label: {
-                Label(sortOrder.title, systemImage: "arrow.up.arrow.down")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                    )
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(Color.gaiaSurfaceBorder.opacity(0.6), lineWidth: 1)
-                    }
             }
-            .buttonStyle(.plain)
+        } label: {
+            Label(sortOrder.title, systemImage: "arrow.up.arrow.down")
+                .frame(minHeight: 44)
         }
-        .mediaPanelStyle(cornerRadius: 24)
-    }
-
-    private func metricCard(title: String, value: String, systemImage: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Image(systemName: systemImage)
-                .font(.footnote.weight(.bold))
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.headline.weight(.semibold))
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(Color.gaiaMutedText)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(uiColor: .secondarySystemGroupedBackground))
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(Color.gaiaSurfaceBorder.opacity(0.6), lineWidth: 1)
-        }
-    }
-
-    private func mediaSectionHeader(title: String, subtitle: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.headline.weight(.semibold))
-                .foregroundStyle(.primary)
-            Text(subtitle)
-                .font(.caption)
-                .foregroundStyle(Color.gaiaMutedText)
-        }
-    }
-
-    private func filterChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(isSelected ? .primary : .secondary)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(isSelected ? Color(uiColor: .tertiarySystemGroupedBackground) : Color(uiColor: .secondarySystemGroupedBackground))
-                )
-                .overlay {
-                    Capsule(style: .continuous)
-                        .stroke(Color.gaiaSurfaceBorder.opacity(isSelected ? 0.85 : 0.6), lineWidth: 1)
-                }
-        }
-        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
     }
 
     private func imageViewerContext(for item: MediaItem) -> MediaImageViewerContext? {
@@ -460,7 +421,7 @@ private struct MediaGridTile: View {
                 } else { tilePreview }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    if let name = item.fileName { Text(name).font(.caption.weight(.semibold)).lineLimit(2) }
+                    Text(item.libraryTitle).font(.caption.weight(.semibold)).lineLimit(2)
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 6) {
                             tileBadge(item.uppercaseFormat)
@@ -576,7 +537,7 @@ private struct MediaListRow: View {
                             .foregroundStyle(Color.gaiaMutedText)
                     }
 
-                    Text(item.fileName ?? item.prompt ?? item.generationModel ?? item.origin.title)
+                    Text(item.libraryTitle)
                         .font(.caption)
                         .foregroundStyle(Color.gaiaMutedText)
                         .lineLimit(2)
@@ -616,7 +577,7 @@ private struct MediaListRow: View {
         if let duration = item.duration, duration > 0 {
             entries.append(formatDuration(duration))
         }
-        return entries.joined(separator: "  â€¢  ")
+        return entries.joined(separator: "  ·  ")
     }
 
     private func formatFileSize(_ fileSize: Int?) -> String? {
@@ -653,6 +614,7 @@ private struct MediaDetailSheet: View {
     @State private var sharePreviewItem: MediaSharePreviewItem?
     @State private var feedbackMessage: String?
     @State private var isShowingDeleteConfirmation = false
+    @State private var isShowingRemoveConfirmation = false
     @State private var isShowingPlayback = false
     @State private var editingLayers = false
 
@@ -661,14 +623,11 @@ private struct MediaDetailSheet: View {
             GeometryReader { geometry in
                 let previewHeightCap = min(max(geometry.size.height * 0.3, 210), 290)
 
-                ViewThatFits(in: .vertical) {
+                ScrollView {
                     detailContent(previewHeightCap: previewHeightCap)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-
-                    ScrollView {
-                        detailContent(previewHeightCap: previewHeightCap)
-                    }
+                        .gaiaReadableContent(maxWidth: 820)
                 }
+                .scrollBounceBehavior(.basedOnSize)
             }
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
             .navigationTitle(item.type == .image ? "Media Details" : item.type.title)
@@ -677,8 +636,8 @@ private struct MediaDetailSheet: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         if item.type == .image, let onUseForEdit { Button("Use for edit", action: onUseForEdit) }
-                        Button("Remove from library") {
-                            Task { do { try await onRemove() } catch { feedbackMessage = error.localizedDescription } }
+                        Button("Remove from library", systemImage: "minus.circle", role: .destructive) {
+                            isShowingRemoveConfirmation = true
                         }
                     } label: { Label("Media actions", systemImage: "ellipsis.circle") }
                 }
@@ -696,11 +655,22 @@ private struct MediaDetailSheet: View {
             LibraryShareSheet(items: [item.url])
         }
         .sheet(isPresented: $isShowingPlayback) {
-            MediaPlaybackSheet {
+            MediaPlaybackSheet(title: item.type.title) {
                 try await MediaLibraryViewModel.prepareVideoPlayback(id: item.id, service: imageService)
             }
         }
         .fullScreenCover(isPresented: $editingLayers) { NativeLayerEditor(item: item, service: imageService) }
+        .alert("Remove from library?", isPresented: $isShowingRemoveConfirmation) {
+            Button("Remove", role: .destructive) {
+                Task {
+                    do { try await onRemove() }
+                    catch { feedbackMessage = error.localizedDescription }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This item will disappear from your media library.")
+        }
         .alert("Delete Media", isPresented: $isShowingDeleteConfirmation) {
             Button("Delete", role: .destructive) {
                 Task {
@@ -727,8 +697,6 @@ private struct MediaDetailSheet: View {
     }
 
     private func detailContent(previewHeightCap: CGFloat) -> some View {
-        VStack(alignment: .leading) {
-        if supportsLayerEditor { Button("Edit layers", systemImage: "square.3.layers.3d") { editingLayers = true }.buttonStyle(.bordered) }
         MediaCard(
             item: item,
             isDownloading: isDownloading,
@@ -737,9 +705,10 @@ private struct MediaDetailSheet: View {
             onCopyPrompt: copyPrompt,
             onDownload: { Task { await handleDownload() } },
             onDelete: { isShowingDeleteConfirmation = true },
-            imageService: imageService
+            imageService: imageService,
+            onEditLayers: supportsLayerEditor ? { editingLayers = true } : nil
         )
-        }.padding(16)
+        .padding(16)
     }
 
     private func openMedia() {
@@ -796,7 +765,7 @@ struct MediaPlaybackSheet: View {
             ZStack {
                 Color.black
                 VideoPlayer(player: model.player)
-                if model.isLoading { ProgressView("Loading videoâ€¦").tint(.white).foregroundStyle(.white) }
+                if model.isLoading { ProgressView("Loading video…").tint(.white).foregroundStyle(.white) }
                 if let message = model.errorMessage {
                     VStack(spacing: 12) {
                         Text(message).foregroundStyle(.white)
@@ -829,6 +798,7 @@ private struct MediaCard: View {
     let onDelete: () -> Void
     var imageService: MediaLibraryService? = nil
 
+    var onEditLayers: (() -> Void)? = nil
     @State private var isPromptExpanded = false
 
     private var shouldShowPromptToggle: Bool {
@@ -909,7 +879,7 @@ private struct MediaCard: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(item.type == .image ? "View image" : item.type == .video ? "Play recording" : "Download media")
+                .accessibilityLabel(item.type == .image ? "View image" : item.type == .video ? "Play video" : "Download media")
                 .disabled(isDownloading)
                 }
             }
@@ -965,55 +935,28 @@ private struct MediaCard: View {
     private var actionSection: some View {
         let actionItems = mediaActionItems
 
-        if actionItems.count == 3,
-           let first = actionItems.first,
-           let second = actionItems.dropFirst().first,
-           let third = actionItems.last {
-            VStack(spacing: 8) {
-                HStack(spacing: 10) {
-                    actionButton(
-                        title: first.title,
-                        systemImage: first.systemImage,
-                        role: first.role,
-                        isLoading: first.isLoading,
-                        action: first.action
-                    )
-
-                    actionButton(
-                        title: second.title,
-                        systemImage: second.systemImage,
-                        role: second.role,
-                        isLoading: second.isLoading,
-                        action: second.action
-                    )
-                }
-
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: actionWidth), spacing: 10)], spacing: 8) {
+            ForEach(actionItems) { item in
                 actionButton(
-                    title: third.title,
-                    systemImage: third.systemImage,
-                    role: third.role,
-                    isLoading: third.isLoading,
-                    action: third.action
+                    title: item.title,
+                    systemImage: item.systemImage,
+                    role: item.role,
+                    isLoading: item.isLoading,
+                    action: item.action
                 )
-            }
-        } else {
-            HStack(spacing: 10) {
-                ForEach(actionItems) { item in
-                    actionButton(
-                        title: item.title,
-                        systemImage: item.systemImage,
-                        role: item.role,
-                        isLoading: item.isLoading,
-                        action: item.action
-                    )
-                }
             }
         }
     }
 
+    @ScaledMetric(relativeTo: .body) private var actionWidth: CGFloat = 132
+
     private var mediaActionItems: [MediaActionItem] {
         var items: [MediaActionItem] = []
 
+        if let onEditLayers {
+            items.append(MediaActionItem(title: "Edit layers", systemImage: "square.3.layers.3d", role: nil,
+                                         isLoading: false, action: onEditLayers))
+        }
         if item.type == .video {
             items.append(MediaActionItem(title: "Play", systemImage: "play.fill", role: nil,
                 isLoading: isDownloading, action: onOpen))
@@ -1084,7 +1027,7 @@ private struct MediaCard: View {
             .buttonStyle(.plain)
         case .video:
             Button(action: onOpen) { previewPlaceholder(systemImage: "play.circle.fill") }
-                .buttonStyle(.plain).accessibilityLabel("Play recording").disabled(isDownloading)
+                .buttonStyle(.plain).accessibilityLabel("Play video").disabled(isDownloading)
         default:
             previewPlaceholder(systemImage: item.type.systemImage)
         }
@@ -1123,7 +1066,7 @@ private struct MediaCard: View {
         if let duration = item.duration, duration > 0 {
             entries.append(formatDuration(duration))
         }
-        return entries.joined(separator: "  â€¢  ")
+        return entries.joined(separator: "  ·  ")
     }
 
     private func badge(_ text: String) -> some View {
@@ -1149,7 +1092,7 @@ private struct MediaCard: View {
                 Button(role: role, action: action) {
                     actionButtonLabel(title: title, systemImage: systemImage, isLoading: isLoading)
                 }
-                    .buttonStyle(GlassProminentButtonStyle())
+                    .buttonStyle(GlassButtonStyle())
                     .controlSize(.large)
             } else {
                 Button(role: role, action: action) {
@@ -1207,7 +1150,7 @@ private struct MediaCard: View {
 }
 
 private struct MediaActionItem: Identifiable {
-    let id = UUID()
+    var id: String { title }
     let title: String
     let systemImage: String
     let role: ButtonRole?
@@ -1321,7 +1264,7 @@ struct CameraMediaResultView: View {
                 }.foregroundStyle(.white).padding()
             } else if item?.type == .video {
                 VideoPlayer(player: playback.player)
-                if playback.isLoading { ProgressView("Loading recordingâ€¦").tint(.white).foregroundStyle(.white) }
+                if playback.isLoading { ProgressView("Loading recording…").tint(.white).foregroundStyle(.white) }
                 if let error = playback.errorMessage {
                     VStack(spacing: 16) {
                         Text(error)
@@ -1330,7 +1273,7 @@ struct CameraMediaResultView: View {
                 }
             } else if let localURL, let image = UIImage(contentsOfFile: localURL.path) {
                 Image(uiImage: image).resizable().scaledToFit().accessibilityLabel("Camera snapshot")
-            } else { ProgressView("Loading mediaâ€¦").tint(.white).foregroundStyle(.white) }
+            } else { ProgressView("Loading media…").tint(.white).foregroundStyle(.white) }
         }
         .toolbar(.hidden, for: .tabBar)
         .navigationTitle(item?.type == .video ? "Recording" : "Snapshot")

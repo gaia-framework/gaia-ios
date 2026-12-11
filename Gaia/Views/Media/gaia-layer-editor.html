@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-X1HdmwoRk+Pb9hbqvPOCYYILYauW7t8sItoZEovO2s8='; style-src 'sha256-+rtKKiyED/5kPwdlGoW6IWA0DbsgqQyXcCe9SM6kFLU='; img-src blob: data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-e49gTdkEuXhgaBwLr++xnUCp/YxEgranpdQ5hOu9BFA='; style-src 'sha256-cDHgcg1okNvmNCxjmkzslItX+KBR5w8Ztw7tweSMghk='; img-src blob: data:; base-uri 'none'; form-action 'none'">
 <title>Edit layers</title>
 <style>
 :root {
@@ -93,9 +93,10 @@ main {
   border: 1px solid var(--edge);
   background: var(--stage);
 }
-#surface { display: block; margin: 0; padding: 0; min-height: 0; border: 0; border-radius: 0; background: transparent; touch-action: none; cursor: grab; }
+#surface { position: relative; overflow: hidden; display: block; margin: 0; padding: 0; min-height: 0; border: 0; border-radius: 0; background: transparent; touch-action: none; cursor: grab; }
 #surface:active { cursor: grabbing; }
 #surface:focus-visible { outline-offset: -3px; }
+#surface > .bitmap { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
 #picture { display: block; max-width: 100%; user-select: none; pointer-events: none; }
 .help, #group, #status { color: var(--muted); font-size: .85rem; }
 .help { margin: 0; }
@@ -135,6 +136,16 @@ footer {
   footer { padding-inline: .75rem; }
   #status:not(:empty) { flex-basis: 100%; }
 }
+@media (min-width: 43.01rem) and (max-width: 64rem) and (orientation: portrait) {
+  main { display: flex; flex-direction: column; }
+  .preview { flex: none; }
+  .stage { flex: none; height: clamp(15rem, 45dvh, 36rem); }
+  aside {
+    align-self: stretch;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+    align-items: start;
+  }
+}
 @media (pointer: coarse) {
   button, input, select { min-height: 2.75rem; }
   input, select { font-size: max(1rem, 16px); }
@@ -142,6 +153,12 @@ footer {
 @media (max-width: 22rem) {
   .commands { width: 100%; gap: .35rem; }
   .commands button { flex: 1; padding-inline: .25rem; font-size: .9rem; }
+}
+@media (orientation: landscape) and (max-height: 25rem) {
+  main { padding: .5rem; gap: .75rem; }
+  .help { display: none; }
+  footer { padding-block: .4rem; }
+  aside { max-height: 100%; overflow-y: auto; }
 }
 @media (forced-colors: active) { button, input, select, .stage, aside { border: 1px solid ButtonText; } }
 </style>
@@ -154,7 +171,7 @@ footer {
       <button id="undo" type="button">Undo</button>
     </div>
     <div class="stage" id="stage">
-      <button type="button" id="surface" aria-label="Select or move a layer" aria-describedby="canvas-help"><img id="picture" alt="Edited image"></button>
+      <button type="button" id="surface" tabindex="0" aria-label="Select or move a layer" aria-describedby="canvas-help"><img id="picture" alt="Edited image"></button>
     </div>
     <p class="help" id="canvas-help">Drag a layer to move it. Use the arrow keys for fine adjustments.</p>
   </section>
@@ -526,7 +543,77 @@ if (typeof ResizeObserver === 'function') {
   window.addEventListener('resize', fitArtwork);
 }
 
+// A prepared cutout can be a stack of full-size transparent bitmaps. Keep those
+// decoded while dragging. Complex scenes still use the passive SVG renderer.
+// Only create our own <img> elements with already validated data URLs.
+function bitmapStack(scene) {
+  const {root, elements, width, height} = scene;
+  if (root.getAttribute('viewBox') !== `0 0 ${width} ${height}`) return;
+  const groups = Array.from(root.children).filter(el => el.localName !== 'defs');
+  if (groups.length < 2 || groups.length > 12 || width * height * groups.length > 16e6) return;
+  const ids = new Map();
+  for (const el of elements) {
+    if (!el.id) continue;
+    if (ids.has(el.id)) return;
+    ids.set(el.id, el);
+  }
+  const plain = (el, tag, ...keys) => el?.localName === tag &&
+    el.getAttributeNames().every(key => key === 'id' || keys.includes(key));
+  const stack = [];
+  for (const group of groups) {
+    if (!plain(group, 'g') || !group.id || group.childElementCount > 1) return;
+    const use = group.firstElementChild;
+    if (!use) continue;
+    if (!plain(use, 'use', 'href') || use.childElementCount) return;
+    const template = ids.get(use.getAttribute('href')?.slice(1));
+    if (!plain(template, 'g', 'transform') || template.parentElement.localName !== 'defs' ||
+        template.childElementCount !== 1 || (template.hasAttribute('transform') &&
+        !/^translate\(0,\s*0\)$/.test(template.getAttribute('transform')))) return;
+    const source = template.firstElementChild;
+    if (!plain(source, 'image', 'href', 'x', 'y', 'width', 'height') || !source.hasAttribute('href') ||
+        Number(source.getAttribute('x')) !== 0 || Number(source.getAttribute('y')) !== 0 ||
+        Number(source.getAttribute('width')) !== width || Number(source.getAttribute('height')) !== height) return;
+    const image = new Image();
+    image.alt = '';
+    image.src = source.getAttribute('href');
+    // Older drafts can have offsets on the referenced definition or its image.
+    const indices = [group, use, template, source].map(el => elements.indexOf(el));
+    stack.push({image, indices, x:0, y:0});
+  }
+  return stack.length ? stack : undefined;
+}
+
+async function pickBitmap(stack, x, y, signal) {
+  const sample = document.createElement('canvas');
+  sample.width = sample.height = 1;
+  const ctx = sample.getContext('2d', {willReadFrequently:true});
+  for (let i = stack.length - 1; i >= 0; i--) {
+    const {image, indices, x:dx, y:dy} = stack[i];
+    if (!image.complete) await image.decode();
+    signal.throwIfAborted();
+    if (!image.naturalWidth || !image.naturalHeight) continue;
+    const scale = Math.min(scene.width/image.naturalWidth, scene.height/image.naturalHeight);
+    const sx = Math.floor((x - dx - scene.width/2)/scale + image.naturalWidth/2);
+    const sy = Math.floor((y - dy - scene.height/2)/scale + image.naturalHeight/2);
+    if (sx < 0 || sy < 0 || sx >= image.naturalWidth || sy >= image.naturalHeight) continue;
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.drawImage(image, sx, sy, 1, 1, 0, 0, 1, 1);
+    if (ctx.getImageData(0, 0, 1, 1).data[3] >= 8) return indices[0];
+  }
+}
+
 function showImage(state) {
+  if (scene.bitmaps) {
+    for (const layer of scene.bitmaps) {
+      layer.x = layer.y = 0;
+      for (const index of layer.indices) {
+        layer.x += state[index]?.x ?? 0;
+        layer.y += state[index]?.y ?? 0;
+      }
+      layer.image.style.transform = `translate(${100*layer.x/scene.width}%, ${100*layer.y/scene.height}%)`;
+    }
+    return;
+  }
   const url = URL.createObjectURL(new Blob([renderScene(scene, state)], { type: 'image/svg+xml' }));
   const previous = previewUrl;
   picture.src = previewUrl = url;
@@ -623,6 +710,18 @@ function open({svg, edits: draft}) {
     cancelGesture();
     scene = readScene(svg);
     original = renderScene(scene, {});
+    scene.bitmaps = bitmapStack(scene);
+    surface.replaceChildren(picture);
+    picture.style.visibility = scene.bitmaps ? 'hidden' : '';
+    if (scene.bitmaps) {
+      picture.removeAttribute('src');
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      previewUrl = undefined;
+      for (const {image} of scene.bitmaps) {
+        image.className = 'bitmap';
+        surface.append(image);
+      }
+    }
     const restored = {};
     for (const {index} of scene.layers) {
       const edit = draft?.[index];
@@ -636,10 +735,13 @@ function open({svg, edits: draft}) {
     }
     edits = savedEdits = restored;
     submitted = undefined;
-    const rendered = scene.layers.filter(item => !isDefinition(item.index));
+    // Do not offer empty placeholder groups or a second handle for the same cutout.
+    const rendered = scene.bitmaps
+      ? scene.layers.filter(item => scene.bitmaps.some(layer => layer.indices[0] === item.index))
+      : scene.layers.filter(item => !isDefinition(item.index));
     const properties = scene.layers.filter(item => isDefinition(item.index) && (item.text !== undefined || item.paintAttribute));
     if (!rendered.length) throw new Error('No rendered layers.');
-    selected = rendered[0].index;
+    selected = (scene.bitmaps ? rendered[rendered.length - 1] : rendered[0]).index;
     undoStack = [];
     linking = false;
     picker.replaceChildren(...rendered.map(item => new Option(item.label, String(item.index))));
@@ -666,6 +768,9 @@ function open({svg, edits: draft}) {
 
 window.gaiaLayers = Object.freeze({
   open,
+  nudge(dx, dy) {
+    if (scene && !isDefinition(selected)) commit(moveLayers(scene, edits, selected, dx, dy));
+  },
   snapshot() {
     return scene ? {svg: original, edits} : null;
   },
@@ -714,14 +819,15 @@ for (const axis of ['x', 'y']) byId(axis).onchange = event => {
 };
 surface.onkeydown = event => {
   const vector = {ArrowLeft:[-1,0], ArrowRight:[1,0], ArrowUp:[0,-1], ArrowDown:[0,1]}[event.key];
-  if (!vector || isDefinition(selected)) return;
+  if (!vector || event.ctrlKey || event.metaKey || event.altKey) return;
   event.preventDefault();
   const step = event.shiftKey ? 10 : 1;
-  commit(moveLayers(scene, edits, selected, step * vector[0], step * vector[1]));
+  window.gaiaLayers.nudge(step * vector[0], step * vector[1]);
 };
 
 surface.onpointerdown = async event => {
   if (!event.isPrimary || event.button !== 0) return;
+  surface.focus({preventScroll: true});
   cancelGesture();
   const start = {x:event.clientX, y:event.clientY};
   const area = picture.getBoundingClientRect();
@@ -730,7 +836,10 @@ surface.onpointerdown = async event => {
   gesture = current;
   surface.setPointerCapture(event.pointerId);
   try {
-    const hit = await pickLayer(scene, edits, (start.x-area.left)/area.width, (start.y-area.top)/area.height, controller.signal, true);
+    const x = (start.x-area.left)/area.width, y = (start.y-area.top)/area.height;
+    const hit = scene.bitmaps
+      ? await pickBitmap(scene.bitmaps, x * scene.width, y * scene.height, controller.signal)
+      : await pickLayer(scene, edits, x, y, controller.signal, true);
     if (gesture !== current || hit === undefined) return;
     if (!linking) select(hit);
     const initial = edits;
@@ -741,16 +850,27 @@ surface.onpointerdown = async event => {
         return;
       }
       if (Math.hypot(current.dx,current.dy) < 3) {
+        if (current.preview) {
+          current.preview = undefined;
+          showImage(edits);
+        }
         if (current.released) {
           const title = referencedTitle(hit);
           if (title !== undefined) select(title);
-          showImage(edits);
         }
         return;
       }
       const next = moveLayers(scene, initial, hit, current.dx*scene.width/area.width, current.dy*scene.height/area.height);
       if (current.released) commit(next);
-      else showImage(next);
+      else {
+        current.preview = next;
+        if (!current.frame) {
+          current.frame = requestAnimationFrame(() => {
+            current.frame = undefined;
+            if (gesture === current && current.preview) showImage(current.preview);
+          });
+        }
+      }
     };
     current.update();
   } catch {
@@ -766,6 +886,29 @@ surface.onpointermove = surface.onpointerup = event => {
   current.released = event.type === 'pointerup';
   current.update();
 };
+document.addEventListener('keydown', event => {
+  if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || !scene) return;
+  const key = event.key.toLowerCase();
+  if (key === 's') {
+    event.preventDefault();
+    if (event.target instanceof HTMLInputElement) event.target.blur();
+    byId('save').click();
+  } else if (key === 'z' && !(event.target instanceof HTMLInputElement)) {
+    event.preventDefault();
+    byId('undo').click();
+  }
+});
+
+surface.onclick = () => {
+  surface.focus({preventScroll: true});
+  notify({type:'canvasFocus', active:true});
+};
+document.addEventListener('pointerdown', event => {
+  if (!surface.contains(event.target)) notify({type:'canvasFocus', active:false});
+}, true);
+document.addEventListener('focusin', event => {
+  if (event.target !== surface) notify({type:'canvasFocus', active:false});
+});
 surface.onpointercancel = () => { cancelGesture(); showImage(edits); };
 
 byId('original').onclick = () => notify({type:'original'});

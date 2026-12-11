@@ -22,6 +22,7 @@ final class MediaRenderStore: ObservableObject {
         let authority = service.authorizationGeneration
         pending.append(Pending(id: id, prompt: request.prompt))
         notice = nil
+        lastSaved = nil
         tasks[id] = Task {
             defer { pending.removeAll { $0.id == id }; tasks[id] = nil }
             var mediaId: String?
@@ -35,6 +36,7 @@ final class MediaRenderStore: ObservableObject {
                 notice = "Video saved to your library."
             } catch {
                 guard !Task.isCancelled, authority == service.authorizationGeneration else { return }
+                lastSaved = nil
                 preview = error.localizedDescription
                 notice = preview
             }
@@ -49,6 +51,7 @@ final class MediaRenderStore: ObservableObject {
 
     func cancel(_ id: UUID) {
         tasks[id]?.cancel()
+        lastSaved = nil
         notice = "Stopped waiting. A submitted render may still finish at the provider."
     }
 
@@ -80,10 +83,13 @@ struct MediaGenerationComposer: View {
     @State private var library: [MediaItem] = []
     @State private var cursor: String?
     @State private var loading = false
+    @State private var initialized = false
+    @State private var libraryError: String?
     @State private var uploading = false
     @State private var busy = false
     @State private var error: String?
     @State private var size = ""
+    @State private var customSize = ""
     @State private var quality = ""
     @State private var background = ""
     @State private var format = ""
@@ -154,6 +160,9 @@ struct MediaGenerationComposer: View {
         if model == nil { return "Choose an available model." }
         if kind == .image {
             if !mode.isEmpty && sourceId.isEmpty { return "Choose a saved source image." }
+            if mode.isEmpty, size == "custom", let limits = caps?.customSize {
+                if let message = limits.validationMessage(for: customSize) { return message }
+            }
         } else {
             if frameMode {
                 if references.isEmpty { return "Choose a frame." }
@@ -208,8 +217,18 @@ struct MediaGenerationComposer: View {
                 if kind == .image { imageControls } else { videoControls }
                 if let error { Text(error).foregroundStyle(.red) }
                 if let problem { Text(problem).foregroundStyle(.secondary) }
-                if busy { ProgressView("Generating…") }
-            }.disabled(busy)
+            }
+            .gaiaReadableListContent()
+            .scrollDismissesKeyboard(.interactively)
+            .disabled(busy)
+            .overlay {
+                if busy {
+                    ProgressView("Generating image…")
+                        .padding(24)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+                }
+            }
+            .navigationBarTitleDisplayMode(.inline)
             .navigationTitle(kind == .image ? "Create image" : "Create video")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() }.disabled(busy) }
@@ -217,7 +236,12 @@ struct MediaGenerationComposer: View {
                     Button("Generate") { Task { await generate() } }.disabled(busy || problem != nil)
                 }
             }
-            .task { resetOptions(); await loadLibrary() }
+            .task {
+                guard !initialized else { return }
+                initialized = true
+                resetOptions()
+                await loadLibrary()
+            }
             .onChange(of: modelId) { _, _ in mode = ""; resetOptions() }
             .onChange(of: mode) { _, _ in resetOptions() }
             .onChange(of: background) { _, value in if value == "transparent" && format == "jpeg" { format = "png" } }
@@ -244,7 +268,7 @@ struct MediaGenerationComposer: View {
     }
 
     private func resetOptions() {
-        references = []; sourceId = ""; size = ""; quality = ""; background = ""; format = ""
+        references = []; sourceId = ""; size = ""; customSize = ""; quality = ""; background = ""; format = ""
         resolution = caps?.resolutions?.contains("480p") == true ? "480p" : ""
         ratio = caps?.aspectRatios?.contains("adaptive") == true ? "adaptive" : ""
         renderMode = caps?.renderModes?.contains("quality") == true ? "quality" : ""
@@ -256,9 +280,14 @@ struct MediaGenerationComposer: View {
             Section("Source image") {
                 Picker("Saved image", selection: $sourceId) {
                     Text("Choose an image").tag("")
-                    ForEach(library.filter { $0.type == .image }) { Text(title($0)).tag($0.id) }
+                    ForEach(library.filter { $0.type == .image }) { Text($0.libraryTitle).tag($0.id) }
                 }
-                Button("Upload image") { uploading = true }
+                if let source = library.first(where: { $0.id == sourceId }) {
+                    SavedImageView(reference: SavedImageReference(mediaId: source.id), service: services.mediaLibraryService,
+                                   showActions: false, maximumHeight: 160)
+                        .accessibilityLabel(source.libraryTitle)
+                }
+                Button("Upload image", systemImage: "square.and.arrow.up") { uploading = true }
                 moreButton
             }
         }
@@ -267,8 +296,19 @@ struct MediaGenerationComposer: View {
                 let sizes = caps?.upscaleSizes ?? ["2048x2048", "4096x4096", "8192x8192"]
                 option("Target size", sizes, $size)
             } else if mode.isEmpty {
-                if caps?.customSize != nil { TextField("Custom size (width x height)", text: $size) }
-                option("Size", caps?.sizes, $size)
+                if caps?.customSize != nil {
+                    Picker("Size", selection: $size) {
+                        Text("Model default").tag("")
+                        ForEach(caps?.sizes ?? [], id: \.self) { Text($0).tag($0) }
+                        Text("Custom dimensions").tag("custom")
+                    }
+                    if size == "custom" {
+                        TextField("Width × height in pixels", text: $customSize, prompt: Text("1024 × 1024"))
+                            .autocorrectionDisabled().textInputAutocapitalization(.never)
+                    }
+                } else {
+                    option("Size", caps?.sizes, $size)
+                }
                 option("Quality", caps?.qualities, $quality)
                 option("Background", caps?.backgrounds, $background)
                 option("File format", caps?.outputFormats?.filter { background != "transparent" || $0 != "jpeg" }, $format)
@@ -285,7 +325,7 @@ struct MediaGenerationComposer: View {
                             SavedImageView(reference: SavedImageReference(mediaId: entry.item.id), service: services.mediaLibraryService,
                                            showActions: false, maximumHeight: 50, squarePreview: true).frame(width: 50, height: 50)
                         }
-                        Text(title(entry.item)).lineLimit(2)
+                        Text(entry.item.libraryTitle).lineLimit(2)
                         Spacer()
                         if frameMode && caps?.singleFrame != true {
                             Picker("Frame", selection: $entry.role) {
@@ -294,13 +334,21 @@ struct MediaGenerationComposer: View {
                         }
                         Button("Remove", systemImage: "minus.circle") { references.removeAll { $0.id == entry.id } }
                             .labelStyle(.iconOnly).buttonStyle(.borderless)
+                            .accessibilityLabel("Remove " + entry.item.libraryTitle)
                     }
                 }.onMove { references.move(fromOffsets: $0, toOffset: $1) }
                 if references.count > 1 { EditButton() }
-                Menu("Add from library") {
-                    ForEach(library.filter { referenceTypes.contains($0.type) }) { item in
-                        Button(title(item)) { add(item) }.disabled(remaining(item.type) == 0 || (!frameMode && references.contains { $0.item.id == item.id }))
+                let candidates = library.filter { referenceTypes.contains($0.type) }
+                if !candidates.isEmpty {
+                    Menu("Add from library", systemImage: "photo.stack") {
+                        ForEach(candidates) { item in
+                            Button(item.libraryTitle, systemImage: item.type.systemImage) { add(item) }
+                                .disabled(remaining(item.type) == 0 || (!frameMode && references.contains { $0.item.id == item.id }))
+                        }
                     }
+                    .disabled(!referenceTypes.contains { remaining($0) > 0 })
+                } else if !loading && cursor == nil && libraryError == nil {
+                    Text("No compatible media in your library.").foregroundStyle(.secondary)
                 }
                 if remaining(.image) > 0 { Button("Upload reference images") { uploading = true } }
                 moreButton
@@ -325,8 +373,14 @@ struct MediaGenerationComposer: View {
     }
 
     @ViewBuilder private var moreButton: some View {
-        if loading { ProgressView() }
-        else if cursor != nil || library.isEmpty { Button("Load library media") { Task { await loadLibrary() } } }
+        if loading {
+            ProgressView("Loading media…")
+        } else if let libraryError {
+            Text(libraryError).foregroundStyle(.secondary)
+            Button("Retry loading media") { Task { await loadLibrary() } }
+        } else if cursor != nil {
+            Button("Load more media") { Task { await loadLibrary() } }
+        }
     }
 
     @ViewBuilder private func option(_ label: String, _ values: [String]?, _ selection: Binding<String>) -> some View {
@@ -337,8 +391,6 @@ struct MediaGenerationComposer: View {
             }
         }
     }
-
-    private func title(_ item: MediaItem) -> String { item.fileName ?? item.prompt ?? item.id }
 
     private func add(_ item: MediaItem) {
         guard remaining(item.type) > 0, frameMode || !references.contains(where: { $0.item.id == item.id }) else { return }
@@ -351,11 +403,15 @@ struct MediaGenerationComposer: View {
         loading = true
         defer { loading = false }
         do {
+            libraryError = nil
             let page = try await services.mediaLibraryService.listMedia(cursor: cursor, type: kind == .image ? .image : nil)
             let existing = Set(library.map(\.id))
             library += page.items.filter { !existing.contains($0.id) }
             cursor = page.nextCursor
-        } catch { self.error = error.localizedDescription }
+        } catch {
+            if Task.isCancelled { initialized = false }
+            else { libraryError = error.localizedDescription }
+        }
     }
 
     private func generate() async {
@@ -380,7 +436,8 @@ struct MediaGenerationComposer: View {
                 request.prompt = "Upscale image"
                 request.size = size.nonempty ?? caps?.upscaleSizes?.first ?? "2048x2048"
             } else if mode.isEmpty {
-                request.size = size.nonempty; request.quality = quality.nonempty
+                request.size = size == "custom" ? NativeImageModelCapabilities.CustomSize.normalized(customSize) : size.nonempty
+                request.quality = quality.nonempty
                 request.background = background.nonempty; request.outputFormat = format.nonempty
             }
             do { onSaved(try await services.mediaLibraryService.generate(.image, request: request)); dismiss() }
@@ -391,4 +448,29 @@ struct MediaGenerationComposer: View {
 
 private extension String {
     var nonempty: String? { isEmpty ? nil : self }
+}
+
+extension NativeImageModelCapabilities.CustomSize {
+    static func normalized(_ value: String) -> String {
+        value.lowercased().replacingOccurrences(of: "×", with: "x")
+            .components(separatedBy: .whitespacesAndNewlines).joined()
+    }
+
+    func validationMessage(for dimensions: String) -> String? {
+        let parts = Self.normalized(dimensions).split(separator: "x", omittingEmptySubsequences: false)
+        guard parts.count == 2, let width = Int(parts[0]), let height = Int(parts[1]),
+              width > 0, height > 0 else { return "Enter a width and height in pixels, such as 1024 × 1024." }
+        if let multiple, multiple > 1, !width.isMultiple(of: multiple) || !height.isMultiple(of: multiple) {
+            return "Use multiples of \(multiple) pixels for both dimensions."
+        }
+        if let maxEdge, max(width, height) > maxEdge { return "Each side can be up to \(maxEdge.formatted()) pixels." }
+        let (pixels, overflow) = width.multipliedReportingOverflow(by: height)
+        if overflow { return "These dimensions are too large." }
+        if let minPixels, pixels < minPixels { return "Use at least \(minPixels.formatted()) pixels in total." }
+        if let maxPixels, pixels > maxPixels { return "Use at most \(maxPixels.formatted()) pixels in total." }
+        if let maxAspectRatio, Double(max(width, height)) / Double(min(width, height)) > maxAspectRatio {
+            return "The longer side can be up to \(maxAspectRatio.formatted()) times the shorter side."
+        }
+        return nil
+    }
 }

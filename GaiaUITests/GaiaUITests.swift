@@ -3026,16 +3026,17 @@ final class GaiaPresentationReviewTests: XCTestCase {
     func testSettingsSheets() {
         tap("More"); snapshot("More")
         tap("Settings"); snapshot("Settings")
-        // The first two settings rows open the model and voice picker sheets.
-        let cells = app.cells
-        XCTAssertGreaterThan(cells.count, 2)
+        XCTAssertTrue(app.buttons["settings.default.model"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["settings.default.voice"].exists)
         tap("settings.default.model"); snapshot("Model-picker"); tap("Done")
         tap("settings.default.voice"); snapshot("Voice-picker"); tap("Done")
         tap("Edit Instructions"); snapshot("Instructions-editor"); tap("Cancel")
         tap("Enabled Tools"); XCTAssertTrue(app.navigationBars["Tools"].waitForExistence(timeout: 5)); scrollSnapshot("Enabled-tools"); tap("Done")
         tap("Realtime Voice"); scrollSnapshot("Realtime-settings")
         tap("Voice Style Override"); snapshot("Voice-instructions"); tap("Cancel"); tap("Done")
-        tap("Channel Preferences"); scrollSnapshot("Notification-preferences"); tap("Done")
+        tap("Push Notifications")
+        XCTAssertTrue(app.navigationBars["Push Notifications"].waitForExistence(timeout: 5))
+        scrollSnapshot("Notification-preferences"); tap("Done")
     }
 
     /// Uses a disposable GAIA deployment pre-seeded through the React UI.

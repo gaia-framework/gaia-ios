@@ -123,6 +123,7 @@ struct MemoryManagementView: View {
             Image(systemName: icon).foregroundStyle(.tint)
         }
         .badge(count ?? 0)
+        .accessibilityValue(count.map { $0.formatted() } ?? "")
     }
 
     private var organization: some View {
@@ -295,7 +296,7 @@ private struct LearnedMemoriesView: View {
         .refreshable { await viewModel.refresh() }
         .sheet(item: $sheet) { selection in
             switch selection {
-            case .evidence(let item): MemoryEvidenceView(item: item)
+            case .evidence(let item): MemoryEvidenceView(item: item, projectName: projectName(for: item))
             case .correct(let item): MemoryEditor(target: .learned(item), model: viewModel)
             }
         }
@@ -326,6 +327,7 @@ private struct LearnedMemoriesView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .help("View evidence and source details")
             .accessibilityHint("Shows evidence and source details")
             Menu {
                 Button("View evidence", systemImage: "text.quote") { sheet = .evidence(item) }
@@ -469,6 +471,7 @@ private struct SavedMemoriesView: View {
             } label: {
                 Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
             }
+            .help("Memory actions")
             .accessibilityLabel("Actions for \(memory.content)")
             .accessibilityIdentifier("memory.saved.actions")
         }
@@ -510,6 +513,7 @@ private extension LearnedMemory {
 
 private struct MemoryEvidenceView: View {
     let item: LearnedMemory
+    let projectName: String?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -557,6 +561,7 @@ private struct MemoryEvidenceView: View {
                     }
                 }
                 Section("Source") {
+                    if let projectName { Label(projectName, systemImage: "folder") }
                     DisclosureGroup("Conversation ID") {
                         Text(item.conversationId).font(.footnote.monospaced())
                     }

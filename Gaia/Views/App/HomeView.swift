@@ -4,7 +4,7 @@ import SwiftUI
 struct HomeView: View {
     @EnvironmentObject private var appSession: AppSessionStore
     @Environment(\.dynamicTypeSize) private var typeSize
-    
+
     let services: ServiceBundle
     let onOpenNewChat: () -> Void
     let onContinueConversation: (Chat) -> Void
@@ -15,8 +15,8 @@ struct HomeView: View {
     let onOpenNotifications: () -> Void
     let onOpenSystemStatus: () -> Void
 
-    private var greeting: String {
-        let hour = Calendar.current.component(.hour, from: Date())
+    private func greeting(at date: Date) -> String {
+        let hour = Calendar.current.component(.hour, from: date)
 
         switch hour {
         case 5..<12:
@@ -28,16 +28,6 @@ struct HomeView: View {
         }
     }
 
-    private var headerTitle: String {
-        greeting
-    }
-
-    private var headerSubtitle: String {
-        appSession.isSessionConnected
-            ? "Ready when you are."
-            : "Reconnecting to GAIA…"
-    }
-
     private var sessionStatusLabel: String {
         appSession.isSessionConnected ? "Online" : "Reconnecting"
     }
@@ -47,7 +37,7 @@ struct HomeView: View {
     }
 
     private var sessionStatusTint: Color {
-        appSession.isSessionConnected ? Color.green : Color.orange
+        appSession.isSessionConnected ? Color.gaiaAccentMint : Color.gaiaAccentAmber
     }
 
     private var liveThreadsMetricValue: String {
@@ -63,30 +53,37 @@ struct HomeView: View {
     }
 
     var body: some View {
-        ZStack {
-            Color(UIColor.systemGroupedBackground)
-                .ignoresSafeArea()
-
-            GeometryReader { geometry in
-                ScrollView {
-                    VStack(spacing: 24) {
-                        heroHeader
-
-                        VStack(alignment: .leading, spacing: 18) {
-                            primaryActions
-                            if geometry.size.width >= 1000 && !typeSize.isAccessibilitySize {
-                                wideExploreActions
-                            } else {
-                                realtimeActions
-                                createPrompt
+        GeometryReader { geometry in
+            let wide = geometry.size.width >= 760 && typeSize <= .xLarge
+            ScrollView {
+                VStack(spacing: 20) {
+                    heroHeader
+                    let layout = wide
+                        ? AnyLayout(HStackLayout(alignment: .top, spacing: 20))
+                        : AnyLayout(VStackLayout(spacing: 20))
+                    layout {
+                        actionGroup("Conversations") {
+                            newChatActionCard
+                            if let recentConversation {
+                                rowDivider
+                                continueConversationCard(recentConversation)
                             }
+                            rowDivider
+                            chatsActionCard
                         }
-                        .buttonStyle(.plain)
+                        actionGroup("Explore") {
+                            voiceCallCard
+                            rowDivider
+                            translationCard
+                            rowDivider
+                            createCard
+                        }
                     }
-                    .padding(.horizontal, geometry.size.width >= 700 ? 28 : 16)
-                    .padding(.vertical, 24)
-                    .gaiaReadableContent(maxWidth: 1440)
+                    .buttonStyle(.plain)
                 }
+                .padding(.horizontal, wide ? 28 : 16)
+                .padding(.vertical, 16)
+                .gaiaReadableContent(maxWidth: 1080)
             }
         }
         .navigationTitle("Home")
@@ -97,31 +94,27 @@ struct HomeView: View {
                     Image(systemName: "square.and.pencil")
                 }
                 .accessibilityLabel("New chat")
+                .help("New chat")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(UIColor.systemGroupedBackground))
     }
 
-    private var primaryActions: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            homeSectionHeader("Start Here")
-
-            ViewThatFits(in: .horizontal) {
-                if !typeSize.isAccessibilitySize {
-                    HStack(alignment: .top, spacing: 12) {
-                        newChatActionCard.frame(minWidth: 240)
-                        continueConversationCard.frame(minWidth: 240)
-                        chatsActionCard.frame(minWidth: 240)
-                    }
-                }
-                VStack(spacing: 10) {
-                    newChatActionCard
-                    continueConversationCard
-                    chatsActionCard
-                }
-            }
+    private func actionGroup<Content: View>(_ title: String, @ViewBuilder rows: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.headline)
+                .padding(.leading, 4)
+                .accessibilityAddTraits(.isHeader)
+            VStack(spacing: 0, content: rows)
+                .background(Color.gaiaSurfacePrimary, in: RoundedRectangle(cornerRadius: 20))
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var rowDivider: some View {
+        Divider().padding(.leading, typeSize.isAccessibilitySize ? 16 : 66)
     }
 
     private var newChatActionCard: some View {
@@ -135,19 +128,17 @@ struct HomeView: View {
         }
     }
 
-    @ViewBuilder
-    private var continueConversationCard: some View {
-        if let recentConversation {
-            Button {
-                onContinueConversation(recentConversation)
-            } label: {
-                HomeFeatureRow(
-                    title: "Continue",
-                    subtitle: recentConversation.title,
-                    icon: "bubble.left.and.bubble.right.fill",
-                    tint: Color.gaiaAccentMint
-                )
-            }
+    private func continueConversationCard(_ conversation: Chat) -> some View {
+        Button {
+            onContinueConversation(conversation)
+        } label: {
+            HomeFeatureRow(
+                title: "Continue",
+                subtitle: conversation.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? "Latest conversation" : conversation.title,
+                icon: "bubble.left.and.bubble.right.fill",
+                tint: Color.gaiaAccentMint
+            )
         }
     }
 
@@ -159,47 +150,6 @@ struct HomeView: View {
                 icon: "message.fill",
                 tint: Color.gaiaAccentIndigo
             )
-        }
-    }
-
-    private var realtimeActions: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            homeSectionHeader("Realtime")
-            ViewThatFits(in: .horizontal) {
-                if !typeSize.isAccessibilitySize {
-                    HStack(alignment: .top, spacing: 12) {
-                        voiceCallCard.frame(minWidth: 300)
-                        translationCard.frame(minWidth: 300)
-                    }
-                }
-                VStack(spacing: 10) {
-                    voiceCallCard
-                    translationCard
-                }
-            }
-        }
-    }
-
-    private var createPrompt: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            homeSectionHeader("Create")
-            createCard
-        }
-    }
-
-    /// Align related destinations in three equal columns only when they fit.
-    /// Compact windows and accessibility text retain the same linear reading order.
-    private var wideExploreActions: some View {
-        Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 12) {
-            GridRow {
-                homeSectionHeader("Realtime").gridCellColumns(2)
-                homeSectionHeader("Create")
-            }
-            GridRow {
-                voiceCallCard
-                translationCard
-                createCard
-            }
         }
     }
 
@@ -215,7 +165,7 @@ struct HomeView: View {
     private var translationCard: some View {
         Button(action: onOpenTranslation) {
             HomeFeatureRow(
-                title: "Live Translation", subtitle: "Translate speech with text and audio output",
+                title: "Live Translation", subtitle: "Translate speech to text or audio",
                 icon: "translate", tint: Color.gaiaAccentMint
             )
         }
@@ -224,47 +174,47 @@ struct HomeView: View {
     private var createCard: some View {
         Button(action: onOpenCreate) {
             HomeFeatureRow(
-                title: "Create Library", subtitle: "Assistants, prompts, speech, and media",
+                title: "Create", subtitle: "Assistants, prompts and media",
                 icon: "sparkles", tint: Color.gaiaAccentIndigo
             )
         }
     }
 
-    private func homeSectionHeader(_ title: String) -> some View {
-        Text(title)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(Color.gaiaMutedText)
-            .textCase(.uppercase)
-    }
-
     private var heroHeader: some View {
         VStack(alignment: .leading, spacing: 14) {
-            (typeSize.isAccessibilitySize
+            (typeSize > .xLarge
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
                 : AnyLayout(HStackLayout(alignment: .center, spacing: 12))) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(headerTitle)
-                        .font(.title2.weight(.bold))
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(headerSubtitle)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                TimelineView(.everyMinute) { context in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(greeting(at: context.date))
+                            .font(.title2.bold())
+                            .accessibilityAddTraits(.isHeader)
+                        Text(context.date, format: .dateTime.weekday(.wide).month(.wide).day())
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                if typeSize <= .xLarge { Spacer(minLength: 0) }
                 Button(action: onOpenSystemStatus) {
                     Label(sessionStatusLabel, systemImage: sessionStatusIcon)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(sessionStatusTint)
                         .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
                         .frame(minHeight: 44)
                         .background(sessionStatusTint.opacity(0.12), in: Capsule())
                 }
                 .buttonStyle(.plain)
+                .accessibilityHint("Opens system status")
+                .help("Open system status")
             }
 
-            (typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))) {
+            (typeSize > .xLarge ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))) {
                 Button(action: onOpenChats) {
-                    statusMetric(title: "Chats", value: liveThreadsMetricValue, icon: "bubble.left.and.bubble.right")
+                    statusMetric(title: liveThreadsMetricValue == "1" ? "Chat" : "Chats",
+                                 value: liveThreadsMetricValue, icon: "bubble.left.and.bubble.right")
                 }
                 .accessibilityLabel("Open conversations")
                 .accessibilityValue(liveThreadsMetricValue)
@@ -277,7 +227,7 @@ struct HomeView: View {
             .buttonStyle(.plain)
         }
         .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22))
+        .background(Color.gaiaSurfacePrimary, in: RoundedRectangle(cornerRadius: 20))
     }
 
     private func statusMetric(title: String, value: String, icon: String) -> some View {
@@ -289,6 +239,7 @@ struct HomeView: View {
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
                 : AnyLayout(HStackLayout(spacing: 8))) {
                 Text(value)
+                    .monospacedDigit()
                     .fontWeight(.semibold)
                     .fixedSize(horizontal: true, vertical: true)
                 Text(title)
@@ -325,7 +276,8 @@ private struct HomeFeatureRow: View {
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(tint)
                     .frame(width: 38, height: 38)
-                    .background(Color.gaiaIconPlate, in: RoundedRectangle(cornerRadius: 12))
+                    .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                    .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
@@ -345,8 +297,10 @@ private struct HomeFeatureRow: View {
                     .foregroundStyle(.tertiary)
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+        .multilineTextAlignment(.leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
+        .contentShape(Rectangle())
     }
 }

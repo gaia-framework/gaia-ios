@@ -38,53 +38,46 @@ struct SettingsView: View {
             Form {
                 if let profile = ServerProfile.current, let changeServer {
                     Section("GAIA server") {
-                        LabeledContent("Website", value: profile.frontend.absoluteString)
-                            .accessibilityValue(profile.frontend.absoluteString)
-                            .accessibilityIdentifier("server.website")
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Website")
+                            Text(profile.frontend.absoluteString)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("Website")
+                        .accessibilityValue(profile.frontend.absoluteString)
+                        .accessibilityIdentifier("server.website")
                         SignOutToChangeServerButton(action: changeServer)
                     }
                 }
 
-                Section(header: Text("DEFAULT MODEL")) {
-                    SettingsItemView(
-                        title: "DEFAULT MODEL",
-                        selectedValue: settingsManager.selectedModel,
-                        action: {
-                            showingModelSelection.toggle()
-                        }
-                    )
+                Section("Defaults") {
+                    defaultPicker("Model", value: settingsManager.selectedModel, id: "settings.default.model") {
+                        showingModelSelection = true
+                    }
+                    defaultPicker("Voice", value: settingsManager.selectedVoice, id: "settings.default.voice") {
+                        showingVoiceSelection = true
+                    }
                 }
-                
-                Section(header: Text("DEFAULT VOICE")) {
-                    SettingsItemView(
-                        title: "DEFAULT VOICE",
-                        selectedValue: settingsManager.selectedVoice,
-                        action: {
-                            showingVoiceSelection.toggle()
-                        }
-                    )
-                }
-                
-                Section(header: Text("INSTRUCTIONS")) {
+
+                Section("Personalization") {
                     SettingsItemView(
                         title: "INSTRUCTIONS",
                         selectedValue: "Edit Instructions",
-                        action: {
-                            showingInstructionsEditor.toggle()
-                        }
+                        action: { showingInstructionsEditor = true }
                     )
-                }
-
-                Section(header: Text("PERSONALIZATION")) {
                     NavigationLink {
                         MemoryManagementView(services: services)
                     } label: {
-                        GaiaDetailLabel(title: "Memory", value: "Durable facts")
+                        GaiaDetailLabel(title: "Memory", value: "Saved and learned")
                     }
                     NavigationLink("GAIA Identity") { AdaptiveIdentityView(services: services) }
                 }
 
-                Section(header: Text("CHAT")) {
+                Section("Chat") {
                     Toggle("Show run status and duration", isOn: $settingsManager.showRunStatusAndDuration)
                     Toggle("Provider Streaming", isOn: $settingsManager.providerStreamingEnabled)
                     Toggle("Show Intermediate Messages", isOn: $settingsManager.showIntermediateMessages)
@@ -108,7 +101,7 @@ struct SettingsView: View {
                     .buttonStyle(.plain)
                 }
 
-                Section(header: Text("REALTIME")) {
+                Section("Realtime") {
                     Button(action: {
                         showingRealtimeSettings = true
                     }) {
@@ -123,7 +116,7 @@ struct SettingsView: View {
                     .buttonStyle(.plain)
                 }
 
-                Section(header: Text("NOTIFICATIONS")) {
+                Section("Notifications") {
                     Button(action: {
                         showingNotificationPreferences = true
                     }) {
@@ -139,7 +132,7 @@ struct SettingsView: View {
                     .buttonStyle(.plain)
                 }
 
-                Section(header: Text("CONNECTED SERVICES")) {
+                Section("Connected services") {
                     NavigationLink {
                         AccountAccessView(services: services)
                     } label: {
@@ -165,7 +158,7 @@ struct SettingsView: View {
                     }
                 }
 
-                Section(header: Text("SYSTEM")) {
+                Section("System") {
                     Button(action: {
                         showingSystemStatus = true
                     }) {
@@ -247,6 +240,22 @@ struct SettingsView: View {
             }
         }
 
+    }
+
+    private func defaultPicker(_ title: String, value: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                GaiaDetailLabel(title: title, value: value.isEmpty ? "Choose" : value)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .frame(minHeight: 32)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
+        .accessibilityHint("Choose the default \(title.lowercased())")
     }
 
     private var realtimeSummary: String {

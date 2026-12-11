@@ -52,16 +52,15 @@ private extension IdentityJournalKind {
     }
 }
 
-private struct IdentityMenuPicker<Value: Hashable, Choices: View>: View {
+private struct IdentityMenu<Choices: View>: View {
     let title: String
     let value: String
-    @Binding var selection: Value
     @ViewBuilder var choices: () -> Choices
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         Menu {
-            Picker(title, selection: $selection) { choices() }.pickerStyle(.inline)
+            choices()
         } label: {
             HStack(alignment: .center, spacing: 8) {
                 if typeSize.isAccessibilitySize {
@@ -143,15 +142,20 @@ struct AdaptiveIdentityView: View {
             if let status = model.settings {
                 if tab == .overview {
                     Section {
-                        IdentityMenuPicker(title: "Adaptive identity", value: modeTitle(status.mode),
-                                           selection: Binding(get: { status.mode }, set: { mode in
-                            Task { await model.setMode(mode) }
-                        })) {
-                            Text("Off").tag(AdaptiveIdentityMode.off)
-                            Text("Recall only").tag(AdaptiveIdentityMode.use)
-                                .disabled(!status.allows(.use))
-                            Text("Recall and form new memories").tag(AdaptiveIdentityMode.learn)
-                                .disabled(!status.allows(.learn))
+                        IdentityMenu(title: "Adaptive identity", value: modeTitle(status.mode)) {
+                            ForEach(AdaptiveIdentityMode.allCases, id: \.self) { mode in
+                                Button {
+                                    Task { await model.setMode(mode) }
+                                } label: {
+                                    if mode == status.mode {
+                                        Label(modeTitle(mode), systemImage: "checkmark")
+                                    } else {
+                                        Text(modeTitle(mode))
+                                    }
+                                }
+                                .accessibilityAddTraits(mode == status.mode ? .isSelected : [])
+                                .disabled(!status.allows(mode))
+                            }
                         }
                         .disabled(model.busy || model.loading || (!status.available && status.mode == .off))
                         .accessibilityIdentifier("identity.mode")
@@ -160,15 +164,18 @@ struct AdaptiveIdentityView: View {
                     }
                 }
                 Section {
-                    IdentityMenuPicker(title: "Destination", value: destinationTitle, selection: $model.destination) {
-                        Text(tab == .journal ? "All destinations" : "General profile")
-                            .tag(AdaptiveIdentityViewModel.Destination.all)
-                        if tab == .journal {
-                            Text("Personal").tag(AdaptiveIdentityViewModel.Destination.personal)
+                    IdentityMenu(title: "Destination", value: destinationTitle) {
+                        Picker("Destination", selection: $model.destination) {
+                            Text(tab == .journal ? "All destinations" : "General profile")
+                                .tag(AdaptiveIdentityViewModel.Destination.all)
+                            if tab == .journal {
+                                Text("Personal").tag(AdaptiveIdentityViewModel.Destination.personal)
+                            }
+                            ForEach(model.destinationChoices) { project in
+                                Text(project.name).tag(AdaptiveIdentityViewModel.Destination.project(project.id))
+                            }
                         }
-                        ForEach(model.destinationChoices) { project in
-                            Text(project.name).tag(AdaptiveIdentityViewModel.Destination.project(project.id))
-                        }
+                        .pickerStyle(.inline)
                     }
                     .accessibilityIdentifier("identity.destination")
                     .disabled(model.reflecting)

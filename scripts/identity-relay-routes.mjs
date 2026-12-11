@@ -37,7 +37,9 @@ export function createFixtureRoutes({ assistant, regular, fresh, tightenProject 
 
   return {
     apiPath(method, target) {
-      const [path, ...rest] = target.split('?');
+      const [encodedPath, ...rest] = target.split('?');
+      // The Swift SDK encodes hyphens in resource IDs. Match their canonical UUID spelling.
+      const path = encodedPath.replace(/%2d/gi, '-');
       const route = exact.get(method + ' ' + path) ?? entryRoute(method, path);
       if (!route) return;
       const query = new URLSearchParams(rest.join('?'));

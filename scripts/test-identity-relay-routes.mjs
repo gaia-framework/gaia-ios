@@ -16,6 +16,9 @@ test('both identity owners can read, filter, edit and preview the intended recor
       ['DELETE', '/journal/' + entry + '?revision=4'], ['POST', '/reflect']
     ]) assert.equal(routes.apiPath(method, root + suffix), root + suffix);
   }
+  const swiftEntry = '/api/v1/assistants/' + assistant.replaceAll('-', '%2D') +
+    '/identity/journal/' + entry.replaceAll('-', '%2D');
+  assert.equal(routes.apiPath('GET', swiftEntry), '/api/v1/assistants/' + assistant + '/identity/journal/' + entry);
   const share = '/api/v1/assistants/' + assistant + '/identity/journal/' + entry + '/share';
   assert.equal(routes.apiPath('POST', share), share);
   assert.equal(routes.apiPath('GET', '/api/v1/projects'), '/api/v1/projects');

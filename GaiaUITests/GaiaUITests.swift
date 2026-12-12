@@ -2551,6 +2551,19 @@ final class GaiaPresentationReviewTests: XCTestCase {
         XCTAssertTrue(expanded.label.hasPrefix("Choose model, ") && expanded.label.count > "Choose model, ".count)
         let editor = app.textViews["chat.expanded.message"]
         XCTAssertEqual(editor.value as? String, prompt)
+
+        // The software keyboard must leave actions reachable in both composers.
+        let edited = "Describe the second scene and compare it with the first."
+        editor.tap()
+        editor.typeKey("a", modifierFlags: .command)
+        editor.typeText(edited)
+        XCTAssertEqual(editor.value as? String, edited)
+        app.buttons["chat.composer.actions"].firstMatch.tap()
+        tap("Choose model")
+        XCTAssertTrue(app.navigationBars["Choose model"].waitForExistence(timeout: 5))
+        tap("Close")
+        XCTAssertTrue(expanded.waitForExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String, edited)
         #if compiler(>=6.4)
         if #available(iOS 27.0, *) {
             let service = XCUIDevice.shared.voiceOverService
@@ -2562,7 +2575,7 @@ final class GaiaPresentationReviewTests: XCTestCase {
         }
         #endif
         tap("Done")
-        XCTAssertEqual(text.value as? String, prompt)
+        XCTAssertEqual(text.value as? String, edited)
     }
 
     func testPlusMenuOpensDraftWithLiteralChatInput() throws {

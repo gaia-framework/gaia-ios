@@ -539,58 +539,113 @@ struct ComposerAttachmentMenuButton<Visual: View>: View {
     var onChooseComputer: (() -> Void)? = nil
     @ViewBuilder let visual: () -> Visual
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var showingActions = false
+    @State private var afterDismiss: (() -> Void)?
+
+    private var usesActionSheet: Bool {
+        // iPad can position even a standard-sized menu underneath the software keyboard.
+        typeSize.isAccessibilitySize || (UIDevice.current.userInterfaceIdiom == .pad && !ProcessInfo.processInfo.isiOSAppOnMac)
+    }
+
     var body: some View {
-        Menu {
-            Section {
-                if let onAudio {
-                    Button(action: onAudio) {
-                        Label("Attach audio file", systemImage: "waveform")
-                        if let maximum = chat.attachmentLimits.uploadLimit(for: .audio) {
-                            let size = Int64(maximum).formatted(.byteCount(style: .binary))
-                            Text("Up to \(size) per file")
-                        }
-                    }
-                    .disabled(!chat.canAttach(.audio))
-                }
-                if let onRecord {
-                    Button("Record audio", systemImage: "mic", action: onRecord)
-                        .disabled(!chat.canAttach(.audio))
-                }
-                if let onVideo {
-                    Button(action: onVideo) {
-                        Label("Attach MP4", systemImage: "film")
-                        if let maximum = chat.attachmentLimits.catalog?.maxVideoUploadBytes {
-                            let size = Int64(maximum).formatted(.byteCount(style: .binary))
-                            Text("Up to \(size) per video")
-                        }
-                    }
-                    .disabled(!chat.canAttach(.video))
-                }
-                Button("Take Photo", systemImage: "camera", action: onCamera)
-                    .disabled(!chat.canAttach())
-                Button("Add Photos", systemImage: "photo", action: onPhotoLibrary)
-                    .disabled(!chat.canAttach())
+        Group {
+            if usesActionSheet {
+                Button { showingActions = true } label: { visual() }
+            } else {
+                Menu { actions } label: { visual() }
+                    .menuOrder(.fixed)
             }
-            Section {
-                if let onChooseAssistant { Button("Choose Assistant", systemImage: "person.crop.circle.badge.plus", action: onChooseAssistant) }
-                if let onChooseComputer {
-                    Button(computerName.map { "Computer · " + $0 } ?? "Choose a Computer", systemImage: "desktopcomputer", action: onChooseComputer)
-                }
-                if let onChooseModel { Button("Choose model", systemImage: "cpu", action: onChooseModel) }
-                if let onDraftText {
-                    Button("Draft text message", systemImage: "message", action: onDraftText)
-                }
-                if let onExpand { Button("Expand composer", systemImage: "arrow.down.left.and.arrow.up.right", action: onExpand) }
-            }
-        } label: {
-            visual()
         }
         .buttonStyle(.plain)
         .accessibilityLabel(onDraftText == nil && onChooseComputer == nil ? "Add attachment" : "Chat actions and attachments")
         .accessibilityIdentifier("chat.composer.actions")
-        .menuOrder(.fixed)
         .contentShape(Circle())
         .frame(width: 44, height: 44)
+        .sheet(isPresented: $showingActions, onDismiss: performSelection) {
+            NavigationStack {
+                List { actions }
+                    .navigationTitle("Chat actions")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel") { showingActions = false }
+                        }
+                    }
+            }
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+        }
+    }
+
+    // Wait for the actions sheet to close before presenting a picker, recorder or editor.
+    private func select(_ action: @escaping () -> Void) {
+        guard afterDismiss == nil else { return }
+        if showingActions {
+            afterDismiss = action
+            showingActions = false
+        } else {
+            action()
+        }
+    }
+
+    private func performSelection() {
+        let action = afterDismiss
+        afterDismiss = nil
+        action?()
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        Section {
+            if let onAudio {
+                attachment("Attach audio file", icon: "waveform", limit: chat.attachmentLimits.uploadLimit(for: .audio), action: onAudio)
+                    .disabled(!chat.canAttach(.audio))
+            }
+            if let onRecord {
+                Button("Record audio", systemImage: "mic") { select(onRecord) }
+                    .disabled(!chat.canAttach(.audio))
+            }
+            if let onVideo {
+                attachment("Attach MP4", icon: "film", limit: chat.attachmentLimits.catalog?.maxVideoUploadBytes, action: onVideo)
+                    .disabled(!chat.canAttach(.video))
+            }
+            Button("Take Photo", systemImage: "camera") { select(onCamera) }
+                .disabled(!chat.canAttach())
+            Button("Add Photos", systemImage: "photo") { select(onPhotoLibrary) }
+                .disabled(!chat.canAttach())
+        }
+        Section {
+            if let onChooseAssistant {
+                Button("Choose Assistant", systemImage: "person.crop.circle.badge.plus") { select(onChooseAssistant) }
+            }
+            if let onChooseComputer {
+                Button(computerName.map { "Computer · " + $0 } ?? "Choose a Computer", systemImage: "desktopcomputer") { select(onChooseComputer) }
+            }
+            if let onChooseModel { Button("Choose model", systemImage: "cpu") { select(onChooseModel) } }
+            if let onDraftText { Button("Draft text message", systemImage: "message") { select(onDraftText) } }
+            if let onExpand { Button("Expand composer", systemImage: "arrow.down.left.and.arrow.up.right") { select(onExpand) } }
+        }
+    }
+
+    private func attachment(_ title: LocalizedStringKey, icon: String, limit: Int?, action: @escaping () -> Void) -> some View {
+        Button { select(action) } label: {
+            let subtitle = limit.map { "Up to " + Int64($0).formatted(.byteCount(style: .binary)) + " per file" }
+            if usesActionSheet {
+                Label {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(title)
+                        if let subtitle { Text(subtitle).font(.footnote).foregroundStyle(Color.secondary) }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: icon)
+                }
+            } else {
+                Label(title, systemImage: icon)
+                if let subtitle { Text(subtitle) }
+            }
+        }
     }
 }
 

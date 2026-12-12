@@ -10,7 +10,9 @@ struct ExpandedComposerSheet: View {
     @Binding var isShowingPhotoPicker: Bool
     @Binding var isShowingCamera: Bool
 
-    @State private var choosingVideo = false
+    @State private var choosingMedia = false
+    @State private var mediaKind: ChatMediaAttachment.Kind = .audio
+    @State private var recordingAudio = false
     @State private var choosingModel = false
     let activeRunId: String?
     let isStartingRun: Bool
@@ -26,40 +28,44 @@ struct ExpandedComposerSheet: View {
     var imageService: MediaLibraryService? = nil
     var imageGuidance: String = ""
 
-
     var body: some View {
         NavigationStack {
             VStack(spacing: 12) {
                 if let computerName, let computerIssue, let onChooseComputer {
                     ComputerSelectionWarning(name: computerName, issue: computerIssue, choose: onChooseComputer)
                 }
-                VideoDraftRow(chat: chat, isVoiceInput: !allowsPainting) { choosingModel = true }
-                if !chat.savedImageReferences.isEmpty {
-                    ScrollView(.horizontal) {
-                        HStack(alignment: .top, spacing: 12) {
-                            ForEach(chat.savedImageReferences) { reference in
-                                VStack {
-                                    SavedImageView(reference: chat.composerPreview(reference), service: imageService,
-                                                   showActions: false, maximumHeight: 72, showsSentSelection: true)
-                                        .frame(width: 72)
-                                    Button("Remove") { chat.removeSavedImage(reference) }.frame(minHeight: 44)
-                                        .accessibilityLabel("Remove selected image")
+                if chat.isImportingMedia || chat.attachmentCount > 0 ||
+                    (allowsPainting && (chat.fastMode || chat.videoReview != nil)) {
+                    ComposerAttachmentTray {
+                        MediaDraftRow(chat: chat, isVoiceInput: !allowsPainting) { choosingModel = true }
+                        if !chat.savedImageReferences.isEmpty {
+                            ScrollView(.horizontal) {
+                                HStack(alignment: .top, spacing: 12) {
+                                    ForEach(chat.savedImageReferences) { reference in
+                                        VStack {
+                                            SavedImageView(reference: chat.composerPreview(reference), service: imageService,
+                                                           showActions: false, maximumHeight: 72, showsSentSelection: true)
+                                                .frame(width: 72)
+                                            Button("Remove") { chat.removeSavedImage(reference) }.frame(minHeight: 44)
+                                                .accessibilityLabel("Remove selected image")
+                                        }
+                                    }
                                 }
                             }
+                            Text(imageGuidance).font(.caption).foregroundStyle(.secondary)
+                            if allowsPainting, let imageService {
+                                PaintedSelectionControls(chat: chat, service: imageService)
+                            } else if chat.paintedDraft != nil {
+                                VoicePaintedSelectionNotice(chat: chat)
+                            }
+                        }
+                        if !selectedImages.isEmpty {
+                            ImageRow(images: $selectedImages)
                         }
                     }
-                    Text(imageGuidance).font(.caption).foregroundStyle(.secondary)
-                    if allowsPainting, let imageService {
-                        PaintedSelectionControls(chat: chat, service: imageService)
-                    } else if chat.paintedDraft != nil {
-                        VoicePaintedSelectionNotice(chat: chat)
-                    }
                 }
-                if !selectedImages.isEmpty {
-                    ImageRow(images: $selectedImages)
-                }
-
                 TextEditor(text: $text)
+                    .frame(minHeight: 56)
                     .accessibilityLabel("Message")
                     .scrollContentBackground(.hidden)
                     .padding(.top, 12)
@@ -75,15 +81,18 @@ struct ExpandedComposerSheet: View {
                             isShowingCamera = true
                         },
                         onChooseModel: allowsPainting && chat.canChangeChatModel ? { choosingModel = true } : nil,
-                        onVideo: allowsPainting && chat.supportsVideo ? { choosingVideo = true } : nil,
-                        isImportingVideo: chat.isImportingVideo,
+                        onVideo: allowsPainting && chat.supportsVideo ? { mediaKind = .video; choosingMedia = true } : nil,
+                        onAudio: allowsPainting && chat.supportsAudio ? { mediaKind = .audio; choosingMedia = true } : nil,
+                        onRecord: allowsPainting && chat.supportsAudio ? { recordingAudio = true } : nil,
+                        chat: chat,
                         onDraftText: onDraftText,
                         computerName: computerName,
                         onChooseComputer: onChooseComputer
                     ) {
                         expandedComposerAttachmentVisual
                     }
-                    .videoImporter(isPresented: $choosingVideo, chat: chat)
+                    .mediaImporter(isPresented: $choosingMedia, kind: mediaKind, chat: chat)
+                    .sheet(isPresented: $recordingAudio) { ChatRecordingSheet(chat: chat) }
 
                     Spacer()
 
@@ -185,10 +194,10 @@ struct ExpandedComposerSheet: View {
 }
 
 extension View {
-    func videoImporter(isPresented: Binding<Bool>, chat: ChatViewModel) -> some View {
-        fileImporter(isPresented: isPresented, allowedContentTypes: [.mpeg4Movie]) { result in
+    func mediaImporter(isPresented: Binding<Bool>, kind: ChatMediaAttachment.Kind, chat: ChatViewModel) -> some View {
+        fileImporter(isPresented: isPresented, allowedContentTypes: kind.fileTypes, allowsMultipleSelection: true) { result in
             switch result {
-            case .success(let url): Task { await chat.importVideo(url) }
+            case .success(let urls): Task { await chat.importMedia(urls, kind: kind) }
             case .failure(let error):
                 if (error as? CocoaError)?.code != .userCancelled {
                     chat.errorMessage = error.localizedDescription
@@ -198,55 +207,117 @@ extension View {
     }
 }
 
-struct VideoDraftRow: View {
+/// Keep review, progress, and draft controls reachable without pushing the editor offscreen.
+struct ComposerAttachmentTray<Content: View>: View {
+    @Environment(\.verticalSizeClass) private var sizeClass
+    @State private var contentHeight: CGFloat = 180
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 6, content: content)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: {
+                    contentHeight = $0
+                }
+        }
+        .frame(maxHeight: min(contentHeight, sizeClass == .compact ? 112 : 220))
+        .scrollBounceBehavior(.basedOnSize, axes: .vertical)
+    }
+}
+
+struct MediaDraftRow: View {
     @ObservedObject var chat: ChatViewModel
     let isVoiceInput: Bool
     let chooseModel: () -> Void
 
-    var body: some View {
-        if chat.isImportingVideo {
-            ProgressView("Adding video…").font(.footnote)
+    private func fileStatus(_ clip: ChatMediaAttachment) -> String {
+        let size = Int64(clip.byteCount).formatted(.byteCount(style: .file))
+        if clip.uploadedMediaID != nil { return size + " · Uploaded" }
+        if chat.pausedUploadID == clip.id { return "Paused · Send again to resume" }
+        if chat.attachmentLimits.needsUpload(clip) {
+            return size + " · Uploads on send"
         }
-        if !chat.videos.isEmpty {
+        return size
+    }
+
+    var body: some View {
+        if chat.isImportingMedia {
+            ProgressView("Adding attachment…").font(.footnote)
+        }
+        if let upload = chat.mediaUpload {
+            HStack(spacing: 12) {
+                ProgressView(value: upload.fraction) {
+                    Text(upload.label).font(.footnote)
+                }
+                .progressViewStyle(.linear)
+                Button("Cancel", role: .cancel) { chat.cancelMediaUpload() }
+                    .font(.subheadline)
+                    .frame(minHeight: 44)
+                    .accessibilityLabel("Cancel upload and keep draft")
+            }
+        } else if !isVoiceInput {
+            if chat.fastMode {
+                Label("Fast mode is on. Higher rates may apply.", systemImage: "bolt.fill")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            ChatMediaOptions(chat: chat)
+        }
+        if chat.attachmentCount > 0 || (!isVoiceInput && chat.mediaIssue != nil) {
             VStack(alignment: .leading, spacing: 4) {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        ForEach(chat.videos) { clip in
-                            HStack(spacing: 8) {
-                                Image(systemName: "film").foregroundStyle(.secondary).accessibilityHidden(true)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(clip.name).font(.subheadline.weight(.medium))
-                                        .lineLimit(1).truncationMode(.middle)
-                                    Text(Int64(clip.data.count).formatted(.byteCount(style: .file)))
-                                        .font(.caption).foregroundStyle(.secondary)
+                if chat.attachmentCount > 0, let maximum = chat.attachmentLimits.totalLimit(includesClips: !chat.mediaAttachments.isEmpty) {
+                    Text("\(chat.attachmentCount) of \(maximum) \(maximum == 1 ? "attachment" : "attachments")")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                if !chat.mediaAttachments.isEmpty {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 8) {
+                            ForEach(chat.mediaAttachments) { clip in
+                                HStack(spacing: 8) {
+                                    Image(systemName: clip.kind.icon).foregroundStyle(.secondary).accessibilityHidden(true)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(clip.name).font(.subheadline.weight(.medium))
+                                            .lineLimit(1).truncationMode(.middle)
+                                        Text(fileStatus(clip)).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    .frame(maxWidth: 200, alignment: .leading)
+                                    .accessibilityElement(children: .combine)
+                                    .accessibilityLabel("\(clip.kind == .audio ? "Audio" : "Video"), \(clip.name)")
+                                    .accessibilityValue(fileStatus(clip))
+                                    Button {
+                                        chat.mediaAttachments.removeAll { $0.id == clip.id }
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .foregroundStyle(.secondary)
+                                            .frame(minWidth: 44, minHeight: 44)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(chat.isStartingRun)
+                                    .accessibilityLabel("Remove " + clip.name)
                                 }
-                                .frame(maxWidth: 200, alignment: .leading)
-                                Button {
-                                    chat.videos.removeAll { $0.id == clip.id }
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .foregroundStyle(.secondary)
-                                        .frame(minWidth: 44, minHeight: 44)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Remove " + clip.name)
+                                .padding(.leading, 12)
+                                .background(Color(uiColor: .secondarySystemBackground),
+                                            in: RoundedRectangle(cornerRadius: 12))
                             }
-                            .padding(.leading, 12)
-                            .background(Color(uiColor: .secondarySystemBackground),
-                                        in: RoundedRectangle(cornerRadius: 12))
                         }
                     }
+                    .defaultScrollAnchor(.trailing, for: .sizeChanges)
                 }
-                .scrollIndicators(.hidden)
 
-                if let issue = isVoiceInput ? "Remove the video to send a voice message." : chat.videoIssue {
+                if let issue = isVoiceInput ? chat.voiceAttachmentIssue : chat.mediaIssue {
                     Label {
                         Text(issue).fixedSize(horizontal: false, vertical: true)
                     } icon: {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     }
                     .font(.footnote)
-                    if !isVoiceInput && !chat.supportsVideo && chat.canChangeChatModel {
+                    if !isVoiceInput && chat.canChangeChatModel && chat.paintedDraft == nil &&
+                        (chat.videoReview?.issue == nil || chat.videoReview?.canChooseExecution == false) &&
+                        chat.videoReview?.draft.rangeIssue == nil && chat.audioReview?.issue == nil {
                         Button("Choose model", action: chooseModel)
                             .font(.subheadline.weight(.medium)).frame(minHeight: 44)
                     }
@@ -270,6 +341,15 @@ struct ChatModelPicker: View {
         }
     }
 
+    private func capabilities(_ item: IdentifiableModel) -> String {
+        let modalities = item.model.inputModalities ?? []
+        var labels: [String] = []
+        if modalities.contains("audio") { labels.append("Audio") }
+        if modalities.contains("video") { labels.append("Video") }
+        if item.model.supportsFastMode == true { labels.append("Fast mode") }
+        return labels.joined(separator: " · ")
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -290,9 +370,12 @@ struct ChatModelPicker: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(item.model.name).foregroundStyle(.primary)
-                                    Text(item.id).font(.caption).foregroundStyle(.secondary)
-                                    if item.model.inputModalities?.contains("video") == true {
-                                        Label("Accepts video", systemImage: "film").font(.caption)
+                                    if item.model.name != item.id {
+                                        Text(item.id).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    let features = capabilities(item)
+                                    if !features.isEmpty {
+                                        Text(features).font(.caption.weight(.medium))
                                     }
                                 }
                                 Spacer(minLength: 8)
@@ -301,7 +384,9 @@ struct ChatModelPicker: View {
                                 }
                             }
                             .contentShape(Rectangle())
+                            .multilineTextAlignment(.leading)
                         }
+                        .accessibilityIdentifier("chat.model.\(item.id)")
                         .accessibilityAddTraits(chat.selectedModel == item.id ? .isSelected : [])
                         .disabled(!chat.canChangeChatModel)
                     }
@@ -321,7 +406,9 @@ struct ComposerAttachmentMenuButton<Visual: View>: View {
     let onCamera: () -> Void
     var onChooseModel: (() -> Void)? = nil
     var onVideo: (() -> Void)? = nil
-    var isImportingVideo = false
+    var onAudio: (() -> Void)? = nil
+    var onRecord: (() -> Void)? = nil
+    @ObservedObject var chat: ChatViewModel
     var onDraftText: (() -> Void)? = nil
     var computerName: String? = nil
     var onChooseComputer: (() -> Void)? = nil
@@ -337,16 +424,34 @@ struct ComposerAttachmentMenuButton<Visual: View>: View {
                 if let onDraftText {
                     Button("Draft text message", systemImage: "message", action: onDraftText)
                 }
+                if let onAudio {
+                    Button(action: onAudio) {
+                        Label("Attach audio file", systemImage: "waveform")
+                        if let maximum = chat.attachmentLimits.uploadLimit(for: .audio) {
+                            let size = Int64(maximum).formatted(.byteCount(style: .binary))
+                            Text("Up to \(size) per file")
+                        }
+                    }
+                    .disabled(!chat.canAttach(.audio))
+                }
+                if let onRecord {
+                    Button("Record audio", systemImage: "mic", action: onRecord)
+                        .disabled(!chat.canAttach(.audio))
+                }
                 if let onVideo {
-                    Button("Attach MP4", systemImage: "film", action: onVideo)
-                        .disabled(isImportingVideo)
+                    Button(action: onVideo) {
+                        Label("Attach MP4", systemImage: "film")
+                        if let maximum = chat.attachmentLimits.catalog?.maxVideoUploadBytes {
+                            let size = Int64(maximum).formatted(.byteCount(style: .binary))
+                            Text("Up to \(size) per video")
+                        }
+                    }
+                    .disabled(!chat.canAttach(.video))
                 }
-                Button("Take Photo", systemImage: "camera") {
-                    onCamera()
-                }
-                Button("Add Photos", systemImage: "photo") {
-                    onPhotoLibrary()
-                }
+                Button("Take Photo", systemImage: "camera", action: onCamera)
+                    .disabled(!chat.canAttach())
+                Button("Add Photos", systemImage: "photo", action: onPhotoLibrary)
+                    .disabled(!chat.canAttach())
             } label: {
                 visual()
                     .opacity(0.001)

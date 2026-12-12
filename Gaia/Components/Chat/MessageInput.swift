@@ -18,7 +18,9 @@ struct MessageInput: View {
     @FocusState private var isComposerFocused: Bool
     @State private var textDraft: TextMessageDraft?
     @State private var draftAfterCollapse: TextMessageDraft?
-    @State private var choosingVideo = false
+    @State private var choosingMedia = false
+    @State private var mediaKind: ChatMediaAttachment.Kind = .audio
+    @State private var recordingAudio = false
     @State private var choosingModel = false
     @State private var choosingComputer = false
     @State private var choosingExpandedComputer = false
@@ -55,40 +57,45 @@ struct MessageInput: View {
             if voiceInput == nil, let name = viewModel.computerName, let issue = viewModel.computerSelectionIssue {
                 ComputerSelectionWarning(name: name, issue: issue) { choosingComputer = true }
             }
-            VideoDraftRow(chat: viewModel, isVoiceInput: voiceInput != nil) { choosingModel = true }
-            if let voiceInputError { Text(voiceInputError).font(.caption).foregroundStyle(.red) }
-            if !viewModel.savedImageReferences.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("\(viewModel.savedImageReferences.count) \(viewModel.savedImageReferences.count == 1 ? "image" : "images") selected · Up to \(viewModel.savedImageLimit)").font(.caption.weight(.semibold))
-                    ScrollView(.horizontal) {
-                        HStack(alignment: .top, spacing: 12) {
-                            ForEach(viewModel.savedImageReferences) { reference in
-                                VStack(spacing: 4) {
-                                    SavedImageView(reference: viewModel.composerPreview(reference), service: services.mediaLibraryService,
-                                                   showActions: false, maximumHeight: 72, showsSentSelection: true).frame(width: 72)
-                                    Button { viewModel.removeSavedImage(reference) } label: { Label("Remove", systemImage: "xmark.circle") }
-                                        .font(.caption).frame(minHeight: 44).accessibilityLabel("Remove selected image")
+            if viewModel.isImportingMedia || viewModel.attachmentCount > 0 ||
+                (voiceInput == nil && (viewModel.fastMode || viewModel.videoReview != nil)) {
+                ComposerAttachmentTray {
+                    MediaDraftRow(chat: viewModel, isVoiceInput: voiceInput != nil) { choosingModel = true }
+                    if !viewModel.savedImageReferences.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("\(viewModel.savedImageReferences.count) \(viewModel.savedImageReferences.count == 1 ? "image" : "images") selected · Up to \(viewModel.savedImageLimit)").font(.caption.weight(.semibold))
+                            ScrollView(.horizontal) {
+                                HStack(alignment: .top, spacing: 12) {
+                                    ForEach(viewModel.savedImageReferences) { reference in
+                                        VStack(spacing: 4) {
+                                            SavedImageView(reference: viewModel.composerPreview(reference), service: services.mediaLibraryService,
+                                                           showActions: false, maximumHeight: 72, showsSentSelection: true).frame(width: 72)
+                                            Button { viewModel.removeSavedImage(reference) } label: { Label("Remove", systemImage: "xmark.circle") }
+                                                .font(.caption).frame(minHeight: 44).accessibilityLabel("Remove selected image")
+                                        }
+                                    }
                                 }
                             }
+                            Text(viewModel.imageEditingGuidance(settings: settingsManager)).font(.caption).foregroundStyle(.secondary)
+                            if voiceInput == nil {
+                                PaintedSelectionControls(chat: viewModel, service: services.mediaLibraryService)
+                            } else if viewModel.paintedDraft != nil {
+                                VoicePaintedSelectionNotice(chat: viewModel)
+                            }
+                            HStack {
+                                Button("Image tool settings") { isShowingImageToolSettings = true }
+                                if viewModel.imageDiscoveryFailed || viewModel.paintedToolDiscoveryFailed {
+                                    Button("Retry") { Task { await viewModel.loadImageCapabilities(revalidatePaintedTools: true) } }
+                                }
+                            }
+                            .font(.caption).frame(minHeight: 44)
                         }
+                        .padding(12)
+                        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
                     }
-                    Text(viewModel.imageEditingGuidance(settings: settingsManager)).font(.caption).foregroundStyle(.secondary)
-                    if voiceInput == nil {
-                        PaintedSelectionControls(chat: viewModel, service: services.mediaLibraryService)
-                    } else if viewModel.paintedDraft != nil {
-                        VoicePaintedSelectionNotice(chat: viewModel)
-                    }
-                    HStack {
-                        Button("Image tool settings") { isShowingImageToolSettings = true }
-                        if viewModel.imageDiscoveryFailed || viewModel.paintedToolDiscoveryFailed {
-                            Button("Retry") { Task { await viewModel.loadImageCapabilities(revalidatePaintedTools: true) } }
-                        }
-                    }
-                    .font(.caption).frame(minHeight: 44)
                 }
-                .padding(12)
-                .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
             }
+            if let voiceInputError { Text(voiceInputError).font(.caption).foregroundStyle(.red) }
             if shouldShowAssistantControls {
                 assistantAccessoryRow
                     .padding(.leading, composerLeadingInset)
@@ -141,7 +148,8 @@ struct MessageInput: View {
                 )
                 .sheet(isPresented: $choosingExpandedComputer) { computerPicker }
             }
-            .videoImporter(isPresented: $choosingVideo, chat: viewModel)
+            .mediaImporter(isPresented: $choosingMedia, kind: mediaKind, chat: viewModel)
+            .sheet(isPresented: $recordingAudio) { ChatRecordingSheet(chat: viewModel) }
             .sheet(isPresented: $choosingModel) { ChatModelPicker(chat: viewModel) }
             .sheet(isPresented: $choosingComputer) { computerPicker }
             .sheet(item: $textDraft) { draft in
@@ -233,8 +241,10 @@ struct MessageInput: View {
                 isShowingCamera = true
             },
             onChooseModel: voiceInput == nil && viewModel.canChangeChatModel ? { choosingModel = true } : nil,
-            onVideo: voiceInput == nil && viewModel.supportsVideo ? { choosingVideo = true } : nil,
-            isImportingVideo: viewModel.isImportingVideo,
+            onVideo: voiceInput == nil && viewModel.supportsVideo ? { mediaKind = .video; choosingMedia = true } : nil,
+            onAudio: voiceInput == nil && viewModel.supportsAudio ? { mediaKind = .audio; choosingMedia = true } : nil,
+            onRecord: voiceInput == nil && viewModel.supportsAudio ? { recordingAudio = true } : nil,
+            chat: viewModel,
             onDraftText: allowsTextDraft ? openTextDraft : nil,
             computerName: viewModel.computerName,
             onChooseComputer: voiceInput == nil && !viewModel.isStartingRun ? { choosingComputer = true } : nil
@@ -600,13 +610,14 @@ struct MessageInput: View {
     }
 
     private var canSendMessage: Bool {
-        guard !viewModel.isChangingChatModel, !viewModel.isImportingVideo, viewModel.videoIssue == nil, voiceInput == nil || viewModel.videos.isEmpty else { return false }
+        let issue = voiceInput == nil ? viewModel.mediaIssue : viewModel.voiceAttachmentIssue
+        guard !viewModel.isChangingChatModel, !viewModel.isImportingMedia, issue == nil else { return false }
         if let draft = viewModel.paintedDraft {
             guard voiceInput == nil, !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   viewModel.paintedEditors(settings: settingsManager).contains(where: { $0.id == draft.selection.model }) else { return false }
         }
         guard voiceInput != nil || viewModel.computerSelectionIssue == nil else { return false }
-        return !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !viewModel.selectedImages.isEmpty || !viewModel.savedImageReferences.isEmpty || !viewModel.videos.isEmpty
+        return !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !viewModel.selectedImages.isEmpty || !viewModel.savedImageReferences.isEmpty || !viewModel.mediaAttachments.isEmpty
     }
 
     private var primaryButtonForeground: Color {
@@ -635,7 +646,7 @@ struct MessageInput: View {
 
     private var allowsTextDraft: Bool {
         UIDevice.current.userInterfaceIdiom == .phone && voiceInput == nil && !isAwaitingApproval &&
-            !viewModel.isImportingVideo && viewModel.videos.isEmpty && viewModel.selectedImages.isEmpty && viewModel.savedImageReferences.isEmpty
+            !viewModel.isImportingMedia && viewModel.mediaAttachments.isEmpty && viewModel.selectedImages.isEmpty && viewModel.savedImageReferences.isEmpty
     }
 
     private func openTextDraft() {
@@ -660,6 +671,11 @@ struct MessageInput: View {
                 defer { voiceInputPending = false }
                 do {
                     let dataUrls = try images.map(voiceImageDataUrl)
+                    let imageURLBytes = dataUrls.reduce(0) { $0 + $1.utf8.count }
+                    if let issue = viewModel.attachmentLimits.clipIssue([], imageURLBytes: imageURLBytes) {
+                        voiceInputError = issue
+                        return
+                    }
                     try await voiceInput(submitted.isEmpty ? "Describe these images." : submitted, dataUrls, saved.map(\.mediaId))
                     guard !Task.isCancelled else { return }
                     if composerText == submitted { composerText = "" }

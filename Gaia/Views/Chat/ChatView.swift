@@ -97,24 +97,16 @@ struct ChatView: View {
 
     @MainActor
     func convertDataToImage() {
-        if !selectedPhotoItems.isEmpty {
-            for eachItem in selectedPhotoItems {
-                Task {
-                    if let imageData = try? await eachItem.loadTransferable(type: Data.self),
-                       let image = UIImage(data: imageData) {
-                        viewModel.selectedImages.append(image)
-                    }
-                }
-            }
-        }
-
+        guard !selectedPhotoItems.isEmpty else { return }
+        let items = selectedPhotoItems
         selectedPhotoItems.removeAll()
+        Task { await viewModel.importPhotos(items) }
     }
-    
+
     @MainActor
     func handleCapturedImage() {
         if let image = capturedImage {
-            viewModel.selectedImages.append(image)
+            viewModel.addPhotos([image])
             capturedImage = nil
         }
     }
@@ -165,7 +157,7 @@ struct ChatView: View {
             .photosPicker(
                 isPresented: $isShowingPhotoPicker,
                 selection: $selectedPhotoItems,
-                maxSelectionCount: 6,
+                maxSelectionCount: viewModel.photoPickerLimit,
                 matching: .any(of: [.images, .screenshots])
             )
     }

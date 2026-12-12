@@ -119,6 +119,20 @@ open class GaiaClient: @unchecked Sendable {
         return try await loadData(request, verify: verify)
     }
 
+    /// URLSession reads the multipart body from disk. The caller retains the file until this returns.
+    func upload(_ path: String, file: URL, contentType: String) async throws -> Data {
+        let verify = cancellationCheck()
+        var request = try buildRequest(path, method: .POST, queryItems: [], body: nil,
+                                       headers: ["Content-Type": contentType], requiresAuth: true)
+        request.timeoutInterval = 300
+        try Task.checkCancellation()
+        try verify()
+        let (data, response) = try await session.upload(for: request, fromFile: file)
+        try verify()
+        _ = try validate(response: response, data: data)
+        return data
+    }
+
     func loadData(_ request: URLRequest, verify: (@Sendable () throws -> Void)?) async throws -> (Data, URLResponse) {
         let (data, response) = try await session.data(for: request)
         try verify?()

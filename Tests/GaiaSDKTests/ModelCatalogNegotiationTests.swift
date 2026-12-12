@@ -13,7 +13,23 @@ private final class CatalogTransport: URLProtocol {
                        "application/vnd.gaia.model-catalog+json, application/json;q=0.9")
         let legacy = url.host == "legacy.test"
         let row = legacy ? #"{"id":"old","name":"Old","provider":"fixture"}"#
-            : #"{"id":"new","name":"New","provider":"fixture","inputModalities":["text","video","future"]}"#
+            : #"""
+              {
+                "id": "new",
+                "name": "New",
+                "provider": "fixture",
+                "inputModalities": ["text", "video", "future"],
+                "inputLimits": {
+                  "maxAttachments": 10, "maxImages": 8, "maxVideos": 6, "maxAudioFiles": 3,
+                  "maxInlineBytes": 25165824, "maxAudioDurationSeconds": 1200, "maxDecodedAudioBytes": 67108864,
+                  "maxVideoUploadBytes": 104857600, "future": 9
+                },
+                "videoUnderstanding": {
+                  "allowedExecutionModes": ["client", "server", "future"], "defaultExecutionMode": "client",
+                  "reviewModes": ["auto", "full", "range", "future"], "hostedFileExpirySeconds": 3600
+                }
+              }
+              """#
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
                                        headerFields: ["Content-Type": legacy ? "application/json" : "application/vnd.gaia.model-catalog+json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -25,6 +41,20 @@ private final class CatalogTransport: URLProtocol {
 }
 
 final class ModelCatalogNegotiationTests: XCTestCase {
+    func testInvalidOrUnknownLimitsDoNotHideAValidModel() throws {
+        let data = Data(#"""
+            {
+              "id": "m", "provider": "p",
+              "inputLimits": {
+                "maxAttachments": 0, "maxImages": -1, "maxVideos": 7, "maxAudioFiles": "many", "unknown": 1
+              }
+            }
+            """#.utf8)
+        let model = try JSONDecoder().decode(Model.self, from: data)
+
+        XCTAssertEqual(model.inputLimits, ModelInputLimits(maxVideos: 7))
+    }
+
     func testDiscoversVideoOnExpandedCatalogAndAcceptsLegacyCatalog() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [CatalogTransport.self]
@@ -34,6 +64,17 @@ final class ModelCatalogNegotiationTests: XCTestCase {
             let models = try await api.models.list()
             XCTAssertEqual(models.count, 1)
             XCTAssertEqual(models.first?.inputModalities?.contains("video") == true, host == "expanded.test")
+            let limits = ModelInputLimits(
+                maxAttachments: 10, maxImages: 8, maxVideos: 6, maxAudioFiles: 3,
+                maxInlineBytes: 25_165_824, maxVideoUploadBytes: 104_857_600,
+                maxAudioDurationSeconds: 1200, maxDecodedAudioBytes: 67_108_864
+            )
+            XCTAssertEqual(models.first?.inputLimits, host == "expanded.test" ? limits : nil)
+            let video = ModelVideoUnderstanding(
+                allowedExecutionModes: [.client, .server], defaultExecutionMode: .client,
+                reviewModes: [.auto, .full, .range], hostedFileExpirySeconds: 3600
+            )
+            XCTAssertEqual(models.first?.videoUnderstanding, host == "expanded.test" ? video : nil)
         }
     }
 }

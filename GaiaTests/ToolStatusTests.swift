@@ -1,6 +1,7 @@
 import GaiaSDK
 import XCTest
 #if canImport(UIKit)
+import AVFoundation
 import UIKit
 import ImageIO
 import SwiftUI
@@ -732,15 +733,15 @@ final class ToolStatusViewModelTests: ConfiguredServerTestCase {
 
     func testRejectedVideoOnlySendKeepsDraftAndDoesNotRecordActivity() async throws {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [VideoDraftConversationTransport.self]
+        configuration.protocolClasses = [MediaDraftConversationTransport.self]
         let api = GaiaClient(endpoint: URL(string: "https://video.test/api/v1")!,
                              session: URLSession(configuration: configuration)) { _ in "fixture" }
         let videoModel = Model(id: "video", name: "Video", provider: "fixture", inputModalities: ["video"])
         let stub = ToolStatusRunStub()
         let model = ChatViewModel(runsService: stub, id: nil, conversations: api.conversations, chatModels: [videoModel])
         model.setDraftModelIfNeeded("video")
-        let clip = ChatViewModel.VideoAttachment(name: "sample.mp4", data: Data([0, 1]))
-        model.videos = [clip]
+        let clip = ChatMediaAttachment(name: "sample.mp4", data: Data([0, 1]), kind: .video, mimeType: "video/mp4")
+        model.mediaAttachments = [clip]
         model.sendMessage(draftText: "", instructions: nil, settings: SettingsManager(),
                           onConsumeDraft: { XCTFail("Rejected video draft was cleared") },
                           onLocalUserActivity: { _ in XCTFail("Rejected video was recorded as a sent message") })
@@ -749,9 +750,415 @@ final class ToolStatusViewModelTests: ConfiguredServerTestCase {
         await fulfillment(of: [settled], timeout: 5)
         observation.cancel()
         XCTAssertEqual(stub.newRuns, 1)
-        XCTAssertEqual(model.videos.map(\.id), [clip.id])
+        XCTAssertEqual(model.mediaAttachments.map(\.id), [clip.id])
         XCTAssertTrue(model.canChangeChatModel)
         XCTAssertTrue(model.messages.isEmpty)
+    }
+
+    func testAudioAndVideoDraftSurvivesModelChangesAndRejectedSubmission() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MediaDraftConversationTransport.self]
+        let api = GaiaClient(endpoint: URL(string: "https://media.test/api/v1")!,
+                             session: URLSession(configuration: config)) { _ in "fixture" }
+        let catalog = [Model(id: "unknown", name: "Unknown", provider: "fixture"),
+                       Model(id: "audio", name: "Audio", provider: "fixture", inputModalities: ["audio"]),
+                       Model(id: "both", name: "Both", provider: "fixture", inputModalities: ["video", "audio"])]
+        let stub = ToolStatusRunStub()
+        let model = ChatViewModel(runsService: stub, id: nil, conversations: api.conversations, chatModels: catalog)
+        model.mediaAttachments = [
+            ChatMediaAttachment(name: "sample.m4a", data: Data([1]), kind: .audio, mimeType: "audio/mp4"),
+            ChatMediaAttachment(name: "sample.mp4", data: Data([2]), kind: .video, mimeType: "video/mp4"),
+        ]
+        let ids = model.mediaAttachments.map(\.id)
+        for id in ["unknown", "audio"] {
+            let chosen = await model.chooseChatModel(id)
+            XCTAssertTrue(chosen)
+            XCTAssertNotNil(model.mediaIssue)
+            model.sendMessage(draftText: "Draft", instructions: nil, settings: SettingsManager(),
+                              onConsumeDraft: { XCTFail("Incompatible draft consumed") })
+            XCTAssertEqual(stub.newRuns, 0)
+            XCTAssertEqual(model.mediaAttachments.map(\.id), ids)
+        }
+        let chosen = await model.chooseChatModel("both")
+        XCTAssertTrue(chosen)
+        XCTAssertNil(model.mediaIssue)
+        model.sendMessage(draftText: "Draft", instructions: nil, settings: SettingsManager(),
+                          onConsumeDraft: { XCTFail("Rejected draft consumed") })
+        let settled = expectation(description: "rejected media submission settled")
+        let observation = model.$isStartingRun.first(where: { !$0 }).sink { _ in settled.fulfill() }
+        await fulfillment(of: [settled], timeout: 5)
+        observation.cancel()
+        XCTAssertEqual(stub.newRuns, 1)
+        XCTAssertEqual(stub.lastContent.map(\.type), ["audio", "video"])
+        XCTAssertEqual(stub.lastContent.compactMap(\.url), ["data:audio/mp4;base64,AQ==", "data:video/mp4;base64,Ag=="])
+        XCTAssertEqual(model.mediaAttachments.map(\.id), ids)
+    }
+
+    func testSixClipsSurviveModelLimitChangesAndReachRunInOrder() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MediaDraftConversationTransport.self]
+        let api = GaiaClient(endpoint: URL(string: "https://media.test/api/v1")!,
+                             session: URLSession(configuration: configuration)) { _ in "fixture" }
+        let models = [
+            Model(id: "both", name: "Large", provider: "fixture", inputModalities: ["video", "audio"],
+                  inputLimits: ModelInputLimits(maxAttachments: 8, maxVideos: 6, maxAudioFiles: 1)),
+            Model(id: "small", name: "Small", provider: "fixture", inputModalities: ["video", "audio"],
+                  inputLimits: ModelInputLimits(maxAttachments: 8, maxVideos: 4)),
+            Model(id: "old", name: "Old", provider: "fixture", inputModalities: ["video", "audio"]),
+        ]
+        let stub = ToolStatusRunStub()
+        let chat = ChatViewModel(runsService: stub, id: nil, conversations: api.conversations, chatModels: models)
+        let clips = (0..<6).map { index in
+            ChatMediaAttachment(name: "\(index).mp4", data: Data([UInt8(index)]), kind: .video, mimeType: "video/mp4")
+        }
+        chat.mediaAttachments = clips
+
+        for id in ["small", "old"] {
+            let selected = await chat.chooseChatModel(id)
+            XCTAssertTrue(selected)
+            XCTAssertNotNil(chat.mediaIssue)
+            chat.sendMessage(draftText: "Draft", instructions: nil, settings: SettingsManager())
+            XCTAssertEqual(stub.newRuns, 0)
+            XCTAssertEqual(chat.mediaAttachments.map(\.id), clips.map(\.id))
+        }
+
+        let selected = await chat.chooseChatModel("both")
+        XCTAssertTrue(selected)
+        XCTAssertNil(chat.mediaIssue)
+        XCTAssertEqual(chat.photoPickerLimit, 2)
+        XCTAssertFalse(chat.canAttach(.video))
+        XCTAssertTrue(chat.canAttach(.audio))
+        XCTAssertTrue(chat.canAttach())
+        chat.sendMessage(draftText: "Draft", instructions: nil, settings: SettingsManager())
+        let settled = expectation(description: "submitted six clips")
+        let observation = chat.$isStartingRun.first(where: { !$0 }).sink { _ in settled.fulfill() }
+        await fulfillment(of: [settled], timeout: 5)
+        observation.cancel()
+        XCTAssertEqual(stub.newRuns, 1)
+        XCTAssertEqual(stub.lastContent, clips.compactMap(\.runContent))
+    }
+
+    func testVideoProcessingFollowsSessionModelHistoryAndNewAttachment() {
+        let choices = ModelVideoUnderstanding(allowedExecutionModes: [.client, .server], defaultExecutionMode: .client,
+                                              reviewModes: [.auto, .full, .range])
+        let models = ["one", "two"].map {
+            Model(id: $0, name: $0, provider: "fixture", inputModalities: ["video"], videoUnderstanding: choices)
+        } + [Model(id: "legacy", name: "Legacy", provider: "fixture", inputModalities: ["video"])]
+        let chat = ChatViewModel(runsService: ToolStatusRunStub(), id: nil, chatModels: models)
+        chat.selectedModel = "one"
+        XCTAssertNil(chat.videoReview)
+        chat.mediaAttachments = [ChatMediaAttachment(name: "a.mp4", data: Data([1]), kind: .video, mimeType: "video/mp4")]
+        XCTAssertEqual(chat.videoReview?.options, .init(execution: .client))
+        chat.chooseVideoExecution(.server)
+        chat.videoReviewDraft = MediaReviewDraft(mode: .range, start: "0,5", end: "60.25")
+        XCTAssertEqual(chat.videoReview?.options, .init(execution: .server, review: .range, startSeconds: 0.5, endSeconds: 60.25))
+        chat.selectedModel = "two"
+        XCTAssertEqual(chat.videoReview?.execution, .client)
+        chat.selectedModel = "legacy"
+        XCTAssertNil(chat.videoReview)
+        chat.selectedModel = "one"
+        XCTAssertEqual(chat.videoReview?.execution, .server)
+        chat.mediaAttachments.append(ChatMediaAttachment(name: "b.mp4", data: Data([2]), kind: .video, mimeType: "video/mp4"))
+        XCTAssertEqual(chat.videoReview?.canChooseReview, false)
+        XCTAssertEqual(chat.videoReview?.options, .init(execution: .server))
+        chat.mediaAttachments.removeAll()
+        chat.messages = [ChatMessage(message: "", isUser: true, content: [
+            MessageContentItem(runContentItem: RunContentItem(type: "video", mediaId: "saved"))
+        ])]
+        XCTAssertEqual(chat.videoReview?.options, .init(execution: .server))
+        XCTAssertEqual(chat.videoReview?.canChooseReview, false)
+
+        let preferences = ChatModelPreferences()
+        let account = UUID()
+        preferences.remember(.server, for: "one", authority: account)
+        XCTAssertEqual(preferences.choice(for: "one", authority: account), .server)
+        XCTAssertNil(preferences.choice(for: "one", authority: UUID()))
+    }
+
+    func testDefaultVideoExecutionIsPinnedForNewClipsAndHistoryOnly() {
+        for mode in [VideoExecutionMode.client, .server] {
+            let capability = ModelVideoUnderstanding(allowedExecutionModes: [.client, .server],
+                                                     defaultExecutionMode: mode, reviewModes: [.auto, .full])
+            let model = Model(id: "video", name: "Video", provider: "fixture", inputModalities: ["video"],
+                              videoUnderstanding: capability)
+            let chat = ChatViewModel(runsService: ToolStatusRunStub(), id: nil, chatModels: [model])
+            chat.selectedModel = "video"
+            XCTAssertNil(chat.videoReview?.options)
+            chat.mediaAttachments = [ChatMediaAttachment(name: "clip.mp4", data: Data([1]), kind: .video, mimeType: "video/mp4")]
+            XCTAssertEqual(chat.videoReview?.options, .init(execution: mode))
+            chat.videoReviewDraft.mode = .full
+            XCTAssertEqual(chat.videoReview?.options, .init(execution: mode, review: .full))
+            chat.mediaAttachments.removeAll()
+            chat.messages = [ChatMessage(message: "Earlier", isUser: true, content: [
+                MessageContentItem(runContentItem: RunContentItem(type: "video", mediaId: "saved"))
+            ])]
+            XCTAssertEqual(chat.videoReview?.options, .init(execution: mode))
+        }
+    }
+
+    func testRangeRequiresOrderedFiniteSecondsAndHonorsAdvertisedModes() {
+        for bounds in [("", "3"), ("-1", "3"), ("1", "1"), ("4", "3"), ("NaN", "3"), ("0", "86400.1")] {
+            XCTAssertNotNil(MediaReviewDraft(mode: .range, start: bounds.0, end: bounds.1).rangeIssue)
+        }
+        XCTAssertNil(MediaReviewDraft(mode: .range, start: "0", end: "86400").rangeIssue)
+        let basic = ModelVideoUnderstanding(allowedExecutionModes: [.client], defaultExecutionMode: .client,
+                                            reviewModes: [.auto])
+        let video = ChatVideoReview(capabilities: basic, preferredExecution: .server, newVideoCount: 1,
+                                    draft: .init(mode: .full))
+        XCTAssertFalse(video.canChooseExecution)
+        XCTAssertFalse(video.canChooseReview)
+        XCTAssertEqual(video.options, .init(execution: .client))
+    }
+
+    func testVideoUploadRetriesOnlyUnconfirmedFilesAndKeepsDraftUntilRunReceipt() async throws {
+        actor Uploads {
+            var calls = 0
+            func send() throws -> String {
+                calls += 1
+                if calls == 2 { throw URLError(.cannotConnectToHost) }
+                return "media-\(calls)"
+            }
+        }
+        let uploads = Uploads()
+        let service = ToolStatusRunStub()
+        let model = Model(
+            id: "video", name: "Video", provider: "fixture", inputModalities: ["video"],
+            inputLimits: ModelInputLimits(maxAttachments: 6, maxInlineBytes: 1, maxVideoUploadBytes: 12),
+            videoUnderstanding: .init(allowedExecutionModes: [.client, .server], defaultExecutionMode: .client,
+                                      reviewModes: [.auto, .full])
+        )
+        let chat = ChatViewModel(runsService: service, id: "chat", chatModels: [model],
+                                 uploadVideo: { _ in try await uploads.send() })
+        chat.selectedModel = "video"
+        chat.mediaAttachments = try [1, 2].map { value in
+            let body = try PreparedMediaUpload(name: "\(value).mp4", mimeType: "video/mp4", data: Data([UInt8(value)]), maximumBytes: 12)
+            return ChatMediaAttachment(name: "\(value).mp4", data: Data(), kind: .video, mimeType: "video/mp4",
+                                       pendingUpload: body)
+        }
+        chat.chooseVideoExecution(.server)
+        XCTAssertNil(chat.mediaIssue)
+        XCTAssertNil(chat.mediaAttachments.first?.runContent)
+
+        for step in 1...2 {
+            chat.sendMessage(draftText: "Review", instructions: nil, settings: SettingsManager(),
+                             onConsumeDraft: { XCTFail("Unconfirmed run consumed the draft") })
+            let settled = expectation(description: "Attempt \(step) settled")
+            let observation = chat.$isStartingRun.first(where: { !$0 }).sink { _ in settled.fulfill() }
+            await fulfillment(of: [settled], timeout: 5)
+            observation.cancel()
+            XCTAssertEqual(chat.mediaAttachments.count, 2)
+            XCTAssertNil(chat.mediaUpload)
+            XCTAssertEqual(chat.mediaAttachments[0].uploadedMediaID, "media-1")
+            XCTAssertEqual(service.newRuns, step - 1)
+        }
+        let calls = await uploads.calls
+        XCTAssertEqual(calls, 3)
+        XCTAssertEqual(service.lastContent.compactMap(\.mediaId), ["media-1", "media-3"])
+        XCTAssertTrue(service.lastContent.allSatisfy { $0.type == "video" && $0.url == nil })
+        XCTAssertEqual(service.lastVideoOptions, .init(execution: .server))
+    }
+
+    func testAudioUploadReviewAndFastModeRespectModelAndSession() async throws {
+        let limits = ModelInputLimits(maxInlineBytes: 1, maxAudioDurationSeconds: 7_200, maxAudioUploadBytes: 24,
+                                      uploadPartBytes: 8, maxAudioRecordingSeconds: 120, audioSegmentSeconds: 900)
+        let models = [
+            Model(id: "fast", name: "Fast", provider: "fixture", inputModalities: ["audio"],
+                  inputLimits: limits, supportsFastMode: true),
+            Model(id: "older", name: "Older", provider: "fixture", inputModalities: ["audio"]),
+        ]
+        let service = ToolStatusRunStub()
+        let chat = ChatViewModel(runsService: service, id: "chat", chatModels: models, uploadMedia: { file, size, report in
+            XCTAssertEqual(file.byteCount, 19)
+            XCTAssertEqual(size, 8)
+            await report(.uploading(completed: 2, total: 3))
+            return "owned-recording"
+        })
+        let clip = ChatMediaAttachment(name: "Recording.m4a", data: Data(repeating: 1, count: 19),
+                                       kind: .audio, mimeType: "audio/mp4", durationSeconds: 40)
+        chat.selectedModel = "fast"
+        XCTAssertFalse(chat.fastMode)
+        XCTAssertEqual(chat.attachmentLimits.recordingSeconds, 120)
+        chat.fastMode = true
+        chat.mediaAttachments = [clip]
+        chat.audioReviewDraft = .init(mode: .range, start: "3", end: "45")
+        XCTAssertNotNil(chat.mediaIssue)
+        chat.audioReviewDraft.end = "39,5"
+        XCTAssertNil(chat.mediaIssue)
+        chat.selectedModel = "older"
+        XCTAssertFalse(chat.fastMode)
+        XCTAssertNil(chat.audioReview)
+        chat.selectedModel = "fast"
+        XCTAssertTrue(chat.fastMode)
+        chat.sendMessage(draftText: "Analyze", instructions: nil, settings: SettingsManager())
+        let settled = expectation(description: "audio upload and run")
+        let observation = chat.$isStartingRun.first(where: { !$0 }).sink { _ in settled.fulfill() }
+        await fulfillment(of: [settled], timeout: 5)
+        observation.cancel()
+        XCTAssertEqual(service.lastContent, [RunContentItem(type: "audio", mediaId: "owned-recording")])
+        XCTAssertEqual(service.lastAudioOptions, .init(startSeconds: 3, endSeconds: 39.5))
+        XCTAssertEqual(service.lastFastMode, true)
+        XCTAssertNil(service.lastVideoOptions)
+
+        chat.mediaAttachments.append(clip)
+        XCTAssertNil(chat.audioReview)
+        chat.mediaAttachments.removeAll()
+        chat.mediaAttachments = [clip]
+        XCTAssertNil(chat.audioReview?.options)
+        let preferences = ChatModelPreferences()
+        let account = UUID()
+        preferences.setFast(true, for: "fast", authority: account)
+        XCTAssertTrue(preferences.isFast("fast", authority: account))
+        XCTAssertFalse(preferences.isFast("fast", authority: UUID()))
+    }
+
+    func testHostedVideoLimitBlocksBothNewFilesAndKnownHistoryUntilUserSwitches() {
+        let model = Model(id: "m", name: "Model", provider: "p", inputModalities: ["video"],
+                          inputLimits: .init(maxVideoUploadBytes: 10, uploadPartBytes: 3),
+                          videoUnderstanding: .init(allowedExecutionModes: [.server, .client], defaultExecutionMode: .server,
+                                                    reviewModes: [.auto], maxHostedVideoBytes: 4))
+        let chat = ChatViewModel(runsService: ToolStatusRunStub(), id: "chat", chatModels: [model])
+        chat.selectedModel = "m"
+        func clip(_ count: Int) -> ChatMediaAttachment {
+            ChatMediaAttachment(name: "a.mp4", data: Data(repeating: 0, count: count), kind: .video, mimeType: "video/mp4")
+        }
+        chat.mediaAttachments = [clip(4)]
+        XCTAssertNil(chat.mediaIssue)
+        chat.mediaAttachments = [clip(5)]
+        XCTAssertEqual(chat.videoReview?.execution, .server)
+        XCTAssertNotNil(chat.mediaIssue)
+        XCTAssertNotNil(chat.voiceAttachmentIssue)
+
+        chat.mediaAttachments = []
+        chat.messages = [ChatMessage(message: "", isUser: true, content: [clip(5).localContent])]
+        XCTAssertNotNil(chat.mediaIssue)
+        XCTAssertNil(chat.voiceAttachmentIssue, "A text message in an active call does not send chat video history.")
+        chat.chooseVideoExecution(.client)
+        XCTAssertNil(chat.mediaIssue)
+        chat.mediaAttachments = [clip(11)]
+        XCTAssertNotNil(chat.mediaIssue)
+    }
+
+    func testMixedCountsDurationAndInlineBudgetFollowTheSelectedModel() {
+        let limits = ModelInputLimits(maxAttachments: 7, maxImages: 3, maxVideos: 6, maxAudioFiles: 1,
+                                      maxInlineBytes: 1000, maxAudioDurationSeconds: 90, maxDecodedAudioBytes: 1)
+        let model = ChatViewModel(runsService: ToolStatusRunStub(), id: nil, chatModels: [
+            Model(id: "mixed", name: "Mixed", provider: "fixture", inputModalities: ["audio", "video", "image"],
+                  inputLimits: limits)])
+        model.selectedModel = "mixed"
+        let clip = ChatMediaAttachment(name: "voice.m4a", data: Data([1]), kind: .audio,
+                                       mimeType: "audio/mp4", durationSeconds: 90)
+        model.mediaAttachments = [clip]
+        model.useImageForEdit(SavedImageReference(mediaId: "saved-image"))
+        XCTAssertEqual(model.photoPickerLimit, 2)
+        model.addPhotos([UIImage(), UIImage()])
+        XCTAssertFalse(model.canAttach())
+        XCTAssertFalse(model.canAttach(.audio))
+        XCTAssertTrue(model.canAttach(.video))
+        XCTAssertNil(model.mediaIssue)
+        model.selectedImages.append(UIImage())
+        XCTAssertNotNil(model.mediaIssue)
+        model.selectedImages.removeLast()
+        model.mediaAttachments.append(clip)
+        XCTAssertNotNil(model.mediaIssue)
+        model.mediaAttachments.removeLast()
+        model.mediaAttachments[0].durationSeconds = 91
+        XCTAssertNotNil(model.mediaIssue)
+        model.mediaAttachments[0].durationSeconds = nil
+        XCTAssertNil(model.mediaIssue, "Compressed size must not be used to estimate decoded audio.")
+        let remaining = 1000 - clip.runContent!.url!.utf8.count
+        XCTAssertNil(model.attachmentLimits.clipIssue([clip], imageURLBytes: remaining))
+        XCTAssertNotNil(model.attachmentLimits.clipIssue([clip], imageURLBytes: remaining + 1))
+    }
+
+    func testFileBatchImportIsAtomicWhenAnItemIsInvalidOrTheCountIsExceeded() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let urls = (0..<6).map { directory.appendingPathComponent("\($0).wav") }
+        let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 44_100,
+                                       AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16]
+        for url in urls {
+            let file = try AVAudioFile(forWriting: url, settings: settings)
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 1024))
+            buffer.frameLength = 1024
+            try XCTUnwrap(buffer.floatChannelData)[0].update(repeating: 0, count: 1024)
+            try file.write(from: buffer)
+        }
+        let chat = ChatViewModel(runsService: ToolStatusRunStub(), id: nil, chatModels: [
+            Model(id: "sound", name: "Audio", provider: "fixture", inputModalities: ["audio"],
+                  inputLimits: ModelInputLimits(maxAttachments: 8, maxAudioFiles: 6))])
+        chat.selectedModel = "sound"
+        let failed = await chat.importMedia([urls[0], directory.appendingPathComponent("missing.wav")], kind: .audio)
+        XCTAssertFalse(failed)
+        XCTAssertTrue(chat.mediaAttachments.isEmpty)
+        let imported = await chat.importMedia(urls, kind: .audio)
+        XCTAssertTrue(imported)
+        XCTAssertEqual(chat.mediaAttachments.map(\.name), urls.map(\.lastPathComponent))
+        let overLimit = await chat.importMedia([urls[0]], kind: .audio)
+        XCTAssertFalse(overLimit)
+        XCTAssertEqual(chat.mediaAttachments.count, 6)
+        XCTAssertFalse(chat.isImportingMedia)
+    }
+
+    func testAttachmentLimitsIncludeImagesAndBase64Headers() {
+        let audio = ChatMediaAttachment(name: "a.ogg", data: Data([1]), kind: .audio, mimeType: "audio/ogg")
+        let padded = audio.runContent!.url!.utf8.count
+        XCTAssertTrue(ChatMediaAttachment.withinBudget([audio], imageURLBytes: ChatMediaAttachment.encodedLimit - padded))
+        XCTAssertFalse(ChatMediaAttachment.withinBudget([audio], imageURLBytes: ChatMediaAttachment.encodedLimit - padded + 1))
+        let model = ChatViewModel(runsService: ToolStatusRunStub(), id: nil, chatModels: [
+            Model(id: "sound", name: "Audio", provider: "fixture", inputModalities: ["audio"])])
+        model.selectedModel = "sound"
+        model.mediaAttachments = [audio]
+        model.selectedImages = Array(repeating: UIImage(), count: 4)
+        XCTAssertNil(model.mediaIssue)
+        model.useImageForEdit(SavedImageReference(mediaId: "saved-image"))
+        XCTAssertEqual(model.attachmentCount, 6)
+        XCTAssertNotNil(model.mediaIssue)
+        model.mediaAttachments.removeAll()
+        model.selectedImages.append(UIImage())
+        XCTAssertEqual(model.attachmentCount, 6)
+        XCTAssertNil(model.mediaIssue, "Photo and saved-image turns keep their existing limits.")
+    }
+
+    func testM4AFileImportPreservesOriginalBytesAndRejectsItAsVideo() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("Recording.m4a")
+        let pcm = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: 4096))
+        buffer.frameLength = buffer.frameCapacity
+        try XCTUnwrap(buffer.floatChannelData)[0].update(repeating: 0, count: Int(buffer.frameLength))
+        do {
+            let output = try AVAudioFile(forWriting: url, settings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44_100, AVNumberOfChannelsKey: 1,
+            ])
+            try output.write(from: buffer)
+        }
+        let audio = try await ChatMediaAttachment.read(url, kind: .audio)
+        XCTAssertEqual(audio.mimeType, "audio/mp4")
+        XCTAssertEqual(audio.data, try Data(contentsOf: url))
+        let mislabeled = directory.appendingPathComponent("Recording.mp4")
+        try FileManager.default.copyItem(at: url, to: mislabeled)
+        do {
+            _ = try await ChatMediaAttachment.read(mislabeled, kind: .video)
+            XCTFail("Audio-only MP4 imported as video")
+        } catch {
+            XCTAssertFalse(error is CancellationError)
+        }
+    }
+
+    func testWebMAcceptsOnlyAudioTracks() {
+        // EBML header, WebM DocType, open-ended Segment and a single Tracks element.
+        let prefix: [UInt8] = [0x1a,0x45,0xdf,0xa3,0x87,0x42,0x82,0x84,0x77,0x65,0x62,0x6d,
+                               0x18,0x53,0x80,0x67,0xff,0x16,0x54,0xae,0x6b]
+        let audio: [UInt8] = [0xae,0x83,0x83,0x81,0x02]
+        let video: [UInt8] = [0xae,0x83,0x83,0x81,0x01]
+        XCTAssertTrue(AudioOnlyWebM.matches(Data(prefix + [0x85] + audio)))
+        XCTAssertFalse(AudioOnlyWebM.matches(Data(prefix + [0x8a] + audio + video)))
+        XCTAssertFalse(AudioOnlyWebM.matches(Data(prefix + [0x85] + video)))
+        XCTAssertFalse(AudioOnlyWebM.matches(Data(prefix + [0x85,0xae])))
+        XCTAssertFalse(AudioOnlyWebM.matches(Data("not a container".utf8)))
     }
 
     func testRejectedChatModelChangeKeepsThePersistedModel() async throws {
@@ -977,6 +1384,14 @@ final class ToolStatusViewModelTests: ConfiguredServerTestCase {
     }
 
     func testAcceptedClipBecomesPlayableWhileTheAssistantIsStillRunning() async throws {
+        try await assertAcceptedClipBecomesPlayable(type: "video")
+    }
+
+    func testAcceptedAudioBecomesPlayableWhileTheAssistantIsStillRunning() async throws {
+        try await assertAcceptedClipBecomesPlayable(type: "audio")
+    }
+
+    private func assertAcceptedClipBecomesPlayable(type: String) async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [RunDiscoveryURLProtocol.self]
         RunDiscoveryURLProtocol.handler = { request in
@@ -984,7 +1399,7 @@ final class ToolStatusViewModelTests: ConfiguredServerTestCase {
             return (200, Data(#"""
             [
               {"id":"older","role":"user","content":[{"type":"video","mediaId":"older-clip"}]},
-              {"id":"trigger","role":"user","content":[{"type":"video","mediaId":"saved-clip"}]}
+              {"id":"trigger","role":"user","content":[{"type":"\#(type)","mediaId":"saved-clip"}]}
             ]
             """#.utf8))
         }
@@ -995,13 +1410,34 @@ final class ToolStatusViewModelTests: ConfiguredServerTestCase {
         let pending = ChatMessage(id: "stream", message: "Working", isUser: false, isPending: true)
         chat.activeRunId = "run"
         chat.messages = [ChatMessage(id: "local", message: "", isUser: true), pending]
-        chat.loadSentVideoMessage(localID: "local", receipt: .init(runId: "run", conversationId: "chat",
+        chat.loadSentMediaMessage(localID: "local", receipt: .init(runId: "run", conversationId: "chat",
                                                                   triggerMessageId: "trigger", status: .running))
         try await waitFor { chat.messages.first?.id == "trigger" }
         XCTAssertEqual(chat.messages.first?.content.first?.mediaId, "saved-clip")
         XCTAssertEqual(chat.messages.count, 2)
         XCTAssertEqual(chat.messages.last, pending)
         XCTAssertEqual(chat.activeRunId, "run")
+    }
+
+    func testCombinedPhotoBudgetBlocksRunWithoutConsumingTheDraft() throws {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { context in
+            UIColor.green.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        }
+        let photoCost = try XCTUnwrap(ChatViewModel.imageAttachment(image)?.url).utf8.count
+        let limits = ModelInputLimits(maxAttachments: 6, maxInlineBytes: photoCost * 2 - 1)
+        let service = ToolStatusRunStub()
+        let model = ChatViewModel(runsService: service, id: nil, chatModels: [
+            Model(id: "photos", name: "Photos", provider: "fixture", inputModalities: ["image"], inputLimits: limits)
+        ])
+        model.selectedModel = "photos"
+        model.addPhotos([image, image])
+        model.sendMessage(draftText: "Describe", instructions: nil, settings: SettingsManager(),
+                          onConsumeDraft: { XCTFail("Oversized photo draft consumed") })
+
+        XCTAssertTrue(model.errorMessage?.contains("encoded limit") == true)
+        XCTAssertEqual(model.selectedImages.count, 2)
+        XCTAssertEqual(service.newRuns, 0)
     }
 
     func testPhotoPickerImageDeclaresItsEncodedFormat() throws {
@@ -2594,8 +3030,7 @@ enum CalendarPreviewFixture {
     }
 }
 
-@MainActor
-private final class VideoDraftConversationTransport: URLProtocol {
+private final class MediaDraftConversationTransport: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
@@ -2606,10 +3041,13 @@ private final class VideoDraftConversationTransport: URLProtocol {
         input.open()
         defer { input.close() }
         let body = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any]
-        XCTAssertEqual(body?["title"] as? String, "Video attachment")
+        let expectedModel = url.host == "media.test" ? "both" : "video"
+        let expectedTitle = expectedModel == "both" ? "Draft" : "Video attachment"
+        XCTAssertEqual(body?["title"] as? String, expectedTitle)
+        XCTAssertEqual(body?["model"] as? String, expectedModel)
         let response = HTTPURLResponse(url: url, statusCode: 201, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(#"{"id":"chat","title":"Video attachment","model":"video"}"#.utf8))
+        client?.urlProtocol(self, didLoad: try! JSONEncoder().encode(["id": "chat", "title": expectedTitle, "model": expectedModel]))
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() { }
@@ -2644,6 +3082,10 @@ private final class ToolStatusRunStub: RunServing {
     var holdDiscovery = false
     var discoveryContinuation: CheckedContinuation<RunDTO?, Error>?
     var newRuns = 0
+    var lastContent: [RunContentItem] = []
+    var lastVideoOptions: VideoUnderstandingOptions?
+    var lastAudioOptions: AudioUnderstandingOptions?
+    var lastFastMode: Bool?
     var recoveries: [Result<RunRecoveryResponse, Error>] = []
     var recoveryCount = 0
     var recoveryCompletions = 0
@@ -2718,6 +3160,10 @@ private final class ToolStatusRunStub: RunServing {
     }
     func sendMessageWithRunStream(message: String, conversationId: String, options: SendRunChatMessageOptions, handlers: RunStreamHandlers) async throws -> RunChatStreamResponse {
         newRuns += 1
+        lastContent = options.images
+        lastVideoOptions = options.videoUnderstanding
+        lastAudioOptions = options.audioUnderstanding
+        lastFastMode = options.fastMode
         self.handlers = handlers
         throw ToolStatusTestError.offline
     }

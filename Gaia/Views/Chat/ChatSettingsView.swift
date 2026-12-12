@@ -209,7 +209,23 @@ struct ChatModelSettingsSection: View {
             } else {
                 Text(chat.selectedModel).foregroundStyle(.secondary)
             }
+            if chat.supportsFastMode {
+                Toggle(isOn: $chat.fastMode) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("Fast mode", systemImage: "bolt")
+                        Text("Faster responses cost more. Applies to this model until you sign out.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(chat.isStartingRun || chat.isChangingChatModel)
+            }
         }
         .sheet(isPresented: $choosingModel) { ChatModelPicker(chat: chat) }
+
+        if let video = chat.videoProcessing {
+            ChatVideoProcessingSection(chat: chat, video: video)
+                .disabled(chat.isStartingRun || chat.isChangingChatModel)
+        }
     }
 }

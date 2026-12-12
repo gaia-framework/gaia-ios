@@ -22,47 +22,198 @@ class ChatViewModel: ObservableObject {
     @Published var isLoading: Bool = false
     @Published var chatResponse: String?
     @Published var errorMessage: String?
-    struct VideoAttachment: Identifiable {
-        let id = UUID()
-        let name: String
-        let data: Data
+    @Published var mediaAttachments: [ChatMediaAttachment] = [] {
+        didSet {
+            if let pausedUploadID, !mediaAttachments.contains(where: { $0.id == pausedUploadID }) {
+                self.pausedUploadID = nil
+            }
+            let previousAudio = oldValue.filter { $0.kind == .audio }.map(\.id)
+            if previousAudio != mediaAttachments.filter({ $0.kind == .audio }).map(\.id) {
+                audioReviewDraft = MediaReviewDraft()
+            }
+            let previous = oldValue.filter { $0.kind == .video }.map(\.id)
+            if previous != mediaAttachments.filter({ $0.kind == .video }).map(\.id) {
+                videoReviewDraft = MediaReviewDraft()
+            }
+        }
     }
-    @Published var videos: [VideoAttachment] = []
-    @Published private(set) var isImportingVideo = false
-    var supportsVideo: Bool { imageChatModels.first { $0.id == selectedModel }?.model.inputModalities?.contains("video") == true }
-    var videoIssue: String? {
-        guard !videos.isEmpty else { return nil }
-        if !supportsVideo { return "Choose a video-capable model or remove the video to send." }
-        if paintedDraft != nil { return "Clear the painted selection or remove the video." }
-        if videos.count + selectedImages.count + savedImageReferences.count > 5 { return "Select up to five attachments." }
-        return nil
+    @Published var videoReviewDraft = MediaReviewDraft()
+    @Published var audioReviewDraft = MediaReviewDraft()
+    @Published private(set) var pausedUploadID: UUID?
+    @Published private(set) var mediaUpload: ChatMediaUploadStatus?
+    private var uploadTask: Task<String, Error>?
+    typealias UploadMedia = @Sendable (
+        PreparedMediaUpload, Int, @escaping @Sendable (PreparedMediaUpload.Progress) async -> Void
+    ) async throws -> String
+    private var uploadMedia: UploadMedia?
+    private var modelPreferences = ChatModelPreferences()
+    private var uploadVideo: (@Sendable (PreparedVideoUpload) async throws -> String)?
+
+    @Published private(set) var isImportingMedia = false
+    private var selectedCatalogModel: Model? {
+        imageChatModels.first { $0.id == selectedModel }?.model
     }
-    func importVideo(_ url: URL) async {
-        guard !isImportingVideo else { return }
+
+    private var modalities: [String] { selectedCatalogModel?.inputModalities ?? [] }
+    var supportsVideo: Bool { modalities.contains("video") }
+    var supportsAudio: Bool { modalities.contains("audio") }
+    var attachmentLimits: ChatAttachmentLimits { ChatAttachmentLimits(catalog: selectedCatalogModel?.inputLimits) }
+    private var imageCount: Int { selectedImages.count + savedImageReferences.count }
+    var attachmentCount: Int { mediaAttachments.count + imageCount }
+
+    var supportsFastMode: Bool { selectedCatalogModel?.supportsFastMode == true }
+    var fastMode: Bool {
+        get { supportsFastMode && modelPreferences.isFast(selectedModel, authority: OAuthCredentialState.shared.currentAuthority) }
+        set {
+            guard supportsFastMode else { return }
+            objectWillChange.send()
+            modelPreferences.setFast(newValue, for: selectedModel, authority: OAuthCredentialState.shared.currentAuthority)
+        }
+    }
+
+    var audioReview: ChatAudioReview? {
+        guard supportsAudio, let segment = attachmentLimits.catalog?.audioSegmentSeconds else { return nil }
+        let files = mediaAttachments.filter { $0.kind == .audio }
+        guard files.count == 1 else { return nil }
+        return ChatAudioReview(segmentSeconds: segment, duration: files[0].durationSeconds, draft: audioReviewDraft)
+    }
+
+    var videoReview: ChatVideoReview? {
+        guard supportsVideo, mediaAttachments.contains(where: { $0.kind == .video }) || messages.contains(where: {
+            $0.isUser && $0.content.contains { $0.type == "video" }
+        }) else { return nil }
+        return videoProcessing
+    }
+
+    var videoProcessing: ChatVideoReview? {
+        guard supportsVideo, let capabilities = selectedCatalogModel?.videoUnderstanding else { return nil }
+        let videos = mediaAttachments.filter { $0.kind == .video }
+        let previous = messages.lazy.filter(\.isUser).flatMap(\.content)
+            .filter { $0.type == "video" }.compactMap(\.fileSize).max() ?? 0
+        let authority = OAuthCredentialState.shared.currentAuthority
+        return ChatVideoReview(
+            capabilities: capabilities,
+            preferredExecution: modelPreferences.choice(for: selectedModel, authority: authority),
+            newVideoCount: videos.count,
+            draft: videoReviewDraft,
+            largestVideoBytes: max(previous, videos.map(\.byteCount).max() ?? 0)
+        )
+    }
+
+    func chooseVideoExecution(_ choice: VideoExecutionMode) {
+        guard let videoReview = videoProcessing, videoReview.canChooseExecution,
+              videoReview.capabilities.allowedExecutionModes.contains(choice) else { return }
+        objectWillChange.send()
+        modelPreferences.remember(choice, for: selectedModel, authority: OAuthCredentialState.shared.currentAuthority)
+    }
+
+    var photoPickerLimit: Int {
+        let limits = attachmentLimits
+        let total = limits.totalLimit(includesClips: !mediaAttachments.isEmpty)
+        let remainingTotal = total.map { $0 - attachmentCount } ?? 6
+        let remainingPhotos = limits.catalog?.maxImages.map { $0 - imageCount } ?? remainingTotal
+        // A picker maximum of zero means unlimited. Revalidate additions against the current draft.
+        return max(1, min(remainingTotal, remainingPhotos))
+    }
+
+    var incompatibleMediaIssue: String? {
+        ChatMediaAttachment.capabilityIssue(mediaAttachments, modalities: modalities)
+    }
+
+    var voiceAttachmentIssue: String? {
+        guard mediaAttachments.isEmpty else {
+            return "Remove audio and video attachments to send a voice message."
+        }
+        return attachmentCountIssue()
+    }
+
+    var mediaIssue: String? {
+        if let incompatibleMediaIssue { return incompatibleMediaIssue }
+        if !mediaAttachments.isEmpty && paintedDraft != nil {
+            return "Clear the painted selection or remove the audio and video attachments."
+        }
+        return attachmentCountIssue() ?? attachmentLimits.clipIssue(mediaAttachments) ?? videoReview?.issue ?? audioReview?.issue
+    }
+
+    private func attachmentCountIssue(adding kind: ChatMediaAttachment.Kind? = nil, count: Int = 0) -> String? {
+        let videos = mediaAttachments.filter { $0.kind == .video }.count
+        return attachmentLimits.countIssue(
+            images: imageCount + (kind == nil ? count : 0),
+            audio: mediaAttachments.count - videos + (kind == .audio ? count : 0),
+            videos: videos + (kind == .video ? count : 0)
+        )
+    }
+
+    func canAttach(_ kind: ChatMediaAttachment.Kind? = nil) -> Bool {
+        !isImportingMedia && !isStartingRun && attachmentCountIssue(adding: kind, count: 1) == nil
+    }
+
+    func addPhotos(_ images: [UIImage]) {
+        if let issue = attachmentCountIssue(count: images.count) {
+            errorMessage = issue
+            return
+        }
+        selectedImages.append(contentsOf: images)
+    }
+
+    func importPhotos(_ items: [PhotosPickerItem]) async {
+        guard !items.isEmpty, !isImportingMedia else { return }
+        if let issue = attachmentCountIssue(count: items.count) {
+            errorMessage = issue
+            return
+        }
+
         let generation = viewGeneration
         let conversation = chatId
-        isImportingVideo = true
-        defer { isImportingVideo = false }
-        let limit = 18 * 1024 * 1024
+        isImportingMedia = true
+        defer { isImportingMedia = false }
+        var images: [UIImage] = []
+        for item in items {
+            let data = try? await item.loadTransferable(type: Data.self)
+            guard isObservingChat, generation == viewGeneration, conversation == chatId, !Task.isCancelled else { return }
+            guard let data, let image = UIImage(data: data) else {
+                errorMessage = "Couldn’t load all selected photos. Select them again."
+                return
+            }
+            images.append(image)
+        }
+        addPhotos(images)
+    }
+
+    @discardableResult
+    func importMedia(_ urls: [URL], kind: ChatMediaAttachment.Kind) async -> Bool {
+        guard !urls.isEmpty, !isImportingMedia else { return false }
+        if let issue = attachmentCountIssue(adding: kind, count: urls.count) {
+            errorMessage = issue
+            return false
+        }
+
+        let generation = viewGeneration
+        let conversation = chatId
+        isImportingMedia = true
+        defer { isImportingMedia = false }
         do {
-            let data = try await Task.detached {
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                let file = try FileHandle(forReadingFrom: url)
-                defer { try? file.close() }
-                return try file.read(upToCount: limit + 1) ?? Data()
-            }.value
-            guard isObservingChat, generation == viewGeneration, conversation == chatId else { return }
-            guard !data.isEmpty, data.count + videos.reduce(0, { $0 + $1.data.count }) <= limit else {
-                errorMessage = "Choose a nonempty MP4. Video messages allow up to 18 MiB of attachments."; return
+            var additions: [ChatMediaAttachment] = []
+            for url in urls {
+                let attachment = try await ChatMediaAttachment.read(
+                    url, kind: kind, uploadLimit: attachmentLimits.uploadLimit(for: kind)
+                )
+                try Task.checkCancellation()
+                guard isObservingChat, generation == viewGeneration, conversation == chatId else { return false }
+                additions.append(attachment)
+                if let issue = attachmentCountIssue(adding: kind, count: urls.count)
+                    ?? attachmentLimits.clipIssue(mediaAttachments + additions) {
+                    errorMessage = issue
+                    return false
+                }
             }
-            guard videos.count + selectedImages.count + savedImageReferences.count < 5 else {
-                errorMessage = "Select up to five attachments."; return
-            }
-            videos.append(VideoAttachment(name: url.lastPathComponent, data: data))
+            mediaAttachments.append(contentsOf: additions)
+            return true
+        } catch is CancellationError {
         } catch {
             if isObservingChat, generation == viewGeneration, conversation == chatId { errorMessage = error.localizedDescription }
         }
+        return false
     }
 
     @Published var selectedImages: [UIImage] = []
@@ -81,7 +232,11 @@ class ChatViewModel: ObservableObject {
 
     func loadImageCapabilities(revalidatePaintedTools: Bool = false) async {
         do {
-            if let imageModelService { imageChatModels = try await imageModelService.fetchModels() }
+            if let imageModelService {
+                do { imageChatModels = try await imageModelService.fetchModels() }
+                catch is CancellationError { throw CancellationError() }
+                catch { imageChatModels = []; throw error }
+            }
             if let imageMediaService { imageCapabilities = try await imageMediaService.editingCapabilities() }
             imageDiscoveryFailed = false
         } catch is CancellationError { }
@@ -132,7 +287,7 @@ class ChatViewModel: ObservableObject {
     }
 
     private func paintedEditors(settings: SettingsManager, inputCount: Int) -> [NativeImageEditingCapabilities.Editor] {
-        guard videos.isEmpty, !imageDiscoveryFailed, imageToolRegistered else { return [] }
+        guard mediaAttachments.isEmpty, !imageDiscoveryFailed, imageToolRegistered else { return [] }
         return Self.compatiblePaintedEditors(capabilities: imageCapabilities, inputCount: inputCount,
                                              chatModel: imageChatModels.first { $0.id == selectedModel }?.model,
                                              toolEnabled: imageEditToolSelected(settings.selectedToolNames))
@@ -323,6 +478,13 @@ class ChatViewModel: ObservableObject {
         self.assistantService = services.assistantService
         self.imageModelService = services.modelService
         self.imageMediaService = services.mediaLibraryService
+        self.modelPreferences = services.mediaLibraryService.modelPreferences
+        self.uploadMedia = { [media = services.mediaLibraryService] upload, partBytes, progress in
+            try await media.uploadMedia(upload, partBytes: partBytes, progress: progress).id
+        }
+        self.uploadVideo = { [media = services.mediaLibraryService] upload in
+            try await media.uploadVideo(upload).id
+        }
         self.imageToolService = services.toolService
         
         // Observe changes in the audioService's isPlaying property
@@ -333,9 +495,13 @@ class ChatViewModel: ObservableObject {
 
     init(runsService: any RunServing, id: String?, pendingRunId: String? = nil, runStateDefaults: UserDefaults? = nil,
          conversations: ConversationsClient? = nil, chatModels: [Model] = [],
+         uploadMedia: UploadMedia? = nil,
+         uploadVideo: (@Sendable (PreparedVideoUpload) async throws -> String)? = nil,
          approvalRefreshDelay: (@Sendable () async throws -> Void)? = nil) {
         self.runsService = runsService
         self.conversationService = conversations
+        self.uploadMedia = uploadMedia
+        self.uploadVideo = uploadVideo
         self.messageService = conversations
         self.imageChatModels = chatModels.map(IdentifiableModel.init(model:))
         self.chatId = id
@@ -403,6 +569,9 @@ class ChatViewModel: ObservableObject {
         isRestoringInitialRun = false
         pendingApproval = nil
         isStartingRun = false
+        uploadTask?.cancel()
+        uploadTask = nil
+        mediaUpload = nil
         hasLoadedInitialState = false
         for index in messages.indices where !messages[index].isRealtime {
             messages[index].isPending = false
@@ -991,25 +1160,20 @@ class ChatViewModel: ObservableObject {
     ) {
         guard isObservingChat, !isStartingRun, !isRecoveringRun, !isChangingChatModel,
               activeRunId == nil, pendingApproval == nil else { return }
-        guard !isImportingVideo else { return }
+        guard !isImportingMedia else { return }
         let normalizedDraftText = draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : draftText
 
-        guard !normalizedDraftText.isEmpty || !selectedImages.isEmpty || !savedImageReferences.isEmpty || !videos.isEmpty else { return }
-        if let videoIssue { errorMessage = videoIssue; return }
+        guard !normalizedDraftText.isEmpty || !selectedImages.isEmpty || !savedImageReferences.isEmpty || !mediaAttachments.isEmpty else { return }
+        if let mediaIssue { errorMessage = mediaIssue; return }
         guard savedImageReferences.count <= savedImageLimit else { errorMessage = "Remove extra saved images before sending."; return }
         let selection = paintedDraft?.selection
-        let attached = selectedImages.compactMap(Self.imageAttachment)
-        guard attached.count == selectedImages.count else {
-            errorMessage = "Couldn’t prepare the photo. Remove it and try again."
-            return
-        }
-        let clips = videos
-        if !clips.isEmpty {
-            let imageChars = attached.reduce(0) { $0 + ($1.url?.split(separator: ",", maxSplits: 1).last?.count ?? 0) }
-            guard imageChars + clips.reduce(0, { $0 + (($1.data.count + 2) / 3) * 4 }) <= 24 * 1024 * 1024 else {
-                errorMessage = "Video messages allow up to 18 MiB of attachments."; return
-            }
-        }
+        guard let attached = preparePhotos() else { return }
+        let clips = mediaAttachments
+        let videoOptions = videoReview?.options
+        let limits = attachmentLimits
+        let audioOptions = audioReview?.options
+        let useFastMode = fastMode
+        let authority = OAuthCredentialState.shared.currentAuthority
         if let selection {
             guard !normalizedDraftText.isEmpty,
                   savedImageReferences.first?.mediaId == selection.maskSourceMediaId,
@@ -1035,7 +1199,7 @@ class ChatViewModel: ObservableObject {
         let savedImages = savedImageReferences
         let hadExistingConversation = chatId != nil
         let waitForReceipt = selection != nil || !clips.isEmpty
-        let title = userMessage.isEmpty ? (clips.isEmpty ? "Image attachment" : "Video attachment") : String(userMessage.prefix(20))
+        let title = userMessage.isEmpty ? (clips.first?.kind.title ?? "Image attachment") : String(userMessage.prefix(20))
         isStartingRun = true
         reasoningText = ""
         
@@ -1043,7 +1207,7 @@ class ChatViewModel: ObservableObject {
         var localContent = savedImages.map(\.messageContent)
         if let selection { localContent[0].editSelection = SentImageSelection(maskMediaId: selection.maskMediaId) }
         chatMessage.content.append(contentsOf: localContent)
-        chatMessage.content += clips.map { MessageContentItem(type: "video", text: nil, url: nil, fileName: $0.name, mimeType: "video/mp4", fileSize: $0.data.count) }
+        chatMessage.content += clips.map { $0.localContent }
         messages.append(chatMessage)
         
         if !waitForReceipt {
@@ -1135,6 +1299,11 @@ class ChatViewModel: ObservableObject {
                             userInfo: [NSLocalizedDescriptionKey: "The selected images or available editors changed. Review your draft and try again."])
                     }
                 }
+                let media = try await prepareRunMedia(
+                    clips, limits: limits,
+                    generation: generation, conversationID: chatId, authority: authority
+                )
+                guard acceptsRunUpdate(generation, conversationId: chatId) else { return }
                 messages.append(ChatMessage(id: placeholderId, message: "", isUser: false, content: [], isPending: true))
                 let saved = savedImages.map(\.runContent)
                 var handlers = makeRunStreamHandlers(placeholderId: placeholderId, conversationId: chatId)
@@ -1145,9 +1314,9 @@ class ChatViewModel: ObservableObject {
                         guard let self, self.acceptsRunUpdate(generation, conversationId: receipt.conversationId) else { return }
                         runAccepted = true
                         if !clips.isEmpty {
-                            self.loadSentVideoMessage(localID: chatMessage.id, receipt: receipt)
+                            self.loadSentMediaMessage(localID: chatMessage.id, receipt: receipt)
                             let ids = Set(clips.map(\.id))
-                            self.videos.removeAll { ids.contains($0.id) }
+                            self.mediaAttachments.removeAll { ids.contains($0.id) }
                         }
                         self.emitLocalUserActivity(conversationId: chatId, title: localConversationTitle,
                                                    createdAt: localConversationCreatedAt, onLocalUserActivity: onLocalUserActivity)
@@ -1166,15 +1335,16 @@ class ChatViewModel: ObservableObject {
                     conversationId: chatId,
                     options: SendRunChatMessageOptions(
                         model: runModel,
-                        images: (selection == nil ? attached + saved : saved + attached) + clips.map {
-                            RunContentItem(type: "video", text: nil, url: "data:video/mp4;base64," + $0.data.base64EncodedString())
-                        },
+                        images: (selection == nil ? attached + saved : saved + attached) + media,
                         instructions: instructions,
                         tools: runTools,
                         providerStreamingEnabled: settings.providerStreamingEnabled,
                         computerId: runComputerId,
                         workspaceIds: runWorkspaceId.map { [$0] },
-                        imageEditSelection: selection
+                        imageEditSelection: selection,
+                        videoUnderstanding: videoOptions,
+                        audioUnderstanding: audioOptions,
+                        fastMode: useFastMode
                     ),
                     handlers: handlers
                 )
@@ -1193,6 +1363,7 @@ class ChatViewModel: ObservableObject {
             } catch {
                 guard isObservingChat, generation == runGeneration, !Task.isCancelled else { return }
                 self.isStartingRun = false
+                if error is CancellationError && pausedUploadID != nil { return }
                 self.errorMessage = error.localizedDescription
                 if waitForReceipt && !runAccepted { return }
                 print("Error sending message: \(error.localizedDescription)")
@@ -1427,6 +1598,111 @@ class ChatViewModel: ObservableObject {
         }
     }
     
+    func cancelMediaUpload() {
+        pausedUploadID = mediaUpload?.fileID
+        uploadTask?.cancel()
+    }
+
+    private func prepareRunMedia(
+        _ clips: [ChatMediaAttachment], limits: ChatAttachmentLimits,
+        generation: UUID, conversationID: String, authority: UUID
+    ) async throws -> [RunContentItem] {
+        guard !clips.isEmpty else { return [] }
+        pausedUploadID = nil
+        let count = clips.filter(limits.needsUpload).count
+        var number = 0
+        defer {
+            if generation == runGeneration {
+                uploadTask = nil
+                mediaUpload = nil
+            }
+        }
+
+        func verifyDraft() throws {
+            try Task.checkCancellation()
+            guard acceptsRunUpdate(generation, conversationId: conversationID),
+                  OAuthCredentialState.shared.currentAuthority == authority else { throw CancellationError() }
+        }
+
+        var content: [RunContentItem] = []
+        for var clip in clips {
+            try verifyDraft()
+            if limits.needsUpload(clip) {
+                number += 1
+                mediaUpload = ChatMediaUploadStatus(fileID: clip.id, fileNumber: number, fileCount: count)
+                let task = Task { [clip] in
+                    try await uploadAttachment(clip, limits: limits, generation: generation, authority: authority)
+                }
+                uploadTask = task
+                let id: String
+                do {
+                    id = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+                } catch {
+                    if task.isCancelled { throw CancellationError() }
+                    throw error
+                }
+                try verifyDraft()
+                clip.recordUpload(mediaID: id)
+                // An earlier successful upload survives later file failures or a rejected run.
+                if let index = mediaAttachments.firstIndex(where: { $0.id == clip.id }) {
+                    mediaAttachments[index] = clip
+                }
+                guard !task.isCancelled else { throw CancellationError() }
+            }
+            guard let item = clip.runContent else { throw NetworkError.invalidResponse }
+            content.append(item)
+        }
+        return content
+    }
+
+    private func uploadAttachment(
+        _ clip: ChatMediaAttachment, limits: ChatAttachmentLimits, generation: UUID, authority: UUID
+    ) async throws -> String {
+        guard let maximum = limits.uploadLimit(for: clip.kind) else { throw NetworkError.invalidResponse }
+        func verify() throws {
+            try Task.checkCancellation()
+            guard generation == runGeneration,
+                  OAuthCredentialState.shared.currentAuthority == authority else { throw CancellationError() }
+        }
+
+        if let partBytes = limits.catalog?.uploadPartBytes {
+            guard let uploadMedia else { throw NetworkError.invalidResponse }
+            let body = try await clip.preparedUpload(maximumBytes: maximum)
+            try verify()
+            return try await uploadMedia(body, partBytes) { [weak self] step in
+                await self?.reportUpload(step, generation: generation)
+            }
+        }
+        guard clip.kind == .video, let uploadVideo else { throw NetworkError.invalidResponse }
+        let body = try await clip.legacyVideo(maximumBytes: maximum)
+        try verify()
+        return try await uploadVideo(body)
+    }
+
+    private func reportUpload(_ progress: PreparedMediaUpload.Progress, generation: UUID) {
+        if generation == runGeneration { mediaUpload?.progress = progress }
+    }
+
+    private func preparePhotos() -> [RunContentItem]? {
+        var attached: [RunContentItem] = []
+        var imageURLBytes = 0
+        let limits = attachmentLimits
+
+        for image in selectedImages {
+            guard let item = Self.imageAttachment(image), let url = item.url else {
+                errorMessage = "Couldn’t prepare the photo. Remove it and try again."
+                return nil
+            }
+            imageURLBytes += url.utf8.count
+            if let issue = limits.clipIssue(mediaAttachments, imageURLBytes: imageURLBytes) {
+                errorMessage = issue
+                return nil
+            }
+            attached.append(item)
+        }
+        return attached
+    }
+
     static func imageAttachment(_ image: UIImage) -> RunContentItem? {
         guard let imageData = image.jpegData(compressionQuality: 0.8) else { return nil }
         return RunContentItem(type: "image", text: nil, url: "data:image/jpeg;base64," + imageData.base64EncodedString())
@@ -1553,7 +1829,7 @@ class ChatViewModel: ObservableObject {
         return snapshot.status
     }
 
-    func loadSentVideoMessage(localID: String, receipt: CreateRunResponse) {
+    func loadSentMediaMessage(localID: String, receipt: CreateRunResponse) {
         guard let messageService, let triggerID = receipt.triggerMessageId, !triggerID.isEmpty,
               isObservingChat, receipt.conversationId == chatId else { return }
         let generation = viewGeneration
@@ -1563,7 +1839,7 @@ class ChatViewModel: ObservableObject {
             guard let self, self.isObservingChat, self.viewGeneration == generation,
                   self.chatId == receipt.conversationId,
                   let saved = history?.first(where: { $0.id == triggerID && $0.role == "user" }),
-                  saved.content.contains(where: { $0.type == "video" && $0.mediaId?.isEmpty == false }),
+                  saved.content.contains(where: { ($0.type == "video" || $0.type == "audio") && $0.mediaId?.isEmpty == false }),
                   let index = self.messages.firstIndex(where: { $0.id == localID && $0.isUser })
             else { return }
             self.messages[index] = ChatMessage(apiMessage: saved)

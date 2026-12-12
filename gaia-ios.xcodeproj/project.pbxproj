@@ -67,6 +67,8 @@
 		5A5629B12BF950740008B12C /* GaiaUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A5629B02BF950740008B12C /* GaiaUITests.swift */; };
 		5A5629B32BF950740008B12C /* GaiaUITestsLaunchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A5629B22BF950740008B12C /* GaiaUITestsLaunchTests.swift */; };
 		5A5629C62BF9A1850008B12C /* ChatMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A5629C52BF9A1850008B12C /* ChatMessage.swift */; };
+		AEC20261211A000000000012 /* ChatMediaAttachment.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEC20261211B000000000012 /* ChatMediaAttachment.swift */; };
+		AEC20261211A000000000014 /* ChatVideoReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEC20261211B000000000014 /* ChatVideoReview.swift */; };
 		5A5629C82BF9A1A10008B12C /* ChatsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A5629C72BF9A1A10008B12C /* ChatsViewModel.swift */; };
 		5A5629CA2BF9A20A0008B12C /* ChatViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A5629C92BF9A20A0008B12C /* ChatViewModel.swift */; };
 		5A5629CC2BF9A2250008B12C /* LoginViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A5629CB2BF9A2250008B12C /* LoginViewModel.swift */; };
@@ -175,6 +177,8 @@
 		F1A500000000000000000001 /* WorkspaceApprovalPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A500000000000000000002 /* WorkspaceApprovalPreview.swift */; };
 		5B10000F2E9000010000000F /* ApprovalArgumentsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B20000F2E9000010000000F /* ApprovalArgumentsView.swift */; };
 		5B3000022F10000100000002 /* ExpandedComposerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B3000012F10000100000001 /* ExpandedComposerSheet.swift */; };
+		AEC20261211A000000000011 /* ChatRecordingSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEC20261211B000000000011 /* ChatRecordingSheet.swift */; };
+		AEC20261211A000000000013 /* ChatVideoOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEC20261211B000000000013 /* ChatVideoOptions.swift */; };
 		5B4000012F20000100000001 /* IntegrationsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B4000022F20000100000002 /* IntegrationsView.swift */; };
 		8AA013EC6B315CB4A80CE37A /* MCPServersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAF0BCE21D1B591EBCA8E27B /* MCPServersView.swift */; };
 		8AEF0191A78C5DAEBDA42BCB /* MCPEndpointEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C492A20DACE5917A9562179 /* MCPEndpointEditor.swift */; };
@@ -336,6 +340,8 @@
 		5A5629B02BF950740008B12C /* GaiaUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GaiaUITests.swift; sourceTree = "<group>"; };
 		5A5629B22BF950740008B12C /* GaiaUITestsLaunchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GaiaUITestsLaunchTests.swift; sourceTree = "<group>"; };
 		5A5629C52BF9A1850008B12C /* ChatMessage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatMessage.swift; sourceTree = "<group>"; };
+		AEC20261211B000000000012 /* ChatMediaAttachment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatMediaAttachment.swift; sourceTree = "<group>"; };
+		AEC20261211B000000000014 /* ChatVideoReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatVideoReview.swift; sourceTree = "<group>"; };
 		5A5629C72BF9A1A10008B12C /* ChatsViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatsViewModel.swift; sourceTree = "<group>"; };
 		5A5629C92BF9A20A0008B12C /* ChatViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatViewModel.swift; sourceTree = "<group>"; };
 		5A5629CB2BF9A2250008B12C /* LoginViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginViewModel.swift; sourceTree = "<group>"; };
@@ -436,6 +442,8 @@
 		F1A500000000000000000002 /* WorkspaceApprovalPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceApprovalPreview.swift; sourceTree = "<group>"; };
 		5B20000F2E9000010000000F /* ApprovalArgumentsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApprovalArgumentsView.swift; sourceTree = "<group>"; };
 		5B3000012F10000100000001 /* ExpandedComposerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExpandedComposerSheet.swift; sourceTree = "<group>"; };
+		AEC20261211B000000000011 /* ChatRecordingSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatRecordingSheet.swift; sourceTree = "<group>"; };
+		AEC20261211B000000000013 /* ChatVideoOptions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatVideoOptions.swift; sourceTree = "<group>"; };
 		5B4000022F20000100000002 /* IntegrationsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IntegrationsView.swift; sourceTree = "<group>"; };
 		AAF0BCE21D1B591EBCA8E27B /* MCPServersView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPServersView.swift; sourceTree = "<group>"; };
 		7C492A20DACE5917A9562179 /* MCPEndpointEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPEndpointEditor.swift; sourceTree = "<group>"; };
@@ -1005,6 +1013,8 @@
 			isa = PBXGroup;
 			children = (
 				5A5629C52BF9A1850008B12C /* ChatMessage.swift */,
+				AEC20261211B000000000012 /* ChatMediaAttachment.swift */,
+				AEC20261211B000000000014 /* ChatVideoReview.swift */,
 				054494E4889B449D8C83E88D /* SubagentModels.swift */,
 				5AF000022F00000100000002 /* LocalConversationActivity.swift */,
 				5A5A00B82C4AE2E2006224AC /* Message.swift */,
@@ -1131,6 +1141,8 @@
 				5B6000022F60000100000002 /* ChatScrollToBottomButton.swift */,
 				5AA4501B2C36412300595A2F /* CustomImageProvider.swift */,
 				5B3000012F10000100000001 /* ExpandedComposerSheet.swift */,
+				AEC20261211B000000000011 /* ChatRecordingSheet.swift */,
+				AEC20261211B000000000013 /* ChatVideoOptions.swift */,
 				5A6654642C044E81006F90AA /* ImageRow.swift */,
 				5B7000022F90000100000002 /* InlineVoiceCallPanel.swift */,
 				5B6000042F60000100000004 /* InitialBottomScrollCorrector.swift */,
@@ -1425,6 +1437,8 @@
 				5BF000052FC0000100000005 /* MemoryManagementViewModel.swift in Sources */,
 				AD0123091200000000000005 /* AdaptiveIdentityViewModel.swift in Sources */,
 				5B3000022F10000100000002 /* ExpandedComposerSheet.swift in Sources */,
+				AEC20261211A000000000011 /* ChatRecordingSheet.swift in Sources */,
+				AEC20261211A000000000013 /* ChatVideoOptions.swift in Sources */,
 				5B5000092F30000100000009 /* AccountAccessSheets.swift in Sources */,
 				5B5000032F30000100000003 /* AccountAccessViewModel.swift in Sources */,
 				5B5000052F30000100000005 /* AccountAccessModels.swift in Sources */,
@@ -1543,6 +1557,8 @@
 				C92900000000000000000001 /* PaintedImageEditor.swift in Sources */,
 				5A5629DA2BF9A8940008B12C /* ModalView.swift in Sources */,
 				5A5629C62BF9A1850008B12C /* ChatMessage.swift in Sources */,
+				AEC20261211A000000000012 /* ChatMediaAttachment.swift in Sources */,
+				AEC20261211A000000000014 /* ChatVideoReview.swift in Sources */,
 				34EA27DBF1294B02835FB154 /* SubagentModels.swift in Sources */,
 				5A8D7BE02D495EB30081D36C /* Color.swift in Sources */,
 				5AC83E982C002E6E00BC04E7 /* SpeechService.swift in Sources */,
@@ -1776,7 +1792,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Gaia/Info.plist;
 				INFOPLIST_KEY_NSCameraUsageDescription = "This app needs to capture images to show in the app or send to AI";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Microphone usage for voice assistant";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Record audio attachments and use voice conversations.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "This app requires access to your photo library to save images.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -1807,7 +1823,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Gaia/Info.plist;
 				INFOPLIST_KEY_NSCameraUsageDescription = "This app needs to capture images to show in the app or send to AI";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Microphone usage for voice assistant";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Record audio attachments and use voice conversations.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "This app requires access to your photo library to save images.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;

@@ -2,6 +2,9 @@ import GaiaSDK
 import Foundation
 
 struct SendRunChatMessageOptions: Sendable {
+    let videoUnderstanding: VideoUnderstandingOptions?
+    let audioUnderstanding: AudioUnderstandingOptions?
+    let fastMode: Bool?
     var imageEditSelection: ImageEditSelection?
     let model: String?
     let images: [RunContentItem]
@@ -19,8 +22,14 @@ struct SendRunChatMessageOptions: Sendable {
         providerStreamingEnabled: Bool? = nil,
         computerId: String? = nil,
         workspaceIds: [String]? = nil,
-        imageEditSelection: ImageEditSelection? = nil
+        imageEditSelection: ImageEditSelection? = nil,
+        videoUnderstanding: VideoUnderstandingOptions? = nil,
+        audioUnderstanding: AudioUnderstandingOptions? = nil,
+        fastMode: Bool? = nil
     ) {
+        self.videoUnderstanding = videoUnderstanding
+        self.audioUnderstanding = audioUnderstanding
+        self.fastMode = fastMode == true ? true : nil
         self.computerId = computerId
         self.workspaceIds = workspaceIds
         self.imageEditSelection = imageEditSelection
@@ -92,10 +101,14 @@ final class RunsService: RunsClient, RunServing, RunStatusServing, @unchecked Se
             instructions: options.instructions,
             tools: options.tools.isEmpty ? nil : options.tools.map { ToolReference(name: $0) },
             providerStreamingEnabled: options.providerStreamingEnabled,
-            imageEditSelection: options.imageEditSelection
+            imageEditSelection: options.imageEditSelection,
+            videoUnderstanding: options.videoUnderstanding,
+            audioUnderstanding: options.audioUnderstanding,
+            fastMode: options.fastMode
         )
         request.place(on: options.computerId, retaining: options.workspaceIds)
         let run = try await createRun(request)
+        guard run.conversationId == conversationId, !run.runId.isEmpty else { throw NetworkError.invalidResponse }
 
         log("Created run", [
             "runId": run.runId,

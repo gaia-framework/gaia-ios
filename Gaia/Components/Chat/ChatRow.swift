@@ -314,8 +314,17 @@ struct ChatRow: View {
             if message.isUser {
                 Spacer()
                 VStack(alignment: .trailing) {
-                    ForEach(renderableContentEntries.filter { $0.item.type == "video" }) { entry in
-                        ChatVideoAttachment(item: entry.item, service: imageService)
+                    ForEach(renderableContentEntries.filter { ["audio", "video"].contains($0.item.type) }) { entry in
+                        if entry.item.type == "audio" {
+                            VStack(alignment: .trailing) {
+                                Label(ChatMediaAttachment.displayName(for: entry.item), systemImage: "waveform")
+                                    .font(.subheadline)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                savedAudio(entry.item)
+                            }
+                        } else {
+                            videoAttachment(entry.item)
+                        }
                     }
                     ForEach(message.content.compactMap(SavedImageReference.init), id: \.mediaId) { reference in
                         SavedImageView(reference: reference, service: imageService, showActions: false, maximumHeight: 125, showsSentSelection: true)
@@ -539,11 +548,9 @@ struct ChatRow: View {
                 SavedImageView(reference: reference, service: imageService, onUseForEdit: onUseForEdit)
             }
         case "video":
-            ChatVideoAttachment(item: item, service: imageService)
+            videoAttachment(item)
         case "audio":
-            if message.voiceSessionId == nil || message.voice?.kind == "task_result", let mediaId = item.mediaId, let imageService {
-                SavedVoiceAudio(mediaId: mediaId, service: imageService, enabled: audioPlaybackAllowed)
-            }
+            if message.voiceSessionId == nil || message.voice?.kind == "task_result" { savedAudio(item) }
         default:
             let text = Markdown(item.text ?? "")
                 .markdownImageProvider(CustomImageProvider { url in
@@ -573,25 +580,44 @@ struct ChatRow: View {
         renderableContentItems[0...index].filter { $0.type == "reasoning_text" }.count
     }
 
+    @ViewBuilder
+    private func savedAudio(_ item: MessageContentItem) -> some View {
+        if let id = item.mediaId, !id.isEmpty, let imageService {
+            SavedVoiceAudio(mediaId: id, service: imageService, enabled: audioPlaybackAllowed,
+                            name: ChatMediaAttachment.displayName(for: item), stopReadAloud: stopReadAloud)
+        }
+    }
+
+    private func videoAttachment(_ item: MessageContentItem) -> some View {
+        ChatVideoAttachment(item: item, service: imageService, enabled: audioPlaybackAllowed, stopReadAloud: stopReadAloud)
+    }
+
     private struct ChatVideoAttachment: View {
         let item: MessageContentItem
         let service: MediaLibraryService?
+        let enabled: Bool
+        let stopReadAloud: (() -> Void)?
+        @Environment(\.dynamicTypeSize) private var dynamicTypeSize
         @State private var playing = false
-        private var name: String {
-            guard let name = item.fileName, !name.isEmpty,
-                  name.range(of: #"^[0-9]+-[a-f0-9]{64}\.mp4$"#, options: .regularExpression) == nil else {
-                return "Video attachment"
-            }
-            return name
-        }
+        private var name: String { ChatMediaAttachment.displayName(for: item) }
 
         var body: some View {
             if let id = item.mediaId, !id.isEmpty, let service {
-                Button { playing = true } label: {
+                Button {
+                    guard !VoiceSessionManager.hasActiveCall else { return }
+                    stopReadAloud?()
+                    VoiceRecordingPlayer.stopCurrent()
+                    playing = true
+                } label: {
                     Label(name, systemImage: "play.rectangle.fill")
-                        .lineLimit(2).frame(minHeight: 44)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: 44)
                 }
                 .buttonStyle(.bordered)
+                .disabled(!enabled)
+                .onChange(of: enabled) { _, allowed in if !allowed { playing = false } }
+                .onChange(of: id) { _, _ in playing = false }
                 .accessibilityLabel("Play " + name)
                 .accessibilityIdentifier("chat.video.play")
                 .sheet(isPresented: $playing) {

@@ -15,6 +15,7 @@ final class MediaLibraryService: MediaClient, @unchecked Sendable {
 
     var authorizationGeneration: UUID { apiClient.authorizationGeneration }
 
+    @MainActor lazy var modelPreferences = ChatModelPreferences()
     @MainActor lazy var renders = MediaRenderStore(service: self)
     @MainActor private var layerCatalog: (authority: UUID, expires: Date, task: Task<Set<String>, Error>)?
     @MainActor private var draftAccount: (authority: UUID, task: Task<String, Error>)?

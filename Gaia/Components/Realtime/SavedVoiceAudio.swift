@@ -196,17 +196,53 @@ struct SavedVoiceAudio: View {
     let mediaId: String
     let service: MediaLibraryService
     var enabled = true
+    let name: String
+    var stopReadAloud: (() -> Void)?
     @StateObject private var player = VoiceRecordingPlayer()
+    @State private var loading: Task<Void, Never>?
+
+    private var action: String {
+        if player.preparing { return "Cancel loading" }
+        return player.mediaId == mediaId ? "Stop playback" : "Play saved audio"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Button(player.mediaId == mediaId ? "Stop playback" : "Play saved audio") {
-                if player.mediaId == mediaId { player.stop() }
-                else { Task { await player.play(mediaId, service: service) } }
-            }.buttonStyle(.bordered).disabled(!enabled)
+            Button(action: toggle) {
+                Label(action, systemImage: player.preparing ? "xmark" : player.mediaId == nil ? "play.fill" : "stop.fill")
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .disabled(!enabled)
+            .accessibilityLabel(action + ", " + name)
+            .accessibilityIdentifier("chat.audio.play")
             if let error = player.error { Text(error).font(.caption).foregroundStyle(.red) }
+            if let notice = player.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
         }
-        .onChange(of: enabled) { _, value in if !value { player.stop() } }
-        .onDisappear { player.stop() }
+        .onChange(of: enabled) { _, value in if !value { stop() } }
+        .onChange(of: mediaId) { _, _ in stop() }
+        .onReceive(ChatAudioInterruption.events) { _ in
+            if player.mediaId != nil || loading != nil { stop() }
+        }
+        .onDisappear(perform: stop)
+    }
+
+    private func toggle() {
+        guard player.mediaId == nil else { stop(); return }
+        loading?.cancel()
+        stopReadAloud?()
+        loading = Task { @MainActor in
+            guard !Task.isCancelled else { return }
+            await player.play(mediaId, service: service)
+            if !Task.isCancelled { loading = nil }
+        }
+    }
+
+    private func stop() {
+        loading?.cancel()
+        loading = nil
+        player.stop()
     }
 }

@@ -98,7 +98,7 @@ enum ChatContentVisibility {
                         || !VideoResultProjection.videos(item).isEmpty || item.hasPendingToolApproval)
             case "image": return SavedImageReference(item) != nil
             case "video": return item.mediaId != nil || item.fileName != nil
-            case "audio": return audio && item.mediaId?.isEmpty == false
+            case "audio": return (audio && item.mediaId?.isEmpty == false) || (message.isUser && item.fileName != nil)
             case "text": return hasText(item)
             default: return false
             }

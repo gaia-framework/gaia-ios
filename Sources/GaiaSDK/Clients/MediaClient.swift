@@ -14,6 +14,26 @@ open class MediaClient: @unchecked Sendable {
         return try await apiClient.requestJSON("/media", queryItems: query)
     }
 
+    public func uploadVideo(_ upload: PreparedVideoUpload) async throws -> MediaItem {
+        defer { withExtendedLifetime(upload) {} }
+        let data = try await apiClient.upload("/media/videos", file: upload.fileURL,
+                                              contentType: "multipart/form-data; boundary=" + upload.boundary)
+        let video = try apiClient.decode(MediaItem.self, from: data)
+        guard video.type == .video, !video.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw NetworkError.invalidResponse
+        }
+        return video
+    }
+
+    /// Call again with the same source after an interruption to upload only the missing parts.
+    public func uploadMedia(
+        _ upload: PreparedMediaUpload,
+        partBytes: Int,
+        progress: @Sendable (PreparedMediaUpload.Progress) async -> Void = { _ in }
+    ) async throws -> MediaItem {
+        try await upload.send(using: apiClient, partBytes: partBytes, progress: progress)
+    }
+
     public func getMedia(id: String) async throws -> MediaItem {
         try await apiClient.requestJSON(GaiaOperation.getMedia(id: id).path)
     }
@@ -118,5 +138,90 @@ open class MediaClient: @unchecked Sendable {
     /// An original or a private mask can be downloaded by its owner even after its delivery URL expires.
     public func downloadImage(id: String) async throws -> Data {
         try await apiClient.perform(.downloadMediaImage(id: id)).0
+    }
+}
+
+/// A bounded, disk-backed multipart body. Create it off the main actor while the picker URL is accessible.
+/// Dropping the last reference removes the local copy, including after cancellation or a failed upload.
+public final class PreparedVideoUpload: Sendable {
+    public let byteCount: Int
+    let fileURL: URL
+    let boundary: String
+
+    public convenience init(file: URL, maximumBytes: Int) throws {
+        let source = try FileHandle(forReadingFrom: file)
+        defer { try? source.close() }
+        try self.init(name: file.lastPathComponent, maximumBytes: maximumBytes) {
+            try source.read(upToCount: 256 * 1024)
+        }
+    }
+
+    public convenience init(video: PreparedMediaUpload, maximumBytes: Int) throws {
+        guard video.mimeType == "video/mp4" else { throw PreparedMediaUpload.UploadError.invalidFile }
+        let source = try FileHandle(forReadingFrom: video.fileURL)
+        defer { try? source.close() }
+        try self.init(name: video.name, maximumBytes: maximumBytes) {
+            try source.read(upToCount: 256 * 1024)
+        }
+    }
+
+    /// Use for inline clips already in a draft when switching to a model with video uploads.
+    public convenience init(name: String, data: Data, maximumBytes: Int) throws {
+        var sent = false
+        try self.init(name: name, maximumBytes: maximumBytes) {
+            defer { sent = true }
+            return sent ? nil : data
+        }
+    }
+
+    private init(name: String, maximumBytes: Int, read: () throws -> Data?) throws {
+        guard maximumBytes > 0 else { throw ValidationError.tooLarge(maximumBytes) }
+        let boundary = "GAIA-" + UUID().uuidString
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(boundary + ".multipart")
+        let stem = URL(fileURLWithPath: name).deletingPathExtension().lastPathComponent
+            .replacingOccurrences(of: #"[\p{Cc}"\\/:]"#, with: "_", options: .regularExpression)
+        let safeName = (stem.isEmpty ? "video" : String(stem.prefix(96))) + ".mp4"
+        let header = "--\(boundary)\r\nContent-Disposition: form-data; name=\"video\"; filename=\"\(safeName)\"\r\n"
+            + "Content-Type: video/mp4\r\n\r\n"
+        try Data(header.utf8).write(to: file, options: .withoutOverwriting)
+        do {
+            let output = try FileHandle(forWritingTo: file)
+            defer { try? output.close() }
+            try output.seekToEnd()
+            var count = 0
+            while let chunk = try read(), !chunk.isEmpty {
+                try Task.checkCancellation()
+                guard chunk.count <= maximumBytes - count else { throw ValidationError.tooLarge(maximumBytes) }
+                try output.write(contentsOf: chunk)
+                count += chunk.count
+            }
+            guard count > 0 else { throw ValidationError.empty }
+            try output.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
+            try output.close()
+            self.fileURL = file
+            self.boundary = boundary
+            self.byteCount = count
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            throw error
+        }
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: fileURL)
+    }
+
+    public enum ValidationError: LocalizedError {
+        case empty
+        case tooLarge(Int)
+
+        public var errorDescription: String? {
+            switch self {
+            case .empty: return "Choose an MP4 containing video."
+            case .tooLarge(let maximum):
+                let size = Int64(maximum).formatted(.byteCount(style: .binary))
+                return "Choose an MP4 no larger than \(size) for this model."
+            }
+        }
     }
 }

@@ -97,24 +97,16 @@ struct ChatView: View {
 
     @MainActor
     func convertDataToImage() {
-        if !selectedPhotoItems.isEmpty {
-            for eachItem in selectedPhotoItems {
-                Task {
-                    if let imageData = try? await eachItem.loadTransferable(type: Data.self),
-                       let image = UIImage(data: imageData) {
-                        viewModel.selectedImages.append(image)
-                    }
-                }
-            }
-        }
-
+        guard !selectedPhotoItems.isEmpty else { return }
+        let items = selectedPhotoItems
         selectedPhotoItems.removeAll()
+        Task { await viewModel.importPhotos(items) }
     }
-    
+
     @MainActor
     func handleCapturedImage() {
         if let image = capturedImage {
-            viewModel.selectedImages.append(image)
+            viewModel.addPhotos([image])
             capturedImage = nil
         }
     }
@@ -165,7 +157,7 @@ struct ChatView: View {
             .photosPicker(
                 isPresented: $isShowingPhotoPicker,
                 selection: $selectedPhotoItems,
-                maxSelectionCount: 6,
+                maxSelectionCount: viewModel.photoPickerLimit,
                 matching: .any(of: [.images, .screenshots])
             )
     }
@@ -802,7 +794,9 @@ struct ChatView: View {
         }
         .gaiaReadableContent()
         .padding(.top, 8)
-        .background(Color.clear)
+        // The timeline scrolls behind the inset. Its text must never bleed
+        // through review settings, upload progress or draft warnings.
+        .background(Color(uiColor: .systemBackground))
         .background {
             GeometryReader { geometry in
                 Color.clear
@@ -818,7 +812,7 @@ struct ChatView: View {
     private func messageScrollView(proxy: ScrollViewProxy) -> some View {
         let rawScrollView = ScrollView {
             VStack(spacing: 0) {
-                if displayMessages.isEmpty && !viewModel.isLoading &&
+                if displayMessages.isEmpty && viewModel.attachmentCount == 0 && !viewModel.isLoading &&
                     viewModel.recoveryRunId == nil && !isShowingInlineVoiceCall {
                     emptyChatGuidance
                 }

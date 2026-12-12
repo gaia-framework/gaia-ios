@@ -477,23 +477,29 @@ final class WebSourcesNativeUITests: XCTestCase {
 
     func testRecordedIconAndGlobeFallbacksInActualSheet() {
         choose("Icons")
+        let expected = [
+            "Recorded site icon, example.com, Opened",
+            "Missing icon uses globe, example.com, Search result",
+            "Invalid icon uses globe, example.com, Search result",
+            "Failed icon uses globe, example.com, Search result"
+        ]
         openSources()
-        let links = sourceLinks
-
-        XCTAssertEqual(links.count, 4)
-        XCTAssertTrue(links[0].label.contains("Recorded site icon"))
-        XCTAssertTrue(links[1].label.contains("Missing icon uses globe"))
-        XCTAssertTrue(links[2].label.contains("Invalid icon uses globe"))
-        XCTAssertTrue(links[3].label.contains("Failed icon uses globe"))
-        XCTAssertEqual(links[0].label, "Recorded site icon, example.com, Opened")
-        XCTAssertEqual(links[1].label, "Missing icon uses globe, example.com, Search result")
-        XCTAssertEqual(links[2].label, "Invalid icon uses globe, example.com, Search result")
-        XCTAssertEqual(links[3].label, "Failed icon uses globe, example.com, Search result")
+        XCTAssertEqual(iconSourceLabels(), expected)
         capture("sources-recorded-icon-missing-invalid-failed-globes")
         app.buttons["Close"].tap()
         openSources()
+        XCTAssertEqual(iconSourceLabels(), expected)
+    }
 
-        XCTAssertEqual(sourceLinks.count, 4)
+    private func iconSourceLabels() -> [String] {
+        // On short displays the medium sheet's List creates the last row only after expansion.
+        let bar = app.navigationBars["Sources"]
+        if sourceLinks.count < 4, bar.frame.midY > app.frame.midY {
+            let start = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12))
+            start.press(forDuration: 0.15, thenDragTo: end)
+        }
+        return sourceLinks.map(\.label)
     }
 
     func testGestureDismissAndSafeExternalLink() throws {
@@ -567,6 +573,8 @@ final class WebSourcesNativeUITests: XCTestCase {
 
         XCTAssertTrue(app.buttons["chat.message.more"].waitForExistence(timeout: 10))
         let sources = app.buttons["chat.message.sources"]
+        // Accessibility text can push the entire action row below the fold.
+        if !sources.isHittable { app.swipeUp() }
         XCTAssertTrue(sources.isHittable)
         XCTAssertGreaterThanOrEqual(sources.frame.minY, app.buttons["chat.message.more"].frame.maxY - 1)
         sources.tap()

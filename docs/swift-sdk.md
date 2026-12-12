@@ -37,9 +37,9 @@ Open **Video review** above the message to choose how an eligible model handles 
 
 **GAIA** extracts frames and audio for the model. **Provider** sends a temporary copy of each included video, including earlier clips, to the provider. The sheet shows the advertised expiry when available. A choice persists for that model during your signed-in session. The app shows a processing picker only when the catalog offers both options.
 
-The **Video processing** section in chat settings controls the same preference. When a provider advertises `maxHostedVideoBytes`, the app checks that limit separately for each video with a known size. If one is too large, choose GAIA processing when available or pick a smaller file. The app does not silently switch modes.
+The **Video processing** section in chat settings controls the same preference. When a provider advertises `maxHostedVideoBytes`, the app checks that limit separately for each new video. GAIA replaces oversized videos in history with a note so the conversation can continue. If one is too large, choose GAIA processing when available or pick a smaller file. The app does not silently switch modes.
 
-Use `model.videoUnderstanding` to discover supported execution and review modes. Set `CreateRunRequest.videoUnderstanding` in the initializer to pin the processing mode shown to the user, even when it matches the default. This applies to both new videos and included video history. Omit the options for text-only conversations and models without these capabilities. Keep these options on the run and the GAIA media identifier on the message.
+Use `model.videoUnderstanding` to discover supported execution and review modes. Set `CreateRunRequest.videoUnderstanding` in the initializer to pin the processing mode shown to the user, even when it matches the default. This applies to both new videos and included video history. On follow-ups, preserve an explicit processing choice even when the loaded messages contain no video. The server may include earlier messages. Omit these options for models without video processing and for new conversations without videos. Keep these options on the run and the GAIA media identifier on the message.
 
 ## Use it
 

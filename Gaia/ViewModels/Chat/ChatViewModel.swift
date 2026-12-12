@@ -89,16 +89,24 @@ class ChatViewModel: ObservableObject {
     var videoProcessing: ChatVideoReview? {
         guard supportsVideo, let capabilities = selectedCatalogModel?.videoUnderstanding else { return nil }
         let videos = mediaAttachments.filter { $0.kind == .video }
-        let previous = messages.lazy.filter(\.isUser).flatMap(\.content)
-            .filter { $0.type == "video" }.compactMap(\.fileSize).max() ?? 0
         let authority = OAuthCredentialState.shared.currentAuthority
         return ChatVideoReview(
             capabilities: capabilities,
             preferredExecution: modelPreferences.choice(for: selectedModel, authority: authority),
             newVideoCount: videos.count,
             draft: videoReviewDraft,
-            largestVideoBytes: max(previous, videos.map(\.byteCount).max() ?? 0)
+            largestNewVideoBytes: videos.map(\.byteCount).max() ?? 0
         )
+    }
+
+    private var videoOptionsForRun: VideoUnderstandingOptions? {
+        if let videoReview { return videoReview.options }
+
+        // The server can include earlier videos outside the pages this device has loaded.
+        guard chatId != nil, let processing = videoProcessing,
+              let choice = processing.preferredExecution,
+              processing.capabilities.allowedExecutionModes.contains(choice) else { return nil }
+        return VideoUnderstandingOptions(execution: choice)
     }
 
     func chooseVideoExecution(_ choice: VideoExecutionMode) {
@@ -1170,7 +1178,7 @@ class ChatViewModel: ObservableObject {
         let selection = paintedDraft?.selection
         guard let attached = preparePhotos() else { return }
         let clips = mediaAttachments
-        let videoOptions = videoReview?.options
+        let videoOptions = videoOptionsForRun
         let limits = attachmentLimits
         let audioOptions = audioReview?.options
         let useFastMode = fastMode

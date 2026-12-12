@@ -66,7 +66,7 @@ struct ChatVideoReview {
     let preferredExecution: VideoExecutionMode?
     let newVideoCount: Int
     let draft: MediaReviewDraft
-    var largestVideoBytes = 0
+    var largestNewVideoBytes = 0
 
     var execution: VideoExecutionMode {
         guard let preferredExecution, capabilities.allowedExecutionModes.contains(preferredExecution) else {
@@ -88,10 +88,10 @@ struct ChatVideoReview {
     }
 
     var issue: String? {
-        if execution == .server, let maximum = capabilities.maxHostedVideoBytes, largestVideoBytes > maximum {
+        if execution == .server, let maximum = capabilities.maxHostedVideoBytes, largestNewVideoBytes > maximum {
             let size = Int64(maximum).formatted(.byteCount(style: .decimal))
             let action = canChooseExecution ? "Choose GAIA processing or a smaller video." : "Choose a smaller video or a different model."
-            return "Provider processing accepts up to \(size) per video, including earlier videos. \(action)"
+            return "Provider processing accepts up to \(size) per attached video. \(action)"
         }
         return review == .range ? draft.rangeIssue : nil
     }

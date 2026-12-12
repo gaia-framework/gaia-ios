@@ -218,7 +218,7 @@ struct ChatVideoProcessingSection: View {
                 if let maxBytes = video.capabilities.maxHostedVideoBytes {
                     let size = Int64(maxBytes).formatted(.byteCount(style: .decimal))
                     LabeledContent("Maximum per video", value: size)
-                    if video.largestVideoBytes > maxBytes, let issue = video.issue {
+                    if video.largestNewVideoBytes > maxBytes, let issue = video.issue {
                         Label(issue, systemImage: "exclamationmark.triangle")
                             .font(.footnote)
                             .foregroundStyle(.orange)

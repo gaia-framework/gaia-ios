@@ -1011,7 +1011,7 @@ final class ToolStatusViewModelTests: ConfiguredServerTestCase {
         XCTAssertFalse(preferences.isFast("fast", authority: UUID()))
     }
 
-    func testHostedVideoLimitBlocksBothNewFilesAndKnownHistoryUntilUserSwitches() {
+    func testHostedVideoLimitAppliesOnlyToNewClips() {
         let model = Model(id: "m", name: "Model", provider: "p", inputModalities: ["video"],
                           inputLimits: .init(maxVideoUploadBytes: 10, uploadPartBytes: 3),
                           videoUnderstanding: .init(allowedExecutionModes: [.server, .client], defaultExecutionMode: .server,
@@ -1030,12 +1030,49 @@ final class ToolStatusViewModelTests: ConfiguredServerTestCase {
 
         chat.mediaAttachments = []
         chat.messages = [ChatMessage(message: "", isUser: true, content: [clip(5).localContent])]
-        XCTAssertNotNil(chat.mediaIssue)
+        XCTAssertNil(chat.mediaIssue)
+        XCTAssertEqual(chat.videoReview?.options, .init(execution: .server))
         XCTAssertNil(chat.voiceAttachmentIssue, "A text message in an active call does not send chat video history.")
+        chat.mediaAttachments = [clip(4)]
+        XCTAssertNil(chat.mediaIssue)
+        chat.mediaAttachments.append(clip(5))
+        XCTAssertNotNil(chat.mediaIssue)
         chat.chooseVideoExecution(.client)
         XCTAssertNil(chat.mediaIssue)
         chat.mediaAttachments = [clip(11)]
         XCTAssertNotNil(chat.mediaIssue)
+    }
+
+    func testFollowUpPreservesExplicitVideoChoiceOutsideLoadedHistory() async {
+        let model = Model(id: "video", name: "Video", provider: "fixture", inputModalities: ["video"],
+                          videoUnderstanding: .init(allowedExecutionModes: [.server, .client], defaultExecutionMode: .server,
+                                                    reviewModes: [.auto, .range]))
+        let other = Model(id: "other", name: "Other", provider: "fixture", inputModalities: ["text"])
+
+        let cases: [(String, VideoExecutionMode?, VideoUnderstandingOptions?)] = [
+            ("video", nil, nil),
+            ("video", .client, .init(execution: .client)),
+            ("video", .server, .init(execution: .server)),
+            ("other", .client, nil)
+        ]
+        for (selected, choice, expected) in cases {
+            let service = ToolStatusRunStub()
+            let chat = ChatViewModel(runsService: service, id: "existing", chatModels: [model, other])
+            chat.selectedModel = "video"
+            if let choice { chat.chooseVideoExecution(choice) }
+            chat.selectedModel = selected
+            chat.messages = [ChatMessage(message: "Earlier summary", isUser: false)]
+            chat.videoReviewDraft = .init(mode: .range, start: "5", end: "9")
+            XCTAssertNil(chat.videoReview)
+
+            chat.sendMessage(draftText: "Summarize again", instructions: nil, settings: SettingsManager())
+            let settled = expectation(description: "Submitted follow-up")
+            let observation = chat.$isStartingRun.first(where: { !$0 }).sink { _ in settled.fulfill() }
+            await fulfillment(of: [settled], timeout: 5)
+            observation.cancel()
+            XCTAssertEqual(service.newRuns, 1)
+            XCTAssertEqual(service.lastVideoOptions, expected)
+        }
     }
 
     func testMixedCountsDurationAndInlineBudgetFollowTheSelectedModel() {

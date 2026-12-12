@@ -1440,6 +1440,7 @@ final class ConnectedDeviceHTTPTests: ConfiguredServerTestCase {
             (200, #"{"media":[{"id":"movie","type":"video","createdAt":"2026-12-01T12:00:00Z","origin":"generated"}],"completionNotified":true}"#),
             (400, #"{"error":"Invalid prompt","completionNotified":true}"#),
             (502, #"{"error":"Still processing","uncertain":true}"#),
+            (504, #"{"error":"Gateway timed out"}"#),
             (0, "")
         ]
         for (status, body) in replies {
@@ -1456,11 +1457,32 @@ final class ConnectedDeviceHTTPTests: ConfiguredServerTestCase {
             XCTAssertEqual(requests.value, 1)
             XCTAssertTrue(store.pending.isEmpty)
             XCTAssertEqual(store.lastSaved?.id, status == 200 ? "movie" : nil)
-            if status == 502 || status == 0 {
+            if status >= 500 || status == 0 {
                 XCTAssertTrue(store.notice?.contains("before generating again") == true)
             }
             if status == 400 { XCTAssertFalse(store.notice?.contains("before generating again") == true) }
         }
+    }
+
+    @MainActor
+    func testConfirmedVideoFailureStillNotifiesOnceWhenTheServerDidNot() async {
+        let api = client()
+        let service = MediaLibraryService(apiClient: api)
+        let notifications = RequestCounter()
+        StubDeviceURLProtocol.handler = { request in
+            if request.url?.path == "/api/v1/videos" {
+                return (502, Data(#"{"error":"Video generation failed","code":"video_generation_failed"}"#.utf8))
+            }
+            XCTAssertEqual(request.url?.path, "/api/v1/notifications")
+            let body = try JSONSerialization.jsonObject(with: requestBody(request)) as? [String: Any]
+            XCTAssertEqual(body?["type"] as? String, "media.video_failed")
+            notifications.increment()
+            return (204, Data())
+        }
+        let id = service.renders.start(.init(model: "fixture", prompt: "Clip"), notifications: NotificationService(apiClient: api))
+        await service.renders.waitForCompletion(id)
+        XCTAssertEqual(notifications.value, 1)
+        XCTAssertNil(service.renders.lastSaved)
     }
 
     func testCurrentMediaContractAndPagination() async throws {

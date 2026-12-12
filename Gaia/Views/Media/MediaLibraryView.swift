@@ -822,7 +822,7 @@ private struct MediaCard: View {
                     Text(promptText)
                         .font(.subheadline)
                         .foregroundStyle(.primary)
-                        .lineLimit(isPromptExpanded ? nil : 3)
+                        .lineLimit(isPromptExpanded || !shouldShowPromptToggle ? nil : 3)
 
                     if shouldShowPromptToggle {
                         Button(isPromptExpanded ? "Show less" : "Show more") {

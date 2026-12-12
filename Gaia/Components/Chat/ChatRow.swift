@@ -643,7 +643,7 @@ struct ChatRow: View {
         @State private var attempt = 0
         @State private var download: IdentifiableURL?
         @State private var downloadedFile: URL?
-        @State private var saving = false
+        @State private var downloadTask: Task<Void, Never>?
         @State private var error: String?
         @Environment(\.scenePhase) private var scenePhase
 
@@ -665,22 +665,34 @@ struct ChatRow: View {
                     Button("Play video", systemImage: "play.rectangle") { playing = true }.buttonStyle(.bordered)
                 }
                 Button("Download", systemImage: "square.and.arrow.down") {
-                    Task {
-                        guard !saving else { return }
-                        saving = true
-                        defer { saving = false }
-                        do {
-                            let file = try await MediaLibraryViewModel.prepareVideoPlayback(id: id, service: service)
-                            downloadedFile = file
-                            download = IdentifiableURL(url: file)
-                        } catch { self.error = error.localizedDescription }
-                    }
-                }.disabled(saving)
+                    guard downloadTask == nil else { return }
+                    error = nil
+                    downloadTask = Task { await prepareShare() }
+                }.disabled(downloadTask != nil)
                 if let error { Text(error).font(.caption).foregroundStyle(.red) }
             }
             .sheet(item: $download, onDismiss: cleanDownload) { LibraryShareSheet(items: [$0.url]) }
             .onChange(of: scenePhase) { _, state in playback.setActive(state == .active) }
-            .onDisappear { playback.close(); playing = false; cleanDownload() }
+            .onDisappear {
+                downloadTask?.cancel()
+                downloadTask = nil
+                playback.close()
+                playing = false
+                cleanDownload()
+            }
+        }
+
+        private func prepareShare() async {
+            defer { if !Task.isCancelled { downloadTask = nil } }
+            do {
+                try Task.checkCancellation()
+                let file = try await MediaLibraryViewModel.prepareVideoPlayback(id: id, service: service)
+                guard !Task.isCancelled else { MediaPlaybackFiles.remove(file); return }
+                downloadedFile = file
+                download = IdentifiableURL(url: file)
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
         }
 
         private func cleanDownload() {

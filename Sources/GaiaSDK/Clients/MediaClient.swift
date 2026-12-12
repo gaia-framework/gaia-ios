@@ -40,10 +40,14 @@ open class MediaClient: @unchecked Sendable {
         do {
             _ = try apiClient.validate(response: response, data: data)
         } catch let error as NetworkError {
-            guard case .apiError(let status, _, _) = error, status != 401, status != 403 else { throw error }
+            guard case .apiError(let status, _, let code) = error, status != 401, status != 403 else { throw error }
             let flags = try JSONDecoder().decode(DeliveryFlags.self, from: data)
+            // A proxy can time out after the provider accepts the request. Treat a
+            // gateway response without GAIA's failure contract like a lost connection.
+            let mayBeGateway = status == 408 || status >= 500
+            let unconfirmed = flags.uncertain ?? (mayBeGateway && code != "video_generation_failed")
             throw LibraryVideoFailure(reason: error, completionNotified: flags.completionNotified == true,
-                                      uncertain: flags.uncertain == true)
+                                      uncertain: unconfirmed)
         }
         let result = try JSONDecoder().decode(LibraryVideoResult.self, from: data)
         guard let first = result.media.first, first.type == .video, !first.id.isEmpty else {

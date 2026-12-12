@@ -141,6 +141,16 @@ struct MediaGenerationComposer: View {
     }
 
     private var model: GenerationModel? { models.first { $0.id == modelId } }
+    private var modelTitle: String {
+        guard let model else { return "Choose a model" }
+        return kind == .image ? "\(model.displayName) · \(model.provider)" : model.displayName
+    }
+
+    private var selectedOperationTitle: String {
+        guard !mode.isEmpty else { return "Generate" }
+        return modes.contains(mode) ? operationTitle(mode) : "\(operationTitle(mode)) (unavailable)"
+    }
+
     private var caps: GenerationCapabilities? { model?.capabilities }
     private var modes: [String] {
         if kind == .image { return caps?.sourceOperations ?? [] }
@@ -158,14 +168,6 @@ struct MediaGenerationComposer: View {
         frameMode && ((caps?.singleFrame == true && caps?.startFrameOnly != true) ||
                        ["minimax/", "vidu/", "ideogram/"].contains { modelId.hasPrefix($0) })
     }
-    private var availableDurations: [Int] { caps?.durations(hasReferences: frameMode || !references.isEmpty) ?? [] }
-    private var selectedDuration: Int? {
-        if smartEdit { return -1 }
-        if let duration, availableDurations.contains(duration) { return duration }
-        if availableDurations.contains(-1) { return -1 }
-        let preferred = caps?.durationSeconds?[frameMode || !references.isEmpty ? "imageToVideo" : "textToVideo"]?.preferred
-        return preferred.flatMap { availableDurations.contains($0) ? $0 : nil } ?? availableDurations.first
-    }
     private var plan: VideoReferencePlan {
         .init(model: model, operation: mode, selections: references)
     }
@@ -175,6 +177,9 @@ struct MediaGenerationComposer: View {
     private var problem: String? {
         guard model != nil else { return "Choose an available model." }
         if let referenceProblem { return referenceProblem }
+        if kind == .video, plan.durationUnavailable(duration) {
+            return "Choose an available duration for this model and its references."
+        }
         if kind == .image {
             if !mode.isEmpty { return source == nil ? "Choose a saved source image." : nil }
             if size == "custom", let message = caps?.customSize?.validationMessage(for: customSize) {
@@ -207,15 +212,15 @@ struct MediaGenerationComposer: View {
                             ForEach(Array(Set(models.map(\.provider))).sorted(), id: \.self) { Text($0).tag($0) }
                         }
                     }
-                    Picker("Model", selection: $modelId) {
+                    GenerationChoice("Model", value: modelTitle, selection: $modelId) {
                         ForEach(models.filter { kind != .video || $0.provider == model?.provider }) { option in
                             Text(kind == .image ? "\(option.displayName) · \(option.provider)" : option.displayName).tag(option.id)
                         }
                     }
                     if !modes.isEmpty || !mode.isEmpty {
-                        Picker("Operation", selection: $mode) {
+                        GenerationChoice("Operation", value: selectedOperationTitle, selection: $mode) {
                             if !mode.isEmpty && !modes.contains(mode) {
-                                Text("\(operationTitle(mode)) (unavailable)").tag(mode).disabled(true)
+                                Text(selectedOperationTitle).tag(mode).disabled(true)
                             }
                             Text("Generate").tag("")
                             ForEach(modes, id: \.self) { Text(operationTitle($0)).tag($0) }
@@ -288,7 +293,7 @@ struct MediaGenerationComposer: View {
         resolution = caps?.resolutions?.contains("480p") == true ? "480p" : ""
         ratio = caps?.aspectRatios?.contains("adaptive") == true ? "adaptive" : ""
         renderMode = caps?.renderModes?.contains("quality") == true ? "quality" : ""
-        duration = nil; audio = true; error = nil
+        audio = true; error = nil
     }
 
     @ViewBuilder private var imageControls: some View {
@@ -359,14 +364,21 @@ struct MediaGenerationComposer: View {
             if !adaptive && !fixedFrameRatio { option("Aspect ratio", caps?.aspectRatios, $ratio) }
             option("Resolution", caps?.resolutions, $resolution)
             option("Render mode", caps?.renderModes, $renderMode)
-            if caps?.durationControl == true && !smartEdit, let selectedDuration {
-                Picker("Duration", selection: Binding(get: { selectedDuration }, set: { duration = $0 })) {
-                    ForEach(availableDurations, id: \.self) { Text($0 == -1 ? "Automatic" : "\($0) s").tag($0) }
+            if !smartEdit, let selected = plan.selectedDuration(duration) {
+                let unavailable = plan.durationUnavailable(duration)
+                let label = durationTitle(selected) + (unavailable ? " (unavailable)" : "")
+                GenerationChoice("Duration", value: label, selection: Binding(get: { selected }, set: { duration = $0 })) {
+                    if unavailable { Text(label).tag(selected).disabled(true) }
+                    ForEach(plan.availableDurations, id: \.self) { Text(durationTitle($0)).tag($0) }
                 }
             }
             if caps?.outputAudio == true { Toggle("Generate soundtrack", isOn: $audio) }
             if sourceOnly { Text("A one-direction extension returns the new segment.").font(.caption) }
         }
+    }
+
+    private func durationTitle(_ seconds: Int) -> String {
+        seconds == -1 ? "Automatic" : "\(seconds) s"
     }
 
     private func referenceRow(_ entry: Binding<VideoReferencePlan.Selection>) -> some View {
@@ -388,13 +400,15 @@ struct MediaGenerationComposer: View {
                 .help("Remove reference")
             }
             if item.type == .image && (frameMode || selection.role != .reference) {
-                Picker("Role", selection: entry.role) {
+                let role = plan.imageRoles.contains(selection.role) ? selection.role.title : "\(selection.role.title) (unavailable)"
+                GenerationChoice("Role", value: role, selection: entry.role) {
                     if !plan.imageRoles.contains(selection.role) {
-                        Text("\(selection.role.title) (unavailable)").tag(selection.role).disabled(true)
+                        Text(role).tag(selection.role).disabled(true)
                     }
                     ForEach(plan.imageRoles, id: \.self) { Text($0.title).tag($0) }
                 }
                 .accessibilityLabel("Role for " + item.libraryTitle)
+                .accessibilityValue(role)
             }
         }
     }
@@ -430,7 +444,7 @@ struct MediaGenerationComposer: View {
             request.resolution = resolution.nonempty
             request.renderMode = renderMode.nonempty
             request.audio = caps?.outputAudio == true ? audio : nil
-            request.duration = caps?.durationControl == true ? selectedDuration : nil
+            request.duration = plan.selectedDuration(duration)
             _ = services.mediaLibraryService.renders.start(request, notifications: services.notificationService)
             dismiss()
         } else {
@@ -453,12 +467,58 @@ struct MediaGenerationComposer: View {
     }
 }
 
+/// Form pickers truncate the selected value in the middle at accessibility sizes.
+/// Keep a native checked menu and let the selection wrap to its full height.
+private struct GenerationChoice<Value: Hashable, Options: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let title: String
+    let value: String
+    @Binding var selection: Value
+    let options: Options
+
+    init(_ title: String, value: String, selection: Binding<Value>, @ViewBuilder options: () -> Options) {
+        self.title = title
+        self.value = value
+        _selection = selection
+        self.options = options()
+    }
+
+    var body: some View {
+        if typeSize.isAccessibilitySize {
+            Menu {
+                Picker(title, selection: $selection) { options }.pickerStyle(.inline)
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).foregroundStyle(.primary)
+                    HStack {
+                        Text(value).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.up.chevron.down").font(.footnote).accessibilityHidden(true)
+                    }
+                    .foregroundStyle(.secondary)
+                }
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .tint(.primary)
+            .accessibilityLabel(title)
+            .accessibilityValue(value)
+        } else {
+            Picker(title, selection: $selection) { options }
+        }
+    }
+}
+
 private struct ReferenceLabel: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let item: MediaItem
     let service: MediaLibraryService
 
     var body: some View {
-        HStack(spacing: 12) {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                                                 : AnyLayout(HStackLayout(spacing: 12))
+        layout {
             Group {
                 if item.type == .image {
                     SavedImageView(reference: SavedImageReference(mediaId: item.id), service: service,
@@ -470,7 +530,8 @@ private struct ReferenceLabel: View {
             .frame(width: 50, height: 50)
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(item.libraryTitle).lineLimit(2)
+                Text(item.libraryTitle).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(item.uppercaseFormat).font(.caption).foregroundStyle(.secondary)
             }
         }

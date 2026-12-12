@@ -26,6 +26,21 @@ final class VideoReferencePlanTests: XCTestCase {
         """)
     }
 
+    func testRemovingLastReferenceKeepsExplicitDurationVisibleButBlocksInvalidRender() throws {
+        let video = try model("""
+        {"referenceImages":true,"maxReferences":1,"durationControl":true,"durationSeconds":{
+          "imageToVideo":{"min":5,"max":16,"default":5},"textToVideo":{"min":5,"max":10,"default":5}}}
+        """)
+        let empty = Plan(model: video, operation: "", selections: [])
+        let reference = try XCTUnwrap(empty.addition(for: media("guide")))
+        let guided = Plan(model: video, operation: "", selections: [reference])
+        XCTAssertFalse(guided.durationUnavailable(16))
+        XCTAssertEqual(empty.selectedDuration(16), 16)
+        XCTAssertTrue(empty.durationUnavailable(16))
+        XCTAssertEqual(empty.selectedDuration(nil), 5)
+        XCTAssertFalse(empty.durationUnavailable(5))
+    }
+
     func testShortcutSkipsUnavailableModelsAndPicksGuideBeforeFrames() throws {
         let image = try media("saved")
         let frames = try model(#"{"imageToVideo":true,"maxReferences":1}"#, id: "frames")

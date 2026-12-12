@@ -113,7 +113,8 @@ final class MediaLibraryService: MediaClient, @unchecked Sendable {
         for attempt in 0..<2 {
             try Task.checkCancellation()
             let media = try await getMedia(id: id)
-            guard media.id == id, media.type == .image, (0...OriginalNativeImage.maximumBytes).contains(media.fileSize ?? 0),
+            guard (0...OriginalNativeImage.maximumBytes).contains(media.fileSize ?? 0) else { throw NativeImageError.oversized }
+            guard media.id == id, media.type == .image,
                   let url = media.temporaryURLValue,
                   url.scheme == "https" || (url.scheme == "http" && ["localhost", "127.0.0.1"].contains(url.host)) else { throw NativeImageError.unavailable }
             do { return try await OriginalNativeImage.download(url: url, mimeType: media.mimeType, fileName: media.fileName, allowingGIF: true) }
@@ -152,7 +153,8 @@ struct OriginalNativeImage: Sendable {
         let (bytes, response) = try await session.bytes(from: url)
         guard let http = response as? HTTPURLResponse else { throw NativeImageError.unavailable }
         if [401, 403].contains(http.statusCode) { throw NativeImageError.expired }
-        guard (200..<300).contains(http.statusCode), response.expectedContentLength <= maximumBytes else { throw NativeImageError.unavailable }
+        guard (200..<300).contains(http.statusCode) else { throw NativeImageError.unavailable }
+        guard response.expectedContentLength <= maximumBytes else { throw NativeImageError.oversized }
         var data = Data()
         for try await byte in bytes {
             guard data.count < maximumBytes else { throw NativeImageError.oversized }

@@ -143,6 +143,25 @@ struct VideoReferencePlan {
         return "Up to \(counts). Video and audio each allow \(seconds.formatted()) seconds combined."
     }
 
+    private var usesImageDuration: Bool { frames || !selections.isEmpty }
+    var availableDurations: [Int] { caps?.durations(hasReferences: usesImageDuration) ?? [] }
+
+    func selectedDuration(_ explicit: Int?) -> Int? {
+        guard caps?.durationControl == true else { return nil }
+        if operation == "edit", caps?.editPreservesDuration == true { return -1 }
+        if let explicit { return explicit }
+        let choices = availableDurations
+        if choices.contains(-1) { return -1 }
+        let preferred = caps?.durationSeconds?[usesImageDuration ? "imageToVideo" : "textToVideo"]?.preferred
+        return preferred.flatMap { choices.contains($0) ? $0 : nil } ?? choices.first
+    }
+
+    func durationUnavailable(_ explicit: Int?) -> Bool {
+        guard let explicit, caps?.durationControl == true else { return false }
+        if operation == "edit", caps?.editPreservesDuration == true { return false }
+        return !availableDurations.contains(explicit)
+    }
+
     var problem: String? {
         guard supportsOperation else { return "Choose another operation or switch back to a compatible model." }
         if selections.isEmpty {

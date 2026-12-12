@@ -18,6 +18,7 @@ struct LibraryImageUpload: View {
     var maximumCount: Int? = nil
     let onSaved: (MediaItem) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var entries: [Entry] = []
     @State private var pickingFiles = false
     @State private var photos: [PhotosPickerItem] = []
@@ -37,24 +38,39 @@ struct LibraryImageUpload: View {
                     PasteButton(supportedContentTypes: [.png, .jpeg, .webP]) { providers in
                         Task { await paste(providers) }
                     }
+                } footer: {
+                    Text("PNG, JPEG or WebP. Up to 20 MB per image.")
                 }.disabled(busy || entries.count >= (maximumCount ?? Int.max))
                 ForEach($entries) { $entry in
-                    HStack {
+                    let layout = typeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                        : AnyLayout(HStackLayout(spacing: 10))
+                    layout {
                         Image(uiImage: entry.preview).resizable().scaledToFit().frame(width: 54, height: 54)
+                            .accessibilityHidden(true)
                         VStack(alignment: .leading) {
                             HStack {
                                 TextField("File name", text: $entry.name)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
                                     .submitLabel(.done)
-                                Text("." + entry.suffix).foregroundStyle(.secondary)
+                                    .frame(minHeight: 44)
+                                    .accessibilityLabel("File name")
+                                Text("." + entry.suffix).foregroundStyle(.secondary).fixedSize()
                             }
                             if let failure = entry.failure { Text(failure).font(.caption).foregroundStyle(.red) }
                         }
-                        Button("Remove", systemImage: "minus.circle", role: .destructive) {
+                        Button(role: .destructive) {
                             remove(entry)
-                        }.labelStyle(.iconOnly).buttonStyle(.borderless)
-                            .accessibilityLabel("Remove " + entry.name)
+                        } label: {
+                            if typeSize.isAccessibilitySize {
+                                Label("Remove", systemImage: "minus.circle").frame(minHeight: 44)
+                            } else {
+                                Image(systemName: "minus.circle").frame(width: 44, height: 44).contentShape(Rectangle())
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Remove " + entry.name)
                     }
                 }.disabled(busy)
                 if let error { Text(error).foregroundStyle(.red) }

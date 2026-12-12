@@ -33,6 +33,30 @@ open class MediaClient: @unchecked Sendable {
         return result.media
     }
 
+    /// Ask the server to keep saving a library render if the client disconnects.
+    /// Only an explicit server outcome permits a fallback notification.
+    public func generateLibraryVideo(_ request: MediaGenerationRequest) async throws -> LibraryVideoResult {
+        let (data, response) = try await providerResponse("/videos", request, query: [.init(name: "delivery", value: "library")])
+        do {
+            _ = try apiClient.validate(response: response, data: data)
+        } catch let error as NetworkError {
+            guard case .apiError(let status, _, _) = error, status != 401, status != 403 else { throw error }
+            let flags = try JSONDecoder().decode(DeliveryFlags.self, from: data)
+            throw LibraryVideoFailure(reason: error, completionNotified: flags.completionNotified == true,
+                                      uncertain: flags.uncertain == true)
+        }
+        let result = try JSONDecoder().decode(LibraryVideoResult.self, from: data)
+        guard let first = result.media.first, first.type == .video, !first.id.isEmpty else {
+            throw NetworkError.invalidResponse
+        }
+        return result
+    }
+
+    private struct DeliveryFlags: Decodable {
+        let completionNotified: Bool?
+        let uncertain: Bool?
+    }
+
     public func createLayerDocument(sourceMediaId: String) async throws -> String {
         struct Response: Decodable { let svg: String }
         let result: Response = try await providerRequest("/images/layer-documents", ["sourceMediaId": sourceMediaId])
@@ -40,13 +64,18 @@ open class MediaClient: @unchecked Sendable {
     }
 
     private func providerRequest<Input: Encodable, Output: Decodable>(_ path: String, _ input: Input) async throws -> Output {
-        let verify = apiClient.captureSession()
-        var request = try apiClient.buildRequest(path, method: .POST, queryItems: [], body: try JSONEncoder().encode(input),
-                                                 headers: [:], requiresAuth: true)
-        request.timeoutInterval = 1800
-        let (data, response) = try await apiClient.loadData(request, verify: verify)
+        let (data, response) = try await providerResponse(path, input, query: [])
         _ = try apiClient.validate(response: response, data: data)
         return try JSONDecoder().decode(Output.self, from: data)
+    }
+
+    private func providerResponse<Input: Encodable>(_ path: String, _ input: Input,
+                                                    query: [URLQueryItem]) async throws -> (Data, URLResponse) {
+        let verify = apiClient.captureSession()
+        var request = try apiClient.buildRequest(path, method: .POST, queryItems: query, body: try JSONEncoder().encode(input),
+                                                 headers: [:], requiresAuth: true)
+        request.timeoutInterval = 1800
+        return try await apiClient.loadData(request, verify: verify)
     }
 
     public func uploadImage(data: Data, mimeType: String, fileName: String) async throws -> MediaItem {

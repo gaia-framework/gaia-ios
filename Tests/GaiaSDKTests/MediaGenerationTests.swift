@@ -39,7 +39,12 @@ private final class LibraryTransport: URLProtocol {
                 XCTAssertEqual(json?["duration"] as? Int, 3)
                 XCTAssertGreaterThan(request.timeoutInterval, 600)
                 XCTAssertNil(json?["sourceMediaId"])
-                reply = "{\"media\":[\(record)]}"
+                if url.query == nil {
+                    reply = "{\"media\":[\(record)]}"
+                } else {
+                    XCTAssertEqual(url.query, "delivery=library")
+                    reply = "{\"media\":[\(record)],\"completionNotified\":true}"
+                }
             case "/api/images":
                 XCTAssertEqual(json?["sourceMediaId"] as? String, "ref")
                 XCTAssertEqual(json?["operation"] as? String, "upscale")
@@ -77,6 +82,9 @@ final class MediaGenerationTests: XCTestCase {
         video.duration = 3
         let clip = try await client.media.generate(.video, request: video)
         try await client.notifications.notifyVideoResult(mediaId: clip.first?.id, preview: video.prompt)
+        let delivery = try await client.media.generateLibraryVideo(video)
+        XCTAssertEqual(delivery.media.first?.id, "saved-clip")
+        XCTAssertEqual(delivery.completionNotified, true)
         var image = MediaGenerationRequest(model: "upscale-model", prompt: "Upscale image")
         image.sourceMediaId = source.id; image.operation = "upscale"; image.size = "2x"
         let saved = try await client.media.generate(.image, request: image)

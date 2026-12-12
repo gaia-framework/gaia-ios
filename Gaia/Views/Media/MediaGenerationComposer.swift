@@ -31,32 +31,54 @@ final class MediaRenderStore: ObservableObject {
                 tasks[id] = nil
             }
             guard !Task.isCancelled, authority == service.authorizationGeneration else { return }
-            var mediaId: String?
-            var preview = request.prompt
-            do {
-                let saved = try await service.generate(.video, request: request)
-                guard !Task.isCancelled, authority == service.authorizationGeneration else { return }
-                mediaId = saved[0].id
-                lastSaved = saved[0]
-                revision += 1
-                notice = "Video saved to your library."
-            } catch {
-                guard !Task.isCancelled, authority == service.authorizationGeneration else { return }
-                lastSaved = nil
-                preview = error.localizedDescription
-                notice = preview
-            }
-            // The render is finished. A slow notification must not leave Stop waiting
-            // enabled or replace a different render's status when it completes.
+            let outcome = await Self.render(request, using: service)
+            guard !Task.isCancelled, authority == service.authorizationGeneration else { return }
+            lastSaved = outcome.item
+            if outcome.item != nil { revision += 1 }
+            notice = outcome.notice
             pending.removeAll { $0.id == id }
             noticeOwner = id
-            do { try await notifications.notifyVideoResult(mediaId: mediaId, preview: preview) }
+            guard let preview = outcome.notificationPreview else { return }
+            do { try await notifications.notifyVideoResult(mediaId: outcome.item?.id, preview: preview) }
             catch {
                 guard !Task.isCancelled, authority == service.authorizationGeneration, noticeOwner == id else { return }
-                notice = (notice ?? "") + " The notification could not be delivered."
+                notice = outcome.notice + " The notification could not be delivered."
             }
         }
         return id
+    }
+
+    private struct Outcome {
+        let item: MediaItem?
+        let notice: String
+        let notificationPreview: String?
+    }
+
+    private static func render(_ request: MediaGenerationRequest, using service: MediaLibraryService) async -> Outcome {
+        let guidance = "Check your library and notifications before generating again."
+        do {
+            let result = try await service.generateLibraryVideo(request)
+            return Outcome(item: result.media.first, notice: "Video saved to your library.",
+                           notificationPreview: result.completionNotified == true ? nil : request.prompt)
+        } catch let failure as LibraryVideoFailure {
+            let message = failure.uncertain ? "The video may still finish. " + guidance : failure.localizedDescription
+            return Outcome(item: nil, notice: message,
+                           notificationPreview: failure.completionNotified || failure.uncertain ? nil : message)
+        } catch {
+            // A transport or decoding failure does not establish that the provider failed.
+            return Outcome(item: nil, notice: "Couldn’t confirm the video result. " + guidance, notificationPreview: nil)
+        }
+    }
+
+    func waitForCompletion(_ id: UUID) async {
+        await tasks[id]?.value
+    }
+
+    func forgetSavedItem(_ id: String) {
+        guard lastSaved?.id == id else { return }
+        lastSaved = nil
+        noticeOwner = nil
+        notice = nil
     }
 
     func cancel(_ id: UUID) {
@@ -65,7 +87,7 @@ final class MediaRenderStore: ObservableObject {
         pending.removeAll { $0.id == id }
         noticeOwner = nil
         lastSaved = nil
-        notice = "Stopped waiting. A submitted render may still finish at the provider."
+        notice = "Stopped waiting. The video may still finish. Check your library and notifications before generating again."
     }
 
     func reset() {
@@ -78,27 +100,18 @@ final class MediaRenderStore: ObservableObject {
 }
 
 struct MediaGenerationComposer: View {
-    struct Selection: Identifiable {
-        let id = UUID()
-        let item: MediaItem
-        var role: String
-    }
-
     let kind: GenerationKind
     let models: [GenerationModel]
     let services: ServiceBundle
     let onSaved: ([MediaItem]) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var modelId: String
-    @State private var mode = ""
+    @State private var mode: String
     @State private var prompt = ""
-    @State private var sourceId = ""
-    @State private var references: [Selection] = []
-    @State private var library: [MediaItem] = []
-    @State private var cursor: String?
-    @State private var loading = false
+    @State private var source: MediaItem?
+    @State private var references: [VideoReferencePlan.Selection]
+    @State private var choosingReference = false
     @State private var initialized = false
-    @State private var libraryError: String?
     @State private var uploading = false
     @State private var busy = false
     @State private var error: String?
@@ -113,14 +126,18 @@ struct MediaGenerationComposer: View {
     @State private var duration: Int?
     @State private var audio = true
 
-    init(kind: GenerationKind, models: [GenerationModel], services: ServiceBundle, onSaved: @escaping ([MediaItem]) -> Void) {
+    init(kind: GenerationKind, models: [GenerationModel], services: ServiceBundle,
+         initialImage: MediaItem? = nil, onSaved: @escaping ([MediaItem]) -> Void) {
         self.kind = kind
         self.models = models
         self.services = services
         self.onSaved = onSaved
         let firstProvider = models.first?.provider
         let preferred = kind == .video ? models.first { $0.provider == firstProvider && $0.capabilities?.referenceImages == true } : nil
-        _modelId = State(initialValue: preferred?.id ?? models.first?.id ?? "")
+        let seed = kind == .video ? initialImage.flatMap { VideoReferencePlan.initialSelection($0, models: models) } : nil
+        _modelId = State(initialValue: seed?.model.id ?? preferred?.id ?? models.first?.id ?? "")
+        _mode = State(initialValue: seed?.operation ?? "")
+        _references = State(initialValue: seed.map { [$0.selection] } ?? [])
     }
 
     private var model: GenerationModel? { models.first { $0.id == modelId } }
@@ -149,55 +166,33 @@ struct MediaGenerationComposer: View {
         let preferred = caps?.durationSeconds?[frameMode || !references.isEmpty ? "imageToVideo" : "textToVideo"]?.preferred
         return preferred.flatMap { availableDurations.contains($0) ? $0 : nil } ?? availableDurations.first
     }
-    private var referenceTypes: [MediaType] {
-        if frameMode { return [.image] }
-        if sourceOnly { return [.video] }
-        guard caps?.referenceImages == true || mode == "edit" || mode == "extend" else { return [] }
-        guard let limits = caps?.referenceLimits else { return [.image] }
-        var types: [MediaType] = []
-        if limits.maxImages > 0 { types.append(.image) }
-        if limits.maxVideos > 0 { types.append(.video) }
-        if limits.maxAudio > 0 { types.append(.audio) }
-        return types
+    private var plan: VideoReferencePlan {
+        .init(model: model, operation: mode, selections: references)
     }
 
-    private func remaining(_ type: MediaType) -> Int {
-        guard referenceTypes.contains(type) else { return 0 }
-        let total = (caps?.maxReferences ?? 0) - references.count
-        if frameMode { return max(0, min(total, (caps?.singleFrame == true ? 1 : 2) - references.count)) }
-        guard let limits = caps?.referenceLimits else { return max(0, total) }
-        let maxForType = type == .image ? limits.maxImages : type == .video ? limits.maxVideos : limits.maxAudio
-        return max(0, min(total, maxForType - references.filter { $0.item.type == type }.count))
-    }
+    private var referenceProblem: String? { kind == .video ? plan.problem : nil }
 
     private var problem: String? {
-        if model == nil { return "Choose an available model." }
+        guard model != nil else { return "Choose an available model." }
+        if let referenceProblem { return referenceProblem }
         if kind == .image {
-            if !mode.isEmpty && sourceId.isEmpty { return "Choose a saved source image." }
-            if mode.isEmpty, size == "custom", let limits = caps?.customSize {
-                if let message = limits.validationMessage(for: customSize) { return message }
+            if !mode.isEmpty { return source == nil ? "Choose a saved source image." : nil }
+            if size == "custom", let message = caps?.customSize?.validationMessage(for: customSize) {
+                return message
             }
-        } else {
-            if frameMode {
-                if references.isEmpty { return "Choose a frame." }
-                if Set(references.map(\.role)).count != references.count { return "Choose one image per frame role." }
-                if caps?.referenceLimits?.standaloneLastFrame != true && !references.contains(where: { $0.role == "firstFrame" }) {
-                    return "Choose a start frame."
-                }
-            }
-            if ["edit", "extend"].contains(mode) && !references.contains(where: { $0.item.type == .video }) { return "Choose a saved video." }
-            if references.isEmpty, caps?.textToVideo == false { return "This model requires a saved reference." }
         }
-        if kind == .video || mode.isEmpty {
-            if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Enter a prompt." }
-            if kind == .video {
-                let limits = caps?.referenceLimits
-                let maxLength = limits != nil && limits?.clipLimitPerReference != true
-                    ? (limits?.standaloneLastFrame == true ? 25000 : 20000) : (modelId.hasPrefix("minimax/") ? 7000 : 32000)
-                if prompt.utf16.count > maxLength { return "Use a prompt of \(maxLength) characters or fewer." }
-            }
+        if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Enter a prompt." }
+        if kind == .video, prompt.utf16.count > promptLimit {
+            return "Use a prompt of \(promptLimit) characters or fewer."
         }
         return nil
+    }
+
+    private var promptLimit: Int {
+        if let limits = caps?.referenceLimits, limits.clipLimitPerReference != true {
+            return limits.standaloneLastFrame == true ? 25000 : 20000
+        }
+        return modelId.hasPrefix("minimax/") ? 7000 : 32000
     }
 
     var body: some View {
@@ -217,8 +212,11 @@ struct MediaGenerationComposer: View {
                             Text(kind == .image ? "\(option.displayName) · \(option.provider)" : option.displayName).tag(option.id)
                         }
                     }
-                    if !modes.isEmpty {
+                    if !modes.isEmpty || !mode.isEmpty {
                         Picker("Operation", selection: $mode) {
+                            if !mode.isEmpty && !modes.contains(mode) {
+                                Text("\(operationTitle(mode)) (unavailable)").tag(mode).disabled(true)
+                            }
                             Text("Generate").tag("")
                             ForEach(modes, id: \.self) { Text(operationTitle($0)).tag($0) }
                         }
@@ -230,13 +228,13 @@ struct MediaGenerationComposer: View {
                 }
                 if kind == .image { imageControls } else { videoControls }
                 if let error { Text(error).foregroundStyle(.red) }
-                if let problem { Text(problem).foregroundStyle(.secondary) }
+                if let problem, referenceProblem == nil { Text(problem).foregroundStyle(.secondary) }
             }
             .gaiaReadableListContent()
             .scrollDismissesKeyboard(.interactively)
             .disabled(busy)
             .overlay {
-                if busy {
+                if busy && kind == .image {
                     ProgressView("Generating image…")
                         .padding(24)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
@@ -254,16 +252,20 @@ struct MediaGenerationComposer: View {
                 guard !initialized else { return }
                 initialized = true
                 resetOptions()
-                await loadLibrary()
             }
-            .onChange(of: modelId) { _, _ in mode = ""; resetOptions() }
+            .onChange(of: modelId) { _, _ in
+                if !modes.contains(mode) && (kind == .image || references.isEmpty) { mode = "" }
+                resetOptions()
+            }
             .onChange(of: mode) { _, _ in resetOptions() }
             .onChange(of: background) { _, value in if value == "transparent" && format == "jpeg" { format = "png" } }
+            .sheet(isPresented: $choosingReference) {
+                ReferencePicker(service: services.mediaLibraryService, plan: kind == .video ? plan : nil, onChoose: add)
+            }
             .sheet(isPresented: $uploading) {
-                LibraryImageUpload(service: services.mediaLibraryService, maximumCount: kind == .image ? 1 : remaining(.image)) { item in
-                    library.removeAll { $0.id == item.id }; library.insert(item, at: 0)
+                LibraryImageUpload(service: services.mediaLibraryService, maximumCount: kind == .image ? 1 : plan.remaining(.image)) { item in
                     onSaved([item])
-                    if kind == .image { sourceId = item.id } else { add(item) }
+                    add(item)
                 }
             }
         }.interactiveDismissDisabled(busy)
@@ -282,7 +284,7 @@ struct MediaGenerationComposer: View {
     }
 
     private func resetOptions() {
-        references = []; sourceId = ""; size = ""; customSize = ""; quality = ""; background = ""; format = ""
+        size = ""; customSize = ""; quality = ""; background = ""; format = ""
         resolution = caps?.resolutions?.contains("480p") == true ? "480p" : ""
         ratio = caps?.aspectRatios?.contains("adaptive") == true ? "adaptive" : ""
         renderMode = caps?.renderModes?.contains("quality") == true ? "quality" : ""
@@ -292,17 +294,16 @@ struct MediaGenerationComposer: View {
     @ViewBuilder private var imageControls: some View {
         if !mode.isEmpty {
             Section("Source image") {
-                Picker("Saved image", selection: $sourceId) {
-                    Text("Choose an image").tag("")
-                    ForEach(library.filter { $0.type == .image }) { Text($0.libraryTitle).tag($0.id) }
-                }
-                if let source = library.first(where: { $0.id == sourceId }) {
+                if let source {
                     SavedImageView(reference: SavedImageReference(mediaId: source.id), service: services.mediaLibraryService,
                                    showActions: false, maximumHeight: 160)
                         .accessibilityLabel(source.libraryTitle)
+                    Button("Remove source", systemImage: "minus.circle") { self.source = nil }
+                }
+                Button(source == nil ? "Choose from library" : "Replace from library", systemImage: "photo.stack") {
+                    choosingReference = true
                 }
                 Button("Upload image", systemImage: "square.and.arrow.up") { uploading = true }
-                moreButton
             }
         }
         Section {
@@ -331,45 +332,27 @@ struct MediaGenerationComposer: View {
     }
 
     @ViewBuilder private var videoControls: some View {
-        if !referenceTypes.isEmpty {
-            Section("References") {
+        if !plan.types.isEmpty || !references.isEmpty || referenceProblem != nil {
+            Section {
+                if let referenceProblem {
+                    Label(referenceProblem, systemImage: "exclamationmark.triangle")
+                        .font(.subheadline)
+                }
                 ForEach($references) { $entry in
-                    HStack {
-                        if entry.item.type == .image {
-                            SavedImageView(reference: SavedImageReference(mediaId: entry.item.id), service: services.mediaLibraryService,
-                                           showActions: false, maximumHeight: 50, squarePreview: true).frame(width: 50, height: 50)
-                        }
-                        Text(entry.item.libraryTitle).lineLimit(2)
-                        Spacer()
-                        if frameMode && caps?.singleFrame != true {
-                            Picker("Frame", selection: $entry.role) {
-                                Text("Start").tag("firstFrame"); Text("End").tag("lastFrame")
-                            }.labelsHidden()
-                        }
-                        Button("Remove", systemImage: "minus.circle") { references.removeAll { $0.id == entry.id } }
-                            .labelStyle(.iconOnly).buttonStyle(.borderless)
-                            .accessibilityLabel("Remove " + entry.item.libraryTitle)
-                    }
-                }.onMove { references.move(fromOffsets: $0, toOffset: $1) }
+                    referenceRow($entry)
+                }
+                .onMove { references.move(fromOffsets: $0, toOffset: $1) }
                 if references.count > 1 { EditButton() }
-                let candidates = library.filter { referenceTypes.contains($0.type) }
-                if !candidates.isEmpty {
-                    Menu("Add from library", systemImage: "photo.stack") {
-                        ForEach(candidates) { item in
-                            Button(item.libraryTitle, systemImage: item.type.systemImage) { add(item) }
-                                .disabled(remaining(item.type) == 0 || (!frameMode && references.contains { $0.item.id == item.id }))
-                        }
-                    }
-                    .disabled(!referenceTypes.contains { remaining($0) > 0 })
-                } else if !loading && cursor == nil && libraryError == nil {
-                    Text("No compatible media in your library.").foregroundStyle(.secondary)
+                if plan.types.contains(where: { plan.remaining($0) > 0 }) {
+                    Button("Add from library", systemImage: "photo.stack") { choosingReference = true }
                 }
-                if remaining(.image) > 0 { Button("Upload reference images") { uploading = true } }
-                moreButton
-                if let limits = caps?.referenceLimits, let seconds = limits.maxClipSeconds {
-                    Text(limits.clipLimitPerReference == true ? "Uses up to \(seconds.formatted()) seconds per clip."
-                         : "Video and audio each allow \(seconds.formatted()) seconds combined.").font(.caption)
+                if plan.remaining(.image) > 0 {
+                    Button("Upload reference images", systemImage: "square.and.arrow.up") { uploading = true }
                 }
+            } header: {
+                Text("References")
+            } footer: {
+                if let text = plan.guidance { Text(text) }
             }
         }
         Section {
@@ -386,14 +369,33 @@ struct MediaGenerationComposer: View {
         }
     }
 
-    @ViewBuilder private var moreButton: some View {
-        if loading {
-            ProgressView("Loading media…")
-        } else if let libraryError {
-            Text(libraryError).foregroundStyle(.secondary)
-            Button("Retry loading media") { Task { await loadLibrary() } }
-        } else if cursor != nil {
-            Button("Load more media") { Task { await loadLibrary() } }
+    private func referenceRow(_ entry: Binding<VideoReferencePlan.Selection>) -> some View {
+        let selection = entry.wrappedValue
+        let item = selection.item
+        return VStack(alignment: .leading) {
+            HStack {
+                ReferenceLabel(item: item, service: services.mediaLibraryService)
+                Spacer()
+                Button {
+                    references.removeAll { $0.id == selection.id }
+                } label: {
+                    Image(systemName: "minus.circle")
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Remove " + item.libraryTitle)
+                .help("Remove reference")
+            }
+            if item.type == .image && (frameMode || selection.role != .reference) {
+                Picker("Role", selection: entry.role) {
+                    if !plan.imageRoles.contains(selection.role) {
+                        Text("\(selection.role.title) (unavailable)").tag(selection.role).disabled(true)
+                    }
+                    ForEach(plan.imageRoles, id: \.self) { Text($0.title).tag($0) }
+                }
+                .accessibilityLabel("Role for " + item.libraryTitle)
+            }
         }
     }
 
@@ -407,35 +409,23 @@ struct MediaGenerationComposer: View {
     }
 
     private func add(_ item: MediaItem) {
-        guard remaining(item.type) > 0, frameMode || !references.contains(where: { $0.item.id == item.id }) else { return }
-        let role = frameMode ? (references.contains { $0.role == "firstFrame" } ? "lastFrame" : "firstFrame") : "reference"
-        references.append(Selection(item: item, role: role))
-    }
-
-    private func loadLibrary() async {
-        guard !loading else { return }
-        loading = true
-        defer { loading = false }
-        do {
-            libraryError = nil
-            let page = try await services.mediaLibraryService.listMedia(cursor: cursor, type: kind == .image ? .image : nil)
-            let existing = Set(library.map(\.id))
-            library += page.items.filter { !existing.contains($0.id) }
-            cursor = page.nextCursor
-        } catch {
-            if Task.isCancelled { initialized = false }
-            else { libraryError = error.localizedDescription }
+        if kind == .image, VideoReferencePlan.isSupportedImage(item) {
+            source = item
+        } else if kind == .video, let entry = plan.addition(for: item) {
+            references.append(entry)
+        } else {
+            error = "This item can’t be used here. Review the model’s reference limits."
         }
     }
 
     private func generate() async {
         guard !busy, problem == nil else { return }
         busy = true
-        defer { busy = false }
+        // Keep submission locked until dismissal, even when enqueuing a video is synchronous.
         var request = MediaGenerationRequest(model: modelId, prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines))
         if kind == .video {
             request.operation = ["edit", "extend"].contains(mode) ? mode : nil
-            request.references = references.isEmpty ? nil : references.map { .init(mediaId: $0.item.id, role: $0.role) }
+            request.references = references.isEmpty ? nil : references.map(\.request)
             request.aspectRatio = fixedFrameRatio ? nil : adaptive ? "adaptive" : ratio.nonempty
             request.resolution = resolution.nonempty
             request.renderMode = renderMode.nonempty
@@ -445,7 +435,7 @@ struct MediaGenerationComposer: View {
             dismiss()
         } else {
             request.operation = mode.nonempty
-            request.sourceMediaId = sourceId.nonempty
+            request.sourceMediaId = mode.isEmpty ? nil : source?.id
             if mode == "upscale" {
                 request.prompt = "Upscale image"
                 request.size = size.nonempty ?? caps?.upscaleSizes?.first ?? "2048x2048"
@@ -455,7 +445,100 @@ struct MediaGenerationComposer: View {
                 request.background = background.nonempty; request.outputFormat = format.nonempty
             }
             do { onSaved(try await services.mediaLibraryService.generate(.image, request: request)); dismiss() }
-            catch { self.error = error.localizedDescription }
+            catch {
+                busy = false
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct ReferenceLabel: View {
+    let item: MediaItem
+    let service: MediaLibraryService
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Group {
+                if item.type == .image {
+                    SavedImageView(reference: SavedImageReference(mediaId: item.id), service: service,
+                                   showActions: false, maximumHeight: 50, squarePreview: true)
+                } else {
+                    Image(systemName: item.type.systemImage).font(.title2).foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 50, height: 50)
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.libraryTitle).lineLimit(2)
+                Text(item.uppercaseFormat).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct ReferencePicker: View {
+    let service: MediaLibraryService
+    let plan: VideoReferencePlan?
+    let onChoose: (MediaItem) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var library: MediaLibraryViewModel
+    @State private var search = ""
+
+    init(service: MediaLibraryService, plan: VideoReferencePlan?, onChoose: @escaping (MediaItem) -> Void) {
+        self.service = service
+        self.plan = plan
+        self.onChoose = onChoose
+        _library = StateObject(wrappedValue: MediaLibraryViewModel(service: service))
+    }
+
+    private var query: MediaLibraryViewModel.Query {
+        let types = plan?.types ?? [.image]
+        return .init(type: types.count == 1 ? types.first : nil,
+                     search: search.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private var candidates: [MediaItem] {
+        library.items.filter { plan?.accepts($0) ?? VideoReferencePlan.isSupportedImage($0) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(candidates) { item in
+                    Button {
+                        onChoose(item)
+                        dismiss()
+                    } label: {
+                        ReferenceLabel(item: item, service: service)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(plan != nil && plan?.availableRole(for: item) == nil)
+                }
+                if let error = library.errorMessage { Text(error).foregroundStyle(.secondary) }
+                if library.isLoading {
+                    ProgressView("Loading media…")
+                } else if library.nextCursor != nil {
+                    Button("Load more media") { Task { await library.loadMore() } }
+                } else if library.errorMessage != nil {
+                    Button("Retry loading media") { Task { await library.fetchMedia(query) } }
+                } else if candidates.isEmpty {
+                    ContentUnavailableView("No compatible media", systemImage: "photo.stack",
+                                           description: Text("Try a different search or add media to your library."))
+                }
+            }
+            .gaiaReadableListContent()
+            .navigationTitle(plan == nil ? "Choose source image" : "Choose reference")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            }
+            .searchable(text: $search, prompt: "Search media")
+            .scrollDismissesKeyboard(.interactively)
+            .task(id: query) { await library.fetchMedia(query, debounceSearch: true) }
         }
     }
 }

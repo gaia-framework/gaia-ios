@@ -71,6 +71,18 @@ public struct MediaGenerationRequest: Encodable, Sendable {
     }
 }
 
+public struct LibraryVideoResult: Decodable, Sendable {
+    public let media: [MediaItem]
+    public let completionNotified: Bool?
+}
+
+public struct LibraryVideoFailure: LocalizedError {
+    public let reason: NetworkError
+    public let completionNotified: Bool
+    public let uncertain: Bool
+    public var errorDescription: String? { reason.localizedDescription }
+}
+
 public enum VideoResultProjection {
     public static func videos(_ item: MessageContentItem) -> [MessageContentItem] {
         guard item.type == "tool_invocation", item.functionName == "generate_video", item.status == "completed",

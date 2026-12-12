@@ -522,7 +522,7 @@ struct ChatRow: View {
                     Text(heading).font(.subheadline.weight(.semibold))
                     ForEach(ImageResultProjection.images(item)) { reference in
                         SavedImageView(reference: reference, service: imageService, onUseForEdit: onUseForEdit)
-                        if item.functionName == "generate_image", let model = reference.generationModel, let imageService {
+                        if item.functionName == "generate_image", !reference.isGIF, let model = reference.generationModel, let imageService {
                             ChatLayerAction(id: reference.mediaId, model: model, service: imageService)
                         }
                     }
@@ -618,7 +618,13 @@ struct ChatRow: View {
                 if supported {
                     Button("Edit layers", systemImage: "square.3.layers.3d") {
                         Task {
-                            do { source = try await service.getMedia(id: id) }
+                            do {
+                                let media = try await service.getMedia(id: id)
+                                guard media.id == id, media.type == .image, !media.isGIF else {
+                                    throw NativeImageError.invalid
+                                }
+                                source = media
+                            }
                             catch { self.error = error.localizedDescription }
                         }
                     }.buttonStyle(.bordered)

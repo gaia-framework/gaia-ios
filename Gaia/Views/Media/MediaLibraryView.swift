@@ -57,10 +57,20 @@ struct MediaLibraryView: View {
     @State private var imageModels: [GenerationModel] = []
     @State private var videoModels: [GenerationModel] = []
     @State private var composer: LibraryAction?
+    @State private var pendingVideo: MediaItem?
+    @State private var savedMediaChanged = false
+    @State private var modelRequest = UUID()
     @State private var catalogError: String?
-    private enum LibraryAction: String, Identifiable {
-        case upload, image, video
-        var id: String { rawValue }
+    private enum LibraryAction: Identifiable {
+        case upload, image, video(MediaItem?)
+
+        var id: String {
+            switch self {
+            case .upload: "upload"
+            case .image: "image"
+            case .video(let seed): "video-" + (seed?.id ?? "")
+            }
+        }
     }
     @State private var searchText = ""
     @State private var selectedType: MediaType?
@@ -77,50 +87,6 @@ struct MediaLibraryView: View {
 
     private var libraryQuery: MediaLibraryViewModel.Query {
         .init(type: selectedType, search: searchText.trimmingCharacters(in: .whitespacesAndNewlines), sort: sortOrder.rawValue)
-    }
-
-    private var filteredItems: [MediaItem] {
-        let normalizedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-
-        return viewModel.items
-            .filter { item in
-                guard selectedType == nil || item.type == selectedType else {
-                    return false
-                }
-
-                guard !normalizedQuery.isEmpty else {
-                    return true
-                }
-
-                return [
-                    item.prompt,
-                    item.fileName,
-                    item.generationModel,
-                    item.format,
-                    item.origin.rawValue,
-                    item.type.rawValue,
-                ]
-                .compactMap { $0?.lowercased() }
-                .contains(where: { $0.contains(normalizedQuery) })
-            }
-            .sorted { left, right in
-                let leftDate = left.timestampDate ?? .distantPast
-                let rightDate = right.timestampDate ?? .distantPast
-                switch sortOrder {
-                case .newest:
-                    return leftDate > rightDate
-                case .oldest:
-                    return leftDate < rightDate
-                }
-            }
-    }
-
-    private var imageItems: [MediaItem] {
-        filteredItems.filter { $0.type == .image }
-    }
-
-    private var nonImageItems: [MediaItem] {
-        filteredItems.filter { $0.type != .image }
     }
 
     private var galleryColumns: [GridItem] {
@@ -143,7 +109,7 @@ struct MediaLibraryView: View {
                         description: Text("Generated and uploaded media will appear here.")
                     )
                     .frame(maxWidth: .infinity, minHeight: 260)
-                } else if filteredItems.isEmpty {
+                } else if viewModel.items.isEmpty {
                     ContentUnavailableView(
                         "No Matching Media",
                         systemImage: "line.3.horizontal.decrease.circle",
@@ -167,6 +133,7 @@ struct MediaLibraryView: View {
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .navigationTitle("Media Library")
         .navigationBarTitleDisplayMode(.inline)
+        .scrollDismissesKeyboard(.interactively)
         .searchable(text: $searchText, placement: .gaiaLibrary(horizontalSizeClass: horizontalSizeClass), prompt: "Search media")
         .task {
             guard !hasLoaded else { return }
@@ -177,26 +144,37 @@ struct MediaLibraryView: View {
             }
         }
         .task(id: libraryQuery) {
-            if !libraryQuery.search.isEmpty {
-                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
-            }
-            await viewModel.fetchMedia(libraryQuery)
+            await viewModel.fetchMedia(libraryQuery, debounceSearch: true)
         }
         .refreshable {
-            await viewModel.fetchMedia()
+            await viewModel.fetchMedia(libraryQuery)
             await fetchModels()
         }
         .task { await fetchModels() }
         .onChange(of: renders.revision) { _, _ in Task { await viewModel.fetchMedia() } }
-        .sheet(item: $composer) { action in
-            if action == .upload {
-                LibraryImageUpload(service: services.mediaLibraryService) { viewModel.receive([$0]) }
-            } else {
-                MediaGenerationComposer(kind: action == .image ? .image : .video, models: action == .image ? imageModels : videoModels,
-                                       services: services, onSaved: viewModel.receive)
+        .sheet(item: $composer, onDismiss: {
+            guard savedMediaChanged else { return }
+            savedMediaChanged = false
+            // Only the server knows whether a new item belongs in this search and page.
+            Task { await viewModel.fetchMedia() }
+        }) { action in
+            switch action {
+            case .upload:
+                LibraryImageUpload(service: services.mediaLibraryService) { _ in savedMediaChanged = true }
+            case .image:
+                MediaGenerationComposer(kind: .image, models: imageModels, services: services) { _ in savedMediaChanged = true }
+            case .video(let seed):
+                MediaGenerationComposer(kind: .video, models: videoModels, services: services, initialImage: seed) { _ in
+                    savedMediaChanged = true
+                }
             }
         }
         .sheet(item: $selectedItem, onDismiss: {
+            if let pendingVideo {
+                self.pendingVideo = nil
+                composer = .video(pendingVideo)
+                return
+            }
             imageEditDraft = pendingImageEdit
             pendingImageEdit = nil
         }) { item in
@@ -217,7 +195,11 @@ struct MediaLibraryView: View {
                     selectedItem = nil
                 },
                 imageService: services.mediaLibraryService,
-                supportsLayerEditor: item.type == .image && imageModels.contains { $0.id == item.generationModel && $0.capabilities?.supportsLayerEditor == true },
+                supportsLayerEditor: item.type == .image && !item.isGIF && imageModels.contains { $0.id == item.generationModel && $0.capabilities?.supportsLayerEditor == true },
+                onUseInVideo: VideoReferencePlan.canUseInVideo(item, models: videoModels) ? {
+                    pendingVideo = item
+                    selectedItem = nil
+                } : nil,
                 onUseForEdit: {
                     guard item.type == .image else { return }
                     pendingImageEdit = SavedImageReference(mediaId: item.id, url: item.temporaryUrl, fileName: item.fileName,
@@ -271,12 +253,17 @@ struct MediaLibraryView: View {
                 Button(catalogError + " Retry") { Task { await fetchModels() } }.font(.caption)
             }
             ForEach(renders.pending) { render in
-                HStack {
-                    ProgressView()
-                    Text(render.prompt).lineLimit(1)
-                    Spacer()
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 10) {
+                        ProgressView().accessibilityHidden(true)
+                        Text("Generating video").font(.subheadline.weight(.semibold))
+                        Spacer(minLength: 0)
+                    }
+                    Text(render.prompt).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                     Button("Stop waiting") { renders.cancel(render.id) }
-                }.font(.subheadline)
+                        .accessibilityHint("The video may still finish and appear in your library.")
+                }
+                .accessibilityElement(children: .contain)
             }
             if let notice = renders.notice { Text(notice).font(.subheadline).accessibilityAddTraits(.updatesFrequently) }
             if let saved = renders.lastSaved {
@@ -294,43 +281,33 @@ struct MediaLibraryView: View {
                 .accessibilityLabel("Create image")
         }
         if !videoModels.isEmpty {
-            Button(compact ? "Video" : "Create video", systemImage: "video") { composer = .video }
+            Button(compact ? "Video" : "Create video", systemImage: "video") { composer = .video(nil) }
                 .accessibilityLabel("Create video")
         }
     }
 
     private func fetchModels() async {
-        async let images = services.mediaLibraryService.generationModels(.image)
-        async let videos = services.mediaLibraryService.generationModels(.video)
-        catalogError = nil
-        do { imageModels = try await images } catch { catalogError = "Image models unavailable." }
-        do { videoModels = try await videos } catch { catalogError = "Video models unavailable." }
+        let id = UUID()
+        modelRequest = id
+        async let images = try? services.mediaLibraryService.generationModels(.image)
+        async let videos = try? services.mediaLibraryService.generationModels(.video)
+        let (imageList, videoList) = await (images, videos)
+        guard modelRequest == id, !Task.isCancelled else { return }
+        imageModels = imageList ?? []
+        videoModels = videoList ?? []
+        switch (imageList, videoList) {
+        case (nil, nil): catalogError = "Generation models unavailable."
+        case (nil, _): catalogError = "Image models unavailable."
+        case (_, nil): catalogError = "Video models unavailable."
+        default: catalogError = nil
+        }
     }
 
-    @ViewBuilder
     private var libraryContent: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            if imageItems.isEmpty == false {
-                LazyVGrid(columns: galleryColumns, spacing: 12) {
-                    ForEach(imageItems) { item in
-                        MediaGridTile(item: item, imageService: services.mediaLibraryService) {
-                            selectedItem = item
-                        }
-                    }
-                }
-            }
-
-            if nonImageItems.isEmpty == false {
-                if !imageItems.isEmpty {
-                    Text("Other media").font(.headline).accessibilityAddTraits(.isHeader)
-                }
-
-                LazyVStack(spacing: 12) {
-                    ForEach(nonImageItems) { item in
-                        MediaListRow(item: item) {
-                            selectedItem = item
-                        }
-                    }
+        LazyVGrid(columns: galleryColumns, spacing: 12) {
+            ForEach(viewModel.items) { item in
+                MediaGridTile(item: item, imageService: services.mediaLibraryService) {
+                    selectedItem = item
                 }
             }
         }
@@ -386,7 +363,7 @@ struct MediaLibraryView: View {
             return nil
         }
 
-        let ids = filteredItems.filter { $0.type == .image }.map(\.id)
+        let ids = viewModel.items.filter { $0.type == .image }.map(\.id)
         guard let index = ids.firstIndex(of: item.id) else {
             return MediaImageViewerContext(ids: [item.id], startIndex: 0)
         }
@@ -407,13 +384,13 @@ struct MediaLibraryView: View {
 
 private struct MediaGridTile: View {
     let item: MediaItem
-    var imageService: MediaLibraryService? = nil
+    let imageService: MediaLibraryService
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 12) {
-                if item.type == .image, let imageService {
+                if item.type == .image {
                     SavedImageView(reference: SavedImageReference(mediaId: item.id, mimeType: item.mimeType), service: imageService,
                                    showActions: false, maximumHeight: 210, squarePreview: true)
                         .allowsHitTesting(false)
@@ -456,42 +433,28 @@ private struct MediaGridTile: View {
             }
         }
         .buttonStyle(.plain)
+        .accessibilityHint("Show media details")
         .accessibilityIdentifier("media.item.\(item.id)")
     }
 
-    @ViewBuilder
     private var tilePreview: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(uiColor: .tertiarySystemGroupedBackground))
-
-            GeometryReader { geometry in
-                AsyncImage(url: item.temporaryURLValue) { phase in
-                    switch phase {
-                    case .empty:
-                        ProgressView()
-                            .tint(.secondary)
-                    case .success(let image):
-                        image
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: geometry.size.width, height: geometry.size.height)
-                            .clipped()
-                    case .failure:
-                        Image(systemName: "photo.badge.exclamationmark")
-                            .font(.system(size: 28, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                    @unknown default:
-                        Image(systemName: item.type.systemImage)
-                            .font(.system(size: 28, weight: .semibold))
-                            .foregroundStyle(.secondary)
+        RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .fill(Color(uiColor: .tertiarySystemGroupedBackground))
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                VStack(spacing: 6) {
+                    Image(systemName: item.type.systemImage)
+                        .font(.largeTitle)
+                        .foregroundStyle(.tint)
+                        .accessibilityHidden(true)
+                    Text(item.type.title).font(.subheadline.weight(.medium))
+                    if !metadataText.isEmpty {
+                        Text(metadataText).font(.caption).foregroundStyle(.secondary)
                     }
-                }.frame(width: geometry.size.width, height: geometry.size.height)
+                }
+                .multilineTextAlignment(.center)
+                .padding(8)
             }
-        }
-        .frame(maxWidth: .infinity)
-        .aspectRatio(1, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private func tileBadge(_ text: String) -> some View {
@@ -509,72 +472,12 @@ private struct MediaGridTile: View {
                     .stroke(Color(uiColor: .separator).opacity(0.22), lineWidth: 1)
             }
     }
-}
-
-private struct MediaListRow: View {
-    let item: MediaItem
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 14) {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color(uiColor: .tertiarySystemGroupedBackground))
-                    .frame(width: 54, height: 54)
-                    .overlay {
-                        Image(systemName: item.type.systemImage)
-                            .font(.headline.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        Text(item.type.title)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        Text(item.uppercaseFormat)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Color.gaiaMutedText)
-                    }
-
-                    Text(item.libraryTitle)
-                        .font(.caption)
-                        .foregroundStyle(Color.gaiaMutedText)
-                        .lineLimit(2)
-
-                    if metadataText.isEmpty == false {
-                        Text(metadataText)
-                            .font(.caption2)
-                            .foregroundStyle(Color.gaiaMutedText)
-                            .lineLimit(1)
-                    }
-                }
-
-                Spacer(minLength: 0)
-
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(14)
-            .background(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .stroke(Color(uiColor: .separator).opacity(0.22), lineWidth: 1)
-            }
-        }
-        .buttonStyle(.plain)
-    }
-
     private var metadataText: String {
         var entries: [String] = []
         if let fileSize = formatFileSize(item.fileSize) {
             entries.append(fileSize)
         }
-        if let duration = item.duration, duration > 0 {
+        if let duration = item.duration, duration > 0, duration < Double(Int32.max) {
             entries.append(formatDuration(duration))
         }
         return entries.joined(separator: "  ·  ")
@@ -608,6 +511,7 @@ private struct MediaDetailSheet: View {
     let onRemove: () async throws -> Void
     let imageService: MediaLibraryService
     var supportsLayerEditor = false
+    var onUseInVideo: (() -> Void)? = nil
     var onUseForEdit: (() -> Void)? = nil
 
     @State private var imageViewerContext: MediaImageViewerContext?
@@ -635,7 +539,7 @@ private struct MediaDetailSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        if item.type == .image, let onUseForEdit { Button("Use for edit", action: onUseForEdit) }
+                        if item.type == .image, !item.isGIF, let onUseForEdit { Button("Use for edit", systemImage: "pencil", action: onUseForEdit) }
                         Button("Remove from library", systemImage: "minus.circle", role: .destructive) {
                             isShowingRemoveConfirmation = true
                         }
@@ -706,7 +610,8 @@ private struct MediaDetailSheet: View {
             onDownload: { Task { await handleDownload() } },
             onDelete: { isShowingDeleteConfirmation = true },
             imageService: imageService,
-            onEditLayers: supportsLayerEditor ? { editingLayers = true } : nil
+            onEditLayers: supportsLayerEditor ? { editingLayers = true } : nil,
+            onUseInVideo: onUseInVideo
         )
         .padding(16)
     }
@@ -799,6 +704,7 @@ private struct MediaCard: View {
     var imageService: MediaLibraryService? = nil
 
     var onEditLayers: (() -> Void)? = nil
+    var onUseInVideo: (() -> Void)? = nil
     @State private var isPromptExpanded = false
 
     private var shouldShowPromptToggle: Bool {
@@ -850,7 +756,9 @@ private struct MediaCard: View {
             if item.type == .image, let imageService {
                 Button(action: onOpen) {
                     SavedImageView(reference: SavedImageReference(mediaId: item.id, mimeType: item.mimeType), service: imageService,
-                                   showActions: false, maximumHeight: previewHeight).allowsHitTesting(false)
+                                   showActions: false, maximumHeight: previewHeight, centersPreview: true)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }.buttonStyle(.plain).accessibilityLabel("View image")
             } else { mediaPreview }
 
@@ -953,6 +861,10 @@ private struct MediaCard: View {
     private var mediaActionItems: [MediaActionItem] {
         var items: [MediaActionItem] = []
 
+        if let onUseInVideo {
+            items.append(MediaActionItem(title: "Use in video", systemImage: "video.badge.plus", role: nil,
+                                         isLoading: false, action: onUseInVideo))
+        }
         if let onEditLayers {
             items.append(MediaActionItem(title: "Edit layers", systemImage: "square.3.layers.3d", role: nil,
                                          isLoading: false, action: onEditLayers))
@@ -1063,7 +975,7 @@ private struct MediaCard: View {
         if let fileSize = formatFileSize(item.fileSize) {
             entries.append(fileSize)
         }
-        if let duration = item.duration, duration > 0 {
+        if let duration = item.duration, duration > 0, duration < Double(Int32.max) {
             entries.append(formatDuration(duration))
         }
         return entries.joined(separator: "  ·  ")
@@ -1091,6 +1003,8 @@ private struct MediaCard: View {
             actionButtonLabel(title: title, systemImage: systemImage, isLoading: isLoading)
         }
         .controlSize(.large)
+        .disabled(isLoading)
+        .foregroundStyle(role == .destructive ? Color.red : Color.primary)
         if #available(iOS 26.0, *) {
             button.buttonStyle(.glass)
         } else {
@@ -1107,8 +1021,8 @@ private struct MediaCard: View {
                 Image(systemName: systemImage)
             }
             Text(title)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity)
     }
@@ -1156,41 +1070,16 @@ private struct MediaImageViewer: View {
         NavigationStack {
             TabView(selection: $selection) {
                 ForEach(Array(ids.enumerated()), id: \.element) { index, id in
-                    LibraryZoomImage(id: id, service: service).tag(index)
+                    SavedImageViewer(id: id, service: service, isActive: selection == index).tag(index)
                 }
             }
-            .tabViewStyle(.page(indexDisplayMode: .always))
-            .background(.black)
+            .tabViewStyle(.page(indexDisplayMode: .automatic))
+            .background(Color(uiColor: .systemBackground))
             .navigationTitle("Image \(selection + 1) of \(ids.count)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
             }
-        }
-    }
-}
-
-private struct LibraryZoomImage: View {
-    let id: String
-    let service: MediaLibraryService
-    @State private var image: UIImage?
-    @State private var failed = false
-    @State private var attempt = 0
-
-    var body: some View {
-        ZStack {
-            Color.black
-            if let image { NativeZoomImage(image: image) }
-            else if failed { Button("Retry image") { attempt += 1 } }
-            else { ProgressView().tint(.white) }
-        }.task(id: attempt) {
-            do {
-                failed = false
-                let source = try await service.originalImage(id: id)
-                let preview = try await Task.detached { try source.preview(maximumDimension: 4096) }.value
-                try Task.checkCancellation()
-                image = UIImage(cgImage: preview)
-            } catch { if !Task.isCancelled { failed = true } }
         }
     }
 }

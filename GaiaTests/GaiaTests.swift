@@ -84,6 +84,87 @@ final class LibraryLayerCanvasTests: XCTestCase {
         XCTAssertNil(ChatContentVisibility.generationProgress(item))
     }
 
+    func testPaidPreparationStaysProtectedThroughSanitizationAndLocalRetries() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let file = directory.appendingPathComponent("draft.json")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var session = LayerEditingSession()
+        XCTAssertFalse(session.beginPreparation())
+        try session.restore(from: file)
+        XCTAssertTrue(session.beginPreparation())
+        XCTAssertTrue(session.blocksClose)
+        XCTAssertFalse(session.beginPreparation())
+        try session.prepared("<svg><script/></svg>")
+        XCTAssertTrue(session.blocksClose)
+        XCTAssertTrue(session.needsInitialSave)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        session.openingFailed()
+        XCTAssertTrue(session.needsInitialSave)
+        XCTAssertFalse(session.beginPreparation())
+        session.retryOpening()
+        XCTAssertTrue(session.blocksClose)
+        XCTAssertEqual(session.draft?.svg, "<svg><script/></svg>")
+
+        // An unwritable destination should leave a usable, sanitized in-memory document.
+        let snapshot = try LayerDraft(svg: "<svg><rect/></svg>", edits: [:])
+        XCTAssertThrowsError(try session.saveSnapshot(snapshot))
+        XCTAssertEqual(session.phase, .editing)
+        XCTAssertEqual(session.draft?.svg, snapshot.svg)
+        XCTAssertTrue(session.needsInitialSave)
+        XCTAssertFalse(session.beginPreparation())
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        try session.saveSnapshot(snapshot)
+        XCTAssertFalse(session.blocksClose)
+        XCTAssertFalse(session.needsInitialSave)
+
+        var restored = LayerEditingSession()
+        try restored.restore(from: file)
+        XCTAssertEqual(restored.draft?.svg, snapshot.svg)
+        XCTAssertFalse(restored.beginPreparation())
+        XCTAssertFalse(restored.needsInitialSave)
+        restored.openedStoredDraft()
+        XCTAssertEqual(restored.phase, .editing)
+    }
+
+    func testLayerDraftLocationSeparatesServerAccountAndMedia() throws {
+        let base = ["https://one.example/api", "account", "image"]
+        let url = try LayerDraft.location(base)
+        XCTAssertThrowsError(try LayerDraft.location(["https://one.example/api", " ", "image"]))
+        for index in base.indices {
+            var other = base
+            other[index] += "-other"
+            XCTAssertNotEqual(try LayerDraft.location(other), url)
+        }
+    }
+
+    func testUnreadableLayerDraftDoesNotOfferPaidReplacement() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data("corrupt".utf8).write(to: file)
+        var session = LayerEditingSession()
+        XCTAssertThrowsError(try session.restore(from: file))
+        session.restoreFailed()
+        XCTAssertFalse(session.beginPreparation())
+        XCTAssertEqual(try Data(contentsOf: file), Data("corrupt".utf8))
+    }
+
+    func testCanvasReportsRejectedLayerDocumentInsteadOfWaitingForASave() async throws {
+        let rejected = expectation(description: "WebKit rejected the unsupported document")
+        let view = LayerCanvas(draft: try LayerDraft(svg: "<svg/>", edits: [:]), onMessage: { _, _ in
+            XCTFail("A rejected document cannot be saved")
+        }, onError: { message in
+            XCTAssertTrue(message.contains("supported layer document"))
+            rejected.fulfill()
+        })
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let previous = scene.keyWindow
+        window.rootViewController = UIHostingController(rootView: view)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; previous?.makeKey() }
+        await fulfillment(of: [rejected], timeout: 30)
+    }
+
     func testNativeCanvasOpensPassiveLayersLinksAndExports() async throws {
         let svg = """
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 100">
@@ -1306,6 +1387,80 @@ final class ConnectedDeviceHTTPTests: ConfiguredServerTestCase {
         renders.cancel(id)
         XCTAssertEqual(renders.lastSaved?.id, "clip")
         XCTAssertEqual(renders.notice, "Video saved to your library.")
+    }
+
+    @MainActor
+    func testLibrarySearchRetainsServerMatchesAndPageOrder() async {
+        let library = MediaLibraryViewModel(service: MediaLibraryService(apiClient: client()))
+        StubDeviceURLProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            XCTAssertEqual(params.first { $0.name == "query" }?.value, "video/mp4")
+            XCTAssertEqual(params.first { $0.name == "sort" }?.value, "oldest")
+            let page = params.contains { $0.name == "cursor" } ? ["a", "b", "b"] : ["z", "a", "z"]
+            let records = page.map { #"{"id":"\#($0)","type":"video","mimeType":"video/mp4","createdAt":"2026-12-01T12:00:00Z","origin":"generated"}"# }
+            return (200, Data(#"{"items":[\#(records.joined(separator: ","))],"nextCursor":"second"}"#.utf8))
+        }
+        await library.fetchMedia(.init(search: "video/mp4", sort: "oldest"))
+        XCTAssertEqual(library.items.map(\.id), ["z", "a"])
+        await library.loadMore()
+        XCTAssertEqual(library.items.map(\.id), ["z", "a", "b"])
+        XCTAssertNil(library.nextCursor)
+        await library.fetchMedia()
+        XCTAssertEqual(library.items.map(\.id), ["z", "a"])
+        StubDeviceURLProtocol.handler = { _ in (200, Data(#"{"items":[]}"#.utf8)) }
+        await library.fetchMedia(.init(type: .image))
+        XCTAssertTrue(library.items.isEmpty)
+        XCTAssertNil(library.nextCursor)
+        XCTAssertNil(library.errorMessage)
+    }
+
+    @MainActor
+    func testLibraryFilterChangeSupersedesPendingSearch() async {
+        let library = MediaLibraryViewModel(service: MediaLibraryService(apiClient: client()))
+        StubDeviceURLProtocol.handler = { request in
+            XCTAssertFalse(request.url?.query?.contains("obsolete") == true)
+            return (200, Data(#"{"items":[{"id":"new","type":"image","createdAt":"2026-12-01T12:00:00Z","origin":"uploaded"}]}"#.utf8))
+        }
+        let old = Task { await library.fetchMedia(.init(search: "obsolete"), debounceSearch: true) }
+        for _ in 0..<100 where !library.isLoading { await Task.yield() }
+        XCTAssertTrue(library.isLoading)
+        await library.fetchMedia(.init(type: .image))
+        await old.value
+        XCTAssertEqual(library.items.map(\.id), ["new"])
+        XCTAssertFalse(library.isLoading)
+    }
+
+    @MainActor
+    func testLibraryDeliveryDoesNotDuplicateNotificationsOrAnnounceUncertainResults() async throws {
+        let api = client()
+        let service = MediaLibraryService(apiClient: api)
+        let store = service.renders
+        let replies = [
+            (200, #"{"media":[{"id":"movie","type":"video","createdAt":"2026-12-01T12:00:00Z","origin":"generated"}],"completionNotified":true}"#),
+            (400, #"{"error":"Invalid prompt","completionNotified":true}"#),
+            (502, #"{"error":"Still processing","uncertain":true}"#),
+            (0, "")
+        ]
+        for (status, body) in replies {
+            let requests = RequestCounter()
+            StubDeviceURLProtocol.handler = { request in
+                requests.increment()
+                XCTAssertEqual(request.url?.path, "/api/v1/videos")
+                XCTAssertEqual(request.url?.query, "delivery=library")
+                if status == 0 { throw URLError(.networkConnectionLost) }
+                return (status, Data(body.utf8))
+            }
+            let id = store.start(.init(model: "fixture", prompt: "Test clip"), notifications: NotificationService(apiClient: api))
+            await store.waitForCompletion(id)
+            XCTAssertEqual(requests.value, 1)
+            XCTAssertTrue(store.pending.isEmpty)
+            XCTAssertEqual(store.lastSaved?.id, status == 200 ? "movie" : nil)
+            if status == 502 || status == 0 {
+                XCTAssertTrue(store.notice?.contains("before generating again") == true)
+            }
+            if status == 400 { XCTAssertFalse(store.notice?.contains("before generating again") == true) }
+        }
     }
 
     func testCurrentMediaContractAndPagination() async throws {

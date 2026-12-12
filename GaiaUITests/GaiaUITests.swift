@@ -1694,6 +1694,36 @@ final class GaiaPresentationReviewTests: XCTestCase {
         back(); back()
     }
 
+    /// The signed-in review library must include the named image on its first page.
+    /// Opening a draft must never submit a render.
+    func testLibraryImageOpensVideoDraft() throws {
+        guard let title = ProcessInfo.processInfo.environment["GAIA_UI_VIDEO_SEED"], !title.isEmpty else {
+            throw XCTSkip("Set a saved QA image title to check the video shortcut")
+        }
+        tap("Create")
+        tap("Media Library")
+        let image = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'media.item.' AND label BEGINSWITH %@", title)).firstMatch
+        XCTAssertTrue(image.waitForExistence(timeout: 15))
+        image.tap()
+        let shortcut = app.buttons["Use in video"]
+        XCTAssertTrue(shortcut.waitForExistence(timeout: 8))
+        shortcut.tap()
+        let remove = app.buttons["Remove " + title]
+        XCTAssertTrue(remove.waitForExistence(timeout: 8), "The selected reference must survive presentation of the new sheet.")
+        XCTAssertFalse(app.buttons["Generate"].firstMatch.isEnabled, "Wait for the user's prompt")
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, *) {
+            let service = XCUIDevice.shared.voiceOverService
+            try service.enable()
+            defer { try? service.disable() }
+            remove.tap()
+            let speech = try service.currentSpeech().utterance
+            XCTAssertTrue(speech.contains("Remove") && speech.contains(title), "Speak the action and the reference name")
+        }
+        #endif
+        tap("Close")
+    }
+
     func testSubagentVoiceOverNavigation() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_SUBAGENT_VOICEOVER"] == "1")
         #if compiler(>=6.4)

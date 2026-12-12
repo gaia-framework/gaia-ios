@@ -2,6 +2,7 @@ import GaiaSDK
 import SwiftUI
 import MarkdownUI
 import ImageIO
+import AVKit
 
 /// A separate ephemeral session prevents GAIA credentials, cookies and disk cache reuse.
 enum SourceIconLoader {
@@ -514,10 +515,22 @@ struct ChatRow: View {
                 if settingsManager.showToolInvocations || item.hasPendingToolApproval {
                     ToolInvocationContentView(item: item, onApprovalDecision: realtimeToolApprovalDecisionAction)
                 }
+                if message.isPending, let progress = ChatContentVisibility.generationProgress(item) {
+                    ProgressView(progress).font(.subheadline)
+                }
                 if let heading = ImageResultProjection.heading(item) {
                     Text(heading).font(.subheadline.weight(.semibold))
                     ForEach(ImageResultProjection.images(item)) { reference in
                         SavedImageView(reference: reference, service: imageService, onUseForEdit: onUseForEdit)
+                        if item.functionName == "generate_image", !reference.isGIF, let imageService {
+                            ChatLayerAction(id: reference.mediaId, model: reference.generationModel, service: imageService)
+                                .id(imageService.authorizationGeneration)
+                        }
+                    }
+                }
+                ForEach(VideoResultProjection.videos(item), id: \.mediaId) { video in
+                    if let id = video.mediaId, let imageService {
+                        GeneratedVideoView(id: id, service: imageService)
                     }
                 }
             }
@@ -590,6 +603,112 @@ struct ChatRow: View {
                 Label(name, systemImage: "film")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
+        }
+    }
+
+    private struct ChatLayerAction: View {
+        let id: String
+        let model: String?
+        let service: MediaLibraryService
+        @State private var canPrepare = false
+        @State private var hasDraft = false
+        @State private var source: MediaItem?
+        @State private var error: String?
+
+        var body: some View {
+            VStack(alignment: .leading) {
+                if canPrepare || hasDraft {
+                    Button("Edit layers", systemImage: "square.3.layers.3d") {
+                        let authority = service.authorizationGeneration
+                        Task {
+                            do {
+                                let media = try await service.getMedia(id: id)
+                                guard authority == service.authorizationGeneration else { return }
+                                guard media.id == id, media.type == .image, !media.isGIF else {
+                                    throw NativeImageError.invalid
+                                }
+                                source = media
+                            }
+                            catch { self.error = error.localizedDescription }
+                        }
+                    }.buttonStyle(.bordered)
+                }
+                if let error { Text(error).font(.caption).foregroundStyle(.red) }
+            }
+            .task(id: model) {
+                let supported = await service.supportsLayers(model)
+                let saved = supported ? false : await service.hasLayerDraft(for: id)
+                guard !Task.isCancelled else { return }
+                canPrepare = supported
+                hasDraft = saved
+            }
+            .fullScreenCover(item: $source) { NativeLayerEditor(item: $0, service: service, canPrepare: canPrepare) }
+        }
+    }
+
+    private struct GeneratedVideoView: View {
+        let id: String
+        let service: MediaLibraryService
+        @StateObject private var playback = MediaPlaybackModel()
+        @State private var playing = false
+        @State private var attempt = 0
+        @State private var download: IdentifiableURL?
+        @State private var downloadedFile: URL?
+        @State private var downloadTask: Task<Void, Never>?
+        @State private var error: String?
+        @Environment(\.scenePhase) private var scenePhase
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Generated video").font(.subheadline.weight(.semibold))
+                if playing {
+                    VideoPlayer(player: playback.player).aspectRatio(16 / 9, contentMode: .fit)
+                        .overlay { if playback.isLoading { ProgressView().tint(.white) } }
+                        .task(id: attempt) {
+                            playback.setActive(scenePhase == .active)
+                            await playback.load { try await MediaLibraryViewModel.prepareVideoPlayback(id: id, service: service) }
+                        }
+                    if let failure = playback.errorMessage {
+                        Text(failure).font(.caption)
+                        Button("Retry") { attempt += 1 }
+                    }
+                } else {
+                    Button("Play video", systemImage: "play.rectangle") { playing = true }.buttonStyle(.bordered)
+                }
+                Button("Download", systemImage: "square.and.arrow.down") {
+                    guard downloadTask == nil else { return }
+                    error = nil
+                    downloadTask = Task { await prepareShare() }
+                }.disabled(downloadTask != nil)
+                if let error { Text(error).font(.caption).foregroundStyle(.red) }
+            }
+            .sheet(item: $download, onDismiss: cleanDownload) { LibraryShareSheet(items: [$0.url]) }
+            .onChange(of: scenePhase) { _, state in playback.setActive(state == .active) }
+            .onDisappear {
+                downloadTask?.cancel()
+                downloadTask = nil
+                playback.close()
+                playing = false
+                cleanDownload()
+            }
+        }
+
+        private func prepareShare() async {
+            defer { if !Task.isCancelled { downloadTask = nil } }
+            do {
+                try Task.checkCancellation()
+                let file = try await MediaLibraryViewModel.prepareVideoPlayback(id: id, service: service)
+                guard !Task.isCancelled else { MediaPlaybackFiles.remove(file); return }
+                downloadedFile = file
+                download = IdentifiableURL(url: file)
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+        }
+
+        private func cleanDownload() {
+            if let downloadedFile { MediaPlaybackFiles.remove(downloadedFile) }
+            downloadedFile = nil
         }
     }
 

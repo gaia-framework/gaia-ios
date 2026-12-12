@@ -3,6 +3,7 @@ import XCTest
 import SwiftUI
 import AVFoundation
 import Combine
+import WebKit
 @testable import Gaia
 
 final class DirectPushConfigurationTests: XCTestCase {
@@ -55,6 +56,336 @@ final class DirectPushConfigurationTests: XCTestCase {
             XCTAssertEqual(PushNotificationManager.environment(inProvisioningProfile: Data([0xff]) + xml + Data([0xfe])), expected)
         }
         XCTAssertNil(PushNotificationManager.environment(inProvisioningProfile: Data()))
+    }
+}
+
+@MainActor
+final class LibraryLayerCanvasTests: XCTestCase {
+    func testCustomImageDimensionsUseAdvertisedLimits() {
+        let limits = NativeImageModelCapabilities.CustomSize(multiple: 16, maxEdge: 5792, minPixels: 262144,
+                                                            maxPixels: 4194304, maxAspectRatio: 8)
+        XCTAssertEqual(NativeImageModelCapabilities.CustomSize.normalized(" 1024 × 512 "), "1024x512")
+        XCTAssertNil(limits.validationMessage(for: "1024 × 512"))
+        for dimensions in ["", "1024x", "0x0", "1025x512", "8192x1024", "16x16", "4096x4096", "4096x128"] {
+            XCTAssertNotNil(limits.validationMessage(for: dimensions), dimensions)
+        }
+    }
+
+    func testMediaProgressEndsWithTheToolAndRun() {
+        var item = MessageContentItem(type: "tool_invocation", text: nil, url: nil,
+                                      functionName: "generate_image", status: "running")
+        XCTAssertEqual(ChatContentVisibility.generationProgress(item), "Generating image…")
+        item.functionName = "generate_video"
+        XCTAssertEqual(ChatContentVisibility.generationProgress(item), "Generating video…")
+        item.status = "completed"
+        XCTAssertNil(ChatContentVisibility.generationProgress(item))
+        item.status = "executing"
+        item.terminalRunStatus = .cancelled
+        XCTAssertNil(ChatContentVisibility.generationProgress(item))
+    }
+
+    func testPaidPreparationStaysProtectedThroughSanitizationAndLocalRetries() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let file = directory.appendingPathComponent("draft.json")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var session = LayerEditingSession()
+        XCTAssertFalse(session.beginPreparation())
+        try session.restore(from: file)
+        XCTAssertTrue(session.beginPreparation())
+        XCTAssertTrue(session.blocksClose)
+        XCTAssertFalse(session.beginPreparation())
+        try session.prepared("<svg><script/></svg>")
+        XCTAssertTrue(session.blocksClose)
+        XCTAssertTrue(session.needsInitialSave)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        session.openingFailed()
+        XCTAssertTrue(session.needsInitialSave)
+        XCTAssertFalse(session.beginPreparation())
+        session.retryOpening()
+        XCTAssertTrue(session.blocksClose)
+        XCTAssertEqual(session.draft?.svg, "<svg><script/></svg>")
+
+        // An unwritable destination should leave a usable, sanitized in-memory document.
+        let snapshot = try LayerDraft(svg: "<svg><rect/></svg>", edits: [:])
+        XCTAssertThrowsError(try session.saveSnapshot(snapshot))
+        XCTAssertEqual(session.phase, .editing)
+        XCTAssertEqual(session.draft?.svg, snapshot.svg)
+        XCTAssertTrue(session.needsInitialSave)
+        XCTAssertFalse(session.beginPreparation())
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        try session.saveSnapshot(snapshot)
+        XCTAssertFalse(session.blocksClose)
+        XCTAssertFalse(session.needsInitialSave)
+
+        var restored = LayerEditingSession()
+        try restored.restore(from: file)
+        XCTAssertEqual(restored.draft?.svg, snapshot.svg)
+        XCTAssertFalse(restored.beginPreparation())
+        XCTAssertFalse(restored.needsInitialSave)
+        restored.openedStoredDraft()
+        XCTAssertEqual(restored.phase, .editing)
+    }
+
+    func testLayerDraftLocationSeparatesServerAccountAndMedia() throws {
+        let base = ["https://one.example/api", "account", "image"]
+        let url = try LayerDraft.location(base)
+        XCTAssertThrowsError(try LayerDraft.location(["https://one.example/api", " ", "image"]))
+        for index in base.indices {
+            var other = base
+            other[index] += "-other"
+            XCTAssertNotEqual(try LayerDraft.location(other), url)
+        }
+    }
+
+    func testDeferredEditorRoutesEndWithTheSignedInSession() {
+        let router = AppRouter()
+        router.libraryRequest = .init(mediaId: "launch")
+        router.navigateToLogin()
+        XCTAssertEqual(router.libraryRequest?.mediaId, "launch")
+        router.navigateToHome()
+        router.libraryRequest = .init(mediaId: "pending")
+        router.activeConversationDestination = .init(id: "chat", runId: nil, approvalRequestId: nil)
+        router.newChatRequest = .init(id: UUID(), opensCamera: true)
+        router.navigateToLogin()
+        XCTAssertNil(router.libraryRequest)
+        XCTAssertNil(router.activeConversationDestination)
+        XCTAssertNil(router.newChatRequest)
+    }
+
+    func testLayerEditExcludesDuplicatePreparationAndDefersNavigationOnlyInItsWindow() async throws {
+        let registry = LayerEditorRegistry()
+        let window = UUID(), other = UUID()
+        let file = try LayerDraft.location(["server", "account", "same-media"])
+        var lease = registry.acquire(file, in: window)
+        XCTAssertEqual(lease?.file, file)
+        XCTAssertTrue(registry.isEditing(in: window))
+        XCTAssertFalse(registry.isEditing(in: other))
+        XCTAssertNil(registry.acquire(file, in: other))
+        let second = try LayerDraft.location(["server", "other", "same-media"])
+        let otherLease = try XCTUnwrap(registry.acquire(second, in: other))
+        lease = nil
+        for _ in 0..<100 where registry.isEditing(in: window) { await Task.yield() }
+        XCTAssertFalse(registry.isEditing(in: window))
+        XCTAssertTrue(registry.isEditing(in: other))
+        XCTAssertNotNil(registry.acquire(file, in: window))
+        withExtendedLifetime(otherLease) {}
+    }
+
+    func testUnreadableLayerDraftDoesNotOfferPaidReplacement() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data("corrupt".utf8).write(to: file)
+        var session = LayerEditingSession()
+        XCTAssertThrowsError(try session.restore(from: file))
+        session.restoreFailed()
+        XCTAssertFalse(session.beginPreparation())
+        XCTAssertEqual(try Data(contentsOf: file), Data("corrupt".utf8))
+    }
+
+    func testCanvasReportsRejectedLayerDocumentInsteadOfWaitingForASave() async throws {
+        let rejected = expectation(description: "WebKit rejected the unsupported document")
+        let view = LayerCanvas(draft: try LayerDraft(svg: "<svg/>", edits: [:]), onMessage: { _, _ in
+            XCTFail("A rejected document cannot be saved")
+        }, onError: { message in
+            XCTAssertTrue(message.contains("supported layer document"))
+            rejected.fulfill()
+        })
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let previous = scene.keyWindow
+        window.rootViewController = UIHostingController(rootView: view)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; previous?.makeKey() }
+        await fulfillment(of: [rejected], timeout: 30)
+    }
+
+    func testFocusedLayerInputProtectsCloseAndSnapshotPreservesInheritedPaint() async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="9999" fill="none"
+             style="stroke:#004488;stroke-width:3" onload="unexpected()">
+          <text x="4" y="40">Draft</text>
+          <path d="M5 5L95 95"/>
+        </svg>
+        """
+        let opened = expectation(description: "Restored existing draft")
+        let pending = expectation(description: "Close is protected before the input loses focus")
+        var browser: WKWebView?
+        let view = LayerCanvas(draft: try LayerDraft(svg: svg, edits: [:]), saveOnOpen: false, onMessage: { message, web in
+            if message["type"] as? String == "opened" {
+                browser = web
+                opened.fulfill()
+            } else if message["type"] as? String == "dirty", message["dirty"] as? Bool == true {
+                pending.fulfill()
+            }
+        }, onError: { XCTFail($0) })
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let previous = scene.keyWindow
+        window.rootViewController = UIHostingController(rootView: view)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; previous?.makeKey() }
+        await fulfillment(of: [opened], timeout: 30)
+        let web = try XCTUnwrap(browser)
+        let result = try await web.callAsyncJavaScript("""
+            const field = document.getElementById('textValue');
+            field.focus();
+            field.value = 'Work in progress';
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+            const svg = gaiaLayers.snapshot().svg;
+            const root = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement;
+            return ['fill','stroke','stroke-width','width','onload'].map(k => root.getAttribute(k) || '');
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? [String], ["none", "#004488", "3", "100", ""])
+        await fulfillment(of: [pending], timeout: 5)
+    }
+
+    func testNativeCanvasOpensPassiveLayersLinksAndExports() async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 100">
+          <defs>
+            <g id="subject-lamp"><circle cx="22" cy="22" r="9" fill="#ffffff"/></g>
+            <text id="title" x="65" y="60" fill="#111111">Studio</text>
+            <filter id="soft"><feGaussianBlur stdDeviation="3"/></filter>
+          </defs>
+          <rect id="glow" x="10" y="10" width="25" height="25" fill="#ffa500" filter="url(#soft)"/>
+          <g id="pendant-lamp"><use href="#subject-lamp"/></g>
+          <use href="#title"/>
+          <script>throw Error("untrusted")</script>
+        </svg>
+        """
+        let opened = expectation(description: "Native bridge receives sanitized scene")
+        let exported = expectation(description: "Native bridge receives edited SVG")
+        let pngExported = expectation(description: "Edited scene exported as PNG")
+        var browser: WKWebView?
+        // Older editors could save a movement on the definition at DOM index 1.
+        let draft = try LayerDraft(svg: svg, edits: ["1": ["x": 3]])
+        let view = LayerCanvas(draft: draft, onMessage: { message, web in
+            switch message["type"] as? String {
+            case "save":
+                XCTAssertFalse((message["svg"] as? String)?.contains("<script") ?? true)
+                browser = web
+                opened.fulfill()
+            case "export" where message["format"] as? String == "png":
+                let data = Data(base64Encoded: message["data"] as? String ?? "")
+                XCTAssertNotNil(data.flatMap { UIImage(data: $0) })
+                pngExported.fulfill()
+            case "export":
+                let xml = message["data"] as? String ?? ""
+                XCTAssertTrue(xml.contains("feGaussianBlur"))
+                XCTAssertTrue(xml.contains("data-gaia-link"))
+                XCTAssertTrue(xml.contains("translate(3 0)"))
+                XCTAssertTrue(xml.contains(">Edited title</text>"))
+                XCTAssertEqual(xml.components(separatedBy: "translate(9 0)").count - 1, 2)
+                exported.fulfill()
+            default: break
+            }
+        }, onError: { XCTFail($0) })
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let previous = scene.keyWindow
+        let controller = UIHostingController(rootView: view)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; previous?.makeKey() }
+        await fulfillment(of: [opened], timeout: 30)
+        let web = try XCTUnwrap(browser)
+        _ = try await web.evaluateJavaScript("""
+            const picker = document.getElementById('layer');
+            const options = Array.from(picker.options);
+            const selectLabel = label => {
+              const option = options.find(item => item.text.includes(label));
+              if (!option) throw Error('Missing layer: ' + label);
+              picker.value = option.value;
+              picker.dispatchEvent(new Event('change'));
+            };
+            if (options.some(item => item.text === 'subject lamp')) throw Error('Template group is selectable');
+            if (Number(picker.value) < 6) throw Error('A definition was selected on open');
+            selectLabel('Studio');
+            const title = document.getElementById('textValue');
+            title.value = 'Edited title';
+            title.dispatchEvent(new Event('change'));
+            selectLabel('glow');
+            document.getElementById('link').click();
+            selectLabel('pendant lamp');
+            const offset = document.getElementById('x');
+            offset.value = '8';
+            offset.dispatchEvent(new Event('change'));
+            document.getElementById('surface').dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowRight', bubbles:true}));
+            document.getElementById('svg').click();
+            """)
+        await fulfillment(of: [exported], timeout: 10)
+        // Select the text layer, edit its wording and fill, and undo only the color.
+        let restoredText = try await web.callAsyncJavaScript("""
+            const byId = id => document.getElementById(id);
+            function change(id, value) {
+              const field = byId(id);
+              field.value = value;
+              field.dispatchEvent(new Event('change'));
+            }
+            const picker = byId('layer');
+            picker.value = Array.from(picker.options).find(item => item.text.includes('Studio')).value;
+            picker.dispatchEvent(new Event('change'));
+            change('textValue', 'Evening light');
+            change('hex', '#00ffaa');
+            byId('hex').dispatchEvent(new KeyboardEvent('keydown', {key:'z', metaKey:true, bubbles:true}));
+            if (byId('hex').value !== '#00ffaa') throw Error('Input undo affected the canvas');
+            document.dispatchEvent(new KeyboardEvent('keydown', {key:'z', metaKey:true, bubbles:true}));
+            const snapshot = window.gaiaLayers.snapshot();
+            if (!window.gaiaLayers.open(snapshot)) return null;
+            picker.value = Array.from(picker.options).find(item => item.text.includes('Studio')).value;
+            picker.dispatchEvent(new Event('change'));
+            return [byId('textValue').value, byId('hex').value];
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(restoredText as? [String], ["Evening light", "#111111"])
+        _ = try await web.evaluateJavaScript("document.getElementById('png').click()")
+        await fulfillment(of: [pngExported], timeout: 12)
+
+        _ = try await web.callAsyncJavaScript("""
+            await document.getElementById('picture').decode();
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            return document.getElementById('picture').naturalWidth;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        let configuration = WKSnapshotConfiguration()
+        configuration.afterScreenUpdates = true
+        let image = try await web.takeSnapshot(configuration: configuration)
+        let attachment = XCTAttachment(image: image)
+        attachment.name = "Linked lamp and glow in iOS WebKit"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+
+        // Full-frame cutouts should move without rebuilding the image on each frame.
+        let reused = try await web.callAsyncJavaScript("""
+            const canvas = document.createElement('canvas');
+            canvas.width = canvas.height = 100;
+            canvas.getContext('2d').fillRect(10,10,40,40);
+            const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+              <defs><g id="subject"><image width="100" height="100" href="${canvas.toDataURL()}"/></g></defs>
+              <g id="glow"><use href="#subject"/></g><g id="lamp"><use href="#subject"/></g>
+            </svg>`;
+            if (!gaiaLayers.open({svg, edits:{1:{x:2},3:{link:3},5:{link:3}}})) return false;
+            const layers = [...document.querySelectorAll('#surface > .bitmap')];
+            if (layers.length !== 2) return false;
+            await Promise.all(layers.map(image => image.decode()));
+            const offsets = () => layers.map(image => image.style.transform).join('|');
+            const before = offsets();
+            gaiaLayers.nudge(5,0);
+            if (!layers.every(image => image.isConnected && image.style.transform.includes('7%'))) return false;
+            document.getElementById('undo').click();
+            if (before !== offsets()) return false;
+            // Opacity needs the full SVG renderer, including when reopening from a bitmap stack.
+            gaiaLayers.open({svg:svg.replace('id="lamp"', 'id="lamp" opacity="0.5"'), edits:{}});
+            await document.getElementById('picture').decode();
+            return layers.every(image => !image.isConnected);
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(reused as? Bool, true)
+    }
+
+    func testLibraryVideoNotificationResolvesOnlyOnSelectedServer() throws {
+        let server = URL(string: "https://preview.example")!
+        XCTAssertEqual(AppRouter.libraryDestination("/library?video=clip-1&notificationId=saved", frontend: server)?.mediaId, "clip-1")
+        XCTAssertNotNil(AppRouter.libraryDestination("/library", frontend: server))
+        XCTAssertNil(AppRouter.libraryDestination("https://other.example/library?video=clip-1", frontend: server))
+        XCTAssertNil(AppRouter.libraryDestination("/library?video=a&video=b", frontend: server))
     }
 }
 
@@ -1029,6 +1360,126 @@ final class AccountDeleteHTTPTests: ConfiguredServerTestCase {
     }
 }
 
+@MainActor
+final class MemoryManagementTests: XCTestCase {
+    private func model() throws -> MemoryManagementViewModel {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubDeviceURLProtocol.self]
+        let endpoint = try XCTUnwrap(URL(string: "https://example.invalid/api/v1"))
+        let client = GaiaClient(endpoint: endpoint, session: URLSession(configuration: config)) { _ in "fixture" }
+        return MemoryManagementViewModel(memoryService: MemoryService(apiClient: client), projects: ProjectsClient(api: client))
+    }
+
+    func testSavedMemoriesSharesInitialLoadWhenOverviewDisappears() async throws {
+        let model = try model()
+        let started = expectation(description: "Saved memories request started")
+        let finish = DispatchSemaphore(value: 0)
+        let pages = RequestCounter()
+        defer { StubDeviceURLProtocol.handler = nil }
+        StubDeviceURLProtocol.handler = { request in
+            let body: String
+            switch request.url?.lastPathComponent {
+            case "chat-default": body = #"{"fresh":false}"#
+            case "learning": body = #"{"enabled":false,"available":true}"#
+            case "learned": body = #"{"memories":[]}"#
+            case "memories":
+                pages.increment()
+                started.fulfill()
+                _ = finish.wait(timeout: .now() + 8)
+                body = #"{"memories":[{"id":"a","content":"Original","userId":"qa"}],"total":1}"#
+            default: return (404, Data())
+            }
+            return (200, Data(body.utf8))
+        }
+        let overview = Task { await model.loadIfNeeded() }
+        await fulfillment(of: [started], timeout: 5)
+        overview.cancel()
+        finish.signal()
+        await model.loadIfNeeded()
+        await overview.value
+        XCTAssertEqual(pages.value, 1)
+        XCTAssertNil(model.pageErrorMessage)
+        XCTAssertEqual(model.memories.map(\.id), ["a"])
+        XCTAssertTrue(model.hasLoadedLearning)
+    }
+
+    func testDeletingLastVisibleMemoryKeepsNextPageAvailable() async throws {
+        let model = try model()
+        defer { StubDeviceURLProtocol.handler = nil }
+        StubDeviceURLProtocol.handler = { request in
+            if request.httpMethod == "DELETE" { return (204, Data()) }
+            if request.url?.query?.contains("cursor=more") == true {
+                return (200, Data(#"{"memories":[{"id":"b","content":"Older","userId":"qa"}],"total":1}"#.utf8))
+            }
+            return (200, Data(#"{"memories":[{"id":"a","content":"Latest","userId":"qa"}],"total":2,"nextCursor":"more"}"#.utf8))
+        }
+        await model.loadFirstPage()
+        let first = try XCTUnwrap(model.memories.first)
+        await model.deleteMemory(first)
+        XCTAssertTrue(model.memories.isEmpty)
+        XCTAssertTrue(model.hasSavedResults)
+        XCTAssertTrue(model.hasMoreSaved)
+        await model.loadMore()
+        XCTAssertEqual(model.memories.map(\.id), ["b"])
+        XCTAssertFalse(model.hasMoreSaved)
+    }
+
+    func testFailedSearchDoesNotRetainActionsOrCursorFromPreviousResults() async throws {
+        let model = try model()
+        defer { StubDeviceURLProtocol.handler = nil }
+        StubDeviceURLProtocol.handler = { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            if request.url?.query?.contains("query=") == true { return (500, Data()) }
+            return (200, Data(#"{"memories":[{"id":"a","content":"Original","userId":"qa"}],"total":2,"nextCursor":"more"}"#.utf8))
+        }
+        await model.loadFirstPage()
+        XCTAssertTrue(model.canClearSaved)
+        model.searchText = "new"
+        XCTAssertTrue(model.searchPending)
+        XCTAssertFalse(model.canClearSaved)
+        await model.loadMore()
+        await model.clearAllMemories()
+        await model.applySearch()
+        XCTAssertNotNil(model.pageErrorMessage)
+        XCTAssertNil(model.nextCursor)
+        XCTAssertTrue(model.memories.isEmpty)
+        XCTAssertEqual(model.total, 0)
+        XCTAssertEqual(model.allTotal, 2)
+        XCTAssertFalse(model.canClearSaved)
+        await model.clearSearch()
+        XCTAssertEqual(model.memories.map(\.id), ["a"])
+        XCTAssertTrue(model.canClearSaved)
+    }
+
+    func testOrganizingScopeOnlyAffectsItsOwnReceipt() async throws {
+        let model = try model()
+        defer { StubDeviceURLProtocol.handler = nil }
+        StubDeviceURLProtocol.handler = { request in
+            let body: String
+            switch request.url?.lastPathComponent {
+            case "chat-default": body = #"{"fresh":false}"#
+            case "learning": body = #"{"enabled":true,"available":true}"#
+            case "projects": body = #"[{"id":"sky","name":"Orchid","revision":1,"pinned":false,"memoryMode":"default"}]"#
+            case "learned", "memories": body = #"{"memories":[],"total":0}"#
+            case "organize": body = #"{"queued":1}"#
+            default: return (404, Data())
+            }
+            return (200, Data(body.utf8))
+        }
+        await model.refresh()
+        XCTAssertEqual(model.organizeScope, "Personal")
+        await model.organize()
+        XCTAssertEqual(model.organizeReceipt, "Personal · 1 pending memory prioritized.")
+        model.organizeProject = "sky"
+        XCTAssertNil(model.organizeReceipt)
+        XCTAssertEqual(model.organizeScope, "Orchid")
+        await model.organize()
+        XCTAssertEqual(model.organizeReceipt, "Orchid · 1 pending memory prioritized.")
+        XCTAssertEqual(model.freshDefault, false)
+        XCTAssertEqual(model.learningPreference?.enabled, true)
+    }
+}
+
 final class ConnectedDeviceHTTPTests: ConfiguredServerTestCase {
     private var oldToken: String?
     override func setUp() {
@@ -1041,6 +1492,163 @@ final class ConnectedDeviceHTTPTests: ConfiguredServerTestCase {
         else { KeychainHelper.deleteFromKeychain(key: "BEARER_TOKEN") }
         super.tearDown()
     }
+
+    @MainActor
+    func testRetiredLayerModelStillFindsOnlyThisAccountsLocalDraft() async throws {
+        let api = client()
+        let service = MediaLibraryService(apiClient: api)
+        let lookups = RequestCounter()
+        StubDeviceURLProtocol.handler = { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            if request.url?.path == "/api/v1/models" { return (200, Data(#"{"models":[]}"#.utf8)) }
+            XCTAssertEqual(request.url?.path, "/api/v1/users/me")
+            lookups.increment()
+            return (200, Data(#"{"id":"owner"}"#.utf8))
+        }
+        let id = UUID().uuidString
+        let other = UUID().uuidString
+        let files = try [
+            LayerDraft.location([api.apiRoot, "owner", id]),
+            LayerDraft.location([api.apiRoot, "other", other]),
+            LayerDraft.location(["https://another.invalid/api/v1", "owner", other])
+        ]
+        defer { for file in files { try? FileManager.default.removeItem(at: file) } }
+        let draft = try LayerDraft(svg: "<svg><rect/></svg>", edits: [:])
+        for file in files { try JSONSerialization.data(withJSONObject: draft.dictionary).write(to: file) }
+
+        let supported = await service.supportsLayers("retired-model")
+        XCTAssertFalse(supported)
+        async let mine = service.hasLayerDraft(for: id)
+        async let unrelated = service.hasLayerDraft(for: other)
+        let matches = await (mine, unrelated)
+        XCTAssertTrue(matches.0)
+        XCTAssertFalse(matches.1)
+        let scope = try await service.layerDraftScope()
+        XCTAssertEqual(scope, [api.apiRoot, "owner"])
+        XCTAssertEqual(lookups.value, 1)
+    }
+
+    @MainActor
+    func testCompletedRenderCannotBeCancelledWhileNotificationIsPending() async throws {
+        let notifying = expectation(description: "Saved video is being announced")
+        let finish = DispatchSemaphore(value: 0)
+        defer { finish.signal() }
+        StubDeviceURLProtocol.handler = { request in
+            if request.url?.path == "/api/v1/videos" {
+                return (200, Data(#"{"media":[{"id":"clip","type":"video","origin":"generated","createdAt":"2026-12-01T12:00:00Z"}]}"#.utf8))
+            }
+            XCTAssertEqual(request.url?.path, "/api/v1/notifications")
+            notifying.fulfill()
+            _ = finish.wait(timeout: .now() + 8)
+            return (204, Data())
+        }
+        let api = client()
+        let service = MediaLibraryService(apiClient: api)
+        let renders = service.renders
+        let id = renders.start(.init(model: "fixture", prompt: "Test clip"), notifications: NotificationService(apiClient: api))
+        await fulfillment(of: [notifying], timeout: 5)
+        XCTAssertTrue(renders.pending.isEmpty)
+        renders.cancel(id)
+        XCTAssertEqual(renders.lastSaved?.id, "clip")
+        XCTAssertEqual(renders.notice, "Video saved to your library.")
+    }
+
+    @MainActor
+    func testLibrarySearchRetainsServerMatchesAndPageOrder() async {
+        let library = MediaLibraryViewModel(service: MediaLibraryService(apiClient: client()))
+        StubDeviceURLProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            XCTAssertEqual(params.first { $0.name == "query" }?.value, "video/mp4")
+            XCTAssertEqual(params.first { $0.name == "sort" }?.value, "oldest")
+            let page = params.contains { $0.name == "cursor" } ? ["a", "b", "b"] : ["z", "a", "z"]
+            let records = page.map { #"{"id":"\#($0)","type":"video","mimeType":"video/mp4","createdAt":"2026-12-01T12:00:00Z","origin":"generated"}"# }
+            return (200, Data(#"{"items":[\#(records.joined(separator: ","))],"nextCursor":"second"}"#.utf8))
+        }
+        await library.fetchMedia(.init(search: "video/mp4", sort: "oldest"))
+        XCTAssertEqual(library.items.map(\.id), ["z", "a"])
+        await library.loadMore()
+        XCTAssertEqual(library.items.map(\.id), ["z", "a", "b"])
+        XCTAssertNil(library.nextCursor)
+        await library.fetchMedia()
+        XCTAssertEqual(library.items.map(\.id), ["z", "a"])
+        StubDeviceURLProtocol.handler = { _ in (200, Data(#"{"items":[]}"#.utf8)) }
+        await library.fetchMedia(.init(type: .image))
+        XCTAssertTrue(library.items.isEmpty)
+        XCTAssertNil(library.nextCursor)
+        XCTAssertNil(library.errorMessage)
+    }
+
+    @MainActor
+    func testLibraryFilterChangeSupersedesPendingSearch() async {
+        let library = MediaLibraryViewModel(service: MediaLibraryService(apiClient: client()))
+        StubDeviceURLProtocol.handler = { request in
+            XCTAssertFalse(request.url?.query?.contains("obsolete") == true)
+            return (200, Data(#"{"items":[{"id":"new","type":"image","createdAt":"2026-12-01T12:00:00Z","origin":"uploaded"}]}"#.utf8))
+        }
+        let old = Task { await library.fetchMedia(.init(search: "obsolete"), debounceSearch: true) }
+        for _ in 0..<100 where !library.isLoading { await Task.yield() }
+        XCTAssertTrue(library.isLoading)
+        await library.fetchMedia(.init(type: .image))
+        await old.value
+        XCTAssertEqual(library.items.map(\.id), ["new"])
+        XCTAssertFalse(library.isLoading)
+    }
+
+    @MainActor
+    func testLibraryDeliveryDoesNotDuplicateNotificationsOrAnnounceUncertainResults() async throws {
+        let api = client()
+        let service = MediaLibraryService(apiClient: api)
+        let store = service.renders
+        let replies = [
+            (200, #"{"media":[{"id":"movie","type":"video","createdAt":"2026-12-01T12:00:00Z","origin":"generated"}],"completionNotified":true}"#),
+            (400, #"{"error":"Invalid prompt","completionNotified":true}"#),
+            (502, #"{"error":"Still processing","uncertain":true}"#),
+            (504, #"{"error":"Gateway timed out"}"#),
+            (0, "")
+        ]
+        for (status, body) in replies {
+            let requests = RequestCounter()
+            StubDeviceURLProtocol.handler = { request in
+                requests.increment()
+                XCTAssertEqual(request.url?.path, "/api/v1/videos")
+                XCTAssertEqual(request.url?.query, "delivery=library")
+                if status == 0 { throw URLError(.networkConnectionLost) }
+                return (status, Data(body.utf8))
+            }
+            let id = store.start(.init(model: "fixture", prompt: "Test clip"), notifications: NotificationService(apiClient: api))
+            await store.waitForCompletion(id)
+            XCTAssertEqual(requests.value, 1)
+            XCTAssertTrue(store.pending.isEmpty)
+            XCTAssertEqual(store.lastSaved?.id, status == 200 ? "movie" : nil)
+            if status >= 500 || status == 0 {
+                XCTAssertTrue(store.notice?.contains("before generating again") == true)
+            }
+            if status == 400 { XCTAssertFalse(store.notice?.contains("before generating again") == true) }
+        }
+    }
+
+    @MainActor
+    func testConfirmedVideoFailureStillNotifiesOnceWhenTheServerDidNot() async {
+        let api = client()
+        let service = MediaLibraryService(apiClient: api)
+        let notifications = RequestCounter()
+        StubDeviceURLProtocol.handler = { request in
+            if request.url?.path == "/api/v1/videos" {
+                return (502, Data(#"{"error":"Video generation failed","code":"video_generation_failed"}"#.utf8))
+            }
+            XCTAssertEqual(request.url?.path, "/api/v1/notifications")
+            let body = try JSONSerialization.jsonObject(with: requestBody(request)) as? [String: Any]
+            XCTAssertEqual(body?["type"] as? String, "media.video_failed")
+            notifications.increment()
+            return (204, Data())
+        }
+        let id = service.renders.start(.init(model: "fixture", prompt: "Clip"), notifications: NotificationService(apiClient: api))
+        await service.renders.waitForCompletion(id)
+        XCTAssertEqual(notifications.value, 1)
+        XCTAssertNil(service.renders.lastSaved)
+    }
+
     func testCurrentMediaContractAndPagination() async throws {
         StubDeviceURLProtocol.handler = { request in
             XCTAssertEqual(request.url?.path, "/api/v1/media")

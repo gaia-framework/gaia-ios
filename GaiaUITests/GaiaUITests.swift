@@ -197,13 +197,17 @@ final class GaiaUITests: XCTestCase {
         waitFor(learning, value: "0")
         tapSwitch(learning)
         waitFor(learning, value: "1")
-        let disclosure = app.buttons["Review learned memories"].firstMatch
-        XCTAssertTrue(disclosure.waitForExistence(timeout: 8))
-        disclosure.tap()
+        let review = app.buttons["Review learned memories"].firstMatch
+        XCTAssertTrue(review.waitForExistence(timeout: 8))
+        review.tap()
+        XCTAssertTrue(app.buttons["Show pinned memories"].waitForExistence(timeout: 8))
         app.buttons["memory.learned.actions"].firstMatch.tap()
         let pin = app.buttons["Pin"].firstMatch
         XCTAssertTrue(pin.waitForExistence(timeout: 8))
         pin.tap()
+        app.buttons["Show pinned memories"].tap()
+        XCTAssertTrue(app.buttons["Show all memories"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["memory.learned.actions"].firstMatch.waitForExistence(timeout: 8))
         app.buttons["memory.learned.actions"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Unpin"].firstMatch.waitForExistence(timeout: 8))
     }
@@ -473,23 +477,29 @@ final class WebSourcesNativeUITests: XCTestCase {
 
     func testRecordedIconAndGlobeFallbacksInActualSheet() {
         choose("Icons")
+        let expected = [
+            "Recorded site icon, example.com, Opened",
+            "Missing icon uses globe, example.com, Search result",
+            "Invalid icon uses globe, example.com, Search result",
+            "Failed icon uses globe, example.com, Search result"
+        ]
         openSources()
-        let links = sourceLinks
-
-        XCTAssertEqual(links.count, 4)
-        XCTAssertTrue(links[0].label.contains("Recorded site icon"))
-        XCTAssertTrue(links[1].label.contains("Missing icon uses globe"))
-        XCTAssertTrue(links[2].label.contains("Invalid icon uses globe"))
-        XCTAssertTrue(links[3].label.contains("Failed icon uses globe"))
-        XCTAssertEqual(links[0].label, "Recorded site icon, example.com, Opened")
-        XCTAssertEqual(links[1].label, "Missing icon uses globe, example.com, Search result")
-        XCTAssertEqual(links[2].label, "Invalid icon uses globe, example.com, Search result")
-        XCTAssertEqual(links[3].label, "Failed icon uses globe, example.com, Search result")
+        XCTAssertEqual(iconSourceLabels(), expected)
         capture("sources-recorded-icon-missing-invalid-failed-globes")
         app.buttons["Close"].tap()
         openSources()
+        XCTAssertEqual(iconSourceLabels(), expected)
+    }
 
-        XCTAssertEqual(sourceLinks.count, 4)
+    private func iconSourceLabels() -> [String] {
+        // On short displays the medium sheet's List creates the last row only after expansion.
+        let bar = app.navigationBars["Sources"]
+        if sourceLinks.count < 4, bar.frame.midY > app.frame.midY {
+            let start = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12))
+            start.press(forDuration: 0.15, thenDragTo: end)
+        }
+        return sourceLinks.map(\.label)
     }
 
     func testGestureDismissAndSafeExternalLink() throws {
@@ -563,6 +573,8 @@ final class WebSourcesNativeUITests: XCTestCase {
 
         XCTAssertTrue(app.buttons["chat.message.more"].waitForExistence(timeout: 10))
         let sources = app.buttons["chat.message.sources"]
+        // Accessibility text can push the entire action row below the fold.
+        if !sources.isHittable { app.swipeUp() }
         XCTAssertTrue(sources.isHittable)
         XCTAssertGreaterThanOrEqual(sources.frame.minY, app.buttons["chat.message.more"].frame.maxY - 1)
         sources.tap()
@@ -1688,6 +1700,36 @@ final class GaiaPresentationReviewTests: XCTestCase {
         XCTAssertFalse(app.buttons["← Back to all activity"].exists)
         snapshot("Subagent-returned-all-activity")
         back(); back()
+    }
+
+    /// The signed-in review library must include the named image on its first page.
+    /// Opening a draft must never submit a render.
+    func testLibraryImageOpensVideoDraft() throws {
+        guard let title = ProcessInfo.processInfo.environment["GAIA_UI_VIDEO_SEED"], !title.isEmpty else {
+            throw XCTSkip("Set a saved QA image title to check the video shortcut")
+        }
+        tap("Create")
+        tap("Media Library")
+        let image = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'media.item.' AND label BEGINSWITH %@", title)).firstMatch
+        XCTAssertTrue(image.waitForExistence(timeout: 15))
+        image.tap()
+        let shortcut = app.buttons["Use in video"]
+        XCTAssertTrue(shortcut.waitForExistence(timeout: 8))
+        shortcut.tap()
+        let remove = app.buttons["Remove " + title]
+        XCTAssertTrue(remove.waitForExistence(timeout: 8), "The selected reference must survive presentation of the new sheet.")
+        XCTAssertFalse(app.buttons["Generate"].firstMatch.isEnabled, "Wait for the user's prompt")
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, *) {
+            let service = XCUIDevice.shared.voiceOverService
+            try service.enable()
+            defer { try? service.disable() }
+            remove.tap()
+            let speech = try service.currentSpeech().utterance
+            XCTAssertTrue(speech.contains("Remove") && speech.contains(title), "Speak the action and the reference name")
+        }
+        #endif
+        tap("Close")
     }
 
     func testSubagentVoiceOverNavigation() throws {
@@ -3022,16 +3064,17 @@ final class GaiaPresentationReviewTests: XCTestCase {
     func testSettingsSheets() {
         tap("More"); snapshot("More")
         tap("Settings"); snapshot("Settings")
-        // The first two settings rows open the model and voice picker sheets.
-        let cells = app.cells
-        XCTAssertGreaterThan(cells.count, 2)
+        XCTAssertTrue(app.buttons["settings.default.model"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["settings.default.voice"].exists)
         tap("settings.default.model"); snapshot("Model-picker"); tap("Done")
         tap("settings.default.voice"); snapshot("Voice-picker"); tap("Done")
         tap("Edit Instructions"); snapshot("Instructions-editor"); tap("Cancel")
         tap("Enabled Tools"); XCTAssertTrue(app.navigationBars["Tools"].waitForExistence(timeout: 5)); scrollSnapshot("Enabled-tools"); tap("Done")
         tap("Realtime Voice"); scrollSnapshot("Realtime-settings")
         tap("Voice Style Override"); snapshot("Voice-instructions"); tap("Cancel"); tap("Done")
-        tap("Channel Preferences"); scrollSnapshot("Notification-preferences"); tap("Done")
+        tap("Push Notifications")
+        XCTAssertTrue(app.navigationBars["Push Notifications"].waitForExistence(timeout: 5))
+        scrollSnapshot("Notification-preferences"); tap("Done")
     }
 
     /// Uses a disposable GAIA deployment pre-seeded through the React UI.
@@ -3658,14 +3701,22 @@ final class SelfHostedSignInTests: XCTestCase {
         while Date() < deadline && !app.buttons["Chats"].firstMatch.exists {
             if let host = choices.first(where: { $0.secureTextFields.firstMatch.exists }) {
                 let secure = host.secureTextFields.firstMatch
-                let email = host.textFields.firstMatch
+                let labeledEmail = host.textFields["Email"].firstMatch
+                let email = labeledEmail.exists ? labeledEmail : host.textFields.firstMatch
                 XCTAssertTrue(email.waitForExistence(timeout: 5))
-                secure.tap()
-                secure.typeText(password)
                 email.tap()
                 email.typeText(account)
+                // The hosted sheet can resize for the iPad keyboard while the field gains focus.
+                if (email.value as? String) != account {
+                    email.tap()
+                    email.typeKey("a", modifierFlags: .command)
+                    email.typeText(account)
+                }
+                XCTAssertTrue((email.value as? String) == account, "Expected the complete QA email in the hosted form")
+                secure.tap()
+                secure.typeText(password)
                 // Move focus off the form so the keyboard does not cover the submit control.
-                let heading = host.staticTexts["Sign in"].firstMatch
+                let heading = host.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "Sign in with email")).firstMatch
                 if heading.exists && heading.isHittable { heading.tap() }
                 host.buttons["Sign in"].firstMatch.tap()
                 break
@@ -3678,7 +3729,16 @@ final class SelfHostedSignInTests: XCTestCase {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.5))
             }
         }
-        XCTAssertTrue(app.buttons["Chats"].firstMatch.waitForExistence(timeout: 25), "The browser must return to the signed-in app")
+        let chats = app.buttons["Chats"].firstMatch
+        let returnDeadline = Date().addingTimeInterval(25)
+        while !chats.exists && Date() < returnDeadline {
+            if let host = ([system] + choices).first(where: { $0.buttons["Not Now"].firstMatch.isHittable }) {
+                host.buttons["Not Now"].firstMatch.tap()
+            } else {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+            }
+        }
+        XCTAssertTrue(chats.exists, "The browser must return to the signed-in app")
 
         if let wording = environment["GAIA_QA_IDENTITY_SEARCH"],
            let correction = environment["GAIA_QA_IDENTITY_CORRECTION"] {

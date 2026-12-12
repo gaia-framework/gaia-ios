@@ -97,6 +97,7 @@ final class AppSessionStore: ObservableObject {
         conversationSession = UUID()
         deletedConversationIds.removeAll()
         services?.mediaLibraryService.cancelImageReads()
+        services?.mediaLibraryService.renders.reset()
         MediaPlaybackFiles.clear()
         NativeImageExports.cleanupExpired(all: true)
         GoogleDownloadExport.cleanupExpired(all: true)

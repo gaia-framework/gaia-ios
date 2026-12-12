@@ -811,6 +811,7 @@ public struct RunDTO: Codable, Identifiable, Sendable {
 
 /// A GAIA-owned reference, not a provider continuation ID. Delivery metadata is ephemeral.
 public struct SavedImageReference: Codable, Equatable, Identifiable, Sendable {
+    public var generationModel: String?
     public var editSelection: SentImageSelection?
     public let mediaId: String
     public var url: String?
@@ -870,10 +871,12 @@ public enum ImageResultProjection: Sendable {
                 if case .number(let size) = image["fileSize"], size.isFinite, size >= 0, size < Double(Int.max) {
                     fileSize = Int(size)
                 }
-                return SavedImageReference(
+                var reference = SavedImageReference(
                     mediaId: id, url: image["url"]?.stringValue,
                     fileName: image["fileName"]?.stringValue, mimeType: image["mimeType"]?.stringValue,
                     fileSize: fileSize, urlExpiresAt: image["urlExpiresAt"]?.stringValue)
+                reference.generationModel = image["generationModel"]?.stringValue
+                return reference
             }.prefix(4))
     }
 

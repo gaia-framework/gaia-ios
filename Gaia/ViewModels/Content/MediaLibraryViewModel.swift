@@ -12,49 +12,94 @@ final class MediaLibraryViewModel: ObservableObject {
     @Published private(set) var nextCursor: String?
 
     private let mediaLibraryService: MediaLibraryService
-
-    init(services: ServiceBundle) {
-        self.mediaLibraryService = services.mediaLibraryService
+    private var filter = Query()
+    private var generation = UUID()
+    struct Query: Hashable {
+        var type: MediaType?
+        var search = ""
+        var sort = "newest"
     }
 
-    func fetchMedia() async {
-        guard !isLoading else { return }
+    private var loadedCursors = Set<String>()
+
+    convenience init(services: ServiceBundle) {
+        self.init(service: services.mediaLibraryService)
+    }
+
+    init(service: MediaLibraryService) {
+        self.mediaLibraryService = service
+    }
+
+    func fetchMedia(_ query: Query? = nil, debounceSearch: Bool = false) async {
+        guard !Task.isCancelled else { return }
+        let current = UUID()
+        generation = current
+        let searchChanged = query.map { $0.search != filter.search } ?? false
+        if let query, query != filter {
+            filter = query
+            items = []
+            nextCursor = nil
+            errorMessage = nil
+        }
         isLoading = true
-        defer { isLoading = false }
+        defer { if generation == current { isLoading = false } }
 
         do {
-            let page = try await mediaLibraryService.listMedia()
-            items = page.items
+            if debounceSearch, searchChanged, !filter.search.isEmpty {
+                try await Task.sleep(for: .milliseconds(250))
+                guard generation == current else { return }
+            }
+            let page = try await mediaLibraryService.listMedia(type: filter.type, search: filter.search, sort: filter.sort)
+            guard generation == current, !Task.isCancelled else { return }
+            loadedCursors.removeAll()
+            var seen = Set<String>()
+            items = page.items.filter { seen.insert($0.id).inserted }
             nextCursor = page.nextCursor
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            if generation == current, !Task.isCancelled { errorMessage = error.localizedDescription }
         }
     }
 
     func loadMore() async {
         guard !isLoading, let cursor = nextCursor else { return }
+        let current = generation
         isLoading = true
-        defer { isLoading = false }
+        defer { if generation == current { isLoading = false } }
         do {
-            let page = try await mediaLibraryService.listMedia(cursor: cursor)
-            let existing = Set(items.map(\.id))
-            items.append(contentsOf: page.items.filter { !existing.contains($0.id) })
-            nextCursor = page.nextCursor
+            let page = try await mediaLibraryService.listMedia(cursor: cursor, type: filter.type, search: filter.search, sort: filter.sort)
+            guard generation == current, !Task.isCancelled else { return }
+            var seen = Set(items.map(\.id))
+            items.append(contentsOf: page.items.filter { seen.insert($0.id).inserted })
+            loadedCursors.insert(cursor)
+            nextCursor = page.nextCursor.flatMap { loadedCursors.contains($0) ? nil : $0 }
             errorMessage = nil
-        } catch { errorMessage = "Could not load more media. Try again." }
+        } catch { if generation == current, !Task.isCancelled { errorMessage = "Could not load more media. Try again." } }
     }
 
     func deleteMedia(id: String) async throws {
         try await mediaLibraryService.deleteMedia(id: id)
+        forget(id)
+    }
+
+    func removeFromLibrary(id: String) async throws {
+        try await mediaLibraryService.removeFromLibrary(id: id)
+        forget(id)
+    }
+
+    private func forget(_ id: String) {
+        // An in-flight page can still contain the item that was just removed.
+        generation = UUID()
+        isLoading = false
         items.removeAll { $0.id == id }
+        mediaLibraryService.renders.forgetSavedItem(id)
     }
 
     func prepareDownload(for item: MediaItem) async throws -> URL {
         activeDownloadID = item.id
         defer { activeDownloadID = nil }
         if item.type == .image {
-            let original = try await mediaLibraryService.originalImage(id: item.id)
+            let original = try await mediaLibraryService.originalImage(id: item.id, allowingGIF: true)
             try Task.checkCancellation()
             return try NativeImageExports.write(original)
         }

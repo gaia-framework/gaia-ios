@@ -70,6 +70,7 @@ struct GaiaTabShellView: View {
         case prompts
         case speech
         case mediaLibrary
+        case libraryNotification(AppRouter.LibraryDestination)
     }
 
     enum MoreRoute: Hashable {
@@ -95,6 +96,8 @@ struct GaiaTabShellView: View {
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @EnvironmentObject private var appRouter: AppRouter
+    @ObservedObject private var layerEditors = LayerEditorRegistry.shared
+    @State private var windowID = UUID()
     @State private var selectedTab: GaiaAppTab = .home
     @State private var homePath: [HomeRoute] = []
     @State private var chatsPath: [ChatsRoute] = []
@@ -105,8 +108,12 @@ struct GaiaTabShellView: View {
     @State private var handledNewChatRequestId: UUID?
     @State private var handledConnectedDevicesRequestId: UUID?
 
+    // Replacing the library or chat path would tear down its presented editor.
+    // Keep the request queued until this window finishes editing.
+    private var editingLayers: Bool { layerEditors.isEditing(in: windowID) }
+
     private var pendingConversationId: String? {
-        appRouter.activeConversationDestination?.id
+        editingLayers ? nil : appRouter.activeConversationDestination?.id
     }
 
     private var pendingVoiceCallRequestId: UUID? {
@@ -114,7 +121,7 @@ struct GaiaTabShellView: View {
     }
 
     private var pendingNewChatRequestId: UUID? {
-        appRouter.newChatRequest?.id
+        editingLayers ? nil : appRouter.newChatRequest?.id
     }
 
     private var pendingConnectedDevicesRequestId: UUID? {
@@ -132,6 +139,7 @@ struct GaiaTabShellView: View {
 
     var body: some View {
         tabs
+            .environment(\.layerEditorWindow, windowID)
             .onAppear {
                 handlePendingConversationNavigation()
                 handlePendingVoiceCallNavigation()
@@ -154,6 +162,14 @@ struct GaiaTabShellView: View {
                     // A second tap on the same alert can reopen a previously dismissed detail.
                     morePath = [.watchers(id: id, notificationRequest: UUID())]
                     appRouter.watcherRequest = nil
+                }
+            }
+            .onChange(of: editingLayers ? nil : appRouter.libraryRequest, initial: true) { _, destination in
+                if let destination {
+                    selectedTab = .create
+                    preferredCompactColumn = .detail
+                    createPath = [.libraryNotification(destination)]
+                    appRouter.libraryRequest = nil
                 }
             }
             .onChange(of: appRouter.workflowRequest, initial: true) { _, destination in
@@ -360,6 +376,8 @@ struct GaiaTabShellView: View {
                     SpeechToolsView(services: services)
                 case .mediaLibrary:
                     MediaLibraryView(services: services)
+                case .libraryNotification(let destination):
+                    MediaLibraryView(services: services, initialMediaId: destination.mediaId).id(destination.request)
                 }
             }
         }
@@ -435,7 +453,7 @@ struct GaiaTabShellView: View {
     }
 
     private func handlePendingConversationNavigation() {
-        guard let destination = appRouter.consumeActiveConversationDestination() else {
+        guard !editingLayers, let destination = appRouter.consumeActiveConversationDestination() else {
             return
         }
 
@@ -468,7 +486,7 @@ struct GaiaTabShellView: View {
     }
 
     private func handlePendingNewChatNavigation() {
-        guard let request = appRouter.newChatRequest else {
+        guard !editingLayers, let request = appRouter.newChatRequest else {
             return
         }
 
@@ -508,7 +526,7 @@ private struct VoiceHubView: View {
         List {
             Section {
                 HubHeader(
-                    subtitle: "Realtime conversations and live translation.",
+                    subtitle: "Talk with GAIA or translate a conversation.",
                     systemImage: "waveform",
                     tint: Color.gaiaAccentCyan
                 )
@@ -516,10 +534,10 @@ private struct VoiceHubView: View {
                 .listRowBackground(Color.clear)
             }
 
-            Section("REALTIME") {
+            Section("Realtime") {
                 HubRow(
                     title: "Voice Call",
-                    subtitle: "Talk with Gaia in a live session",
+                    subtitle: "Talk with GAIA in a live session",
                     systemImage: "headphones",
                     tint: Color.gaiaAccentCyan,
                     action: onOpenVoiceCall
@@ -550,7 +568,7 @@ private struct CreateHubView: View {
         List {
             Section {
                 HubHeader(
-                    subtitle: "Build reusable assets, assistants, media, and speech.",
+                    subtitle: "Create an assistant, save a prompt or make media.",
                     systemImage: "sparkles",
                     tint: Color.gaiaAccentIndigo
                 )
@@ -558,7 +576,7 @@ private struct CreateHubView: View {
                 .listRowBackground(Color.clear)
             }
 
-            Section("CHAT ASSETS") {
+            Section("Chat assets") {
                 HubRow(
                     title: "Assistants",
                     subtitle: "Models, identities, and task specialists",
@@ -578,7 +596,7 @@ private struct CreateHubView: View {
                 }
             }
 
-            Section("MEDIA") {
+            Section("Media") {
                 HubRow(
                     title: "Speech",
                     subtitle: "Create audio, transcribe, and translate",
@@ -590,7 +608,7 @@ private struct CreateHubView: View {
 
                 HubRow(
                     title: "Media Library",
-                    subtitle: "Review generated images and uploads",
+                    subtitle: "Create and manage images and videos",
                     systemImage: "photo.on.rectangle.angled",
                     tint: Color.gaiaAccentBlue
                 ) {
@@ -615,7 +633,7 @@ private struct GaiaMoreView: View {
 
     var body: some View {
         List {
-            Section {
+            Section("Work") {
                 MoreRow(title: "Projects", subtitle: "Project chats, knowledge and memories", systemImage: "folder", tint: Color.gaiaAccentBlue) {
                     onOpenRoute(.projects)
                 }
@@ -633,7 +651,7 @@ private struct GaiaMoreView: View {
                     onOpenRoute(.watchers())
                 }
 
-                MoreRow(title: "Workflows", subtitle: "Design steps, run workflows and review executions", systemImage: "point.3.connected.trianglepath.dotted", tint: Color.gaiaAccentBlue) {
+                MoreRow(title: "Workflows", subtitle: "Design, run and review workflows", systemImage: "point.3.connected.trianglepath.dotted", tint: Color.gaiaAccentBlue) {
                     onOpenRoute(.workflows(nil))
                 }
 
@@ -648,11 +666,11 @@ private struct GaiaMoreView: View {
 
             }
 
-            Section {
+            Section("Connections") {
                 MoreRow(
                     title: "Integrations",
                     subtitle: "Manage connected accounts and services",
-                    systemImage: "point.3.connected.trianglepath.dotted",
+                    systemImage: "puzzlepiece.extension",
                     tint: Color.gaiaAccentBlue
                 ) {
                     onOpenRoute(.integrations)
@@ -681,7 +699,7 @@ private struct GaiaMoreView: View {
                 }
             }
 
-            Section {
+            Section("Preferences and status") {
                 MoreRow(
                     title: "System Status",
                     subtitle: isSessionConnected ? "Online" : "Reconnecting",
@@ -693,7 +711,7 @@ private struct GaiaMoreView: View {
 
                 MoreRow(
                     title: "Memory",
-                    subtitle: "Durable facts GAIA remembers",
+                    subtitle: "Saved memories and learning preferences",
                     systemImage: "brain.head.profile",
                     tint: Color.gaiaAccentIndigo
                 ) {
@@ -731,7 +749,7 @@ private struct HubHeader: View {
     let tint: Color
 
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
+        HStack(spacing: 14) {
             Image(systemName: systemImage)
                 .font(.title3.weight(.semibold))
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
@@ -778,7 +796,7 @@ private struct HubRow: View {
                         .foregroundStyle(.primary)
 
                     Text(subtitle)
-                        .font(.caption)
+                        .font(.subheadline)
                         .foregroundStyle(Color.gaiaMutedText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -790,6 +808,7 @@ private struct HubRow: View {
                         .foregroundStyle(.tertiary)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
@@ -813,7 +832,7 @@ private struct MoreRow: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(tint)
                         .frame(width: 30, height: 30)
-
+                        .accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
@@ -821,7 +840,7 @@ private struct MoreRow: View {
                         .foregroundStyle(.primary)
 
                     Text(subtitle)
-                        .font(.caption)
+                        .font(.subheadline)
                         .foregroundStyle(Color.gaiaMutedText)
                         .fixedSize(horizontal: false, vertical: true)
                 }

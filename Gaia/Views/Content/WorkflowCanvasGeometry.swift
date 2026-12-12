@@ -41,6 +41,29 @@ struct WorkflowGroupProjection {
     }
 }
 
+/// Scroll offsets are in points. Frames and connector routes use unscaled graph coordinates.
+struct WorkflowCanvasViewport {
+    let size: CGSize
+    let extent: CGSize
+    let zoom: CGFloat
+    let scroll: CGPoint
+
+    var origin: CGPoint {
+        CGPoint(x: scroll.x - max(0, (size.width - extent.width * zoom) / 2),
+                y: scroll.y - max(0, (size.height - extent.height * zoom) / 2))
+    }
+
+    func graphPoint(at location: CGPoint) -> CGPoint {
+        CGPoint(x: (location.x + origin.x) / zoom, y: (location.y + origin.y) / zoom)
+    }
+
+    func offset(keeping location: CGPoint, at scale: CGFloat) -> CGPoint {
+        let point = graphPoint(at: location)
+        return CGPoint(x: max(0, point.x * scale - location.x),
+                       y: max(0, point.y * scale - location.y))
+    }
+}
+
 struct WorkflowCanvasZoom {
     let fit: CGFloat
     var range: ClosedRange<CGFloat> { min(0.005, fit)...2.5 }
@@ -292,6 +315,8 @@ final class WorkflowCanvasPlan {
     let frames: [CGRect]
     let wires: [WorkflowRenderWire]
     let horizontal: Bool?
+    private let cardIndices: [String: Int]
+    private let incident: [String: [Int]]
 
     init(_ graph: [String: JSONValue], overrides: [String: Bool], compact: Bool) {
         let visual = WorkflowGroupProjection(graph, overrides: overrides)
@@ -308,6 +333,7 @@ final class WorkflowCanvasPlan {
                 groupId: visual.groupsByCard[id], memberCount: memberCounts[id] ?? 0)
         }
         self.cards = cards
+        cardIndices = Dictionary(cards.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
         let indexed = Dictionary(cards.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         self.indexed = indexed
         let bounds = WorkflowCanvasGeometry.bounds(origins: cards.map(\.origin), cardSize: Self.cardSize)
@@ -323,6 +349,12 @@ final class WorkflowCanvasPlan {
         }
         let horizontal = Self.preferredAxis(edges, indexed: indexed)
         self.horizontal = horizontal
+        var incident: [String: [Int]] = [:]
+        for (index, edge) in edges.enumerated() {
+            incident[edge.source, default: []].append(index)
+            if edge.source != edge.target { incident[edge.target, default: []].append(index) }
+        }
+        self.incident = incident
         self.wires = edges.map { edge in
             Self.route(edge, indexed: indexed, origin: bounds.origin, frames: frames, horizontal: horizontal)
         }
@@ -401,14 +433,14 @@ final class WorkflowCanvasPlan {
         return WorkflowRenderWire(edge: edge, points: points, bounds: bounds)
     }
 
-    func wires(drag: String?, delta: CGSize) -> [WorkflowRenderWire] {
-        guard let drag, let index = cards.firstIndex(where: { $0.id == drag }) else { return wires }
+    /// Recalculate only the paths that follow the moving card. Other paths stay cached.
+    func movedWires(drag: String, delta: CGSize, update: (Int, WorkflowRenderWire) -> Void) {
+        guard let index = cardIndices[drag], let affected = incident[drag], delta != .zero else { return }
         var obstacles = frames
         obstacles[index] = obstacles[index].offsetBy(dx: delta.width, dy: delta.height)
-        return wires.map { wire in
-            guard wire.edge.source == drag || wire.edge.target == drag else { return wire }
-            return Self.route(wire.edge, indexed: indexed, origin: bounds.origin, frames: obstacles,
-                horizontal: horizontal, drag: drag, delta: delta)
+        for i in affected {
+            update(i, Self.route(wires[i].edge, indexed: indexed, origin: bounds.origin, frames: obstacles,
+                                 horizontal: horizontal, drag: drag, delta: delta))
         }
     }
 }

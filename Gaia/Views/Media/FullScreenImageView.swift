@@ -45,13 +45,15 @@ struct SavedImageView: View {
     var showActions = true
     var maximumHeight: CGFloat = 440
     var squarePreview = false
+    var centersPreview = false
     var showsSentSelection = false
     @State private var bitmap: UIImage?
+    @State private var isGIF = false
     @State private var selectedBitmap: UIImage?
     @State private var selectionUnavailable = false
     @State private var showPaint = true
     @State private var loadedKey: String?
-    @State private var unavailable = false
+    @State private var failure: NativeImageError?
     @State private var showingViewer = false
     @State private var export: NativeImageExport?
     @State private var exportFile: URL?
@@ -75,7 +77,7 @@ struct SavedImageView: View {
                                 .resizable()
                                 .scaledToFit()
                                 .frame(width: geometry.size.width, height: geometry.size.height)
-                        } else if unavailable {
+                        } else if failure != nil {
                             Label("Image unavailable", systemImage: "photo.badge.exclamationmark")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -94,12 +96,24 @@ struct SavedImageView: View {
                         showPaint = true
                         showingViewer = true
                     } label: {
-                        Image(uiImage: bitmap).resizable().scaledToFit().frame(maxWidth: 560, maxHeight: maximumHeight, alignment: .leading).clipShape(RoundedRectangle(cornerRadius: 12))
+                        Image(uiImage: bitmap).resizable().scaledToFit()
+                            .frame(maxWidth: 560, maxHeight: maximumHeight, alignment: centersPreview ? .center : .leading)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .overlay(alignment: .bottomLeading) {
+                                if isGIF {
+                                    Text("GIF").font(.caption.bold())
+                                        .padding(.horizontal, 8).padding(.vertical, 4)
+                                        .background(.regularMaterial, in: Capsule()).padding(6)
+                                }
+                            }
                     }
-                    .buttonStyle(.plain).accessibilityLabel("Enlarge image")
-                } else if unavailable {
+                    .frame(maxWidth: .infinity, alignment: centersPreview ? .center : .leading)
+                    .buttonStyle(.plain).accessibilityLabel(isGIF ? "Open GIF" : "Enlarge image")
+                } else if let failure {
                     Label("Image unavailable", systemImage: "photo.badge.exclamationmark").font(.caption).foregroundStyle(.secondary)
-                    Button("Retry loading image") { loadAttempt += 1 }.font(.caption).frame(minHeight: 44)
+                    if failure.permitsRetry {
+                        Button("Retry loading image") { loadAttempt += 1 }.font(.caption).frame(minHeight: 44)
+                    }
                 } else {
                     ProgressView("Loading image…").frame(minHeight: min(maximumHeight, 100)).accessibilityLabel("Loading image")
                 }
@@ -124,14 +138,17 @@ struct SavedImageView: View {
             let key = "\(reference.mediaId):\(maskID ?? ""):\(loadAttempt)"
             guard loadedKey != key else { return }
             loadedKey = nil
-            bitmap = nil; selectedBitmap = nil; unavailable = false; selectionUnavailable = false; showPaint = true
+            bitmap = nil; selectedBitmap = nil; failure = nil; selectionUnavailable = false; showPaint = true
+            isGIF = false
             do {
                 guard let service else { throw NativeImageError.unavailable }
-                let original = try await service.originalImage(id: reference.mediaId)
-                let preview = try original.preview()
+                let authority = service.authorizationGeneration
+                let original = try await service.originalImage(id: reference.mediaId, allowingGIF: true)
+                let preview = try await original.poster(maximumDimension: squarePreview ? 640 : 1120)
                 try Task.checkCancellation()
+                guard authority == service.authorizationGeneration else { throw CancellationError() }
+                isGIF = original.isGIF
                 bitmap = UIImage(cgImage: preview)
-                unavailable = false
                 if let maskID {
                     do {
                         let bytes = try await service.downloadImage(id: maskID)
@@ -145,13 +162,19 @@ struct SavedImageView: View {
                 }
                 if !Task.isCancelled { loadedKey = key }
             } catch {
-                guard !Task.isCancelled, !(error is CancellationError) else { return }
-                unavailable = true
+                guard !Task.isCancelled else { return }
+                failure = (error as? NativeImageError) ?? .unavailable
             }
         }
         .fullScreenCover(isPresented: $showingViewer) {
             NavigationStack {
-                if let bitmap = showPaint ? thumbnail : bitmap {
+                if isGIF, let service {
+                    SavedImageViewer(id: reference.mediaId, service: service)
+                        .navigationTitle("GIF").navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) { Button("Done") { showingViewer = false } }
+                        }
+                } else if let bitmap = showPaint ? thumbnail : bitmap {
                     NativeZoomImage(image: bitmap).ignoresSafeArea(edges: .bottom).navigationTitle("Image").navigationBarTitleDisplayMode(.inline)
                         .toolbar {
                             if selectedBitmap != nil {
@@ -204,7 +227,7 @@ struct SavedImageView: View {
     }
 
     @ViewBuilder private var actions: some View {
-        if let onUseForEdit {
+        if let onUseForEdit, !isGIF, !reference.isGIF {
             Button { onUseForEdit(reference) } label: { Label("Use for edit", systemImage: "pencil") }
                 .buttonStyle(.bordered).disabled(bitmap == nil).frame(minHeight: 44)
         }
@@ -215,7 +238,7 @@ struct SavedImageView: View {
                 defer { isExporting = false; exportTask = nil }
                 do {
                     guard let service else { throw NativeImageError.unavailable }
-                    let original = try await service.originalImage(id: reference.mediaId)
+                    let original = try await service.originalImage(id: reference.mediaId, allowingGIF: true)
                     try Task.checkCancellation()
                     let file = try NativeImageExports.write(original)
                     exportFile = file
@@ -246,7 +269,7 @@ struct NativeZoomImage: UIViewRepresentable {
     }
     func updateUIView(_ scroll: UIScrollView, context: Context) {
         context.coordinator.imageView?.image = image
-        if scroll.zoomScale == 1 { context.coordinator.imageView?.frame = scroll.bounds }
+        if scroll.zoomScale == 1, context.coordinator.imageView?.frame != scroll.bounds { context.coordinator.imageView?.frame = scroll.bounds }
     }
     final class Coordinator: NSObject, UIScrollViewDelegate {
         weak var imageView: UIImageView?

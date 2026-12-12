@@ -15,6 +15,52 @@ final class MediaLibraryService: MediaClient, @unchecked Sendable {
 
     var authorizationGeneration: UUID { apiClient.authorizationGeneration }
 
+    @MainActor lazy var renders = MediaRenderStore(service: self)
+    @MainActor private var layerCatalog: (authority: UUID, expires: Date, task: Task<Set<String>, Error>)?
+    @MainActor private var draftAccount: (authority: UUID, task: Task<String, Error>)?
+
+    @MainActor func supportsLayers(_ model: String?) async -> Bool {
+        guard let model, !model.isEmpty else { return false }
+        let authority = authorizationGeneration
+        if layerCatalog?.authority != authority || (layerCatalog?.expires ?? .distantPast) < Date() {
+            let task = Task {
+                Set(try await generationModels(.image).filter { $0.capabilities?.supportsLayerEditor == true }.map(\.id))
+            }
+            layerCatalog = (authority, Date().addingTimeInterval(60), task)
+        }
+        let ids = try? await layerCatalog?.task.value
+        return authorizationGeneration == authority && ids?.contains(model) == true
+    }
+
+    // Chat rows, the detail sheet and the editor share one account lookup per
+    // signed-in session. The API root is fixed for this service instance.
+    @MainActor func layerDraftScope() async throws -> [String] {
+        let authority = authorizationGeneration
+        if draftAccount?.authority != authority {
+            draftAccount = (authority, Task { [apiClient] in try await apiClient.users.currentAccountID() })
+        }
+        guard let task = draftAccount?.task else { throw NativeImageError.unavailable }
+        let account: String
+        do {
+            account = try await task.value
+            guard !account.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw NativeImageError.invalid }
+        } catch {
+            if draftAccount?.task == task { draftAccount = nil }
+            throw error
+        }
+        try Task.checkCancellation()
+        guard authorizationGeneration == authority else { throw CancellationError() }
+        return [apiClient.apiRoot, account]
+    }
+
+    func hasLayerDraft(for mediaID: String) async -> Bool {
+        let authority = authorizationGeneration
+        guard let scope = try? await layerDraftScope(),
+              let file = try? LayerDraft.location(scope + [mediaID]) else { return false }
+        return FileManager.default.fileExists(atPath: file.path) && authorizationGeneration == authority
+    }
+
+    @MainActor private var imageAuthority: UUID?
     @MainActor private var imageReads: [String: ImageRead] = [:]
     @MainActor private var pendingImageReads: [String] = []
     private struct ImageRead {
@@ -23,7 +69,21 @@ final class MediaLibraryService: MediaClient, @unchecked Sendable {
         var waiters: [UUID: CheckedContinuation<OriginalNativeImage, Error>] = [:]
     }
 
-    @MainActor func originalImage(id: String) async throws -> OriginalNativeImage {
+    // Coalesce the download, then enforce each consumer's format policy independently.
+    @MainActor func originalImage(id: String, allowingGIF: Bool = false) async throws -> OriginalNativeImage {
+        let authority = authorizationGeneration
+        if imageAuthority != authority {
+            cancelImageReads()
+            imageAuthority = authority
+        }
+        let image = try await readImage(id: id)
+        try Task.checkCancellation()
+        guard authority == authorizationGeneration else { throw CancellationError() }
+        guard allowingGIF || !image.isGIF else { throw NativeImageError.invalid }
+        return image
+    }
+
+    @MainActor private func readImage(id: String) async throws -> OriginalNativeImage {
         let waiter = UUID()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -78,10 +138,11 @@ final class MediaLibraryService: MediaClient, @unchecked Sendable {
         for attempt in 0..<2 {
             try Task.checkCancellation()
             let media = try await getMedia(id: id)
-            guard media.id == id, media.type == .image, (0...OriginalNativeImage.maximumBytes).contains(media.fileSize ?? 0),
+            guard (0...OriginalNativeImage.maximumBytes).contains(media.fileSize ?? 0) else { throw NativeImageError.oversized }
+            guard media.id == id, media.type == .image,
                   let url = media.temporaryURLValue,
                   url.scheme == "https" || (url.scheme == "http" && ["localhost", "127.0.0.1"].contains(url.host)) else { throw NativeImageError.unavailable }
-            do { return try await OriginalNativeImage.download(url: url, mimeType: media.mimeType, fileName: media.fileName) }
+            do { return try await OriginalNativeImage.download(url: url, mimeType: media.mimeType, fileName: media.fileName, allowingGIF: true) }
             catch NativeImageError.expired where attempt == 0 { continue }
         }
         throw NativeImageError.unavailable
@@ -90,6 +151,7 @@ final class MediaLibraryService: MediaClient, @unchecked Sendable {
 
 enum NativeImageError: LocalizedError {
     case unavailable, expired, invalid, oversized
+    var permitsRetry: Bool { self == .unavailable || self == .expired }
     var errorDescription: String? { "This image is unavailable or cannot be decoded safely. No image was regenerated." }
 }
 
@@ -99,7 +161,9 @@ struct OriginalNativeImage: Sendable {
     let mimeType: String
     let fileName: String
 
-    static func download(url: URL, mimeType: String?, fileName: String?) async throws -> OriginalNativeImage {
+    var isGIF: Bool { mimeType == "image/gif" }
+
+    static func download(url: URL, mimeType: String?, fileName: String?, allowingGIF: Bool = false) async throws -> OriginalNativeImage {
         guard url.user == nil, url.password == nil,
               url.scheme == "https" || (url.scheme == "http" && ["localhost", "127.0.0.1"].contains(url.host)) else { throw NativeImageError.unavailable }
         let configuration = URLSessionConfiguration.ephemeral
@@ -114,7 +178,8 @@ struct OriginalNativeImage: Sendable {
         let (bytes, response) = try await session.bytes(from: url)
         guard let http = response as? HTTPURLResponse else { throw NativeImageError.unavailable }
         if [401, 403].contains(http.statusCode) { throw NativeImageError.expired }
-        guard (200..<300).contains(http.statusCode), response.expectedContentLength <= maximumBytes else { throw NativeImageError.unavailable }
+        guard (200..<300).contains(http.statusCode) else { throw NativeImageError.unavailable }
+        guard response.expectedContentLength <= maximumBytes else { throw NativeImageError.oversized }
         var data = Data()
         for try await byte in bytes {
             guard data.count < maximumBytes else { throw NativeImageError.oversized }
@@ -122,33 +187,46 @@ struct OriginalNativeImage: Sendable {
             if data.count % 8192 == 0 { try Task.checkCancellation() }
         }
         try Task.checkCancellation()
-        let original = try validated(data: data, mimeType: mimeType, fileName: fileName)
+        let original = try validated(data: data, mimeType: mimeType, fileName: fileName, allowingGIF: allowingGIF)
         guard response.mimeType == nil || response.mimeType == original.mimeType else { throw NativeImageError.invalid }
         return original
     }
 
     /// Validate original bytes once without converting format or discarding alpha.
-    static func validated(data: Data, mimeType: String?, fileName: String?) throws -> OriginalNativeImage {
+    static func validated(data: Data, mimeType: String?, fileName: String?, allowingGIF: Bool = false) throws -> OriginalNativeImage {
         guard !data.isEmpty, data.count <= maximumBytes else { throw NativeImageError.oversized }
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-              CGImageSourceGetCount(source) == 1, let type = CGImageSourceGetType(source),
+              let type = CGImageSourceGetType(source),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
               width > 0, height > 0, width <= 32768, height <= 32768, width * height <= 64_000_000,
               let format = UTType(type as String), let actualMime = format.preferredMIMEType,
-              ["image/png", "image/jpeg", "image/webp"].contains(actualMime),
-              mimeType == nil || mimeType == actualMime else { throw NativeImageError.invalid }
+              supports(source: source, format: format, allowingGIF: allowingGIF),
+              mimeType == nil || mimeType?.lowercased() == actualMime else { throw NativeImageError.invalid }
         guard CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 16] as CFDictionary) != nil else { throw NativeImageError.invalid }
         let name = ((fileName ?? "gaia-image") as NSString).lastPathComponent
         let stem = (name as NSString).deletingPathExtension
         return OriginalNativeImage(data: data, mimeType: actualMime, fileName: (stem.isEmpty ? "gaia-image" : stem) + "." + (format.preferredFilenameExtension ?? "png"))
     }
 
+    private static func supports(source: CGImageSource, format: UTType, allowingGIF: Bool) -> Bool {
+        if format == .gif {
+            return allowingGIF && SavedGIFFrames.canDisplay(source)
+        }
+        return CGImageSourceGetCount(source) == 1 && [.png, .jpeg, .webP].contains(format)
+    }
+
+    nonisolated func poster(maximumDimension: Int) async throws -> CGImage {
+        try Task.checkCancellation()
+        return try preview(maximumDimension: maximumDimension)
+    }
+
     func preview(maximumDimension: Int = 1120) throws -> CGImage {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                  kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: maximumDimension] as CFDictionary) else { throw NativeImageError.invalid }
+                  kCGImageSourceShouldCacheImmediately: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: maximumDimension] as CFDictionary) else { throw NativeImageError.invalid }
         return image
     }
 }
@@ -157,5 +235,83 @@ private final class NativeImageNoRedirect: NSObject, URLSessionTaskDelegate, @un
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
+    }
+}
+
+extension MediaItem {
+    var isGIF: Bool {
+        type == .image && (mimeType?.lowercased() == "image/gif" || format?.lowercased() == "gif"
+            || (mimeType == nil && fileName?.lowercased().hasSuffix(".gif") == true))
+    }
+}
+
+extension SavedImageReference {
+    var isGIF: Bool {
+        mimeType?.lowercased() == "image/gif" || (mimeType == nil && fileName?.lowercased().hasSuffix(".gif") == true)
+    }
+}
+
+/// Keep one ImageIO source and decode one frame at a time, off the UI thread.
+/// Neither the gallery nor the player retains an array of expanded bitmaps.
+actor SavedGIFFrames {
+    struct Frame: Sendable {
+        let image: CGImage
+        let delay: Duration
+    }
+
+    private let source: CGImageSource
+    nonisolated let count: Int
+    nonisolated let loopCount: Int
+
+    static func canDisplay(_ source: CGImageSource) -> Bool {
+        // Bound the logical canvas as well as individual frames. A small compressed
+        // GIF can describe a canvas much larger than its first changed rectangle.
+        guard CGImageSourceGetStatus(source) == .statusComplete,
+              (1...2048).contains(CGImageSourceGetCount(source)),
+              let properties = CGImageSourceCopyProperties(source, nil) as? [CFString: Any],
+              let gif = properties[kCGImagePropertyGIFDictionary] as? [CFString: Any],
+              let width = gif[kCGImagePropertyGIFCanvasPixelWidth] as? Int,
+              let height = gif[kCGImagePropertyGIFCanvasPixelHeight] as? Int else { return false }
+        return safeSize(width, height)
+    }
+
+    private static func safeSize(_ width: Int, _ height: Int) -> Bool {
+        (1...8192).contains(width) && (1...8192).contains(height) && width * height <= 8_388_608
+    }
+
+    static func animation(for image: OriginalNativeImage) async throws -> SavedGIFFrames? {
+        try Task.checkCancellation()
+        guard image.isGIF else { return nil }
+        let gif = try SavedGIFFrames(image)
+        return gif.count > 1 ? gif : nil
+    }
+
+    init(_ image: OriginalNativeImage) throws {
+        guard image.isGIF, let source = CGImageSourceCreateWithData(image.data as CFData,
+            [kCGImageSourceShouldCache: false] as CFDictionary), Self.canDisplay(source) else {
+            throw NativeImageError.invalid
+        }
+        self.source = source
+        count = CGImageSourceGetCount(source)
+        let properties = CGImageSourceCopyProperties(source, nil) as? [CFString: Any]
+        let gif = properties?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
+        loopCount = gif?[kCGImagePropertyGIFLoopCount] as? Int ?? 1
+    }
+
+    func frame(at index: Int) throws -> Frame {
+        try Task.checkCancellation()
+        guard (0..<count).contains(index),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int, Self.safeSize(width, height),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, index, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: 2048
+              ] as CFDictionary) else { throw NativeImageError.invalid }
+        let gif = properties[kCGImagePropertyGIFDictionary] as? [CFString: Any]
+        let delay = gif?[kCGImagePropertyGIFUnclampedDelayTime] as? Double
+            ?? gif?[kCGImagePropertyGIFDelayTime] as? Double ?? 0.1
+        return Frame(image: image, delay: .seconds(delay >= 0.02 ? delay : 0.1))
     }
 }

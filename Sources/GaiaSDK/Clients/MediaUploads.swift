@@ -4,6 +4,11 @@ import Foundation
 /// A private snapshot of a picked file. Take it off the main actor while the picker grant is valid.
 /// Each attempt uses the same name and bytes so the server can recover confirmed parts.
 public final class PreparedMediaUpload: Sendable {
+    private static let playbackExtensions = [
+        "video/mp4": "mp4", "audio/mp4": "m4a", "audio/wav": "wav",
+        "audio/mpeg": "mp3", "audio/webm": "webm", "audio/ogg": "ogg",
+    ]
+
     public let name: String
     public let mimeType: String
     public let byteCount: Int
@@ -27,7 +32,7 @@ public final class PreparedMediaUpload: Sendable {
     }
 
     private init(name: String, mimeType: String, maximumBytes: Int, read: () throws -> Data?) throws {
-        guard ["video/mp4", "audio/mp4", "audio/wav", "audio/mpeg", "audio/webm", "audio/ogg"].contains(mimeType),
+        guard Self.playbackExtensions[mimeType] != nil,
               maximumBytes > 0 else { throw UploadError.invalidFile }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("gaia-media-" + UUID().uuidString)
         try Data().write(to: file, options: .withoutOverwriting)
@@ -42,6 +47,7 @@ public final class PreparedMediaUpload: Sendable {
                 size += bytes.count
             }
             guard size > 0 else { throw UploadError.invalidFile }
+            try handle.close()
 
             let source = URL(fileURLWithPath: name)
             let stem = source.deletingPathExtension().lastPathComponent
@@ -59,6 +65,23 @@ public final class PreparedMediaUpload: Sendable {
 
     deinit {
         try? FileManager.default.removeItem(at: fileURL)
+    }
+
+    /// Make a separate temporary file for local playback, with its extension chosen from the MIME type.
+    /// Call off the main actor. The caller owns this copy and must remove it when playback ends.
+    public func makePlaybackCopy() throws -> URL {
+        guard let ext = Self.playbackExtensions[mimeType] else { throw UploadError.invalidFile }
+        try Task.checkCancellation()
+        let copy = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gaia-playback-" + UUID().uuidString).appendingPathExtension(ext)
+        do {
+            try FileManager.default.copyItem(at: fileURL, to: copy)
+            try Task.checkCancellation()
+            return copy
+        } catch {
+            try? FileManager.default.removeItem(at: copy)
+            throw error
+        }
     }
 
     public enum UploadError: LocalizedError {
@@ -94,7 +117,7 @@ public final class PreparedMediaUpload: Sendable {
         let missingParts: [Int]
 
         func validate(partCount: Int) throws {
-            guard uploadId.range(of: #"^[a-zA-Z0-9_-]{1,256}$"#, options: .regularExpression) != nil,
+            guard uploadId.range(of: #"\A[a-zA-Z0-9_-]{1,256}\z"#, options: .regularExpression) != nil,
                   missingParts.count <= partCount, Set(missingParts).count == missingParts.count,
                   missingParts.allSatisfy({ (0..<partCount).contains($0) }) else {
                 throw NetworkError.invalidResponse
@@ -117,15 +140,28 @@ public final class PreparedMediaUpload: Sendable {
     }
 
     func send(using api: GaiaClient, partBytes: Int, progress: @Sendable (Progress) async -> Void) async throws -> MediaItem {
-        guard (1...64 * 1024 * 1024).contains(partBytes) else { throw UploadError.partSize }
+        // The v1 upload endpoint accepts 8 MiB parts and at most 128 hashes per manifest.
+        guard (1...8 * 1024 * 1024).contains(partBytes) else { throw UploadError.partSize }
         let count = (byteCount - 1) / partBytes + 1
-        guard count <= 65_536 else { throw UploadError.partSize }
+        guard count <= 128 else { throw UploadError.partSize }
         let verify = api.cancellationCheck()
-        func check() throws {
+        @Sendable func check() throws {
             try Task.checkCancellation()
             try verify()
         }
 
+        func request(_ path: String, method: HTTPMethod, body: Data,
+                     headers: [String: String] = [:]) async throws -> (Data, HTTPURLResponse) {
+            var request = try api.buildRequest(path, method: method, queryItems: [], body: body,
+                                               headers: headers, requiresAuth: true)
+            request.timeoutInterval = 300
+            // Recheck the original session after resolving the bearer token for each request.
+            try check()
+            let (data, response) = try await api.loadData(request, verify: check)
+            return (data, try api.validate(response: response, data: data))
+        }
+
+        try check()
         let handle = try FileHandle(forReadingFrom: fileURL)
         defer { try? handle.close() }
         var hashes: [String] = []
@@ -137,8 +173,7 @@ public final class PreparedMediaUpload: Sendable {
 
         try check()
         let manifest = Manifest(fileName: name, mimeType: mimeType, size: byteCount, partHashes: hashes)
-        let (data, _) = try await api.request("/media/uploads", method: .POST, body: api.encode(manifest))
-        try check()
+        let (data, _) = try await request("/media/uploads", method: .POST, body: api.encode(manifest))
         let receipt = try api.decode(Receipt.self, from: data)
         try receipt.validate(partCount: count)
         let path = "/media/uploads/\(receipt.uploadId)"
@@ -149,7 +184,7 @@ public final class PreparedMediaUpload: Sendable {
             let part = try readPart(index, bytes: partBytes, handle: handle)
             guard hash(part) == hashes[index] else { throw UploadError.invalidFile }
             try check()
-            let (_, response) = try await api.request(
+            let (_, response) = try await request(
                 "\(path)/parts/\(index)", method: .PUT, body: part, headers: ["Content-Type": "application/octet-stream"]
             )
             guard response.statusCode == 204 else { throw NetworkError.invalidResponse }
@@ -158,8 +193,7 @@ public final class PreparedMediaUpload: Sendable {
 
         await progress(.finishing)
         try check()
-        let (body, _) = try await api.request("\(path)/complete", method: .POST, body: Data("{}".utf8))
-        try check()
+        let (body, _) = try await request("\(path)/complete", method: .POST, body: Data("{}".utf8))
         let item = try api.decode(MediaItem.self, from: body)
         guard item.type == (mimeType == "video/mp4" ? .video : .audio),
               !item.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {

@@ -49,11 +49,14 @@ struct ChatAttachmentLimits {
         // Older catalogs apply the encoded limit only to turns with audio or video.
         guard !clips.isEmpty || catalog?.maxInlineBytes != nil else { return nil }
 
-        if let maximum = catalog?.maxAudioDurationSeconds, clips.contains(where: {
-            $0.kind == .audio && ($0.durationSeconds ?? 0) > Double(maximum)
-        }) {
-            let length = Duration.seconds(maximum).formatted(.units(allowed: [.hours, .minutes, .seconds]))
-            return "Each audio file must be \(length) or shorter for this model."
+        if let maximum = catalog?.maxAudioDurationSeconds {
+            let durations = clips.filter { $0.kind == .audio }.compactMap(\.durationSeconds)
+            let fileTooLong = durations.contains { $0 > Double(maximum) }
+            if fileTooLong || (catalog?.audioSegmentSeconds != nil && durations.reduce(0, +) > Double(maximum)) {
+                let length = Duration.seconds(maximum).formatted(.units(allowed: [.hours, .minutes, .seconds]))
+                return fileTooLong ? "Each audio file must be \(length) or shorter for this model."
+                    : "Choose up to \(length) of audio in total for this model."
+            }
         }
 
         for clip in clips {
@@ -96,16 +99,18 @@ struct ChatMediaAttachment: Identifiable {
     var durationSeconds: Double?
     var pendingUpload: PreparedMediaUpload?
     private(set) var uploadedMediaID: String?
-    private(set) var uploadedByteCount: Int?
+    private(set) var confirmedUpload: PreparedMediaUpload?
 
-    var byteCount: Int { uploadedByteCount ?? pendingUpload?.byteCount ?? data.count }
+    // A confirmed file can still be previewed if another attachment or the run fails.
+    var playbackUpload: PreparedMediaUpload? { pendingUpload ?? confirmedUpload }
+    var byteCount: Int { playbackUpload?.byteCount ?? data.count }
     var inlineByteCount: Int {
         guard pendingUpload == nil, uploadedMediaID == nil else { return 0 }
         return urlPrefix.utf8.count + 4 * ((data.count + 2) / 3)
     }
 
     mutating func recordUpload(mediaID: String) {
-        uploadedByteCount = byteCount
+        confirmedUpload = pendingUpload
         uploadedMediaID = mediaID
         pendingUpload = nil
     }
@@ -120,7 +125,8 @@ struct ChatMediaAttachment: Identifiable {
         return RunContentItem(type: kind.rawValue, text: nil, url: urlPrefix + data.base64EncodedString())
     }
     var localContent: MessageContentItem {
-        MessageContentItem(type: kind.rawValue, text: nil, url: nil, fileName: name, mimeType: mimeType, fileSize: byteCount)
+        MessageContentItem(type: kind.rawValue, text: nil, url: nil, mediaId: uploadedMediaID,
+                           fileName: name, mimeType: mimeType, fileSize: byteCount)
     }
 
     func preparedUpload(maximumBytes: Int) async throws -> PreparedMediaUpload {
@@ -152,6 +158,20 @@ struct ChatMediaAttachment: Identifiable {
         return "Choose a model that accepts \(media), or remove those attachments to send."
     }
 
+    /// A preview must never move or consume the file used by a resumable upload.
+    func preparePreview() async throws -> URL {
+        let task = Task.detached(priority: .userInitiated) {
+            let upload = try playbackUpload ?? PreparedMediaUpload(
+                name: name, mimeType: mimeType, data: data, maximumBytes: data.count
+            )
+            return try upload.makePlaybackCopy()
+        }
+        let file = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Task.checkCancellation()
+        return try MediaPlaybackFiles.store(file, extension: file.pathExtension)
+    }
+
     static func read(_ url: URL, kind: Kind, uploadLimit: Int? = nil) async throws -> Self {
         let task = Task.detached(priority: .userInitiated) {
             let scoped = url.startAccessingSecurityScopedResource()
@@ -174,7 +194,7 @@ struct ChatMediaAttachment: Identifiable {
             let mime = try await validatedType(url, kind: kind, header: header)
             try Task.checkCancellation()
             var durationSeconds: Double?
-            if kind == .audio, let duration = try? await AVURLAsset(url: url).load(.duration),
+            if let duration = try? await AVURLAsset(url: url).load(.duration),
                duration.seconds.isFinite, duration.seconds > 0 {
                 durationSeconds = duration.seconds
             }

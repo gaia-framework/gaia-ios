@@ -1,3 +1,4 @@
+import AVKit
 import GaiaSDK
 import SwiftUI
 import UIKit
@@ -67,6 +68,8 @@ struct ExpandedComposerSheet: View {
                 TextEditor(text: $text)
                     .frame(minHeight: 56)
                     .accessibilityLabel("Message")
+                    .accessibilityIdentifier("chat.expanded.message")
+                    .scrollDismissesKeyboard(.interactively)
                     .scrollContentBackground(.hidden)
                     .padding(.top, 12)
                     .padding(.horizontal, 6)
@@ -134,19 +137,28 @@ struct ExpandedComposerSheet: View {
                 }
 
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(action: {
-                        dismiss()
-                    }) {
-                        Image(systemName: "arrow.down.right.and.arrow.up.left")
-                            .font(.system(size: 12, weight: .semibold))
-                            .frame(width: 44, height: 44)
+                    if allowsPainting && chat.canChangeChatModel {
+                        let name = chat.imageChatModels.first { $0.id == chat.selectedModel }?.model.name ?? chat.selectedModel
+                        Button {
+                            choosingModel = true
+                        } label: {
+                            Label("Choose model, \(name)", systemImage: "cpu").labelStyle(.iconOnly)
+                        }
+                        .accessibilityLabel("Choose model, \(name)")
+                        .accessibilityIdentifier("chat.expanded.model")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Collapse composer")
                 }
             }
         }
         .sheet(isPresented: $choosingModel) { ChatModelPicker(chat: chat) }
+        .alert("Chat Error", isPresented: Binding(
+            get: { chat.errorMessage != nil && !recordingAudio && !choosingModel },
+            set: { if !$0 { chat.errorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(chat.errorMessage ?? "")
+        }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
     }
@@ -223,6 +235,7 @@ struct ComposerAttachmentTray<Content: View>: View {
         }
         .frame(maxHeight: min(contentHeight, sizeClass == .compact ? 112 : 220))
         .scrollBounceBehavior(.basedOnSize, axes: .vertical)
+        .scrollIndicatorsFlash(trigger: contentHeight)
     }
 }
 
@@ -231,8 +244,12 @@ struct MediaDraftRow: View {
     let isVoiceInput: Bool
     let chooseModel: () -> Void
 
+    @State private var preview: ChatMediaAttachment?
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     private func fileStatus(_ clip: ChatMediaAttachment) -> String {
-        let size = Int64(clip.byteCount).formatted(.byteCount(style: .file))
+        let time = clip.durationSeconds.map { Duration.seconds($0).formatted(.time(pattern: .minuteSecond)) + " · " }
+        let size = (time ?? "") + Int64(clip.byteCount).formatted(.byteCount(style: .file))
         if clip.uploadedMediaID != nil { return size + " · Uploaded" }
         if chat.pausedUploadID == clip.id { return "Paused · Send again to resume" }
         if chat.attachmentLimits.needsUpload(clip) {
@@ -251,6 +268,8 @@ struct MediaDraftRow: View {
                     Text(upload.label).font(.footnote)
                 }
                 .progressViewStyle(.linear)
+                .accessibilityLabel(upload.label)
+                .accessibilityValue(upload.fraction?.formatted(.percent.precision(.fractionLength(0))) ?? "")
                 Button("Cancel", role: .cancel) { chat.cancelMediaUpload() }
                     .font(.subheadline)
                     .frame(minHeight: 44)
@@ -272,42 +291,6 @@ struct MediaDraftRow: View {
                         .foregroundStyle(.secondary)
                 }
 
-                if !chat.mediaAttachments.isEmpty {
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 8) {
-                            ForEach(chat.mediaAttachments) { clip in
-                                HStack(spacing: 8) {
-                                    Image(systemName: clip.kind.icon).foregroundStyle(.secondary).accessibilityHidden(true)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(clip.name).font(.subheadline.weight(.medium))
-                                            .lineLimit(1).truncationMode(.middle)
-                                        Text(fileStatus(clip)).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    .frame(maxWidth: 200, alignment: .leading)
-                                    .accessibilityElement(children: .combine)
-                                    .accessibilityLabel("\(clip.kind == .audio ? "Audio" : "Video"), \(clip.name)")
-                                    .accessibilityValue(fileStatus(clip))
-                                    Button {
-                                        chat.mediaAttachments.removeAll { $0.id == clip.id }
-                                    } label: {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .foregroundStyle(.secondary)
-                                            .frame(minWidth: 44, minHeight: 44)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(chat.isStartingRun)
-                                    .accessibilityLabel("Remove " + clip.name)
-                                }
-                                .padding(.leading, 12)
-                                .background(Color(uiColor: .secondarySystemBackground),
-                                            in: RoundedRectangle(cornerRadius: 12))
-                            }
-                        }
-                    }
-                    .defaultScrollAnchor(.trailing, for: .sizeChanges)
-                }
-
                 if let issue = isVoiceInput ? chat.voiceAttachmentIssue : chat.mediaIssue {
                     Label {
                         Text(issue).fixedSize(horizontal: false, vertical: true)
@@ -315,16 +298,155 @@ struct MediaDraftRow: View {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     }
                     .font(.footnote)
+                    .accessibilityIdentifier("chat.media.warning")
                     if !isVoiceInput && chat.canChangeChatModel && chat.paintedDraft == nil &&
                         (chat.videoReview?.issue == nil || chat.videoReview?.canChooseExecution == false) &&
-                        chat.videoReview?.draft.rangeIssue == nil && chat.audioReview?.issue == nil {
+                        chat.videoReview?.rangeIssue == nil && chat.audioReview?.issue == nil {
                         Button("Choose model", action: chooseModel)
                             .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                    }
+                }
+                if !chat.mediaAttachments.isEmpty {
+                    Group {
+                        if typeSize.isAccessibilitySize {
+                            VStack(spacing: 8) {
+                                ForEach(chat.mediaAttachments) { clip in attachment(clip) }
+                            }
+                        } else {
+                            ScrollView(.horizontal) {
+                                HStack(spacing: 8) {
+                                    ForEach(chat.mediaAttachments) { clip in attachment(clip) }
+                                }
+                            }
+                            .defaultScrollAnchor(.trailing, for: .sizeChanges)
+                        }
+                    }
+                    .sheet(item: $preview) { clip in
+                        if clip.kind == .video {
+                            MediaPlaybackSheet(title: clip.name) { try await clip.preparePreview() }
+                        } else {
+                            DraftAudioPlayer(clip: clip)
+                        }
                     }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private func attachment(_ clip: ChatMediaAttachment) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                guard !VoiceSessionManager.hasActiveCall else { return }
+                chat.stopReadAloud()
+                VoiceRecordingPlayer.stopCurrent()
+                preview = clip
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "play.circle.fill").font(.title2).foregroundStyle(Color.accentColor)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(clip.name).font(.subheadline.weight(.medium))
+                            .lineLimit(typeSize.isAccessibilitySize ? 3 : 1).truncationMode(.middle)
+                        Text(fileStatus(clip)).font(.caption).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : 200, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .multilineTextAlignment(.leading)
+                .padding(.vertical, 8)
+                .padding(.leading, 12)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isVoiceInput || chat.isStartingRun || VoiceSessionManager.hasActiveCall)
+            .accessibilityLabel("Play \(clip.kind.rawValue), \(clip.name)")
+            .accessibilityValue(fileStatus(clip))
+            Button {
+                chat.mediaAttachments.removeAll { $0.id == clip.id }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(chat.isStartingRun)
+            .accessibilityLabel("Remove " + clip.name)
+        }
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+    }
+}
+
+private struct DraftAudioPlayer: View {
+    let clip: ChatMediaAttachment
+    @StateObject private var playback = MediaPlaybackModel()
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var seekTime: Double?
+    @State private var attempt = 0
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    Label(clip.name, systemImage: "waveform").font(.headline)
+                    if playback.errorMessage != nil {
+                        Text("This audio can’t be played on this device.").foregroundStyle(.secondary)
+                        Button("Retry") { attempt += 1 }.buttonStyle(.bordered)
+                    } else if playback.isLoading {
+                        ProgressView("Preparing audio…")
+                    } else {
+                        TimelineView(.periodic(from: .now, by: 0.25)) { _ in controls }
+                    }
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity)
+            }
+            .navigationTitle("Audio preview")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .task(id: attempt) {
+                playback.setActive(scenePhase == .active)
+                await playback.load { try await clip.preparePreview() }
+            }
+            .onChange(of: scenePhase) { _, phase in playback.setActive(phase == .active) }
+            .onDisappear { playback.close() }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    @ViewBuilder private var controls: some View {
+        let player = playback.player
+        let duration = player.currentItem?.duration.seconds ?? 0
+        let elapsed = player.currentTime().seconds
+        let paused = player.timeControlStatus == .paused
+        if duration.isFinite, duration > 0, elapsed.isFinite {
+            let time = seekTime ?? max(0, min(elapsed, duration))
+            Slider(value: Binding(get: { time }, set: { target in
+                seekTime = target
+                player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+            }), in: 0...duration, onEditingChanged: { if !$0 { seekTime = nil } })
+            .accessibilityLabel("Playback position")
+            .accessibilityValue(Duration.seconds(time).formatted(.units(allowed: [.minutes, .seconds])))
+            HStack {
+                Text(Duration.seconds(time).formatted(.time(pattern: .minuteSecond)))
+                Spacer()
+                Text(Duration.seconds(duration).formatted(.time(pattern: .minuteSecond)))
+            }
+            .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+        }
+        Button {
+            if paused {
+                if elapsed >= duration { player.seek(to: .zero) }
+                player.play()
+            } else {
+                player.pause()
+            }
+        } label: {
+            Image(systemName: paused ? "play.circle.fill" : "pause.circle.fill").font(.system(size: 52))
+        }
+        .accessibilityLabel(paused ? "Play audio" : "Pause audio")
     }
 }
 
@@ -369,13 +491,13 @@ struct ChatModelPicker: View {
                         } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(item.model.name).foregroundStyle(.primary)
+                                    Text(item.model.name).font(.body.weight(.medium)).foregroundStyle(.primary)
                                     if item.model.name != item.id {
                                         Text(item.id).font(.caption).foregroundStyle(.secondary)
                                     }
                                     let features = capabilities(item)
                                     if !features.isEmpty {
-                                        Text(features).font(.caption.weight(.medium))
+                                        Text(features).font(.caption.weight(.medium)).foregroundStyle(Color.accentColor)
                                     }
                                 }
                                 Spacer(minLength: 8)
@@ -386,6 +508,7 @@ struct ChatModelPicker: View {
                             .contentShape(Rectangle())
                             .multilineTextAlignment(.leading)
                         }
+                        .buttonStyle(.plain)
                         .accessibilityIdentifier("chat.model.\(item.id)")
                         .accessibilityAddTraits(chat.selectedModel == item.id ? .isSelected : [])
                         .disabled(!chat.canChangeChatModel)
@@ -404,6 +527,8 @@ struct ChatModelPicker: View {
 struct ComposerAttachmentMenuButton<Visual: View>: View {
     let onPhotoLibrary: () -> Void
     let onCamera: () -> Void
+    var onExpand: (() -> Void)? = nil
+    var onChooseAssistant: (() -> Void)? = nil
     var onChooseModel: (() -> Void)? = nil
     var onVideo: (() -> Void)? = nil
     var onAudio: (() -> Void)? = nil
@@ -415,15 +540,8 @@ struct ComposerAttachmentMenuButton<Visual: View>: View {
     @ViewBuilder let visual: () -> Visual
 
     var body: some View {
-        ZStack {
-            Menu {
-                if let onChooseComputer {
-                    Button(computerName.map { "Computer · " + $0 } ?? "Choose a Computer", systemImage: "desktopcomputer", action: onChooseComputer)
-                }
-                if let onChooseModel { Button("Choose model", systemImage: "cpu", action: onChooseModel) }
-                if let onDraftText {
-                    Button("Draft text message", systemImage: "message", action: onDraftText)
-                }
+        Menu {
+            Section {
                 if let onAudio {
                     Button(action: onAudio) {
                         Label("Attach audio file", systemImage: "waveform")
@@ -452,20 +570,26 @@ struct ComposerAttachmentMenuButton<Visual: View>: View {
                     .disabled(!chat.canAttach())
                 Button("Add Photos", systemImage: "photo", action: onPhotoLibrary)
                     .disabled(!chat.canAttach())
-            } label: {
-                visual()
-                    .opacity(0.001)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(onDraftText == nil && onChooseComputer == nil ? "Add attachment" : "Chat actions and attachments")
-            .accessibilityIdentifier("chat.composer.actions")
-            .menuOrder(.fixed)
-            .contentShape(Circle())
-
+            Section {
+                if let onChooseAssistant { Button("Choose Assistant", systemImage: "person.crop.circle.badge.plus", action: onChooseAssistant) }
+                if let onChooseComputer {
+                    Button(computerName.map { "Computer · " + $0 } ?? "Choose a Computer", systemImage: "desktopcomputer", action: onChooseComputer)
+                }
+                if let onChooseModel { Button("Choose model", systemImage: "cpu", action: onChooseModel) }
+                if let onDraftText {
+                    Button("Draft text message", systemImage: "message", action: onDraftText)
+                }
+                if let onExpand { Button("Expand composer", systemImage: "arrow.down.left.and.arrow.up.right", action: onExpand) }
+            }
+        } label: {
             visual()
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(onDraftText == nil && onChooseComputer == nil ? "Add attachment" : "Chat actions and attachments")
+        .accessibilityIdentifier("chat.composer.actions")
+        .menuOrder(.fixed)
+        .contentShape(Circle())
         .frame(width: 44, height: 44)
     }
 }

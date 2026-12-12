@@ -794,7 +794,9 @@ struct ChatView: View {
         }
         .gaiaReadableContent()
         .padding(.top, 8)
-        .background(Color.clear)
+        // The timeline scrolls behind the inset. Its text must never bleed
+        // through review settings, upload progress or draft warnings.
+        .background(Color(uiColor: .systemBackground))
         .background {
             GeometryReader { geometry in
                 Color.clear
@@ -810,7 +812,7 @@ struct ChatView: View {
     private func messageScrollView(proxy: ScrollViewProxy) -> some View {
         let rawScrollView = ScrollView {
             VStack(spacing: 0) {
-                if displayMessages.isEmpty && !viewModel.isLoading &&
+                if displayMessages.isEmpty && viewModel.attachmentCount == 0 && !viewModel.isLoading &&
                     viewModel.recoveryRunId == nil && !isShowingInlineVoiceCall {
                     emptyChatGuidance
                 }

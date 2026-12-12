@@ -154,9 +154,12 @@ public struct ModelVideoUnderstanding: Decodable, Equatable, Sendable {
         allowedExecutionModes: [VideoExecutionMode], defaultExecutionMode: VideoExecutionMode,
         reviewModes: [VideoReviewMode], hostedFileExpirySeconds: Int? = nil, maxHostedVideoBytes: Int? = nil
     ) {
-        self.allowedExecutionModes = allowedExecutionModes
+        // Each catalog value identifies a picker choice. Preserve the server's order.
+        var seenExecution = Set<VideoExecutionMode>()
+        var seenReviews = Set<VideoReviewMode>()
+        self.allowedExecutionModes = allowedExecutionModes.filter { seenExecution.insert($0).inserted }
         self.defaultExecutionMode = defaultExecutionMode
-        self.reviewModes = reviewModes
+        self.reviewModes = reviewModes.filter { seenReviews.insert($0).inserted }
         self.maxHostedVideoBytes = maxHostedVideoBytes.flatMap { $0 > 0 ? $0 : nil }
         self.hostedFileExpirySeconds = hostedFileExpirySeconds.flatMap { $0 > 0 ? $0 : nil }
     }

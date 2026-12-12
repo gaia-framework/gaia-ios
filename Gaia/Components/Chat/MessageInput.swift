@@ -30,6 +30,8 @@ struct MessageInput: View {
     @State private var isShowingImageToolSettings = false
     @State private var selectedAssistantDetails: Assistant?
     @State private var composerText: String = ""
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var verticalSize
     @EnvironmentObject var settingsManager: SettingsManager
     @EnvironmentObject private var appSession: AppSessionStore
 
@@ -44,6 +46,10 @@ struct MessageInput: View {
     }
     private var shouldShowAssistantControls: Bool {
         viewModel.currentChatId == nil
+    }
+    private var chooseAssistantInMenu: Bool {
+        shouldShowAssistantControls && viewModel.activeAssistant == nil && viewModel.attachmentCount > 0 &&
+            (typeSize.isAccessibilitySize || verticalSize == .compact)
     }
     private var isAwaitingApproval: Bool {
         voiceInput == nil && viewModel.pendingApproval != nil
@@ -96,7 +102,7 @@ struct MessageInput: View {
                 }
             }
             if let voiceInputError { Text(voiceInputError).font(.caption).foregroundStyle(.red) }
-            if shouldShowAssistantControls {
+            if shouldShowAssistantControls && !chooseAssistantInMenu {
                 assistantAccessoryRow
                     .padding(.leading, composerLeadingInset)
             }
@@ -123,6 +129,7 @@ struct MessageInput: View {
                     isKeyboardVisible = false
                 }
             }
+            .accessibilityHidden(isShowingExpandedComposer)
             .sheet(isPresented: $isShowingExpandedComposer, onDismiss: {
                 textDraft = draftAfterCollapse
                 draftAfterCollapse = nil
@@ -240,6 +247,8 @@ struct MessageInput: View {
             onCamera: {
                 isShowingCamera = true
             },
+            onExpand: { isShowingExpandedComposer = true },
+            onChooseAssistant: chooseAssistantInMenu ? { isShowingAssistantPicker = true } : nil,
             onChooseModel: voiceInput == nil && viewModel.canChangeChatModel ? { choosingModel = true } : nil,
             onVideo: voiceInput == nil && viewModel.supportsVideo ? { mediaKind = .video; choosingMedia = true } : nil,
             onAudio: voiceInput == nil && viewModel.supportsAudio ? { mediaKind = .audio; choosingMedia = true } : nil,
@@ -306,7 +315,7 @@ struct MessageInput: View {
                         TextField("Ask GAIA", text: $composerText, axis: .vertical)
                             .accessibilityIdentifier("chat.composer")
                             .focused($isComposerFocused)
-                            .lineLimit(1...5)
+                            .lineLimit(1...((typeSize.isAccessibilitySize || verticalSize == .compact) ? 2 : 5))
                             .textInputAutocapitalization(.sentences)
                             .autocorrectionDisabled(false)
                             .font(.body)
@@ -318,18 +327,18 @@ struct MessageInput: View {
                             .frame(minHeight: 44, alignment: .topLeading)
                     }
 
-                    if estimatedLineCount >= 3 {
+                    if estimatedLineCount >= 3 && !typeSize.isAccessibilitySize && verticalSize != .compact {
                         Button(action: {
                             isShowingExpandedComposer = true
                         }) {
                             Image(systemName: "arrow.down.left.and.arrow.up.right")
                                 .font(.system(size: 12, weight: .semibold))
-                                .frame(width: 24, height: 24)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Expand composer")
-                        .padding(.trailing, 14)
-                        .padding(.top, 8)
+                        .padding(.trailing, 4)
                     }
                 }
             }
@@ -341,7 +350,7 @@ struct MessageInput: View {
             }
             .gaiaComposerGlass(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
 
-            HStack(spacing: 7) {
+            HStack(spacing: 0) {
                 Button(action: onVoiceCall) {
                     Image(systemName: "headphones")
                         .font(.system(size: 14, weight: .bold))
@@ -352,6 +361,9 @@ struct MessageInput: View {
                                 .fill(Color.gaiaAccentCyan.opacity(0.14))
                         )
                 }
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+                .accessibilityLabel("Voice options")
                 .disabled(isAwaitingApproval)
 
                 Button(action: handlePrimaryAction) {
@@ -372,12 +384,14 @@ struct MessageInput: View {
                     }
                     .frame(width: 34, height: 34)
                 }
-                .accessibilityLabel(composerRunId == nil ? "Send message" : "Stop response")
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+                .accessibilityLabel(composerRunId == nil ? (viewModel.isStartingRun ? "Sending message" : "Send message") : "Stop response")
                 .accessibilityIdentifier(composerRunId == nil ? "chat.composer.send" : "chat.composer.stop")
                 .disabled(((composerRunId == nil) && !canSendMessage) || viewModel.isStartingRun || isAwaitingApproval || voiceInputPending)
             }
-            .padding(.trailing, 7)
-            .padding(.bottom, 7)
+            .padding(.trailing, 2)
+            .padding(.bottom, 2)
         }
     }
 

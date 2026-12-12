@@ -67,6 +67,8 @@ struct ChatVideoReview {
     let newVideoCount: Int
     let draft: MediaReviewDraft
     var largestNewVideoBytes = 0
+    var largestHistoryVideoBytes = 0
+    var duration: Double?
 
     var execution: VideoExecutionMode {
         guard let preferredExecution, capabilities.allowedExecutionModes.contains(preferredExecution) else {
@@ -87,13 +89,29 @@ struct ChatVideoReview {
         canChooseReview && capabilities.reviewModes.contains(draft.mode) ? draft.mode : .auto
     }
 
+    var rangeIssue: String? {
+        guard review == .range else { return nil }
+        if let issue = draft.rangeIssue { return issue }
+        if let duration, let end = draft.endSeconds, end > duration {
+            return "The range must end within this video."
+        }
+        return nil
+    }
+
+    var historyNotice: String? {
+        guard execution == .server, let maximum = capabilities.maxHostedVideoBytes,
+              largestHistoryVideoBytes > maximum else { return nil }
+        let size = Int64(maximum).formatted(.byteCount(style: .decimal))
+        return "Provider processing skips earlier videos larger than \(size)."
+    }
+
     var issue: String? {
         if execution == .server, let maximum = capabilities.maxHostedVideoBytes, largestNewVideoBytes > maximum {
             let size = Int64(maximum).formatted(.byteCount(style: .decimal))
             let action = canChooseExecution ? "Choose GAIA processing or a smaller video." : "Choose a smaller video or a different model."
             return "Provider processing accepts up to \(size) per attached video. \(action)"
         }
-        return review == .range ? draft.rangeIssue : nil
+        return rangeIssue
     }
 
     var options: VideoUnderstandingOptions? {
@@ -115,6 +133,9 @@ struct ChatAudioReview {
 
     var issue: String? {
         guard draft.mode == .range else { return nil }
+        if let end = draft.endSeconds, end > 28_800 {
+            return "The audio range cannot end after 28,800 seconds."
+        }
         if let issue = draft.rangeIssue { return issue }
         if let duration, let end = draft.endSeconds, end > duration {
             return "The range must end within this audio file."

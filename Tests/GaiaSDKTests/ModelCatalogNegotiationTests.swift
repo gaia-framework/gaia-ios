@@ -25,8 +25,8 @@ private final class CatalogTransport: URLProtocol {
                   "maxVideoUploadBytes": 104857600, "future": 9
                 },
                 "videoUnderstanding": {
-                  "allowedExecutionModes": ["client", "server", "future"], "defaultExecutionMode": "client",
-                  "reviewModes": ["auto", "full", "range", "future"], "hostedFileExpirySeconds": 3600
+                  "allowedExecutionModes": ["server", "client", "future", "server"], "defaultExecutionMode": "client",
+                  "reviewModes": ["auto", "full", "range", "future", "full"], "hostedFileExpirySeconds": 3600
                 }
               }
               """#
@@ -71,7 +71,7 @@ final class ModelCatalogNegotiationTests: XCTestCase {
             )
             XCTAssertEqual(models.first?.inputLimits, host == "expanded.test" ? limits : nil)
             let video = ModelVideoUnderstanding(
-                allowedExecutionModes: [.client, .server], defaultExecutionMode: .client,
+                allowedExecutionModes: [.server, .client], defaultExecutionMode: .client,
                 reviewModes: [.auto, .full, .range], hostedFileExpirySeconds: 3600
             )
             XCTAssertEqual(models.first?.videoUnderstanding, host == "expanded.test" ? video : nil)

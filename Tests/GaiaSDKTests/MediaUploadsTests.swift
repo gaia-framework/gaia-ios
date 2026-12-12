@@ -1,8 +1,11 @@
 import Foundation
 @testable import GaiaSDK
+import os
 import XCTest
 
 private final class PartTransport: URLProtocol {
+    static let missingParts = OSAllocatedUnfairLock(initialState: [Int]())
+
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
@@ -27,19 +30,30 @@ private final class PartTransport: URLProtocol {
             ])
             switch host {
             case "unsafe.test": body = #"{"uploadId":"../escape","missingParts":[0]}"#
+            case "newline.test": body = #"{"uploadId":"batch\n","missingParts":[0]}"#
             case "bad-index.test": body = #"{"uploadId":"batch","missingParts":[3]}"#
             case "duplicate.test": body = #"{"uploadId":"batch","missingParts":[2,2]}"#
-            case "resume.test", "cancel.test": body = #"{"uploadId":"batch","missingParts":[2,0]}"#
+            case "cancel.test": body = #"{"uploadId":"batch","missingParts":[2,0]}"#
+            case "resume.test":
+                let missing = Self.missingParts.withLock { $0 }
+                body = #"{"uploadId":"batch","missingParts":\#(missing)}"#
             default: body = #"{"uploadId":"batch","missingParts":[]}"#
             }
-        case "/api/v1/media/uploads/batch/parts/2", "/api/v1/media/uploads/batch/parts/0":
+        case "/api/v1/media/uploads/batch/parts/2", "/api/v1/media/uploads/batch/parts/1",
+             "/api/v1/media/uploads/batch/parts/0":
             XCTAssertEqual(host, "resume.test")
             XCTAssertEqual(request.httpMethod, "PUT")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/octet-stream")
-            XCTAssertEqual(requestData, Data((url.lastPathComponent == "2" ? "ij" : "abcd").utf8))
+            Self.missingParts.withLock { missing in
+                guard let index = missing.first else { return XCTFail("The part was already uploaded") }
+                XCTAssertEqual(url.lastPathComponent, String(index))
+                XCTAssertEqual(requestData, Data(["abcd", "efgh", "ij"][index].utf8))
+                missing.removeFirst()
+            }
             status = 204
         case "/api/v1/media/uploads/batch/complete":
-            XCTAssertTrue(["resume.test", "confirmed.test", "wrong-kind.test"].contains(host ?? ""))
+            XCTAssertTrue(["resume.test", "wrong-kind.test"].contains(host ?? ""))
+            if host == "resume.test" { XCTAssertTrue(Self.missingParts.withLock { $0.isEmpty }) }
             XCTAssertEqual(request.httpMethod, "POST")
             XCTAssertEqual(requestData, Data("{}".utf8))
             let type = host == "wrong-kind.test" ? "video" : "audio"
@@ -83,16 +97,68 @@ final class MediaUploadsTests: XCTestCase {
         try PreparedMediaUpload(name: "sample.wav", mimeType: "audio/wav", data: Data("abcdefghij".utf8), maximumBytes: 10)
     }
 
+    func testPlaybackCopiesUseTheMediaTypeAndLeaveTheStagedBytesIntact() throws {
+        let types = [
+            "video/mp4": "mp4", "audio/mp4": "m4a", "audio/mpeg": "mp3",
+            "audio/webm": "webm", "audio/wav": "wav", "audio/ogg": "ogg",
+        ]
+        let data = Data("private recording".utf8)
+        for (mimeType, ext) in types {
+            let upload = try PreparedMediaUpload(name: "private.txt", mimeType: mimeType, data: data, maximumBytes: data.count)
+            let first = try upload.makePlaybackCopy()
+            defer { try? FileManager.default.removeItem(at: first) }
+            let second = try upload.makePlaybackCopy()
+            defer { try? FileManager.default.removeItem(at: second) }
+            XCTAssertEqual(first.pathExtension, ext)
+            XCTAssertFalse(first.lastPathComponent.contains("private"))
+            XCTAssertNotEqual(first, upload.fileURL)
+            XCTAssertNotEqual(first, second)
+            XCTAssertEqual(try Data(contentsOf: first), data)
+            try Data([0]).write(to: first)
+            try FileManager.default.removeItem(at: first)
+            XCTAssertEqual(try Data(contentsOf: second), data)
+            try FileManager.default.removeItem(at: second)
+            XCTAssertEqual(try Data(contentsOf: upload.fileURL), data)
+        }
+    }
+
+    func testUnsupportedManifestIsRejectedBeforeHashingOrNetworking() async throws {
+        let upload = try PreparedMediaUpload(name: "test.mp4", mimeType: "video/mp4",
+                                             data: Data(repeating: 1, count: 129), maximumBytes: 129)
+        for size in [0, 1, 8 * 1024 * 1024 + 1] {
+            do {
+                _ = try await client("cancel.test").uploadMedia(upload, partBytes: size) { _ in
+                    XCTFail("Should reject the configuration before reading any parts")
+                }
+                XCTFail("Unsupported part size or part count succeeded")
+            } catch PreparedMediaUpload.UploadError.partSize {}
+        }
+    }
+
     func testResumeAfterReselectSendsOnlyMissingPartsIncludingLastShortChunk() async throws {
         actor Events {
             var steps: [PreparedMediaUpload.Progress] = []
             func record(_ progress: PreparedMediaUpload.Progress) { steps.append(progress) }
         }
+        PartTransport.missingParts.withLock { $0 = [1, 2, 0] }
+        let media = client("resume.test")
+        let initial = try sample()
+        let task = Task {
+            try await media.uploadMedia(initial, partBytes: 4) { event in
+                if case .uploading(completed: 1, total: _) = event { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+        }
+        do {
+            _ = try await task.value
+            XCTFail("Expected to stop after confirming one part")
+        } catch is CancellationError {}
+        XCTAssertEqual(PartTransport.missingParts.withLock { $0 }, [2, 0])
+
         let received = Events()
-        let first = try await client("resume.test").uploadMedia(sample(), partBytes: 4) { await received.record($0) }
+        let first = try await media.uploadMedia(sample(), partBytes: 4) { await received.record($0) }
         let steps = await received.steps
         XCTAssertEqual(steps.suffix(3), [.uploading(completed: 1, total: 3), .uploading(completed: 2, total: 3), .finishing])
-        let confirmed = try await client("confirmed.test").uploadMedia(sample(), partBytes: 4)
+        let confirmed = try await media.uploadMedia(sample(), partBytes: 4)
         XCTAssertEqual(first.id, "stable-id")
         XCTAssertEqual(first.id, confirmed.id)
     }
@@ -111,8 +177,29 @@ final class MediaUploadsTests: XCTestCase {
         } catch is CancellationError {}
     }
 
+    func testAccountSwitchDuringCredentialLookupStopsBeforeSendingPart() async throws {
+        let switched = OSAllocatedUnfairLock(initialState: false)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PartTransport.self]
+        let api = GaiaClient(endpoint: URL(string: "https://cancel.test/api/v1")!, session: URLSession(configuration: config),
+            captureSession: {
+                let original = switched.withLock { $0 }
+                return {
+                    if switched.withLock({ $0 }) != original { throw CancellationError() }
+                }
+            }, bearerToken: { url in
+                if url.path.contains("/parts/") { switched.withLock { $0 = true } }
+                return switched.withLock { $0 } ? "replacement" : "fixture"
+            })
+        do {
+            _ = try await api.media.uploadMedia(sample(), partBytes: 4)
+            XCTFail("A replacement account must not receive the original upload")
+        } catch is CancellationError {}
+        XCTAssertTrue(switched.withLock { $0 })
+    }
+
     func testInvalidPartsAndReceiptsFailClosed() async throws {
-        for host in ["unsafe.test", "bad-index.test", "duplicate.test", "wrong-kind.test"] {
+        for host in ["unsafe.test", "newline.test", "bad-index.test", "duplicate.test", "wrong-kind.test"] {
             do {
                 _ = try await client(host).uploadMedia(sample(), partBytes: 4)
                 XCTFail("Unexpected upload success on \(host)")

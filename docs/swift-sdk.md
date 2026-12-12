@@ -4,7 +4,7 @@ The Apple app and external Swift clients use the same source package. The packag
 
 The language-model catalog requests the expanded v1 representation. Check `model.inputModalities` for `video` or `audio` before offering each input. Older servers can return ordinary JSON and omit either modality. In the app, open **+** and choose **Attach MP4**, **Attach audio file**, or **Record audio**. Both file pickers support multiple selections.
 
-Use `model.inputLimits` to check the selected model’s limits for a new message. Saved image references count toward both `maxImages` and `maxAttachments`. Only inline data URLs count toward `maxInlineBytes`, including the prefix and Base64 padding. The recorder stops at the model’s `maxAudioRecordingSeconds` limit. The app checks `maxAudioDurationSeconds` per file when the duration is available. The server verifies decoded audio size. On older catalogs without limits, the app keeps the five-attachment and 24 MiB encoded limits for messages containing audio or video.
+Use `model.inputLimits` to check `maxAttachments` and any per-type limits (`maxImages`, `maxAudioFiles`, `maxVideos`). Saved references count toward both totals. Only inline data URLs count toward `maxInlineBytes`, including the prefix and Base64 padding. On older catalogs without limits, the app keeps the five-attachment and 24 MiB encoded limits for messages containing audio or video.
 
 In a chat without an assigned assistant, use **+ → Choose model** or open **Chat settings → Model**. Switching to a model with different limits keeps your prompt and attachments. If a message no longer fits, switch back or remove attachments to send.
 
@@ -16,7 +16,9 @@ In the app, open a completed watcher and choose **Watch again** to review its se
 
 In either composer, use **+ → Attach audio file**, **Attach MP4**, or **Record audio**. Recording starts when microphone access is available. Tap **Stop recording** to listen before choosing **Attach recording**. Cancel discards the recording. Attachments upload when you send. An interrupted upload can be resumed by sending the draft again.
 
-When the expanded catalog includes `uploadPartBytes` and the corresponding `maxAudioUploadBytes` or `maxVideoUploadBytes`, check the per-file limit before selecting. Create a `PreparedMediaUpload(file:mimeType:maximumBytes:)` off the main actor while the file is accessible. The app stages a private copy in temporary storage, then uploads on send. The SDK hashes each part with SHA-256, sends the manifest and transfers only the missing parts.
+When the catalog provides `uploadPartBytes`, use the corresponding `maxAudioUploadBytes` or `maxVideoUploadBytes` as the per-file limit. Create a `PreparedMediaUpload(file:mimeType:maximumBytes:)` off the main actor while the picker grants access. The SDK stages a private copy, hashes each part with SHA-256 and uploads only missing parts. Pass the advertised part size unchanged. The SDK accepts up to 128 parts of at most 8 MiB each.
+
+For local playback, call `try staged.makePlaybackCopy()` off the main actor. Each call returns a separate temporary file URL with an extension based on the MIME type. Remove the file with `FileManager.default.removeItem(at:)` when the player releases it, including after cancellation or failure. Releasing the last reference to `staged` removes the upload snapshot.
 
 ```swift
 let receipt = try await gaia.media.uploadMedia(staged, partBytes: partBytes) { progress in
@@ -25,17 +27,23 @@ let receipt = try await gaia.media.uploadMedia(staged, partBytes: partBytes) { p
 let item = RunContentItem(type: receipt.type.rawValue, mediaId: receipt.id)
 ```
 
-Cancel the surrounding Swift task to interrupt transfer. Retrying with the same file lets the server reuse confirmed parts while the upload is available, including after relaunch and reselection. Keep each successful GAIA media ID while retrying a batch. The staged file is removed when released. An older model that advertises only `maxVideoUploadBytes` uses `PreparedVideoUpload` and `gaia.media.uploadVideo(_:)` for MP4. Smaller attachments on older catalogs can use inline data URLs.
+Keep each successful media ID when retrying a batch. Signed playback URLs can expire. To interrupt a transfer, cancel the surrounding Swift task. Retry with the same account, deployment, filename, MIME type, bytes and part size. The server can reuse confirmed parts while the upload remains available, even after relaunch and reselection.
 
-For one new audio attachment on models with `audioSegmentSeconds`, use **Audio review → Time range** to set `CreateRunRequest.audioUnderstanding` with a start and end in seconds. Otherwise GAIA reviews the entire recording and automatically splits longer audio. More segments can cost more. A review range still uploads the complete file.
+For signed-in clients, pass a `captureSession` closure to `GaiaClient`. Have it record the current account and deployment and return a check that throws if either changes. Each resumable upload runs the same check after every credential lookup and response, stopping the transfer if a different account signs in.
+
+For older catalogs with only `maxVideoUploadBytes`, use `PreparedVideoUpload` and `gaia.media.uploadVideo(_:)` for MP4. Smaller attachments can use inline data URLs.
+
+The recorder respects `maxAudioRecordingSeconds`. The app checks known durations against `maxAudioDurationSeconds` per file and, on models with `audioSegmentSeconds`, across all new audio. The server verifies decoded audio size.
+
+For one new recording on models with `audioSegmentSeconds`, use **Audio review → Time range** to set `CreateRunRequest.audioUnderstanding`. Enter a start of zero or later and a later end within the recording, up to 28,800 seconds. The complete file still uploads. GAIA automatically splits longer audio into segments. Reviewing more segments can cost more.
 
 **Chat settings → Model → Fast mode** appears when `supportsFastMode` is true. Faster responses cost more. The app only includes `fastMode: true` when the user opts in for the selected model. Fast mode resets on sign-out.
 
 ## Reviewing video
 
-Open **Video review** above the message to choose how an eligible model handles videos. With one new MP4, **Full video** requests samples across the timeline. It can use more tokens and miss brief events. **Time range** accepts decimal seconds from 0 through 86,400, with the end after the start. These options apply only to that message. A range guides analysis and leaves the uploaded file intact.
+Open **Video review** or **Media review** above the message. With one new MP4, **Full video** requests samples across the timeline. It can use more tokens and miss brief events. **Time range** accepts decimal seconds within the clip from 0 through 86,400, with the end after the start. These options apply only to that message. A range guides analysis and leaves the uploaded file intact.
 
-**GAIA** extracts frames and audio for the model. **Provider** sends a temporary copy of each included video, including earlier clips, to the provider. The sheet shows the advertised expiry when available. A choice persists for that model during your signed-in session. The app shows a processing picker only when the catalog offers both options.
+**GAIA** (`.client`) extracts frames and audio for the model. Choosing the provider (`.server`) sends it a temporary copy of each included video, including earlier clips. The sheet shows the advertised expiry when available. A choice persists for that model during your signed-in session. The app shows a processing picker only when the catalog offers both options.
 
 The **Video processing** section in chat settings controls the same preference. When a provider advertises `maxHostedVideoBytes`, the app checks that limit separately for each new video. GAIA replaces oversized videos in history with a note so the conversation can continue. If one is too large, choose GAIA processing when available or pick a smaller file. The app does not silently switch modes.
 

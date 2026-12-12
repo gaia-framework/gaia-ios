@@ -1,8 +1,15 @@
 import GaiaSDK
 import SwiftUI
 
-private extension VideoExecutionMode {
-    var title: String { self == .client ? "GAIA" : "Provider" }
+private extension ChatViewModel {
+    var videoProviderName: String {
+        let provider = imageChatModels.first { $0.id == selectedModel }?.model.provider.lowercased()
+        return provider == "openai" ? "OpenAI" : "Provider"
+    }
+
+    func processorTitle(_ mode: VideoExecutionMode) -> String {
+        mode == .client ? "GAIA" : videoProviderName
+    }
 }
 
 private extension VideoReviewMode {
@@ -30,23 +37,27 @@ struct ChatMediaOptions: View {
             Button {
                 isPresented = true
             } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: 10) {
                     Image(systemName: canReviewVideo ? "film.stack" : "waveform")
+                        .foregroundStyle(Color.accentColor).accessibilityHidden(true)
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 8) {
                             Text(title).fontWeight(.medium)
-                            Spacer(minLength: 0)
                             Text(summary(video, audio)).foregroundStyle(.secondary)
                         }
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(title).fontWeight(.medium)
                             Text(summary(video, audio)).foregroundStyle(.secondary)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    Spacer(minLength: 0)
                     Image(systemName: "chevron.right").foregroundStyle(.tertiary).accessibilityHidden(true)
                 }
                 .font(.subheadline)
+                .multilineTextAlignment(.leading)
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
@@ -57,11 +68,14 @@ struct ChatMediaOptions: View {
             .disabled(chat.isStartingRun || chat.isChangingChatModel)
             .sheet(isPresented: $isPresented) { MediaReviewSheet(chat: chat, title: title) }
         }
-        if video?.execution == .server {
-            Label("The provider gets a temporary copy of every video sent with this turn, including earlier clips.",
+        if let video, video.execution == .server {
+            Label("\(chat.videoProviderName) receives temporary copies of included videos, including earlier clips.",
                   systemImage: "icloud.and.arrow.up")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+            if let notice = video.historyNotice {
+                Label(notice, systemImage: "exclamationmark.triangle").font(.footnote)
+            }
         }
         if let segment = chat.attachmentLimits.catalog?.audioSegmentSeconds, chat.supportsAudio,
            chat.mediaAttachments.contains(where: { $0.kind == .audio && ($0.durationSeconds ?? 0) > Double(segment) }),
@@ -78,7 +92,7 @@ struct ChatMediaOptions: View {
             if video.canChooseReview && (audio == nil || video.review != .auto) {
                 parts.append(video.review == .range ? rangeSummary(video.draft, prefix: "Video") : video.review.title)
             }
-            parts.append(video.execution.title)
+            parts.append(chat.processorTitle(video.execution))
         }
         if let audio {
             parts.append(audio.draft.mode == .range ? rangeSummary(audio.draft, prefix: "Audio") : "Full audio")
@@ -97,6 +111,12 @@ struct ChatMediaOptions: View {
 private struct MediaReviewSheet: View {
     @ObservedObject var chat: ChatViewModel
     let title: String
+    private enum TimeField: Hashable {
+        case start(ChatMediaAttachment.Kind)
+        case end(ChatMediaAttachment.Kind)
+    }
+
+    @FocusState private var editingTime: TimeField?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -113,6 +133,13 @@ private struct MediaReviewSheet: View {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    if case let .start(kind) = editingTime {
+                        Button("Next") { editingTime = .end(kind) }
+                    }
+                    Spacer()
+                    Button("Hide keyboard") { editingTime = nil }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     // Settings apply immediately. An invalid range blocks sending, never dismissal.
                     Button("Done") { dismiss() }
@@ -129,15 +156,10 @@ private struct MediaReviewSheet: View {
                 Text("Full audio").tag(VideoReviewMode.auto)
                 Text("Time range").tag(VideoReviewMode.range)
             }
+            .accessibilityLabel("Audio review")
+            .accessibilityIdentifier("chat.audio.scope")
             if audio.draft.mode == .range {
-                secondsField("Start (seconds)", value: $chat.audioReviewDraft.start)
-                secondsField("End (seconds)", value: $chat.audioReviewDraft.end)
-                if let duration = audio.duration {
-                    LabeledContent("Length (seconds)", value: duration.formatted(.number.precision(.fractionLength(0...2))))
-                }
-                if let issue = audio.issue {
-                    Label(issue, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.orange)
-                }
+                timeRange(.audio, draft: $chat.audioReviewDraft, duration: audio.duration, issue: audio.issue)
             }
         } header: {
             Text("New audio")
@@ -160,14 +182,10 @@ private struct MediaReviewSheet: View {
                     Text(mode.title).tag(mode)
                 }
             }
+            .accessibilityLabel("Video review")
+            .accessibilityIdentifier("chat.video.scope")
             if video.review == .range {
-                secondsField("Start (seconds)", value: $chat.videoReviewDraft.start)
-                secondsField("End (seconds)", value: $chat.videoReviewDraft.end)
-                if let issue = video.draft.rangeIssue {
-                    Label(issue, systemImage: "exclamationmark.triangle")
-                        .font(.footnote)
-                        .foregroundStyle(.orange)
-                }
+                timeRange(.video, draft: $chat.videoReviewDraft, duration: video.duration, issue: video.rangeIssue)
             }
         } header: {
             Text("New video")
@@ -180,12 +198,30 @@ private struct MediaReviewSheet: View {
         }
     }
 
-    private func secondsField(_ title: String, value: Binding<String>) -> some View {
-        LabeledContent(title) {
+    @ViewBuilder private func timeRange(_ kind: ChatMediaAttachment.Kind, draft: Binding<MediaReviewDraft>,
+                                        duration: Double?, issue: String?) -> some View {
+        if let duration {
+            LabeledContent("Duration", value: "\(duration.formatted(.number.precision(.fractionLength(0...3)).rounded(rule: .down))) s")
+                .foregroundStyle(.secondary)
+        }
+        secondsField("Start", kind: kind, field: .start(kind), value: draft.start)
+        secondsField("End", kind: kind, field: .end(kind), value: draft.end)
+        if let issue {
+            Label { Text(issue) } icon: {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }.font(.footnote)
+        }
+    }
+
+    private func secondsField(_ title: String, kind: ChatMediaAttachment.Kind, field: TimeField, value: Binding<String>) -> some View {
+        LabeledContent("\(title) (seconds)") {
             TextField("0.0", text: value)
+                .focused($editingTime, equals: field)
                 .keyboardType(.decimalPad)
+                .monospacedDigit()
                 .multilineTextAlignment(.trailing)
-                .accessibilityLabel(title)
+                .accessibilityLabel("\(kind.rawValue.capitalized) \(title.lowercased()) in seconds")
+                .accessibilityIdentifier("chat.\(kind.rawValue).\(title.lowercased())")
         }
     }
 }
@@ -203,7 +239,7 @@ struct ChatVideoProcessingSection: View {
                     set: { chat.chooseVideoExecution($0) }
                 )) {
                     ForEach(video.capabilities.allowedExecutionModes, id: \.self) { mode in
-                        Text(mode.title).tag(mode)
+                        Text(chat.processorTitle(mode)).tag(mode)
                     }
                 }
                 .accessibilityIdentifier("chat.video.processing")
@@ -214,7 +250,10 @@ struct ChatVideoProcessingSection: View {
                 }
             }
             if video.execution == .server {
-                Text("The provider receives a temporary copy of each included video, including videos from earlier messages.")
+                Text("\(chat.videoProviderName) receives a temporary copy of each included video, including videos from earlier messages.")
+                if let notice = video.historyNotice {
+                    Label(notice, systemImage: "exclamationmark.triangle").font(.footnote)
+                }
                 if let maxBytes = video.capabilities.maxHostedVideoBytes {
                     let size = Int64(maxBytes).formatted(.byteCount(style: .decimal))
                     LabeledContent("Maximum per video", value: size)
@@ -226,7 +265,7 @@ struct ChatVideoProcessingSection: View {
                 }
                 if let seconds = video.capabilities.hostedFileExpirySeconds {
                     let interval = Duration.seconds(seconds).formatted(.units(allowed: [.days, .hours, .minutes, .seconds]))
-                    Text("Provider copies expire after \(interval).")
+                    Text("Temporary copies expire after \(interval).")
                 }
             } else {
                 Text("GAIA sends selected frames and audio to the model. The original video stays in GAIA.")
@@ -235,7 +274,7 @@ struct ChatVideoProcessingSection: View {
             Text("Video processing")
         } footer: {
             if video.canChooseExecution {
-                Text("Default for this model is \(video.capabilities.defaultExecutionMode.title). Your choice is remembered for this model until you sign out.")
+                Text("Default for this model is \(chat.processorTitle(video.capabilities.defaultExecutionMode)). Your choice is remembered for this model until you sign out.")
             }
         }
     }

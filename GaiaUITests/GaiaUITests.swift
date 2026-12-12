@@ -350,9 +350,10 @@ final class WebSourcesNativeUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Draft text message"].exists)
         share.tap()
         let sheet = app.otherElements["ActivityListView"]
-        XCTAssertTrue(sheet.waitForExistence(timeout: 8))
+        XCTAssertTrue(sheet.waitForExistence(timeout: 15))
+        // The system share extension loads its preview separately on a cold simulator.
         let preview = sheet.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "remains unchanged.")).firstMatch
-        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertTrue(preview.waitForExistence(timeout: 15))
     }
 
     private func openSources() {
@@ -2518,6 +2519,50 @@ final class GaiaPresentationReviewTests: XCTestCase {
         #else
         throw XCTSkip("Requires the Xcode 27 VoiceOver automation SDK")
         #endif
+    }
+
+    /// A signed-in catalog with an audio and video model. No recording, upload or run is started.
+    func testMediaComposerControlsAndVoiceOver() throws {
+        guard let model = ProcessInfo.processInfo.environment["GAIA_UI_MEDIA_MODEL"], !model.isEmpty else {
+            throw XCTSkip("Choose an advertised audio and video model for the signed-in review")
+        }
+        tap("New chat")
+        let menu = app.descendants(matching: .any).matching(identifier: "chat.composer.actions").firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 8))
+        menu.tap()
+        tap("Choose model")
+        let choice = app.buttons["chat.model." + model]
+        XCTAssertTrue(choice.waitForExistence(timeout: 10))
+        choice.tap()
+        XCTAssertTrue(choice.waitForNonExistence(timeout: 5))
+        let text = app.textFields["chat.composer"]
+        let prompt = "What changed?"
+        text.tap()
+        text.typeText(prompt)
+        menu.tap()
+        for title in ["Attach audio file", "Attach MP4", "Record audio"] {
+            let action = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+            XCTAssertTrue(action.waitForExistence(timeout: 5))
+            XCTAssertTrue(action.isEnabled)
+        }
+        tap("Expand composer")
+        let expanded = app.buttons["chat.expanded.model"]
+        XCTAssertTrue(expanded.waitForExistence(timeout: 5))
+        XCTAssertTrue(expanded.label.hasPrefix("Choose model, ") && expanded.label.count > "Choose model, ".count)
+        let editor = app.textViews["chat.expanded.message"]
+        XCTAssertEqual(editor.value as? String, prompt)
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, *) {
+            let service = XCUIDevice.shared.voiceOverService
+            try service.enable()
+            defer { try? service.disable() }
+            expanded.tap()
+            let speech = try service.currentSpeech().utterance
+            XCTAssertTrue(speech.contains("Choose model"), "VoiceOver should announce the model chooser")
+        }
+        #endif
+        tap("Done")
+        XCTAssertEqual(text.value as? String, prompt)
     }
 
     func testPlusMenuOpensDraftWithLiteralChatInput() throws {

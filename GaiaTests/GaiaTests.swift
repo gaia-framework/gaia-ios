@@ -3350,3 +3350,89 @@ final class WorkflowExecutionDetailsTests: XCTestCase {
         XCTAssertNotNil(recovered.children)
     }
 }
+
+@MainActor
+final class ChatAttachmentRecordingTests: XCTestCase {
+    func testDismissedPreviewKeepsPendingAndConfirmedClipsPlayable() async throws {
+        let bytes = Data([1, 2, 3, 4])
+        let file = try PreparedMediaUpload(name: "Test video.mp4", mimeType: "video/mp4", data: bytes, maximumBytes: 4)
+        var clip = ChatMediaAttachment(name: file.name, data: Data(), kind: .video,
+                                       mimeType: file.mimeType, pendingUpload: file)
+        let first = try await clip.preparePreview()
+        defer { MediaPlaybackFiles.remove(first) }
+        XCTAssertEqual(try Data(contentsOf: first), bytes)
+        MediaPlaybackFiles.remove(first)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: first.path))
+
+        clip.recordUpload(mediaID: "fixture")
+        let second = try await clip.preparePreview()
+        defer { MediaPlaybackFiles.remove(second) }
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(second.pathExtension, "mp4")
+        XCTAssertEqual(try Data(contentsOf: second), bytes)
+        XCTAssertEqual(clip.uploadedMediaID, "fixture")
+        XCTAssertNil(clip.pendingUpload)
+
+        let inline = ChatMediaAttachment(name: "Inline", data: bytes, kind: .audio, mimeType: "audio/wav")
+        let third = try await inline.preparePreview()
+        defer { MediaPlaybackFiles.remove(third) }
+        XCTAssertEqual(third.pathExtension, "wav")
+        XCTAssertEqual(try Data(contentsOf: third), bytes)
+    }
+
+    func testReturningFromSettingsRequiresAnExplicitStart() async {
+        let recording = ChatAttachmentRecording()
+        await recording.start(maximumSeconds: 30) { false }
+        XCTAssertEqual(recording.phase, .permissionDenied)
+        recording.permissionRestored()
+        guard case .unavailable = recording.phase else {
+            return XCTFail("Restoring permission must leave the microphone off.")
+        }
+        XCTAssertNil(recording.recordedURL)
+        recording.retry()
+        XCTAssertEqual(recording.phase, .opening)
+        await recording.start(maximumSeconds: 30) { false }
+        XCTAssertEqual(recording.phase, .permissionDenied)
+    }
+
+    func testLatePermissionDoesNotStartAfterInterruptionOrDismissal() async {
+        let interrupted = ChatAttachmentRecording()
+        await interrupted.start(maximumSeconds: 30) {
+            interrupted.interrupt()
+            return true
+        }
+        guard case .unavailable = interrupted.phase else {
+            return XCTFail("The interrupted request requires an explicit retry.")
+        }
+        XCTAssertNil(interrupted.recordedURL)
+        let dismissed = ChatAttachmentRecording()
+        await dismissed.start(maximumSeconds: 30) {
+            dismissed.discard()
+            return true
+        }
+        dismissed.interrupt()
+        dismissed.retry()
+        XCTAssertEqual(dismissed.phase, .discarded)
+        XCTAssertNil(dismissed.recordedURL)
+        XCTAssertFalse(dismissed.isPlaying)
+    }
+
+    func testAudioLossStopsPlaybackButChangingOurCategoryDoesNot() {
+        func routeChange(_ reason: AVAudioSession.RouteChangeReason) -> Notification {
+            Notification(name: AVAudioSession.routeChangeNotification,
+                         userInfo: [AVAudioSessionRouteChangeReasonKey: NSNumber(value: reason.rawValue)])
+        }
+        func interruption(_ type: AVAudioSession.InterruptionType) -> Notification {
+            Notification(name: AVAudioSession.interruptionNotification,
+                         userInfo: [AVAudioSessionInterruptionTypeKey: NSNumber(value: type.rawValue)])
+        }
+        XCTAssertTrue(ChatAudioInterruption.shouldStop(interruption(.began)))
+        XCTAssertFalse(ChatAudioInterruption.shouldStop(interruption(.ended)))
+        XCTAssertFalse(ChatAudioInterruption.shouldStop(routeChange(.categoryChange)))
+        XCTAssertFalse(ChatAudioInterruption.shouldStop(routeChange(.newDeviceAvailable)))
+        XCTAssertTrue(ChatAudioInterruption.shouldStop(routeChange(.oldDeviceUnavailable)))
+        XCTAssertTrue(ChatAudioInterruption.shouldStop(routeChange(.noSuitableRouteForCategory)))
+        XCTAssertTrue(ChatAudioInterruption.shouldStop(Notification(name: AVAudioSession.mediaServicesWereLostNotification)))
+        XCTAssertTrue(ChatAudioInterruption.shouldStop(Notification(name: AVAudioSession.mediaServicesWereResetNotification)))
+    }
+}

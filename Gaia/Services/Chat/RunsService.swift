@@ -108,6 +108,7 @@ final class RunsService: RunsClient, RunServing, RunStatusServing, @unchecked Se
         )
         request.place(on: options.computerId, retaining: options.workspaceIds)
         let run = try await createRun(request)
+        guard run.conversationId == conversationId, !run.runId.isEmpty else { throw NetworkError.invalidResponse }
 
         log("Created run", [
             "runId": run.runId,

@@ -1,54 +1,75 @@
 import AVFoundation
+import Combine
 import SwiftUI
 import UIKit
 
 struct ChatRecordingSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ObservedObject var chat: ChatViewModel
     @StateObject private var recording = ChatAttachmentRecording()
-    @State private var preview: NativeVoiceRecordingPlayback?
     @State private var attaching = false
     @State private var importIssue: String?
+
+    private var canStart: Bool { scenePhase == .active && recording.phase == .opening }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    if let error = recording.error {
-                        Text(error)
-                        if AVAudioApplication.shared.recordPermission == .denied,
-                           let settings = URL(string: UIApplication.openSettingsURLString) {
-                            Link("Open Settings", destination: settings).frame(minHeight: 44)
-                        }
-                    } else if recording.started {
-                        if recording.finished {
-                            reviewControls
-                        } else {
-                            recordingControls
-                        }
-                    } else {
+                    switch recording.phase {
+                    case .opening:
                         ProgressView("Opening microphone…")
+                    case .permissionDenied:
+                        Label("Microphone access is off", systemImage: "mic.slash").font(.headline)
+                        Text("Allow microphone access in Settings to record an audio attachment.")
+                        if let settings = URL(string: UIApplication.openSettingsURLString) {
+                            Link("Open Settings", destination: settings)
+                                .frame(minHeight: 44)
+                                .accessibilityIdentifier("chat.record.settings")
+                        }
+                    case .unavailable(let reason):
+                        Text(reason)
+                        Button("Start recording", systemImage: "mic", action: recording.retry)
+                            .buttonStyle(.borderedProminent)
+                            .accessibilityIdentifier("chat.record.retry")
+                    case .recording(let start, let limit):
+                        recordingControls(start: start, limit: limit)
+                    case .review(let duration, let interrupted):
+                        reviewControls(duration: duration, interrupted: interrupted)
+                    case .discarded:
+                        EmptyView()
                     }
                 }
                 .multilineTextAlignment(.center)
+                .lineLimit(nil)
                 .controlSize(.large)
+                .frame(maxWidth: 480)
                 .frame(maxWidth: .infinity)
                 .padding()
             }
             .scrollBounceBehavior(.basedOnSize)
             .navigationTitle("Record audio")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(attaching) } }
-            .task {
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: cancel)
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(attaching)
+                }
+            }
+            .task(id: canStart) { @MainActor in
+                guard canStart else { return }
+                chat.stopReadAloud()
                 VoiceRecordingPlayer.stopCurrent()
                 await recording.start(maximumSeconds: chat.attachmentLimits.recordingSeconds)
             }
             .task(id: attaching) { @MainActor in
                 guard attaching else { return }
                 defer { attaching = false }
-                guard let url = recording.finish() else {
-                    importIssue = recording.error ?? "This recording is unavailable. Cancel and record again."
+                guard let url = recording.recordedURL else {
+                    importIssue = "This recording is unavailable. Cancel and record again."
                     return
                 }
                 let imported = await chat.importMedia([url], kind: .audio)
@@ -58,55 +79,71 @@ struct ChatRecordingSheet: View {
                 }
             }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .background {
-                    stopPreview()
-                    if recording.started && !recording.finished { _ = recording.finish() }
+                if phase == .background { recording.interrupt() }
+                if phase == .active, AVAudioApplication.shared.recordPermission == .granted {
+                    recording.permissionRestored()
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification).receive(on: DispatchQueue.main)) { note in
-                if let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                   type == AVAudioSession.InterruptionType.began.rawValue {
-                    stopPreview()
-                    if recording.started && !recording.finished { _ = recording.finish() }
-                }
-            }
-            .onDisappear {
-                stopPreview()
+            .onReceive(ChatAudioInterruption.events) { _ in recording.interrupt() }
+            .onReceive(NotificationCenter.default.publisher(for: .gaiaSessionEnding)) { _ in
                 recording.discard()
+                dismiss()
             }
+            .onDisappear { recording.discard() }
         }
         .interactiveDismissDisabled(attaching)
-        .presentationDetents([.medium, .large])
+        .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         .presentationDragIndicator(.visible)
+        .accessibilityAction(.escape, cancel)
     }
 
-    private var recordingControls: some View {
+    private func cancel() {
+        guard !attaching else { return }
+        recording.discard()
+        dismiss()
+    }
+
+    private func recordingControls(start: Date, limit: Int) -> some View {
         Group {
             Label("Recording audio", systemImage: "waveform").font(.headline)
-            Text(recording.startTime, style: .timer)
+            Text(start, style: .timer)
                 .font(.largeTitle.monospacedDigit())
-            let limit = Duration.seconds(chat.attachmentLimits.recordingSeconds)
-                .formatted(.units(allowed: [.minutes, .seconds]))
-            Text("Recording stops after \(limit).").font(.footnote).foregroundStyle(.secondary)
-            Button("Stop recording", systemImage: "stop.fill") {
-                _ = recording.finish()
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(.red)
-            .accessibilityIdentifier("chat.record.stop")
+                .accessibilityIdentifier("chat.record.elapsed")
+            let length = Duration.seconds(limit).formatted(.units(allowed: [.minutes, .seconds]))
+            Text("Recording stops after \(length).").font(.footnote).foregroundStyle(.secondary)
+            Button("Stop recording", systemImage: "stop.fill") { recording.finish() }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+                .accessibilityIdentifier("chat.record.stop")
         }
     }
 
-    private var reviewControls: some View {
+    private func reviewControls(duration: TimeInterval, interrupted: Bool) -> some View {
         Group {
-            Label("Recording ready", systemImage: "waveform").font(.headline)
-            if let importIssue { Text(importIssue).font(.footnote).foregroundStyle(.secondary) }
-            Button(preview == nil ? "Play recording" : "Stop playback",
-                   systemImage: preview == nil ? "play.fill" : "stop.fill", action: togglePreview)
-                .buttonStyle(.bordered)
-                .disabled(attaching)
+            Label(interrupted ? "Recording interrupted" : "Recording ready", systemImage: "waveform")
+                .font(.headline)
+            Text(Duration.seconds(duration).formatted(.time(pattern: .minuteSecond)))
+                .font(.title.monospacedDigit())
+                .accessibilityLabel(Duration.seconds(duration).formatted(.units(
+                    allowed: [.minutes, .seconds], width: .wide)))
+            if interrupted {
+                Text("Listen to the saved portion before attaching it.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if let issue = importIssue ?? recording.playbackIssue {
+                Text(issue).font(.footnote).foregroundStyle(.secondary)
+            }
+            Button(recording.isPlaying ? "Stop playback" : "Play recording",
+                   systemImage: recording.isPlaying ? "stop.fill" : "play.fill") {
+                importIssue = nil
+                recording.togglePreview()
+            }
+            .buttonStyle(.bordered)
+            .disabled(attaching)
+            .accessibilityIdentifier("chat.record.preview")
             Button(attaching ? "Attaching…" : "Attach recording") {
-                stopPreview()
+                recording.stopPreview()
+                importIssue = nil
                 attaching = true
             }
             .buttonStyle(.borderedProminent)
@@ -114,45 +151,71 @@ struct ChatRecordingSheet: View {
             .accessibilityIdentifier("chat.record.attach")
         }
     }
+}
 
-    private func togglePreview() {
-        guard preview == nil else { stopPreview(); return }
-        guard !VoiceSessionManager.hasActiveCall else {
-            importIssue = "End the voice call before playing the recording."
-            return
-        }
-        guard let url = recording.finish() else { return }
-        importIssue = nil
-        preview = NativeVoiceRecordingPlayback(url: url, finished: stopPreview) { _ in
-            stopPreview()
-            importIssue = "Couldn’t play this recording. Try recording again."
-        }
-        preview?.play()
+/// Only loss of an audio route should stop playback. Changing our own category also posts a route change.
+enum ChatAudioInterruption {
+    static var events: some Publisher<Notification, Never> {
+        let center = NotificationCenter.default
+        return Publishers.MergeMany([
+            center.publisher(for: AVAudioSession.interruptionNotification),
+            center.publisher(for: AVAudioSession.routeChangeNotification),
+            center.publisher(for: AVAudioSession.mediaServicesWereLostNotification),
+            center.publisher(for: AVAudioSession.mediaServicesWereResetNotification)
+        ]).filter(shouldStop).receive(on: DispatchQueue.main)
     }
 
-    private func stopPreview() {
-        preview?.stop()
-        preview = nil
+    static func shouldStop(_ note: Notification) -> Bool {
+        switch note.name {
+        case AVAudioSession.interruptionNotification:
+            return note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue
+        case AVAudioSession.routeChangeNotification:
+            guard let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt else { return false }
+            return reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+                || reason == AVAudioSession.RouteChangeReason.noSuitableRouteForCategory.rawValue
+        default:
+            return note.name == AVAudioSession.mediaServicesWereLostNotification
+                || note.name == AVAudioSession.mediaServicesWereResetNotification
+        }
     }
 }
 
 @MainActor
-private final class ChatAttachmentRecording: NSObject, ObservableObject, AVAudioRecorderDelegate {
-    @Published private(set) var started = false
-    @Published private(set) var finished = false
-    @Published private(set) var startTime = Date()
-    @Published private(set) var error: String?
+final class ChatAttachmentRecording: NSObject, ObservableObject, AVAudioRecorderDelegate, AVAudioPlayerDelegate {
+    enum Phase: Equatable {
+        case opening
+        case permissionDenied
+        case unavailable(String)
+        case recording(start: Date, limit: Int)
+        case review(duration: TimeInterval, interrupted: Bool)
+        case discarded
+    }
+
+    @Published private(set) var phase: Phase = .opening
+    @Published private(set) var playbackIssue: String?
+    @Published private var preview: AVAudioPlayer?
     private var recorder: AVAudioRecorder?
     private var directory: URL?
     private var ownsSession = false
     private var previousSession: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)?
 
-    func start(maximumSeconds: Int) async {
-        guard !VoiceSessionManager.hasActiveCall else { error = "End the voice call before recording an attachment."; return }
-        let allowed = await AVAudioApplication.requestRecordPermission()
-        guard !Task.isCancelled else { return }
-        guard allowed else { error = "Allow microphone access in Settings to record an audio attachment."; return }
-        guard !VoiceSessionManager.hasActiveCall else { error = "End the voice call before recording an attachment."; return }
+    var isPlaying: Bool { preview != nil }
+    var recordedURL: URL? {
+        guard case .review = phase else { return nil }
+        return directory?.appendingPathComponent("Recording.m4a")
+    }
+
+    func start(maximumSeconds: Int, requestPermission: () async -> Bool = {
+        await AVAudioApplication.requestRecordPermission()
+    }) async {
+        guard phase == .opening, !Task.isCancelled else { return }
+        let busy = "End the voice call before recording an attachment."
+        guard !VoiceSessionManager.hasActiveCall else { phase = .unavailable(busy); return }
+        let allowed = await requestPermission()
+        // The system prompt may return after dismissal, backgrounding or an interruption.
+        guard phase == .opening, !Task.isCancelled else { return }
+        guard allowed else { phase = .permissionDenied; return }
+        guard !VoiceSessionManager.hasActiveCall else { phase = .unavailable(busy); return }
         do {
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -171,30 +234,84 @@ private final class ChatAttachmentRecording: NSObject, ObservableObject, AVAudio
             recorder = device
             device.delegate = self
             guard device.record(forDuration: TimeInterval(maximumSeconds)) else { throw CocoaError(.fileWriteUnknown) }
-            startTime = Date()
-            started = true
+            phase = .recording(start: Date(), limit: maximumSeconds)
         } catch {
-            discard()
-            self.error = "Couldn’t start the microphone. Check microphone access and try again."
+            fail("Couldn’t start the microphone. Check microphone access and try again.")
         }
     }
 
-    func finish() -> URL? {
-        guard let recorder else { return nil }
+    func permissionRestored() {
+        guard phase == .permissionDenied else { return }
+        phase = .unavailable("Microphone access is on.")
+    }
+
+    func retry() {
+        guard case .unavailable = phase else { return }
+        phase = .opening
+    }
+
+    func interrupt() {
+        stopPreview()
+        if phase == .opening {
+            phase = .unavailable("Microphone access was interrupted.")
+        } else {
+            finish(interrupted: true)
+        }
+    }
+
+    func finish(interrupted: Bool = false) {
+        guard case .recording = phase, let recorder else { return }
         recorder.delegate = nil
         recorder.stop()
-        finished = true
+        self.recorder = nil
         releaseSession()
-        return recorder.url
+        guard let file = try? AVAudioFile(forReading: recorder.url),
+              file.length > 0, file.processingFormat.sampleRate > 0 else {
+            fail("No audio was saved. Try recording again.")
+            return
+        }
+        phase = .review(duration: Double(file.length) / file.processingFormat.sampleRate, interrupted: interrupted)
+    }
+
+    func togglePreview() {
+        guard preview == nil else { stopPreview(); return }
+        guard let url = recordedURL else { return }
+        guard !VoiceSessionManager.hasActiveCall else {
+            playbackIssue = "End the voice call before playing the recording."
+            return
+        }
+        playbackIssue = nil
+        VoiceRecordingPlayer.stopCurrent()
+        do {
+            let player = try AVAudioPlayer(contentsOf: url)
+            player.delegate = self
+            guard player.play() else { throw CocoaError(.fileReadUnknown) }
+            preview = player
+        } catch {
+            playbackIssue = "Couldn’t play this recording. Try again."
+        }
+    }
+
+    func stopPreview() {
+        preview?.delegate = nil
+        preview?.stop()
+        preview = nil
     }
 
     func discard() {
+        phase = .discarded
+        stopPreview()
         recorder?.delegate = nil
         recorder?.stop()
         recorder = nil
         releaseSession()
         if let directory { try? FileManager.default.removeItem(at: directory) }
         directory = nil
+    }
+
+    private func fail(_ reason: String) {
+        discard()
+        phase = .unavailable(reason)
     }
 
     private func releaseSession() {
@@ -210,19 +327,28 @@ private final class ChatAttachmentRecording: NSObject, ObservableObject, AVAudio
     nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
         let recordingURL = recorder.url
         Task { @MainActor [weak self] in
-            guard let self, self.recorder?.url == recordingURL, self.recorder?.delegate === self else { return }
-            self.finished = true
-            self.releaseSession()
-            if !flag { self.error = "Recording was interrupted. Cancel and record again." }
+            guard let self, self.recorder?.url == recordingURL else { return }
+            self.finish(interrupted: !flag)
         }
     }
 
     nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
         let recordingURL = recorder.url
         Task { @MainActor [weak self] in
-            guard let self, self.recorder?.url == recordingURL, self.recorder?.delegate === self else { return }
-            self.discard()
-            self.error = "Couldn’t save this recording. Cancel and try again."
+            guard let self, self.recorder?.url == recordingURL else { return }
+            self.fail("Couldn’t save this recording. Try again.")
         }
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        Task { @MainActor [weak self, weak player] in
+            guard let self, let player, self.preview === player else { return }
+            self.stopPreview()
+            if !flag { self.playbackIssue = "Couldn’t play this recording. Try again." }
+        }
+    }
+
+    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        audioPlayerDidFinishPlaying(player, successfully: false)
     }
 }

@@ -89,13 +89,25 @@ class ChatViewModel: ObservableObject {
     var videoProcessing: ChatVideoReview? {
         guard supportsVideo, let capabilities = selectedCatalogModel?.videoUnderstanding else { return nil }
         let videos = mediaAttachments.filter { $0.kind == .video }
+        // GAIA fills remaining video slots from the newest end of user history.
+        var remaining = (attachmentLimits.catalog?.maxVideos ?? Int.max) - videos.count
+        var previous = 0
+        history: for message in messages.reversed() where message.isUser {
+            for item in message.content.reversed() where item.type == "video" {
+                guard remaining > 0 else { break history }
+                previous = max(previous, item.fileSize ?? 0)
+                remaining -= 1
+            }
+        }
         let authority = OAuthCredentialState.shared.currentAuthority
         return ChatVideoReview(
             capabilities: capabilities,
             preferredExecution: modelPreferences.choice(for: selectedModel, authority: authority),
             newVideoCount: videos.count,
             draft: videoReviewDraft,
-            largestNewVideoBytes: videos.map(\.byteCount).max() ?? 0
+            largestNewVideoBytes: videos.map(\.byteCount).max() ?? 0,
+            largestHistoryVideoBytes: previous,
+            duration: videos.count == 1 ? videos.first?.durationSeconds : nil
         )
     }
 
@@ -154,7 +166,8 @@ class ChatViewModel: ObservableObject {
     }
 
     func canAttach(_ kind: ChatMediaAttachment.Kind? = nil) -> Bool {
-        !isImportingMedia && !isStartingRun && attachmentCountIssue(adding: kind, count: 1) == nil
+        if let kind, !modalities.contains(kind.rawValue) { return false }
+        return !isImportingMedia && !isStartingRun && attachmentCountIssue(adding: kind, count: 1) == nil
     }
 
     func addPhotos(_ images: [UIImage]) {
@@ -1178,6 +1191,7 @@ class ChatViewModel: ObservableObject {
         let selection = paintedDraft?.selection
         guard let attached = preparePhotos() else { return }
         let clips = mediaAttachments
+        let clipIDs = clips.map(\.id)
         let videoOptions = videoOptionsForRun
         let limits = attachmentLimits
         let audioOptions = audioReview?.options
@@ -1206,8 +1220,8 @@ class ChatViewModel: ObservableObject {
         let userMessage = normalizedDraftText
         let imagesToProcess = selectedImages
         let savedImages = savedImageReferences
-        let hadExistingConversation = chatId != nil
-        let waitForReceipt = selection != nil || !clips.isEmpty
+        let initialChatID = chatId
+        let waitForReceipt = selection != nil || !clipIDs.isEmpty
         let title = userMessage.isEmpty ? (clips.first?.kind.title ?? "Image attachment") : String(userMessage.prefix(20))
         isStartingRun = true
         reasoningText = ""
@@ -1216,8 +1230,7 @@ class ChatViewModel: ObservableObject {
         var localContent = savedImages.map(\.messageContent)
         if let selection { localContent[0].editSelection = SentImageSelection(maskMediaId: selection.maskMediaId) }
         chatMessage.content.append(contentsOf: localContent)
-        chatMessage.content += clips.map { $0.localContent }
-        messages.append(chatMessage)
+        if clipIDs.isEmpty { messages.append(chatMessage) }
         
         if !waitForReceipt {
             selectedImages.removeAll()
@@ -1230,11 +1243,11 @@ class ChatViewModel: ObservableObject {
         
         let generation = beginRunObservation()
         runTask = Task {
-            var runAccepted = false
+            var acceptedRun: CreateRunResponse?
             let placeholderId = UUID().uuidString
             defer {
                 if generation == runGeneration { runTask = nil }
-                if waitForReceipt && !runAccepted {
+                if waitForReceipt && acceptedRun == nil {
                     messages.removeAll { $0.id == chatMessage.id || $0.id == placeholderId }
                 }
             }
@@ -1242,6 +1255,12 @@ class ChatViewModel: ObservableObject {
                 var localConversationTitle = title
                 var localConversationCreatedAt: String?
                 let selectedAssistant = draftAssistant
+                // Keep a cancelled first upload in the composer without creating an empty conversation.
+                let media = try await prepareRunMedia(
+                    clipIDs, limits: limits,
+                    generation: generation, conversationID: initialChatID, authority: authority
+                )
+                guard isObservingChat, generation == runGeneration, !Task.isCancelled else { return }
 
                 if let selectedAssistant {
                     activeAssistant = selectedAssistant
@@ -1279,7 +1298,7 @@ class ChatViewModel: ObservableObject {
                     return
                 }
 
-                if !hadExistingConversation && !waitForReceipt {
+                if initialChatID == nil && !waitForReceipt {
                     emitLocalUserActivity(
                         conversationId: chatId,
                         title: localConversationTitle,
@@ -1308,24 +1327,32 @@ class ChatViewModel: ObservableObject {
                             userInfo: [NSLocalizedDescriptionKey: "The selected images or available editors changed. Review your draft and try again."])
                     }
                 }
-                let media = try await prepareRunMedia(
-                    clips, limits: limits,
-                    generation: generation, conversationID: chatId, authority: authority
-                )
                 guard acceptsRunUpdate(generation, conversationId: chatId) else { return }
+                if !clipIDs.isEmpty {
+                    guard selectedModel == runModel, mediaAttachments.map(\.id) == clipIDs,
+                          OAuthCredentialState.shared.currentAuthority == authority else {
+                        isStartingRun = false
+                        errorMessage = "The model or attachments changed. Review your draft and try again."
+                        return
+                    }
+                    chatMessage.content += mediaAttachments.map(\.localContent)
+                    messages.append(chatMessage)
+                }
                 messages.append(ChatMessage(id: placeholderId, message: "", isUser: false, content: [], isPending: true))
                 let saved = savedImages.map(\.runContent)
                 var handlers = makeRunStreamHandlers(placeholderId: placeholderId, conversationId: chatId)
                 if waitForReceipt {
                     let handleCreated = handlers.onRunCreated
+                    let needsMediaIDs = media.contains { $0.mediaId == nil }
                     handlers.onRunCreated = { [weak self] receipt in
+                        guard acceptedRun == nil else { return }
                         await handleCreated?(receipt)
                         guard let self, self.acceptsRunUpdate(generation, conversationId: receipt.conversationId) else { return }
-                        runAccepted = true
-                        if !clips.isEmpty {
-                            self.loadSentMediaMessage(localID: chatMessage.id, receipt: receipt)
-                            let ids = Set(clips.map(\.id))
-                            self.mediaAttachments.removeAll { ids.contains($0.id) }
+                        acceptedRun = receipt
+                        if !clipIDs.isEmpty {
+                            self.updateMessage(id: chatMessage.id) { $0.backendMessageId = receipt.triggerMessageId }
+                            if needsMediaIDs { self.loadSentMediaMessage(localID: chatMessage.id, receipt: receipt) }
+                            self.mediaAttachments.removeAll { clipIDs.contains($0.id) }
                         }
                         self.emitLocalUserActivity(conversationId: chatId, title: localConversationTitle,
                                                    createdAt: localConversationCreatedAt, onLocalUserActivity: onLocalUserActivity)
@@ -1362,10 +1389,10 @@ class ChatViewModel: ObservableObject {
                 if let streamResponse {
                     retainedWorkspaceId = nil
                     handleStreamCompletion(streamResponse, placeholderId: placeholderId, conversationId: chatId)
-                    if !clips.isEmpty && runAccepted && streamResponse.finalStatus == .completed,
+                    if let acceptedRun, streamResponse.finalStatus == .completed, media.contains(where: { $0.mediaId == nil }),
                        messages.contains(where: { $0.id == chatMessage.id }) {
-                        // The persisted user message carries the media ID needed to play the clip.
-                        try? await refreshMessages(chatId: chatId, requiringRunGeneration: generation)
+                        // Retry inline media lookup without letting stale history replace the streamed answer.
+                        loadSentMediaMessage(localID: chatMessage.id, receipt: acceptedRun)
                     }
                 }
 
@@ -1374,7 +1401,7 @@ class ChatViewModel: ObservableObject {
                 self.isStartingRun = false
                 if error is CancellationError && pausedUploadID != nil { return }
                 self.errorMessage = error.localizedDescription
-                if waitForReceipt && !runAccepted { return }
+                if waitForReceipt && acceptedRun == nil { return }
                 print("Error sending message: \(error.localizedDescription)")
                 if let lastAssistantIndex = self.messages.lastIndex(where: { !$0.isUser }) {
                     self.messages[lastAssistantIndex].isPending = false
@@ -1608,15 +1635,18 @@ class ChatViewModel: ObservableObject {
     }
     
     func cancelMediaUpload() {
-        pausedUploadID = mediaUpload?.fileID
+        guard let mediaUpload else { return }
+        pausedUploadID = mediaUpload.fileID
         uploadTask?.cancel()
     }
 
     private func prepareRunMedia(
-        _ clips: [ChatMediaAttachment], limits: ChatAttachmentLimits,
-        generation: UUID, conversationID: String, authority: UUID
+        _ clipIDs: [UUID], limits: ChatAttachmentLimits,
+        generation: UUID, conversationID: String?, authority: UUID
     ) async throws -> [RunContentItem] {
-        guard !clips.isEmpty else { return [] }
+        guard !clipIDs.isEmpty else { return [] }
+        let clips = mediaAttachments
+        guard clips.map(\.id) == clipIDs else { throw CancellationError() }
         pausedUploadID = nil
         let count = clips.filter(limits.needsUpload).count
         var number = 0
@@ -1629,7 +1659,7 @@ class ChatViewModel: ObservableObject {
 
         func verifyDraft() throws {
             try Task.checkCancellation()
-            guard acceptsRunUpdate(generation, conversationId: conversationID),
+            guard isObservingChat, generation == runGeneration, conversationID == chatId,
                   OAuthCredentialState.shared.currentAuthority == authority else { throw CancellationError() }
         }
 
@@ -1656,7 +1686,7 @@ class ChatViewModel: ObservableObject {
                 if let index = mediaAttachments.firstIndex(where: { $0.id == clip.id }) {
                     mediaAttachments[index] = clip
                 }
-                guard !task.isCancelled else { throw CancellationError() }
+                guard !task.isCancelled, pausedUploadID == nil else { throw CancellationError() }
             }
             guard let item = clip.runContent else { throw NetworkError.invalidResponse }
             content.append(item)
@@ -1839,15 +1869,17 @@ class ChatViewModel: ObservableObject {
     }
 
     func loadSentMediaMessage(localID: String, receipt: CreateRunResponse) {
-        guard let messageService, let triggerID = receipt.triggerMessageId, !triggerID.isEmpty,
-              isObservingChat, receipt.conversationId == chatId else { return }
+        guard let messageService, isObservingChat, receipt.conversationId == chatId else { return }
+        let triggerID = receipt.triggerMessageId
         let generation = viewGeneration
         // Fetch the saved media IDs without delaying or replacing the assistant's live stream.
         Task { [weak self] in
             let history = try? await messageService.fetchMessages(chatId: receipt.conversationId)
             guard let self, self.isObservingChat, self.viewGeneration == generation,
                   self.chatId == receipt.conversationId,
-                  let saved = history?.first(where: { $0.id == triggerID && $0.role == "user" }),
+                  let saved = history?.first(where: {
+                      $0.role == "user" && (triggerID?.isEmpty == false ? $0.id == triggerID : $0.runId == receipt.runId)
+                  }),
                   saved.content.contains(where: { ($0.type == "video" || $0.type == "audio") && $0.mediaId?.isEmpty == false }),
                   let index = self.messages.firstIndex(where: { $0.id == localID && $0.isUser })
             else { return }
@@ -1855,7 +1887,7 @@ class ChatViewModel: ObservableObject {
         }
     }
 
-    private func refreshMessages(chatId: String, requiringRunGeneration: UUID? = nil) async throws {
+    private func refreshMessages(chatId: String) async throws {
         guard let messageService else {
             return
         }
@@ -1863,7 +1895,6 @@ class ChatViewModel: ObservableObject {
         let generation = viewGeneration
         let fetchedMessages = try await messageService.fetchMessages(chatId: chatId, includeIntermediate: true)
         guard isObservingChat, generation == viewGeneration, self.chatId == chatId else { return }
-        if let requiringRunGeneration, requiringRunGeneration != runGeneration { return }
         let mappedMessages = fetchedMessages.map { ChatMessage(apiMessage: $0) }
         self.messages = mergedMessagesPreservingLiveState(mappedMessages)
         self.latestLoadedPersistedSequence = fetchedMessages.compactMap(\ .sequence).max()
@@ -3023,12 +3054,25 @@ class ChatViewModel: ObservableObject {
                 selectedModel = observedModel?.model ?? previous.model
                 return false
             }
+            let previousSwitchPending = awaitingModelEchoAfter != nil && current.model != selectedModel
             awaitingModelEchoAfter = current.model == id ? nil : current
             selectedModel = id
+            if previousSwitchPending {
+                // Two writes overtook the summary stream. Read the current version so a late
+                // intermediate model cannot undo this choice, but newer device changes still apply.
+                let latest = try? await conversationService.fetchChat(chatId: chatId)
+                guard viewGeneration == generation, self.chatId == chatId else { return false }
+                if let latest { observeConversationModel(.init(latest)) }
+                if let confirmed = observedModel, confirmed != current {
+                    awaitingModelEchoAfter = nil
+                    selectedModel = confirmed.model
+                }
+            }
             return true
         } catch {
             guard viewGeneration == generation, self.chatId == chatId else { return false }
-            selectedModel = observedModel?.model ?? previous.model
+            // A previous successful switch can still be waiting for its conversation summary.
+            if let current = observedModel, current != previous { selectedModel = current.model }
             chatModelChangeError = "Couldn’t save the model for this chat. Try again."
             return false
         }

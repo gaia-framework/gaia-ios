@@ -3,6 +3,7 @@ import Foundation
 import PhotosUI
 import Combine
 #if canImport(UIKit)
+import SwiftUI
 import UIKit
 #endif
 

@@ -99,6 +99,26 @@ final class MediaRenderStore: ObservableObject {
     }
 }
 
+struct MediaGenerationPrompt {
+    let modelId: String
+    let operation: String
+
+    // The library saves the submitted prompt as metadata, even when the provider ignores it.
+    private var fixedValue: String? {
+        switch operation {
+        case "upscale": "Upscale image"
+        case "cutout" where modelId.hasPrefix("ideogram/"): ""
+        default: nil
+        }
+    }
+
+    var isEditable: Bool { fixedValue == nil }
+
+    func value(for draft: String) -> String {
+        fixedValue ?? draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 struct MediaGenerationComposer: View {
     let kind: GenerationKind
     let models: [GenerationModel]
@@ -141,6 +161,7 @@ struct MediaGenerationComposer: View {
     }
 
     private var model: GenerationModel? { models.first { $0.id == modelId } }
+    private var generationPrompt: MediaGenerationPrompt { .init(modelId: modelId, operation: mode) }
     private var modelTitle: String {
         guard let model else { return "Choose a model" }
         return kind == .image ? "\(model.displayName) · \(model.provider)" : model.displayName
@@ -226,7 +247,7 @@ struct MediaGenerationComposer: View {
                             ForEach(modes, id: \.self) { Text(operationTitle($0)).tag($0) }
                         }
                     }
-                    if mode != "upscale" && !(mode == "cutout" && modelId.hasPrefix("ideogram/")) {
+                    if generationPrompt.isEditable {
                         TextField(mode == "cutout" ? "Subject to keep (optional)" : mode == "layers" ? "Layer instructions (optional)" : "Prompt",
                                   text: $prompt, axis: .vertical).lineLimit(3...8)
                     }
@@ -436,7 +457,7 @@ struct MediaGenerationComposer: View {
         guard !busy, problem == nil else { return }
         busy = true
         // Keep submission locked until dismissal, even when enqueuing a video is synchronous.
-        var request = MediaGenerationRequest(model: modelId, prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines))
+        var request = MediaGenerationRequest(model: modelId, prompt: generationPrompt.value(for: prompt))
         if kind == .video {
             request.operation = ["edit", "extend"].contains(mode) ? mode : nil
             request.references = references.isEmpty ? nil : references.map(\.request)
@@ -451,7 +472,6 @@ struct MediaGenerationComposer: View {
             request.operation = mode.nonempty
             request.sourceMediaId = mode.isEmpty ? nil : source?.id
             if mode == "upscale" {
-                request.prompt = "Upscale image"
                 request.size = size.nonempty ?? caps?.upscaleSizes?.first ?? "2048x2048"
             } else if mode.isEmpty {
                 request.size = size == "custom" ? NativeImageModelCapabilities.CustomSize.normalized(customSize) : size.nonempty

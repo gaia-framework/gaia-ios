@@ -17,8 +17,10 @@ final class MediaLibraryService: MediaClient, @unchecked Sendable {
 
     @MainActor lazy var renders = MediaRenderStore(service: self)
     @MainActor private var layerCatalog: (authority: UUID, expires: Date, task: Task<Set<String>, Error>)?
+    @MainActor private var draftAccount: (authority: UUID, task: Task<String, Error>)?
 
-    @MainActor func supportsLayers(_ model: String) async -> Bool {
+    @MainActor func supportsLayers(_ model: String?) async -> Bool {
+        guard let model, !model.isEmpty else { return false }
         let authority = authorizationGeneration
         if layerCatalog?.authority != authority || (layerCatalog?.expires ?? .distantPast) < Date() {
             let task = Task {
@@ -30,9 +32,32 @@ final class MediaLibraryService: MediaClient, @unchecked Sendable {
         return authorizationGeneration == authority && ids?.contains(model) == true
     }
 
-    func layerDraftScope() async throws -> [String] {
-        let account = try await apiClient.users.currentAccountID()
+    // Chat rows, the detail sheet and the editor share one account lookup per
+    // signed-in session. The API root is fixed for this service instance.
+    @MainActor func layerDraftScope() async throws -> [String] {
+        let authority = authorizationGeneration
+        if draftAccount?.authority != authority {
+            draftAccount = (authority, Task { [apiClient] in try await apiClient.users.currentAccountID() })
+        }
+        guard let task = draftAccount?.task else { throw NativeImageError.unavailable }
+        let account: String
+        do {
+            account = try await task.value
+            guard !account.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw NativeImageError.invalid }
+        } catch {
+            if draftAccount?.task == task { draftAccount = nil }
+            throw error
+        }
+        try Task.checkCancellation()
+        guard authorizationGeneration == authority else { throw CancellationError() }
         return [apiClient.apiRoot, account]
+    }
+
+    func hasLayerDraft(for mediaID: String) async -> Bool {
+        let authority = authorizationGeneration
+        guard let scope = try? await layerDraftScope(),
+              let file = try? LayerDraft.location(scope + [mediaID]) else { return false }
+        return FileManager.default.fileExists(atPath: file.path) && authorizationGeneration == authority
     }
 
     @MainActor private var imageAuthority: UUID?

@@ -521,6 +521,7 @@ private struct MediaDetailSheet: View {
     @State private var isShowingRemoveConfirmation = false
     @State private var isShowingPlayback = false
     @State private var editingLayers = false
+    @State private var hasLayerDraft = false
 
     var body: some View {
         NavigationStack {
@@ -563,7 +564,15 @@ private struct MediaDetailSheet: View {
                 try await MediaLibraryViewModel.prepareVideoPlayback(id: item.id, service: imageService)
             }
         }
-        .fullScreenCover(isPresented: $editingLayers) { NativeLayerEditor(item: item, service: imageService) }
+        .task(id: supportsLayerEditor) {
+            guard item.type == .image, !item.isGIF, !supportsLayerEditor else { return }
+            let saved = await imageService.hasLayerDraft(for: item.id)
+            guard !Task.isCancelled else { return }
+            hasLayerDraft = saved
+        }
+        .fullScreenCover(isPresented: $editingLayers) {
+            NativeLayerEditor(item: item, service: imageService, canPrepare: supportsLayerEditor)
+        }
         .alert("Remove from library?", isPresented: $isShowingRemoveConfirmation) {
             Button("Remove", role: .destructive) {
                 Task {
@@ -610,7 +619,7 @@ private struct MediaDetailSheet: View {
             onDownload: { Task { await handleDownload() } },
             onDelete: { isShowingDeleteConfirmation = true },
             imageService: imageService,
-            onEditLayers: supportsLayerEditor ? { editingLayers = true } : nil,
+            onEditLayers: supportsLayerEditor || hasLayerDraft ? { editingLayers = true } : nil,
             onUseInVideo: onUseInVideo
         )
         .padding(16)

@@ -23,8 +23,12 @@ final class MemoryManagementViewModel: ObservableObject {
     private var activeQuery = ""
     private var loadGeneration = 0
     private var summaryGeneration = 0
+    // The overview and its destinations share this request even when navigation cancels a view task.
+    private lazy var initialLoad = Task { await self.refresh() }
 
     var searchPending: Bool { trimmedSearchText != activeQuery }
+    var hasMoreSaved: Bool { nextCursor?.isEmpty == false }
+    var hasSavedResults: Bool { !memories.isEmpty || hasMoreSaved }
 
     var canClearSaved: Bool {
         !searchPending && activeQuery.isEmpty && allTotal > 1 && pageErrorMessage == nil &&
@@ -182,6 +186,10 @@ final class MemoryManagementViewModel: ObservableObject {
             learned.removeAll { $0.id == id }
             await reloadLearned()
         } catch { mutationErrorMessage = "Could not forget this memory." }
+    }
+
+    func loadIfNeeded() async {
+        await initialLoad.value
     }
 
     func refresh() async {

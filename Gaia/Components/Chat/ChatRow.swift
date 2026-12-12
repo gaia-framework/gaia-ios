@@ -522,8 +522,9 @@ struct ChatRow: View {
                     Text(heading).font(.subheadline.weight(.semibold))
                     ForEach(ImageResultProjection.images(item)) { reference in
                         SavedImageView(reference: reference, service: imageService, onUseForEdit: onUseForEdit)
-                        if item.functionName == "generate_image", !reference.isGIF, let model = reference.generationModel, let imageService {
-                            ChatLayerAction(id: reference.mediaId, model: model, service: imageService)
+                        if item.functionName == "generate_image", !reference.isGIF, let imageService {
+                            ChatLayerAction(id: reference.mediaId, model: reference.generationModel, service: imageService)
+                                .id(imageService.authorizationGeneration)
                         }
                     }
                 }
@@ -607,19 +608,22 @@ struct ChatRow: View {
 
     private struct ChatLayerAction: View {
         let id: String
-        let model: String
+        let model: String?
         let service: MediaLibraryService
-        @State private var supported = false
+        @State private var canPrepare = false
+        @State private var hasDraft = false
         @State private var source: MediaItem?
         @State private var error: String?
 
         var body: some View {
             VStack(alignment: .leading) {
-                if supported {
+                if canPrepare || hasDraft {
                     Button("Edit layers", systemImage: "square.3.layers.3d") {
+                        let authority = service.authorizationGeneration
                         Task {
                             do {
                                 let media = try await service.getMedia(id: id)
+                                guard authority == service.authorizationGeneration else { return }
                                 guard media.id == id, media.type == .image, !media.isGIF else {
                                     throw NativeImageError.invalid
                                 }
@@ -630,8 +634,15 @@ struct ChatRow: View {
                     }.buttonStyle(.bordered)
                 }
                 if let error { Text(error).font(.caption).foregroundStyle(.red) }
-            }.task(id: model) { supported = await service.supportsLayers(model) }
-             .fullScreenCover(item: $source) { NativeLayerEditor(item: $0, service: service) }
+            }
+            .task(id: model) {
+                let supported = await service.supportsLayers(model)
+                let saved = supported ? false : await service.hasLayerDraft(for: id)
+                guard !Task.isCancelled else { return }
+                canPrepare = supported
+                hasDraft = saved
+            }
+            .fullScreenCover(item: $source) { NativeLayerEditor(item: $0, service: service, canPrepare: canPrepare) }
         }
     }
 

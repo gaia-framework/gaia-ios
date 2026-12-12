@@ -137,6 +137,40 @@ final class LibraryLayerCanvasTests: XCTestCase {
         }
     }
 
+    func testDeferredEditorRoutesEndWithTheSignedInSession() {
+        let router = AppRouter()
+        router.libraryRequest = .init(mediaId: "launch")
+        router.navigateToLogin()
+        XCTAssertEqual(router.libraryRequest?.mediaId, "launch")
+        router.navigateToHome()
+        router.libraryRequest = .init(mediaId: "pending")
+        router.activeConversationDestination = .init(id: "chat", runId: nil, approvalRequestId: nil)
+        router.newChatRequest = .init(id: UUID(), opensCamera: true)
+        router.navigateToLogin()
+        XCTAssertNil(router.libraryRequest)
+        XCTAssertNil(router.activeConversationDestination)
+        XCTAssertNil(router.newChatRequest)
+    }
+
+    func testLayerEditExcludesDuplicatePreparationAndDefersNavigationOnlyInItsWindow() async throws {
+        let registry = LayerEditorRegistry()
+        let window = UUID(), other = UUID()
+        let file = try LayerDraft.location(["server", "account", "same-media"])
+        var lease = registry.acquire(file, in: window)
+        XCTAssertEqual(lease?.file, file)
+        XCTAssertTrue(registry.isEditing(in: window))
+        XCTAssertFalse(registry.isEditing(in: other))
+        XCTAssertNil(registry.acquire(file, in: other))
+        let second = try LayerDraft.location(["server", "other", "same-media"])
+        let otherLease = try XCTUnwrap(registry.acquire(second, in: other))
+        lease = nil
+        for _ in 0..<100 where registry.isEditing(in: window) { await Task.yield() }
+        XCTAssertFalse(registry.isEditing(in: window))
+        XCTAssertTrue(registry.isEditing(in: other))
+        XCTAssertNotNil(registry.acquire(file, in: window))
+        withExtendedLifetime(otherLease) {}
+    }
+
     func testUnreadableLayerDraftDoesNotOfferPaidReplacement() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
@@ -163,6 +197,46 @@ final class LibraryLayerCanvasTests: XCTestCase {
         window.makeKeyAndVisible()
         defer { window.isHidden = true; previous?.makeKey() }
         await fulfillment(of: [rejected], timeout: 30)
+    }
+
+    func testFocusedLayerInputProtectsCloseAndSnapshotPreservesInheritedPaint() async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="9999" fill="none"
+             style="stroke:#004488;stroke-width:3" onload="unexpected()">
+          <text x="4" y="40">Draft</text>
+          <path d="M5 5L95 95"/>
+        </svg>
+        """
+        let opened = expectation(description: "Restored existing draft")
+        let pending = expectation(description: "Close is protected before the input loses focus")
+        var browser: WKWebView?
+        let view = LayerCanvas(draft: try LayerDraft(svg: svg, edits: [:]), saveOnOpen: false, onMessage: { message, web in
+            if message["type"] as? String == "opened" {
+                browser = web
+                opened.fulfill()
+            } else if message["type"] as? String == "dirty", message["dirty"] as? Bool == true {
+                pending.fulfill()
+            }
+        }, onError: { XCTFail($0) })
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let previous = scene.keyWindow
+        window.rootViewController = UIHostingController(rootView: view)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; previous?.makeKey() }
+        await fulfillment(of: [opened], timeout: 30)
+        let web = try XCTUnwrap(browser)
+        let result = try await web.callAsyncJavaScript("""
+            const field = document.getElementById('textValue');
+            field.focus();
+            field.value = 'Work in progress';
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+            const svg = gaiaLayers.snapshot().svg;
+            const root = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement;
+            return ['fill','stroke','stroke-width','width','onload'].map(k => root.getAttribute(k) || '');
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? [String], ["none", "#004488", "3", "100", ""])
+        await fulfillment(of: [pending], timeout: 5)
     }
 
     func testNativeCanvasOpensPassiveLayersLinksAndExports() async throws {
@@ -1296,6 +1370,60 @@ final class MemoryManagementTests: XCTestCase {
         return MemoryManagementViewModel(memoryService: MemoryService(apiClient: client), projects: ProjectsClient(api: client))
     }
 
+    func testSavedMemoriesSharesInitialLoadWhenOverviewDisappears() async throws {
+        let model = try model()
+        let started = expectation(description: "Saved memories request started")
+        let finish = DispatchSemaphore(value: 0)
+        let pages = RequestCounter()
+        defer { StubDeviceURLProtocol.handler = nil }
+        StubDeviceURLProtocol.handler = { request in
+            let body: String
+            switch request.url?.lastPathComponent {
+            case "chat-default": body = #"{"fresh":false}"#
+            case "learning": body = #"{"enabled":false,"available":true}"#
+            case "learned": body = #"{"memories":[]}"#
+            case "memories":
+                pages.increment()
+                started.fulfill()
+                _ = finish.wait(timeout: .now() + 8)
+                body = #"{"memories":[{"id":"a","content":"Original","userId":"qa"}],"total":1}"#
+            default: return (404, Data())
+            }
+            return (200, Data(body.utf8))
+        }
+        let overview = Task { await model.loadIfNeeded() }
+        await fulfillment(of: [started], timeout: 5)
+        overview.cancel()
+        finish.signal()
+        await model.loadIfNeeded()
+        await overview.value
+        XCTAssertEqual(pages.value, 1)
+        XCTAssertNil(model.pageErrorMessage)
+        XCTAssertEqual(model.memories.map(\.id), ["a"])
+        XCTAssertTrue(model.hasLoadedLearning)
+    }
+
+    func testDeletingLastVisibleMemoryKeepsNextPageAvailable() async throws {
+        let model = try model()
+        defer { StubDeviceURLProtocol.handler = nil }
+        StubDeviceURLProtocol.handler = { request in
+            if request.httpMethod == "DELETE" { return (204, Data()) }
+            if request.url?.query?.contains("cursor=more") == true {
+                return (200, Data(#"{"memories":[{"id":"b","content":"Older","userId":"qa"}],"total":1}"#.utf8))
+            }
+            return (200, Data(#"{"memories":[{"id":"a","content":"Latest","userId":"qa"}],"total":2,"nextCursor":"more"}"#.utf8))
+        }
+        await model.loadFirstPage()
+        let first = try XCTUnwrap(model.memories.first)
+        await model.deleteMemory(first)
+        XCTAssertTrue(model.memories.isEmpty)
+        XCTAssertTrue(model.hasSavedResults)
+        XCTAssertTrue(model.hasMoreSaved)
+        await model.loadMore()
+        XCTAssertEqual(model.memories.map(\.id), ["b"])
+        XCTAssertFalse(model.hasMoreSaved)
+    }
+
     func testFailedSearchDoesNotRetainActionsOrCursorFromPreviousResults() async throws {
         let model = try model()
         defer { StubDeviceURLProtocol.handler = nil }
@@ -1364,6 +1492,42 @@ final class ConnectedDeviceHTTPTests: ConfiguredServerTestCase {
         else { KeychainHelper.deleteFromKeychain(key: "BEARER_TOKEN") }
         super.tearDown()
     }
+
+    @MainActor
+    func testRetiredLayerModelStillFindsOnlyThisAccountsLocalDraft() async throws {
+        let api = client()
+        let service = MediaLibraryService(apiClient: api)
+        let lookups = RequestCounter()
+        StubDeviceURLProtocol.handler = { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            if request.url?.path == "/api/v1/models" { return (200, Data(#"{"models":[]}"#.utf8)) }
+            XCTAssertEqual(request.url?.path, "/api/v1/users/me")
+            lookups.increment()
+            return (200, Data(#"{"id":"owner"}"#.utf8))
+        }
+        let id = UUID().uuidString
+        let other = UUID().uuidString
+        let files = try [
+            LayerDraft.location([api.apiRoot, "owner", id]),
+            LayerDraft.location([api.apiRoot, "other", other]),
+            LayerDraft.location(["https://another.invalid/api/v1", "owner", other])
+        ]
+        defer { for file in files { try? FileManager.default.removeItem(at: file) } }
+        let draft = try LayerDraft(svg: "<svg><rect/></svg>", edits: [:])
+        for file in files { try JSONSerialization.data(withJSONObject: draft.dictionary).write(to: file) }
+
+        let supported = await service.supportsLayers("retired-model")
+        XCTAssertFalse(supported)
+        async let mine = service.hasLayerDraft(for: id)
+        async let unrelated = service.hasLayerDraft(for: other)
+        let matches = await (mine, unrelated)
+        XCTAssertTrue(matches.0)
+        XCTAssertFalse(matches.1)
+        let scope = try await service.layerDraftScope()
+        XCTAssertEqual(scope, [api.apiRoot, "owner"])
+        XCTAssertEqual(lookups.value, 1)
+    }
+
     @MainActor
     func testCompletedRenderCannotBeCancelledWhileNotificationIsPending() async throws {
         let notifying = expectation(description: "Saved video is being announced")

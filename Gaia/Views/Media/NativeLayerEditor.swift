@@ -37,11 +37,44 @@ struct LayerDraft {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var layerEditorWindow: UUID?
+}
+
+/// Each account-scoped file can have one writer. A second window must not
+/// offer a second paid preparation or overwrite edits made in the first.
+@MainActor
+final class LayerEditorRegistry: ObservableObject {
+    static let shared = LayerEditorRegistry()
+    @Published private var windows: [URL: UUID] = [:]
+
+    func isEditing(in window: UUID) -> Bool { windows.values.contains(window) }
+
+    func acquire(_ file: URL, in window: UUID) -> Lease? {
+        guard windows[file] == nil else { return nil }
+        windows[file] = window
+        return Lease(file: file) { [weak self] in self?.windows[file] = nil }
+    }
+
+    // Tie ownership to the presented editor, including when an export sheet covers it.
+    final class Lease {
+        let file: URL
+        private let release: @MainActor @Sendable () -> Void
+
+        fileprivate init(file: URL, release: @escaping @MainActor @Sendable () -> Void) {
+            self.file = file
+            self.release = release
+        }
+
+        deinit { Task { @MainActor [release] in release() } }
+    }
+}
+
 /// The provider returns untrusted SVG. Only a snapshot from the offline
 /// sanitizer can become a file. Local retries must not start another request.
 struct LayerEditingSession {
     enum Phase: Equatable {
-        case restoring, unavailable, ready, requesting, opening, editing, openFailed
+        case restoring, unavailable, inUse, ready, requesting, opening, editing, openFailed
     }
 
     private(set) var phase: Phase = .restoring
@@ -69,6 +102,7 @@ struct LayerEditingSession {
     }
 
     mutating func restoreFailed() { phase = .unavailable }
+    mutating func alreadyOpen() { phase = .inUse }
 
     mutating func beginPreparation() -> Bool {
         guard phase == .ready, file != nil else { return false }
@@ -106,9 +140,10 @@ struct LayerEditingSession {
 struct NativeLayerEditor: View {
     let item: MediaItem
     let service: MediaLibraryService
+    let canPrepare: Bool
 
     var body: some View {
-        LayerDocumentView(item: item, service: service)
+        LayerDocumentView(item: item, service: service, canPrepare: canPrepare)
             .id(item.id)
             .id(ObjectIdentifier(service))
     }
@@ -117,7 +152,10 @@ struct NativeLayerEditor: View {
 private struct LayerDocumentView: View {
     let item: MediaItem
     let service: MediaLibraryService
+    let canPrepare: Bool
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.layerEditorWindow) private var window
+    @State private var lease: LayerEditorRegistry.Lease?
     @State private var session = LayerEditingSession()
     @State private var shareURL: IdentifiableURL?
     @State private var original = false
@@ -185,6 +223,17 @@ private struct LayerDocumentView: View {
             } actions: {
                 Button("Try again") { Task { await restore() } }
             }
+        case .inUse:
+            ContentUnavailableView {
+                Label("Editing in another window", systemImage: "rectangle.on.rectangle")
+            } description: {
+                Text("Close the layer editor in the other window, then try again here.")
+            } actions: {
+                Button("Try again") { Task { await restore() } }
+            }
+        case .ready where !canPrepare:
+            ContentUnavailableView("Layers unavailable", systemImage: "square.3.layers.3d",
+                                   description: Text("There’s no saved draft on this device, and this server can’t prepare new layers for this image."))
         case .ready:
             ScrollView {
                 SavedImageView(reference: SavedImageReference(mediaId: item.id), service: service, showActions: false, maximumHeight: 300)
@@ -238,13 +287,18 @@ private struct LayerDocumentView: View {
             let scope = try await service.layerDraftScope()
             try Task.checkCancellation()
             guard isCurrent else { dismiss(); return }
-            try session.restore(from: LayerDraft.location(scope + [item.id]))
+            let file = try LayerDraft.location(scope + [item.id])
+            if lease?.file != file {
+                lease = LayerEditorRegistry.shared.acquire(file, in: window ?? UUID())
+            }
+            guard lease != nil else { session.alreadyOpen(); return }
+            try session.restore(from: file)
         } catch { session.restoreFailed() }
     }
 
     private func prepare() async {
         guard isCurrent else { dismiss(); return }
-        guard session.beginPreparation() else { return }
+        guard canPrepare, session.beginPreparation() else { return }
         error = nil
         do {
             let svg = try await service.createLayerDocument(sourceMediaId: item.id)

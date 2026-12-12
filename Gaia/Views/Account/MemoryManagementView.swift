@@ -3,7 +3,6 @@ import SwiftUI
 
 struct MemoryManagementView: View {
     @StateObject private var viewModel: MemoryManagementViewModel
-    @State private var hasLoaded = false
     @State private var isVisible = false
 
     init(services: ServiceBundle) {
@@ -33,11 +32,7 @@ struct MemoryManagementView: View {
         .gaiaReadableListContent(maxWidth: 720)
         .navigationTitle("Memory")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            guard !hasLoaded else { return }
-            hasLoaded = true
-            await viewModel.refresh()
-        }
+        .task { await viewModel.loadIfNeeded() }
         .refreshable { await viewModel.refresh() }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -379,7 +374,7 @@ private struct SavedMemoriesView: View {
                         Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
                         Button("Try again") { Task { await viewModel.loadFirstPage() } }
                     }
-                } else if viewModel.memories.isEmpty {
+                } else if !viewModel.hasSavedResults {
                     if viewModel.trimmedSearchText.isEmpty {
                         ContentUnavailableView("No saved memories yet", systemImage: "bookmark",
                             description: Text("Ask GAIA to remember something in a regular chat."))
@@ -387,12 +382,12 @@ private struct SavedMemoriesView: View {
                         ContentUnavailableView.search(text: viewModel.trimmedSearchText)
                     }
                 }
-                if !viewModel.memories.isEmpty {
+                if viewModel.hasSavedResults {
                     Section {
                         ForEach(viewModel.memories) { memory in
                             savedRow(memory)
                         }
-                        if viewModel.nextCursor != nil {
+                        if viewModel.hasMoreSaved {
                             Button {
                                 Task { await viewModel.loadMore() }
                             } label: {
@@ -427,6 +422,7 @@ private struct SavedMemoriesView: View {
                 ToolbarItem(placement: .primaryAction) { MemoryRefreshButton(model: viewModel) }
             }
         }
+        .task { await viewModel.loadIfNeeded() }
         .task(id: viewModel.trimmedSearchText) {
             guard viewModel.searchPending else { return }
             if !viewModel.trimmedSearchText.isEmpty { try? await Task.sleep(for: .milliseconds(300)) }

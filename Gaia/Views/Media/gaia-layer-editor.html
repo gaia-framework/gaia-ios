@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-e49gTdkEuXhgaBwLr++xnUCp/YxEgranpdQ5hOu9BFA='; style-src 'sha256-cDHgcg1okNvmNCxjmkzslItX+KBR5w8Ztw7tweSMghk='; img-src blob: data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-cBTnNNwYET2UZm4+KnFTTZ0bJYsuRU5HdGkhNQAc+/U='; style-src 'sha256-cDHgcg1okNvmNCxjmkzslItX+KBR5w8Ztw7tweSMghk='; img-src blob: data:; base-uri 'none'; form-action 'none'">
 <title>Edit layers</title>
 <style>
 :root {
@@ -232,6 +232,25 @@ function accept(tag, key, value) {
         return /^[MmLlHhVvCcSsQqTtAaZz+\-\d.eE,\s]+$/.test(value);
     return ['points', 'values', 'stroke-dasharray'].includes(key) && /^[+\-\d.eE,\s]+$/.test(value);
 }
+// Keep inherited paint and typography without letting the source override the validated viewport.
+const inherited = new Set(('fill fill-opacity fill-rule color stroke stroke-opacity stroke-width stroke-dasharray ' +
+    'stroke-linejoin stroke-linecap font-family font-size font-style font-weight letter-spacing text-anchor dominant-baseline').split(' '));
+function copyAttributes(from, el) {
+    const tag = el.localName;
+    function copyValue(key, value) {
+        if ((tag !== 'svg' || inherited.has(key)) && accept(tag, key, value))
+            el.setAttribute(key, value);
+    }
+    for (const a of Array.from(from.attributes)) {
+        if (!a.namespaceURI || a.namespaceURI === 'http://www.w3.org/1999/xlink' && a.localName === 'href')
+            copyValue(a.localName, a.value);
+    }
+    for (const decl of (from.getAttribute('style') || '').split(';')) {
+        const [key, val] = decl.split(':').map(s => s.trim());
+        if (val && (inherited.has(key) || paints.has(key) || numeric.has(key)))
+            copyValue(key, val);
+    }
+}
 // Rebuild a passive SVG in a detached XML document. Neither the provider markup nor the result is mounted as DOM.
 function readScene(xml) {
     if (xml.length > 18 * 1024 ** 2 || /<!DOCTYPE|<!ENTITY/i.test(xml))
@@ -250,6 +269,7 @@ function readScene(xml) {
     root.setAttribute('viewBox', view.join(' '));
     root.setAttribute('width', String(width));
     root.setAttribute('height', String(height));
+    copyAttributes(original, root);
     let nodes = 0;
     function copy(from, parent, depth) {
         const tag = from.localName;
@@ -259,16 +279,7 @@ function readScene(xml) {
             throw new Error('This layer document is too complex.');
         const el = doc.createElementNS(ns, tag);
         parent.append(el);
-        for (const a of Array.from(from.attributes)) {
-            if ((!a.namespaceURI || a.namespaceURI === 'http://www.w3.org/1999/xlink' && a.localName === 'href')
-                && accept(tag, a.localName, a.value))
-                el.setAttribute(a.localName, a.value);
-        }
-        for (const decl of (from.getAttribute('style') || '').split(';')) {
-            const [key, val] = decl.split(':').map(s => s.trim());
-            if (val && (paints.has(key) || numeric.has(key) || key.startsWith('font-')) && accept(tag, key, val))
-                el.setAttribute(key, val);
-        }
+        copyAttributes(from, el);
         for (const child of Array.from(from.childNodes)) {
             if (child.nodeType === 1)
                 copy(child, el, depth + 1);
@@ -644,6 +655,7 @@ function referencedTitle(index) {
   if (titles.size === 1) return titles.values().next().value;
 }
 
+const inputs = ['textValue', 'color', 'hex', 'x', 'y'].map(id => byId(id));
 function setFields() {
   const layer = scene.layers.find(item => item.index === selected);
   const current = edits[selected] || {};
@@ -668,14 +680,29 @@ function setFields() {
   byId('link').disabled = definition;
   byId('link').textContent = linking ? 'Cancel linking' : 'Link layers';
   byId('undo').disabled = !undoStack.length;
+  for (const input of inputs) input.dataset.initial = input.value;
 }
+
+// A native Close tap can arrive before WebKit sends change on blur. Protect
+// uncommitted typing without rendering the SVG or creating undo steps per key.
+let reportedDirty = false;
+function reportChanges(force = false) {
+  const dirty = edits !== savedEdits || inputs.some(field => field.validity.badInput || field.value !== field.dataset.initial);
+  if (force || dirty !== reportedDirty) {
+    reportedDirty = dirty;
+    notify({ type: 'dirty', dirty });
+    say(dirty ? 'Unsaved changes' : 'Saved on this device');
+  }
+}
+for (const field of inputs) field.addEventListener('input', () => reportChanges());
+byId('actions').addEventListener('click', () => {
+  if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
+}, true);
 
 function changed() {
   setFields();
   showImage(edits);
-  const dirty = edits !== savedEdits;
-  notify({ type: 'dirty', dirty });
-  say(dirty ? 'Unsaved changes' : 'Saved on this device');
+  reportChanges(true);
 }
 
 function commit(next) {
@@ -734,6 +761,7 @@ function open({svg, edits: draft}) {
       restored[index] = clean;
     }
     edits = savedEdits = restored;
+    reportedDirty = false;
     submitted = undefined;
     // Do not offer empty placeholder groups or a second handle for the same cutout.
     const rendered = scene.bitmaps
@@ -779,7 +807,7 @@ window.gaiaLayers = Object.freeze({
     savedEdits = submitted;
     submitted = undefined;
     byId('save').disabled = false;
-    changed();
+    reportChanges(true);
   },
   saveFailed() {
     submitted = undefined;
@@ -806,14 +834,15 @@ function applyColor(event) {
   if (/^#[0-9a-f]{6}$/i.test(event.target.value)) {
     commit({...edits, [selected]: {...edits[selected], color: event.target.value}});
   } else {
-    say('Enter a six-digit hex color, such as #00bbaa.');
     setFields();
+    reportChanges();
+    say('Enter a six-digit hex color, such as #00bbaa.');
   }
 }
 byId('hex').onchange = byId('color').onchange = applyColor;
 for (const axis of ['x', 'y']) byId(axis).onchange = event => {
   const value = event.target.valueAsNumber;
-  if (isDefinition(selected) || !Number.isFinite(value)) { setFields(); return; }
+  if (isDefinition(selected) || !Number.isFinite(value)) { setFields(); reportChanges(); return; }
   const delta = value - (edits[selected]?.[axis] || 0);
   commit(moveLayers(scene, edits, selected, axis === 'x' ? delta : 0, axis === 'y' ? delta : 0, true));
 };

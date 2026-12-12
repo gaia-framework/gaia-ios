@@ -96,6 +96,8 @@ struct GaiaTabShellView: View {
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @EnvironmentObject private var appRouter: AppRouter
+    @ObservedObject private var layerEditors = LayerEditorRegistry.shared
+    @State private var windowID = UUID()
     @State private var selectedTab: GaiaAppTab = .home
     @State private var homePath: [HomeRoute] = []
     @State private var chatsPath: [ChatsRoute] = []
@@ -106,8 +108,12 @@ struct GaiaTabShellView: View {
     @State private var handledNewChatRequestId: UUID?
     @State private var handledConnectedDevicesRequestId: UUID?
 
+    // Replacing the library or chat path would tear down its presented editor.
+    // Keep the request queued until this window finishes editing.
+    private var editingLayers: Bool { layerEditors.isEditing(in: windowID) }
+
     private var pendingConversationId: String? {
-        appRouter.activeConversationDestination?.id
+        editingLayers ? nil : appRouter.activeConversationDestination?.id
     }
 
     private var pendingVoiceCallRequestId: UUID? {
@@ -115,7 +121,7 @@ struct GaiaTabShellView: View {
     }
 
     private var pendingNewChatRequestId: UUID? {
-        appRouter.newChatRequest?.id
+        editingLayers ? nil : appRouter.newChatRequest?.id
     }
 
     private var pendingConnectedDevicesRequestId: UUID? {
@@ -133,6 +139,7 @@ struct GaiaTabShellView: View {
 
     var body: some View {
         tabs
+            .environment(\.layerEditorWindow, windowID)
             .onAppear {
                 handlePendingConversationNavigation()
                 handlePendingVoiceCallNavigation()
@@ -157,7 +164,7 @@ struct GaiaTabShellView: View {
                     appRouter.watcherRequest = nil
                 }
             }
-            .onChange(of: appRouter.libraryRequest, initial: true) { _, destination in
+            .onChange(of: editingLayers ? nil : appRouter.libraryRequest, initial: true) { _, destination in
                 if let destination {
                     selectedTab = .create
                     preferredCompactColumn = .detail
@@ -446,7 +453,7 @@ struct GaiaTabShellView: View {
     }
 
     private func handlePendingConversationNavigation() {
-        guard let destination = appRouter.consumeActiveConversationDestination() else {
+        guard !editingLayers, let destination = appRouter.consumeActiveConversationDestination() else {
             return
         }
 
@@ -479,7 +486,7 @@ struct GaiaTabShellView: View {
     }
 
     private func handlePendingNewChatNavigation() {
-        guard let request = appRouter.newChatRequest else {
+        guard !editingLayers, let request = appRouter.newChatRequest else {
             return
         }
 

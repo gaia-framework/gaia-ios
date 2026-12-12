@@ -2,6 +2,27 @@ import GaiaSDK
 import XCTest
 @testable import Gaia
 
+final class MediaGenerationPromptTests: XCTestCase {
+    func testHiddenOperationsNeverSubmitTheDraftAndSwitchingBackRestoresIt() {
+        let draft = "  The green sail\n"
+        let model = "ideogram/ideogram-4-6"
+        let cutout = MediaGenerationPrompt(modelId: model, operation: "cutout")
+        XCTAssertFalse(cutout.isEditable)
+        XCTAssertEqual(cutout.value(for: draft), "")
+
+        let upscale = MediaGenerationPrompt(modelId: model, operation: "upscale")
+        XCTAssertFalse(upscale.isEditable)
+        XCTAssertEqual(upscale.value(for: draft), "Upscale image")
+
+        for prompt in [MediaGenerationPrompt(modelId: model, operation: ""),
+                       MediaGenerationPrompt(modelId: "other/model", operation: "cutout"),
+                       MediaGenerationPrompt(modelId: "other/model", operation: "layers")] {
+            XCTAssertTrue(prompt.isEditable)
+            XCTAssertEqual(prompt.value(for: draft), "The green sail")
+        }
+    }
+}
+
 final class VideoReferencePlanTests: XCTestCase {
     private typealias Plan = VideoReferencePlan
 

@@ -121,6 +121,12 @@ class AppRouter: ObservableObject {
     }
 
     func navigateToLogin() {
+        if currentScreen == .home {
+            // Deferred editor navigation belongs only to the session that received it.
+            libraryRequest = nil
+            activeConversationDestination = nil
+            newChatRequest = nil
+        }
         currentScreen = .login
     }
 

@@ -1,0 +1,972 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-cBTnNNwYET2UZm4+KnFTTZ0bJYsuRU5HdGkhNQAc+/U='; style-src 'sha256-cDHgcg1okNvmNCxjmkzslItX+KBR5w8Ztw7tweSMghk='; img-src blob: data:; base-uri 'none'; form-action 'none'">
+<title>Edit layers</title>
+<style>
+:root {
+  color-scheme: light dark;
+  font: 100%/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  --page: #f8f9fa;
+  --panel: #fff;
+  --field: #f8f9fa;
+  --ink: #202328;
+  --muted: #4f5964;
+  --line: #b7bec6;
+  --edge: #d5d9de;
+  --stage: #e4e7ea;
+  --accent: #006395;
+  --on-accent: #fff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #202124;
+    --panel: #292b2f;
+    --field: #202226;
+    --ink: #f1f2f3;
+    --muted: #bec4ca;
+    --line: #5b6068;
+    --edge: #42464d;
+    --stage: #17191c;
+    --accent: #85cfff;
+    --on-accent: #062c43;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--page);
+  color: var(--ink);
+}
+button, input, select {
+  font: inherit;
+  color: var(--ink);
+  min-width: 0;
+  max-width: 100%;
+  min-height: 2.5rem;
+  padding: .4rem .7rem;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+}
+button { cursor: pointer; font-weight: 550; }
+button:hover:enabled { border-color: var(--accent); }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+main {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(14rem, 18rem);
+  gap: 1rem;
+  padding: 1rem;
+  overflow-y: auto;
+}
+.preview {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  gap: .5rem;
+}
+.toolbar, .row, .commands, footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+.toolbar { justify-content: space-between; }
+.stage {
+  flex: 1;
+  min-height: 7rem;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  border-radius: .65rem;
+  border: 1px solid var(--edge);
+  background: var(--stage);
+}
+#surface { position: relative; overflow: hidden; display: block; margin: 0; padding: 0; min-height: 0; border: 0; border-radius: 0; background: transparent; touch-action: none; cursor: grab; }
+#surface:active { cursor: grabbing; }
+#surface:focus-visible { outline-offset: -3px; }
+#surface > .bitmap { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+#picture { display: block; max-width: 100%; user-select: none; pointer-events: none; }
+.help, #group, #status { color: var(--muted); font-size: .85rem; }
+.help { margin: 0; }
+aside {
+  align-self: start;
+  padding: .9rem;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: .65rem;
+  display: grid;
+  gap: .95rem;
+  min-width: 0;
+}
+label, .group { display: grid; gap: .4rem; min-width: 0; font-size: .92rem; font-weight: 600; }
+label input, label select { width: 100%; font-weight: 400; }
+#group:empty { display: none; }
+.color-row { display: grid; grid-template-columns: 2.8rem minmax(0, 1fr); gap: .5rem; }
+#color { padding: .25rem; cursor: pointer; }
+#hex, .coordinates input { font-variant-numeric: tabular-nums; }
+.coordinates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
+footer {
+  flex-shrink: 0;
+  justify-content: flex-end;
+  padding: .65rem 1rem;
+  padding-bottom: max(.65rem, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--edge);
+  background: var(--panel);
+}
+#status { margin: 0 auto 0 0; }
+#status:empty, #error:empty { display: none; }
+#error { padding: 1rem; margin: 0; }
+#save { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+@media (max-width: 43rem) {
+  main { display: block; padding: .75rem; }
+  .stage { flex: none; height: clamp(9rem, 35vh, 21rem); }
+  aside { margin-top: .75rem; }
+  footer { padding-inline: .75rem; }
+  #status:not(:empty) { flex-basis: 100%; }
+}
+@media (min-width: 43.01rem) and (max-width: 64rem) and (orientation: portrait) {
+  main { display: flex; flex-direction: column; }
+  .preview { flex: none; }
+  .stage { flex: none; height: clamp(15rem, 45dvh, 36rem); }
+  aside {
+    align-self: stretch;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+    align-items: start;
+  }
+}
+@media (pointer: coarse) {
+  button, input, select { min-height: 2.75rem; }
+  input, select { font-size: max(1rem, 16px); }
+}
+@media (max-width: 22rem) {
+  .commands { width: 100%; gap: .35rem; }
+  .commands button { flex: 1; padding-inline: .25rem; font-size: .9rem; }
+}
+@media (orientation: landscape) and (max-height: 25rem) {
+  main { padding: .5rem; gap: .75rem; }
+  .help { display: none; }
+  footer { padding-block: .4rem; }
+  aside { max-height: 100%; overflow-y: auto; }
+}
+@media (forced-colors: active) { button, input, select, .stage, aside { border: 1px solid ButtonText; } }
+</style>
+</head>
+<body>
+<main id="editor" hidden>
+  <section class="preview" aria-label="Layer preview">
+    <div class="toolbar">
+      <button id="original" type="button">View original</button>
+      <button id="undo" type="button">Undo</button>
+    </div>
+    <div class="stage" id="stage">
+      <button type="button" id="surface" tabindex="0" aria-label="Select or move a layer" aria-describedby="canvas-help"><img id="picture" alt="Edited image"></button>
+    </div>
+    <p class="help" id="canvas-help">Drag a layer to move it. Use the arrow keys for fine adjustments.</p>
+  </section>
+  <aside aria-label="Layer properties">
+    <div class="group">
+      <label>Layer<select id="layer"></select></label>
+      <span id="group"></span>
+      <div class="row"><button id="link" type="button">Link layers</button><button id="unlink" type="button">Unlink layer</button></div>
+    </div>
+    <label id="textField">Text<input id="textValue" maxlength="4000"></label>
+    <div id="paintField" class="group"><label for="color" id="paintLabel">Fill color</label><div class="color-row"><input type="color" id="color"><input aria-label="Hex color" id="hex" maxlength="7" spellcheck="false"></div></div>
+    <div class="coordinates"><label>X offset<input type="number" step="any" id="x"></label><label>Y offset<input type="number" step="any" id="y"></label></div>
+  </aside>
+</main>
+<p id="error" role="alert"></p>
+<footer id="actions" hidden>
+  <p id="status" role="status"></p>
+  <div class="commands"><button id="svg" type="button">Export SVG</button><button id="png" type="button">Export PNG</button><button id="save" type="button">Save edits</button></div>
+</footer>
+<script>
+"use strict";
+(() => {
+// GAIA Framework layerDocument
+const ns = 'http://www.w3.org/2000/svg';
+const draw = new Set('g rect circle ellipse line polygon polyline path image text use'.split(' '));
+const allowed = new Set([...draw, ...'defs clipPath mask tspan linearGradient radialGradient stop filter feGaussianBlur feOffset feFlood feComposite feMerge feMergeNode feColorMatrix feBlend'.split(' ')]);
+const idPattern = /^[a-zA-Z_][\w.-]{0,127}$/;
+const reference = /^url\(#[a-zA-Z_][\w.-]{0,127}\)$/;
+const scalar = /^[+-]?(?:\d*\.)?\d+(?:e[+-]?\d+)?(?:px|%)?$/i;
+const numeric = new Set('x y x1 y1 x2 y2 cx cy fx fy r rx ry width height dx dy opacity fill-opacity stroke-opacity stroke-width font-size letter-spacing offset stop-opacity flood-opacity stdDeviation'.split(' '));
+const names = new Set('font-weight font-style text-anchor dominant-baseline gradientUnits gradientTransform maskUnits maskContentUnits clipPathUnits filterUnits primitiveUnits preserveAspectRatio fill-rule clip-rule stroke-linejoin stroke-linecap in in2 result operator mode type'.split(' '));
+const paints = new Set(['fill', 'stroke', 'stop-color', 'flood-color', 'color']);
+const resources = new Set(['mask', 'filter', 'clip-path']);
+const color = /^(?:#[\da-f]{3,8}|[a-z]+|rgba?\([\d.,%\s]+\))$/i;
+function accept(tag, key, value) {
+    if (key === 'href') {
+        if (tag === 'image')
+            return /^data:image\/(?:png;base64,iVBORw0KGgo|jpeg;base64,\/9j\/)[a-zA-Z\d+/=\s]+$/.test(value);
+        return ['use', 'linearGradient', 'radialGradient'].includes(tag) && value.startsWith('#') && idPattern.test(value.slice(1));
+    }
+    if (value.length > (key === 'd' || key === 'points' ? 500000 : 1000))
+        return false;
+    if (key === 'id')
+        return idPattern.test(value);
+    if (paints.has(key))
+        return color.test(value) || reference.test(value);
+    if (resources.has(key))
+        return reference.test(value);
+    if (numeric.has(key))
+        return scalar.test(value);
+    if (key === 'transform' || key === 'gradientTransform')
+        return /^(?:(?:matrix|translate|scale|rotate|skewX|skewY)\([+\-\d.eE,\s]+\)\s*)+$/.test(value);
+    if (names.has(key))
+        return /^[\w. -]+$/.test(value);
+    if (key === 'font-family')
+        return /^[\w ,"'-]+$/.test(value);
+    if (key === 'd')
+        return /^[MmLlHhVvCcSsQqTtAaZz+\-\d.eE,\s]+$/.test(value);
+    return ['points', 'values', 'stroke-dasharray'].includes(key) && /^[+\-\d.eE,\s]+$/.test(value);
+}
+// Keep inherited paint and typography without letting the source override the validated viewport.
+const inherited = new Set(('fill fill-opacity fill-rule color stroke stroke-opacity stroke-width stroke-dasharray ' +
+    'stroke-linejoin stroke-linecap font-family font-size font-style font-weight letter-spacing text-anchor dominant-baseline').split(' '));
+function copyAttributes(from, el) {
+    const tag = el.localName;
+    function copyValue(key, value) {
+        if ((tag !== 'svg' || inherited.has(key)) && accept(tag, key, value))
+            el.setAttribute(key, value);
+    }
+    for (const a of Array.from(from.attributes)) {
+        if (!a.namespaceURI || a.namespaceURI === 'http://www.w3.org/1999/xlink' && a.localName === 'href')
+            copyValue(a.localName, a.value);
+    }
+    for (const decl of (from.getAttribute('style') || '').split(';')) {
+        const [key, val] = decl.split(':').map(s => s.trim());
+        if (val && (inherited.has(key) || paints.has(key) || numeric.has(key)))
+            copyValue(key, val);
+    }
+}
+// Rebuild a passive SVG in a detached XML document. Neither the provider markup nor the result is mounted as DOM.
+function readScene(xml) {
+    if (xml.length > 18 * 1024 ** 2 || /<!DOCTYPE|<!ENTITY/i.test(xml))
+        throw new Error('Unsupported SVG document.');
+    const original = new DOMParser().parseFromString(xml, 'image/svg+xml').documentElement;
+    if (original.localName !== 'svg' || original.namespaceURI !== ns)
+        throw new Error('The provider returned invalid SVG.');
+    const doc = document.implementation.createDocument(ns, 'svg');
+    const root = doc.documentElement;
+    let view = (original.getAttribute('viewBox') || '').trim().split(/[ ,]+/).map(Number);
+    if (view.length !== 4)
+        view = [0, 0, Number(original.getAttribute('width')), Number(original.getAttribute('height'))];
+    const [, , width, height] = view;
+    if (!view.every(Number.isFinite) || width < 1 || height < 1 || Math.max(width, height) > 16384 || width * height > 32e6)
+        throw new Error('Unsupported SVG dimensions.');
+    root.setAttribute('viewBox', view.join(' '));
+    root.setAttribute('width', String(width));
+    root.setAttribute('height', String(height));
+    copyAttributes(original, root);
+    let nodes = 0;
+    function copy(from, parent, depth) {
+        const tag = from.localName;
+        if (!allowed.has(tag) || from.namespaceURI !== ns)
+            return;
+        if (++nodes > 6000 || depth > 48)
+            throw new Error('This layer document is too complex.');
+        const el = doc.createElementNS(ns, tag);
+        parent.append(el);
+        copyAttributes(from, el);
+        for (const child of Array.from(from.childNodes)) {
+            if (child.nodeType === 1)
+                copy(child, el, depth + 1);
+            else if (child.nodeType === 3 && (tag === 'text' || tag === 'tspan'))
+                el.append(doc.createTextNode(child.textContent ?? ''));
+        }
+    }
+    for (const child of Array.from(original.children))
+        copy(child, root, 0);
+    const layers = [];
+    const all = Array.from(root.querySelectorAll('*'));
+    // A visible <use> often points to the only editable title inside <defs>.
+    const definitions = new Map(all.filter(el => el.id).map(el => [el.id, el]));
+    const instanced = new Set();
+    const visitUse = (use, chain) => {
+        const target = definitions.get((use.getAttribute('href') || '').slice(1));
+        if (!target)
+            return;
+        if (chain.has(target) || chain.size > 16)
+            throw new Error('Unsupported recursive SVG reference.');
+        if (instanced.has(target))
+            return;
+        const next = new Set([...chain, target]);
+        if (target.localName === 'use')
+            visitUse(target, next);
+        target.querySelectorAll('use').forEach(child => visitUse(child, next));
+        instanced.add(target);
+        target.querySelectorAll('*').forEach(child => instanced.add(child));
+    };
+    root.querySelectorAll('use').forEach(use => { if (!use.closest('defs'))
+        visitUse(use, new Set()); });
+    all.forEach((el, index) => {
+        const tag = el.localName;
+        if ((!draw.has(tag) && tag !== 'tspan') || el.closest('mask,clipPath,filter') || el.closest('defs') && !instanced.has(el))
+            return;
+        const text = (tag === 'text' || tag === 'tspan') && !el.children.length ? el.textContent ?? '' : undefined;
+        const paintAttribute = ['fill', 'stroke'].find(key => {
+            const v = el.getAttribute(key);
+            return v && v !== 'none' && color.test(v);
+        }) ?? (text !== undefined ? 'fill' : undefined);
+        const label = text?.trim() || el.id.replace(/[-_]/g, ' ') || (tag === 'g' ? 'Group' : tag) + ' ' + (layers.length + 1);
+        layers.push({ index, label, text, paintAttribute, paint: paintAttribute ? el.getAttribute(paintAttribute) ?? '#000000' : undefined });
+    });
+    if (!layers.length)
+        throw new Error('The provider returned no editable layers.');
+    return { root, elements: all, layers, width, height };
+}
+function editedRoot(scene, edits) {
+    const root = scene.root.cloneNode(true);
+    const elements = root.querySelectorAll('*');
+    for (const layer of scene.layers) {
+        const edit = edits[layer.index];
+        if (!edit)
+            continue;
+        const el = elements[layer.index];
+        if (layer.text !== undefined && typeof edit.text === 'string')
+            el.textContent = edit.text.slice(0, 4000);
+        if (layer.paintAttribute && edit.color && /^#[\da-f]{6}$/i.test(edit.color))
+            el.setAttribute(layer.paintAttribute, edit.color);
+        const { x = 0, y = 0 } = edit;
+        if ((x || y) && Number.isFinite(x) && Number.isFinite(y)) {
+            el.setAttribute('transform', ('translate(' + x + ' ' + y + ') ' + (el.getAttribute('transform') || '')).trim());
+        }
+    }
+    return root;
+}
+function renderScene(scene, edits) {
+    return new XMLSerializer().serializeToString(editedRoot(scene, edits));
+}
+
+// GAIA Framework layerLinks
+function peers(edits, index) {
+    const link = edits[index]?.link;
+    return link === undefined ? [index] : Object.keys(edits).map(Number).filter(i => edits[i]?.link === link);
+}
+function canLink(scene, edits, first, second) {
+    const selected = peers(edits, first);
+    const candidates = peers(edits, second);
+    const elements = scene.elements;
+    return selected.every(a => candidates.every(b => {
+        const left = elements[a], right = elements[b];
+        return left && right && !left.closest('defs') && !right.closest('defs') &&
+            !left.contains(right) && !right.contains(left);
+    }));
+}
+function joinLayers(scene, edits, first, second) {
+    if (!canLink(scene, edits, first, second))
+        return edits;
+    const members = [...peers(edits, first), ...peers(edits, second)];
+    const link = Math.min(...members);
+    const next = { ...edits };
+    for (const i of members)
+        next[i] = { ...edits[i], link };
+    return next;
+}
+function unlinkLayer(edits, index) {
+    const next = { ...edits };
+    const remaining = peers(edits, index).filter(i => i !== index);
+    for (const i of [index, ...remaining]) {
+        next[i] = { ...edits[i] };
+        if (i === index || remaining.length < 2)
+            delete next[i].link;
+        else
+            next[i].link = Math.min(...remaining);
+    }
+    return next;
+}
+// Deltas are vectors, so ancestor translations (including previous manual offsets) cancel.
+function parentMatrix(scene, element) {
+    let matrix = new DOMMatrix();
+    for (let parent = element.parentElement; parent && parent !== scene.root; parent = parent.parentElement) {
+        const transforms = parent.transform?.baseVal;
+        let local = new DOMMatrix();
+        if (transforms)
+            for (let i = 0; i < transforms.numberOfItems; i++)
+                local = local.multiply(transforms.getItem(i).matrix);
+        matrix = local.multiply(matrix);
+    }
+    return matrix;
+}
+function moveLayers(scene, edits, index, dx, dy, local = false) {
+    const elements = scene.elements;
+    if (local) {
+        const m = parentMatrix(scene, elements[index]);
+        [dx, dy] = [m.a * dx + m.c * dy, m.b * dx + m.d * dy];
+    }
+    const next = { ...edits };
+    for (const i of peers(edits, index)) {
+        const m = parentMatrix(scene, elements[i]).inverse();
+        const x = (edits[i]?.x ?? 0) + m.a * dx + m.c * dy;
+        const y = (edits[i]?.y ?? 0) + m.b * dx + m.d * dy;
+        if (!Number.isFinite(x) || !Number.isFinite(y))
+            return edits;
+        next[i] = { ...edits[i], x: Number(x.toFixed(5)), y: Number(y.toFixed(5)) };
+    }
+    return next;
+}
+// Export adjacent siblings as an ordinary SVG group. Never reorder intervening artwork.
+function exportScene(scene, edits) {
+    const root = editedRoot(scene, edits);
+    const elements = root.querySelectorAll('*');
+    const links = new Map();
+    for (const layer of scene.layers) {
+        const id = edits[layer.index]?.link;
+        if (id === undefined)
+            continue;
+        const group = links.get(id) ?? [];
+        group.push(elements[layer.index]);
+        links.set(id, group);
+    }
+    for (const [id, members] of links) {
+        if (members.length < 2)
+            continue;
+        if (members.slice(1).every((el, i) => members[i].nextElementSibling === el)) {
+            const wrapper = root.ownerDocument.createElementNS(root.namespaceURI, 'g');
+            members[0].before(wrapper);
+            wrapper.setAttribute('data-gaia-link', String(id));
+            wrapper.append(...members);
+        }
+        else {
+            for (const el of members)
+                el.setAttribute('data-gaia-link', String(id));
+        }
+    }
+    return new XMLSerializer().serializeToString(root);
+}
+
+// GAIA Framework pickLayer
+// Sample the rendered alpha rather than bounding boxes. Overlapping or transparent raster
+// layers, masks, gradients, text and transformed <use> instances retain the SVG renderer's semantics.
+async function pickLayer(scene, edits, x, y, signal, visibleInstance = false) {
+    if (x < 0 || y < 0 || x >= 1 || y >= 1)
+        return;
+    const root = editedRoot(scene, edits);
+    const elements = Array.from(root.querySelectorAll('*'));
+    const indices = new Map(elements.map((el, index) => [el, index]));
+    const leaves = elements.filter(el => el.localName !== 'g' && el.localName !== 'tspan' &&
+        !el.closest('defs, mask, filter, clipPath, linearGradient, radialGradient') &&
+        ['path', 'rect', 'ellipse', 'circle', 'image', 'text', 'line', 'polygon', 'polyline', 'use'].includes(el.localName));
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx || !leaves.length)
+        return;
+    async function painted(start, end) {
+        signal.throwIfAborted();
+        leaves.forEach((leaf, i) => {
+            if (i < start || i >= end)
+                leaf.setAttribute('display', 'none');
+            else
+                leaf.removeAttribute('display');
+        });
+        const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(root)], { type: 'image/svg+xml' }));
+        try {
+            const image = new Image();
+            image.src = url;
+            await image.decode();
+            signal.throwIfAborted();
+            ctx.clearRect(0, 0, 1, 1);
+            ctx.drawImage(image, Math.floor(x * image.naturalWidth), Math.floor(y * image.naturalHeight), 1, 1, 0, 0, 1, 1);
+            return ctx.getImageData(0, 0, 1, 1).data[3] >= 8;
+        }
+        finally {
+            URL.revokeObjectURL(url);
+        }
+    }
+    let lo = 0, hi = leaves.length;
+    while (hi - lo > 1) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (await painted(mid, hi))
+            lo = mid;
+        else
+            hi = mid;
+    }
+    if (!await painted(lo, hi))
+        return;
+    const leaf = leaves[lo];
+    if (leaf.localName === 'text') {
+        const text = leaf.querySelector('tspan') ?? leaf;
+        return indices.get(text);
+    }
+    if (!visibleInstance && leaf.localName === 'use') {
+        const targetId = leaf.getAttribute('href')?.slice(1);
+        const ref = targetId ? elements.find(element => element.id === targetId) : undefined;
+        const texts = ref?.querySelectorAll('text');
+        if (ref?.localName === 'text' || texts?.length === 1 && !ref?.querySelector('image,path,rect,polygon')) {
+            const text = ref?.localName === 'text' ? ref : texts[0];
+            return indices.get(text.querySelector('tspan') ?? text);
+        }
+    }
+    // Select the object (for example the whole pendant), not just one of its painted parts.
+    let object = leaf;
+    for (let parent = leaf.parentElement; parent && parent !== root; parent = parent.parentElement) {
+        if (parent.localName === 'g' && parent.id && parent.parentElement &&
+            Array.from(parent.parentElement.children).some(sibling => sibling !== parent && !['defs', 'filter', 'mask', 'clipPath'].includes(sibling.localName))) {
+            object = parent;
+        }
+    }
+    return indices.get(object);
+}
+
+const byId = id => document.getElementById(id);
+const picker = byId('layer');
+const surface = byId('surface');
+const picture = byId('picture');
+let scene, original, edits, savedEdits, submitted, selected, previewUrl, gesture;
+let undoStack = [];
+let linking = false;
+
+function notify(message) {
+  if (window.webkit?.messageHandlers?.gaiaLayers) window.webkit.messageHandlers.gaiaLayers.postMessage(message);
+  else if (window.chrome?.webview) window.chrome.webview.postMessage(message);
+  else window.GaiaLayers?.postMessage(JSON.stringify(message));
+}
+
+function say(message) {
+  byId('status').textContent = message;
+}
+
+function fitArtwork() {
+  if (!scene) return;
+  const stage = byId('stage');
+  const scale = Math.min(stage.clientWidth / scene.width, stage.clientHeight / scene.height);
+  if (scale <= 0) return;
+  picture.width = Math.max(1, Math.floor(scene.width * scale));
+  picture.height = Math.max(1, Math.floor(scene.height * scale));
+}
+
+if (typeof ResizeObserver === 'function') {
+  new ResizeObserver(fitArtwork).observe(byId('stage'));
+} else {
+  window.addEventListener('resize', fitArtwork);
+}
+
+// A prepared cutout can be a stack of full-size transparent bitmaps. Keep those
+// decoded while dragging. Complex scenes still use the passive SVG renderer.
+// Only create our own <img> elements with already validated data URLs.
+function bitmapStack(scene) {
+  const {root, elements, width, height} = scene;
+  if (root.getAttribute('viewBox') !== `0 0 ${width} ${height}`) return;
+  const groups = Array.from(root.children).filter(el => el.localName !== 'defs');
+  if (groups.length < 2 || groups.length > 12 || width * height * groups.length > 16e6) return;
+  const ids = new Map();
+  for (const el of elements) {
+    if (!el.id) continue;
+    if (ids.has(el.id)) return;
+    ids.set(el.id, el);
+  }
+  const plain = (el, tag, ...keys) => el?.localName === tag &&
+    el.getAttributeNames().every(key => key === 'id' || keys.includes(key));
+  const stack = [];
+  for (const group of groups) {
+    if (!plain(group, 'g') || !group.id || group.childElementCount > 1) return;
+    const use = group.firstElementChild;
+    if (!use) continue;
+    if (!plain(use, 'use', 'href') || use.childElementCount) return;
+    const template = ids.get(use.getAttribute('href')?.slice(1));
+    if (!plain(template, 'g', 'transform') || template.parentElement.localName !== 'defs' ||
+        template.childElementCount !== 1 || (template.hasAttribute('transform') &&
+        !/^translate\(0,\s*0\)$/.test(template.getAttribute('transform')))) return;
+    const source = template.firstElementChild;
+    if (!plain(source, 'image', 'href', 'x', 'y', 'width', 'height') || !source.hasAttribute('href') ||
+        Number(source.getAttribute('x')) !== 0 || Number(source.getAttribute('y')) !== 0 ||
+        Number(source.getAttribute('width')) !== width || Number(source.getAttribute('height')) !== height) return;
+    const image = new Image();
+    image.alt = '';
+    image.src = source.getAttribute('href');
+    // Older drafts can have offsets on the referenced definition or its image.
+    const indices = [group, use, template, source].map(el => elements.indexOf(el));
+    stack.push({image, indices, x:0, y:0});
+  }
+  return stack.length ? stack : undefined;
+}
+
+async function pickBitmap(stack, x, y, signal) {
+  const sample = document.createElement('canvas');
+  sample.width = sample.height = 1;
+  const ctx = sample.getContext('2d', {willReadFrequently:true});
+  for (let i = stack.length - 1; i >= 0; i--) {
+    const {image, indices, x:dx, y:dy} = stack[i];
+    if (!image.complete) await image.decode();
+    signal.throwIfAborted();
+    if (!image.naturalWidth || !image.naturalHeight) continue;
+    const scale = Math.min(scene.width/image.naturalWidth, scene.height/image.naturalHeight);
+    const sx = Math.floor((x - dx - scene.width/2)/scale + image.naturalWidth/2);
+    const sy = Math.floor((y - dy - scene.height/2)/scale + image.naturalHeight/2);
+    if (sx < 0 || sy < 0 || sx >= image.naturalWidth || sy >= image.naturalHeight) continue;
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.drawImage(image, sx, sy, 1, 1, 0, 0, 1, 1);
+    if (ctx.getImageData(0, 0, 1, 1).data[3] >= 8) return indices[0];
+  }
+}
+
+function showImage(state) {
+  if (scene.bitmaps) {
+    for (const layer of scene.bitmaps) {
+      layer.x = layer.y = 0;
+      for (const index of layer.indices) {
+        layer.x += state[index]?.x ?? 0;
+        layer.y += state[index]?.y ?? 0;
+      }
+      layer.image.style.transform = `translate(${100*layer.x/scene.width}%, ${100*layer.y/scene.height}%)`;
+    }
+    return;
+  }
+  const url = URL.createObjectURL(new Blob([renderScene(scene, state)], { type: 'image/svg+xml' }));
+  const previous = previewUrl;
+  picture.src = previewUrl = url;
+  if (previous) URL.revokeObjectURL(previous);
+}
+
+function isDefinition(index) {
+  return !!scene.elements[index].closest('defs');
+}
+
+// A referenced title can be edited in place. Moving or linking always targets the painted instance.
+function referencedTitle(index) {
+  const element = scene.elements[index];
+  const uses = element.localName === 'use' ? [element] : Array.from(element.querySelectorAll('use'));
+  if (!uses.length) return;
+  const titles = new Set();
+  for (const use of uses) {
+    const id = use.getAttribute('href')?.slice(1);
+    const template = id && scene.elements.find(candidate => candidate.id === id);
+    if (!template || template.querySelector('image,path,rect,polygon,circle,ellipse,line,polyline')) return;
+    const texts = template.localName === 'text' ? [template] : Array.from(template.querySelectorAll('text'));
+    if (texts.length !== 1) return;
+    const text = texts[0].querySelector('tspan') || texts[0];
+    const layer = scene.layers.find(item => scene.elements[item.index] === text && item.text !== undefined);
+    if (!layer) return;
+    titles.add(layer.index);
+  }
+  if (titles.size === 1) return titles.values().next().value;
+}
+
+const inputs = ['textValue', 'color', 'hex', 'x', 'y'].map(id => byId(id));
+function setFields() {
+  const layer = scene.layers.find(item => item.index === selected);
+  const current = edits[selected] || {};
+  picker.value = String(selected);
+  byId('textField').hidden = layer.text === undefined;
+  byId('textValue').value = current.text ?? layer.text ?? '';
+  byId('paintField').hidden = !layer.paintAttribute;
+  byId('paintLabel').textContent = layer.paintAttribute === 'stroke' ? 'Stroke color' : 'Fill color';
+  const context = document.createElement('canvas').getContext('2d');
+  context.fillStyle = current.color || layer.paint || '#000000';
+  const hex = /^#[0-9a-f]{6}$/i.test(context.fillStyle) ? context.fillStyle : '#000000';
+  byId('color').value = byId('hex').value = hex;
+  const definition = isDefinition(selected);
+  for (const axis of ['x', 'y']) {
+    byId(axis).value = String(current[axis] ?? 0);
+    byId(axis).disabled = definition;
+  }
+  const group = peers(edits, selected).filter(index => index !== selected);
+  const companions = scene.layers.filter(item => group.includes(item.index)).map(item => item.label);
+  byId('group').textContent = companions.length ? 'Linked to ' + companions.join(', ') : '';
+  byId('unlink').hidden = !group.length;
+  byId('link').disabled = definition;
+  byId('link').textContent = linking ? 'Cancel linking' : 'Link layers';
+  byId('undo').disabled = !undoStack.length;
+  for (const input of inputs) input.dataset.initial = input.value;
+}
+
+// A native Close tap can arrive before WebKit sends change on blur. Protect
+// uncommitted typing without rendering the SVG or creating undo steps per key.
+let reportedDirty = false;
+function reportChanges(force = false) {
+  const dirty = edits !== savedEdits || inputs.some(field => field.validity.badInput || field.value !== field.dataset.initial);
+  if (force || dirty !== reportedDirty) {
+    reportedDirty = dirty;
+    notify({ type: 'dirty', dirty });
+    say(dirty ? 'Unsaved changes' : 'Saved on this device');
+  }
+}
+for (const field of inputs) field.addEventListener('input', () => reportChanges());
+byId('actions').addEventListener('click', () => {
+  if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
+}, true);
+
+function changed() {
+  setFields();
+  showImage(edits);
+  reportChanges(true);
+}
+
+function commit(next) {
+  if (next === edits) return;
+  undoStack = [...undoStack.slice(-39), edits];
+  edits = next;
+  changed();
+}
+
+function select(index) {
+  if (linking) {
+    if (!canLink(scene, edits, selected, index)) {
+      picker.value = String(selected);
+      say('Choose a separate layer to link.');
+      return;
+    }
+    linking = false;
+    commit(joinLayers(scene, edits, selected, index));
+  } else {
+    selected = index;
+    setFields();
+  }
+}
+
+function cancelGesture() {
+  gesture?.controller.abort();
+  gesture = undefined;
+}
+
+function open({svg, edits: draft}) {
+  try {
+    cancelGesture();
+    scene = readScene(svg);
+    original = renderScene(scene, {});
+    scene.bitmaps = bitmapStack(scene);
+    surface.replaceChildren(picture);
+    picture.style.visibility = scene.bitmaps ? 'hidden' : '';
+    if (scene.bitmaps) {
+      picture.removeAttribute('src');
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      previewUrl = undefined;
+      for (const {image} of scene.bitmaps) {
+        image.className = 'bitmap';
+        surface.append(image);
+      }
+    }
+    const restored = {};
+    for (const {index} of scene.layers) {
+      const edit = draft?.[index];
+      if (!edit || typeof edit !== 'object') continue;
+      const clean = {};
+      if (typeof edit.text === 'string') clean.text = edit.text.slice(0,4000);
+      if (typeof edit.color === 'string' && /^#[0-9a-f]{6}$/i.test(edit.color)) clean.color = edit.color;
+      for (const axis of ['x','y']) if (Number.isFinite(edit[axis])) clean[axis] = edit[axis];
+      if (Number.isInteger(edit.link) && edit.link >= 0) clean.link = edit.link;
+      restored[index] = clean;
+    }
+    edits = savedEdits = restored;
+    reportedDirty = false;
+    submitted = undefined;
+    // Do not offer empty placeholder groups or a second handle for the same cutout.
+    const rendered = scene.bitmaps
+      ? scene.layers.filter(item => scene.bitmaps.some(layer => layer.indices[0] === item.index))
+      : scene.layers.filter(item => !isDefinition(item.index));
+    const properties = scene.layers.filter(item => isDefinition(item.index) && (item.text !== undefined || item.paintAttribute));
+    if (!rendered.length) throw new Error('No rendered layers.');
+    selected = (scene.bitmaps ? rendered[rendered.length - 1] : rendered[0]).index;
+    undoStack = [];
+    linking = false;
+    picker.replaceChildren(...rendered.map(item => new Option(item.label, String(item.index))));
+    if (properties.length) {
+      const group = document.createElement('optgroup');
+      group.label = 'Referenced text and colors';
+      group.append(...properties.map(item => new Option(item.label, String(item.index))));
+      picker.append(group);
+    }
+    byId('editor').hidden = byId('actions').hidden = false;
+    byId('error').textContent = '';
+    byId('save').disabled = false;
+    fitArtwork();
+    setFields();
+    showImage(edits);
+    say('');
+    return true;
+  } catch {
+    byId('editor').hidden = byId('actions').hidden = true;
+    byId('error').textContent = 'This image does not contain a supported layer document.';
+    return false;
+  }
+}
+
+window.gaiaLayers = Object.freeze({
+  open,
+  nudge(dx, dy) {
+    if (scene && !isDefinition(selected)) commit(moveLayers(scene, edits, selected, dx, dy));
+  },
+  snapshot() {
+    return scene ? {svg: original, edits} : null;
+  },
+  saved() {
+    if (!submitted) return;
+    savedEdits = submitted;
+    submitted = undefined;
+    byId('save').disabled = false;
+    reportChanges(true);
+  },
+  saveFailed() {
+    submitted = undefined;
+    byId('save').disabled = false;
+    say('Edits could not be saved. Try again or export a copy.');
+  },
+});
+
+picker.onchange = () => select(Number(picker.value));
+byId('link').onclick = () => {
+  linking = !linking;
+  setFields();
+  say(linking ? 'Choose the other layer in the image or list.' : '');
+};
+byId('unlink').onclick = () => commit(unlinkLayer(edits, selected));
+byId('undo').onclick = () => {
+  if (!undoStack.length) return;
+  edits = undoStack.pop();
+  linking = false;
+  changed();
+};
+byId('textValue').onchange = event => commit({...edits, [selected]: {...edits[selected], text: event.target.value}});
+function applyColor(event) {
+  if (/^#[0-9a-f]{6}$/i.test(event.target.value)) {
+    commit({...edits, [selected]: {...edits[selected], color: event.target.value}});
+  } else {
+    setFields();
+    reportChanges();
+    say('Enter a six-digit hex color, such as #00bbaa.');
+  }
+}
+byId('hex').onchange = byId('color').onchange = applyColor;
+for (const axis of ['x', 'y']) byId(axis).onchange = event => {
+  const value = event.target.valueAsNumber;
+  if (isDefinition(selected) || !Number.isFinite(value)) { setFields(); reportChanges(); return; }
+  const delta = value - (edits[selected]?.[axis] || 0);
+  commit(moveLayers(scene, edits, selected, axis === 'x' ? delta : 0, axis === 'y' ? delta : 0, true));
+};
+surface.onkeydown = event => {
+  const vector = {ArrowLeft:[-1,0], ArrowRight:[1,0], ArrowUp:[0,-1], ArrowDown:[0,1]}[event.key];
+  if (!vector || event.ctrlKey || event.metaKey || event.altKey) return;
+  event.preventDefault();
+  const step = event.shiftKey ? 10 : 1;
+  window.gaiaLayers.nudge(step * vector[0], step * vector[1]);
+};
+
+surface.onpointerdown = async event => {
+  if (!event.isPrimary || event.button !== 0) return;
+  surface.focus({preventScroll: true});
+  cancelGesture();
+  const start = {x:event.clientX, y:event.clientY};
+  const area = picture.getBoundingClientRect();
+  const controller = new AbortController();
+  const current = {controller, pointer:event.pointerId, origin:start, dx:0, dy:0, released:false, update:() => {}};
+  gesture = current;
+  surface.setPointerCapture(event.pointerId);
+  try {
+    const x = (start.x-area.left)/area.width, y = (start.y-area.top)/area.height;
+    const hit = scene.bitmaps
+      ? await pickBitmap(scene.bitmaps, x * scene.width, y * scene.height, controller.signal)
+      : await pickLayer(scene, edits, x, y, controller.signal, true);
+    if (gesture !== current || hit === undefined) return;
+    if (!linking) select(hit);
+    const initial = edits;
+    current.update = () => {
+      if (current.released) gesture = undefined;
+      if (linking) {
+        if (current.released) select(hit);
+        return;
+      }
+      if (Math.hypot(current.dx,current.dy) < 3) {
+        if (current.preview) {
+          current.preview = undefined;
+          showImage(edits);
+        }
+        if (current.released) {
+          const title = referencedTitle(hit);
+          if (title !== undefined) select(title);
+        }
+        return;
+      }
+      const next = moveLayers(scene, initial, hit, current.dx*scene.width/area.width, current.dy*scene.height/area.height);
+      if (current.released) commit(next);
+      else {
+        current.preview = next;
+        if (!current.frame) {
+          current.frame = requestAnimationFrame(() => {
+            current.frame = undefined;
+            if (gesture === current && current.preview) showImage(current.preview);
+          });
+        }
+      }
+    };
+    current.update();
+  } catch {
+    if (!controller.signal.aborted) say('Use the layer list to select this object.');
+  }
+};
+surface.onpointermove = surface.onpointerup = event => {
+  if (!gesture || gesture.pointer !== event.pointerId) return;
+  // movementX/Y can be zero for a captured touch, so measure from its original point.
+  const current = gesture;
+  current.dx = event.clientX - current.origin.x;
+  current.dy = event.clientY - current.origin.y;
+  current.released = event.type === 'pointerup';
+  current.update();
+};
+document.addEventListener('keydown', event => {
+  if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || !scene) return;
+  const key = event.key.toLowerCase();
+  if (key === 's') {
+    event.preventDefault();
+    if (event.target instanceof HTMLInputElement) event.target.blur();
+    byId('save').click();
+  } else if (key === 'z' && !(event.target instanceof HTMLInputElement)) {
+    event.preventDefault();
+    byId('undo').click();
+  }
+});
+
+surface.onclick = () => {
+  surface.focus({preventScroll: true});
+  notify({type:'canvasFocus', active:true});
+};
+document.addEventListener('pointerdown', event => {
+  if (!surface.contains(event.target)) notify({type:'canvasFocus', active:false});
+}, true);
+document.addEventListener('focusin', event => {
+  if (event.target !== surface) notify({type:'canvasFocus', active:false});
+});
+surface.onpointercancel = () => { cancelGesture(); showImage(edits); };
+
+byId('original').onclick = () => notify({type:'original'});
+byId('save').onclick = () => {
+  submitted = edits;
+  byId('save').disabled = true;
+  notify({type:'save', svg:original, edits:submitted});
+};
+byId('svg').onclick = () => notify({type:'export',format:'svg',data:exportScene(scene,edits)});
+byId('png').onclick = async () => {
+  const url = URL.createObjectURL(new Blob([renderScene(scene,edits)], {type:'image/svg+xml'}));
+  byId('png').disabled = true;
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = scene.width;
+    canvas.height = scene.height;
+    canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height);
+    const data = canvas.toDataURL('image/png').split(',')[1];
+    if (!data) throw new Error('No PNG data');
+    notify({type:'export',format:'png',data});
+  } catch { say('PNG export failed. You can still export the SVG.'); }
+  finally { URL.revokeObjectURL(url); byId('png').disabled = false; }
+};
+notify({type:'ready'});
+
+})();
+</script>
+</body>
+</html>

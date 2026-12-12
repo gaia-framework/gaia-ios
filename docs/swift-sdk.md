@@ -2,11 +2,52 @@
 
 The Apple app and external Swift clients use the same source package. The package product and import are both `GaiaSDK`. It supports iOS 18.6 and macOS 14 or later and has no third-party dependencies. The app uses a local package reference to the repository root so a change to an API contract and its consumer can be reviewed in one pull request.
 
-The language-model catalog requests the expanded v1 representation. Check `model.inputModalities?.contains("video") == true` before offering MP4 input. Older servers can return ordinary JSON and omit the modality. In the app, choose **+ → Attach MP4** to add a clip from Files when the model accepts video. In a chat without an assigned assistant, use **Choose model** in the same menu or open **Chat settings → Model**. Switching to a text-only model keeps the prompt and clip in the composer. Switch back to a video-capable model or remove the clip to send.
+The language-model catalog requests the expanded v1 representation. Check `model.inputModalities` for `video` or `audio` before offering each input. Older servers can return ordinary JSON and omit either modality. In the app, open **+** and choose **Attach MP4**, **Attach audio file**, or **Record audio**. Both file pickers support multiple selections.
+
+Use `model.inputLimits` to check `maxAttachments` and any per-type limits (`maxImages`, `maxAudioFiles`, `maxVideos`). Saved references count toward both totals. Only inline data URLs count toward `maxInlineBytes`, including the prefix and Base64 padding. On older catalogs without limits, the app keeps the five-attachment and 24 MiB encoded limits for messages containing audio or video.
+
+In a chat without an assigned assistant, use **+ → Choose model** or open **Chat settings → Model**. Switching to a model with different limits keeps your prompt and attachments. If a message no longer fits, switch back or remove attachments to send.
 
 On servers with Watchers enabled, use `gaia.watchers.list()` to load the current account’s watchers and `gaia.watchers.history(id:)` for recent checks and delivery results. The same client supports creating, editing, pausing, resuming, and deleting watchers.
 
 In the app, open a completed watcher and choose **Watch again** to review its settings. **Create watcher** starts a separate watcher with a quiet first check. The completed watcher retains its history.
+
+## Sending audio and video
+
+In either composer, use **+ → Attach audio file**, **Attach MP4**, or **Record audio**. Recording starts when microphone access is available. Tap **Stop recording** to listen before choosing **Attach recording**. Cancel discards the recording. Attachments upload when you send. An interrupted upload can be resumed by sending the draft again.
+
+When the catalog provides `uploadPartBytes`, use the corresponding `maxAudioUploadBytes` or `maxVideoUploadBytes` as the per-file limit. Create a `PreparedMediaUpload(file:mimeType:maximumBytes:)` off the main actor while the picker grants access. The SDK stages a private copy, hashes each part with SHA-256 and uploads only missing parts. Pass the advertised part size unchanged. The SDK accepts up to 128 parts of at most 8 MiB each.
+
+For local playback, call `try staged.makePlaybackCopy()` off the main actor. Each call returns a separate temporary file URL with an extension based on the MIME type. Remove the file with `FileManager.default.removeItem(at:)` when the player releases it, including after cancellation or failure. Releasing the last reference to `staged` removes the upload snapshot.
+
+```swift
+let receipt = try await gaia.media.uploadMedia(staged, partBytes: partBytes) { progress in
+    // Update the UI during preparation, transfer and finalization.
+}
+let item = RunContentItem(type: receipt.type.rawValue, mediaId: receipt.id)
+```
+
+Keep each successful media ID when retrying a batch. Signed playback URLs can expire. To interrupt a transfer, cancel the surrounding Swift task. Retry with the same account, deployment, filename, MIME type, bytes and part size. The server can reuse confirmed parts while the upload remains available, even after relaunch and reselection.
+
+For signed-in clients, pass a `captureSession` closure to `GaiaClient`. Have it record the current account and deployment and return a check that throws if either changes. Each resumable upload runs the same check after every credential lookup and response, stopping the transfer if a different account signs in.
+
+For older catalogs with only `maxVideoUploadBytes`, use `PreparedVideoUpload` and `gaia.media.uploadVideo(_:)` for MP4. Smaller attachments can use inline data URLs.
+
+The recorder respects `maxAudioRecordingSeconds`. The app checks known durations against `maxAudioDurationSeconds` per file and, on models with `audioSegmentSeconds`, across all new audio. The server verifies decoded audio size.
+
+For one new recording on models with `audioSegmentSeconds`, use **Audio review → Time range** to set `CreateRunRequest.audioUnderstanding`. Enter a start of zero or later and a later end within the recording, up to 28,800 seconds. The complete file still uploads. GAIA automatically splits longer audio into segments. Reviewing more segments can cost more.
+
+**Chat settings → Model → Fast mode** appears when `supportsFastMode` is true. Faster responses cost more. The app only includes `fastMode: true` when the user opts in for the selected model. Fast mode resets on sign-out.
+
+## Reviewing video
+
+Open **Video review** or **Media review** above the message. With one new MP4, **Full video** requests samples across the timeline. It can use more tokens and miss brief events. **Time range** accepts decimal seconds within the clip from 0 through 86,400, with the end after the start. These options apply only to that message. A range guides analysis and leaves the uploaded file intact.
+
+**GAIA** (`.client`) extracts frames and audio for the model. Choosing the provider (`.server`) sends it a temporary copy of each included video, including earlier clips. The sheet shows the advertised expiry when available. A choice persists for that model during your signed-in session. The app shows a processing picker only when the catalog offers both options.
+
+The **Video processing** section in chat settings controls the same preference. When a provider advertises `maxHostedVideoBytes`, the app checks that limit separately for each new video. GAIA replaces oversized videos in history with a note so the conversation can continue. If one is too large, choose GAIA processing when available or pick a smaller file. The app does not silently switch modes.
+
+Use `model.videoUnderstanding` to discover supported execution and review modes. Set `CreateRunRequest.videoUnderstanding` in the initializer to pin the processing mode shown to the user, even when it matches the default. This applies to both new videos and included video history. On follow-ups, preserve an explicit processing choice even when the loaded messages contain no video. The server may include earlier messages. Omit these options for models without video processing and for new conversations without videos. Keep these options on the run and the GAIA media identifier on the message.
 
 ## Use it
 

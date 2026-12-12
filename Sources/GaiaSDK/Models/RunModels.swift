@@ -656,7 +656,41 @@ public struct RunContentItem: Codable, Equatable, Sendable {
     }
 }
 
+/// Per-run video choices. Media and messages carry GAIA identifiers independently.
+public struct VideoUnderstandingOptions: Codable, Equatable, Sendable {
+    public let execution: VideoExecutionMode?
+    public let review: VideoReviewMode?
+    public let startSeconds: Double?
+    public let endSeconds: Double?
+
+    public init(execution: VideoExecutionMode? = nil, review: VideoReviewMode? = nil,
+                startSeconds: Double? = nil, endSeconds: Double? = nil) {
+        self.execution = execution
+        self.review = review
+        self.startSeconds = startSeconds
+        self.endSeconds = endSeconds
+    }
+}
+
+/// The default reviews all supplied audio. A range applies to one new audio attachment.
+public struct AudioUnderstandingOptions: Codable, Equatable, Sendable {
+    public enum Review: String, Codable, Sendable { case range }
+
+    public let review: Review
+    public let startSeconds: Double
+    public let endSeconds: Double
+
+    public init(startSeconds: Double, endSeconds: Double) {
+        review = .range
+        self.startSeconds = startSeconds
+        self.endSeconds = endSeconds
+    }
+}
+
 public struct CreateRunRequest: Codable, Sendable {
+    public let videoUnderstanding: VideoUnderstandingOptions?
+    public let audioUnderstanding: AudioUnderstandingOptions?
+    public let fastMode: Bool?
     public var imageEditSelection: ImageEditSelection?
     public let conversationId: String
     public let content: [RunContentItem]
@@ -685,8 +719,14 @@ public struct CreateRunRequest: Codable, Sendable {
         computerId: String? = nil,
         workspaceIds: [String]? = nil,
         execution: RunExecutionSettings? = nil,
-        imageEditSelection: ImageEditSelection? = nil
+        imageEditSelection: ImageEditSelection? = nil,
+        videoUnderstanding: VideoUnderstandingOptions? = nil,
+        audioUnderstanding: AudioUnderstandingOptions? = nil,
+        fastMode: Bool? = nil
     ) {
+        self.videoUnderstanding = videoUnderstanding
+        self.audioUnderstanding = audioUnderstanding
+        self.fastMode = fastMode == true ? true : nil
         self.conversationId = conversationId
         self.content = content
         self.model = model
@@ -811,6 +851,7 @@ public struct RunDTO: Codable, Identifiable, Sendable {
 
 /// A GAIA-owned reference, not a provider continuation ID. Delivery metadata is ephemeral.
 public struct SavedImageReference: Codable, Equatable, Identifiable, Sendable {
+    public var generationModel: String?
     public var editSelection: SentImageSelection?
     public let mediaId: String
     public var url: String?
@@ -870,10 +911,12 @@ public enum ImageResultProjection: Sendable {
                 if case .number(let size) = image["fileSize"], size.isFinite, size >= 0, size < Double(Int.max) {
                     fileSize = Int(size)
                 }
-                return SavedImageReference(
+                var reference = SavedImageReference(
                     mediaId: id, url: image["url"]?.stringValue,
                     fileName: image["fileName"]?.stringValue, mimeType: image["mimeType"]?.stringValue,
                     fileSize: fileSize, urlExpiresAt: image["urlExpiresAt"]?.stringValue)
+                reference.generationModel = image["generationModel"]?.stringValue
+                return reference
             }.prefix(4))
     }
 

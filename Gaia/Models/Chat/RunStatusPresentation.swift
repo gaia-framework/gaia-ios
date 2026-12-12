@@ -67,6 +67,16 @@ enum RunStatusPresentation {
 
 /// Shared with ChatRow so a hidden tool/reasoning segment cannot claim the Run's row.
 enum ChatContentVisibility {
+    static func generationProgress(_ item: MessageContentItem) -> String? {
+        guard item.type == "tool_invocation", !item.hasTerminalToolStatus,
+              ["running", "executing", "started", "queued", "approved"].contains(item.status) else { return nil }
+        switch item.functionName {
+        case "generate_image": return "Generating image…"
+        case "edit_image": return "Editing image…"
+        case "generate_video": return "Generating video…"
+        default: return nil
+        }
+    }
     static func collapsesVoiceTaskResult(_ message: ChatMessage, enabled: Bool) -> Bool {
         enabled && message.voice?.kind == "task_result"
             && !message.isPending && !message.isIncomplete && !message.isRunCancelled
@@ -84,10 +94,11 @@ enum ChatContentVisibility {
             case "reasoning_text": return reasoning && hasText(item)
             case "tool_invocation":
                 return item.functionName != "submit_tool_approval_decision"
-                    && (tools || !ImageResultProjection.images(item).isEmpty || item.hasPendingToolApproval)
+                    && (tools || (message.isPending && generationProgress(item) != nil) || !ImageResultProjection.images(item).isEmpty
+                        || !VideoResultProjection.videos(item).isEmpty || item.hasPendingToolApproval)
             case "image": return SavedImageReference(item) != nil
             case "video": return item.mediaId != nil || item.fileName != nil
-            case "audio": return audio && item.mediaId?.isEmpty == false
+            case "audio": return (audio && item.mediaId?.isEmpty == false) || (message.isUser && item.fileName != nil)
             case "text": return hasText(item)
             default: return false
             }

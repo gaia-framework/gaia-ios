@@ -3,6 +3,19 @@ import XCTest
 @testable import Gaia
 
 final class WorkflowCanvasTests: XCTestCase {
+    func testCenteredDiagramMapsTouchesAndKeepsZoomAnchor() {
+        let size = CGSize(width: 800, height: 600)
+        let extent = CGSize(width: 1600, height: 800)
+        let fit = WorkflowCanvasViewport(size: size, extent: extent, zoom: 0.5, scroll: .zero)
+        XCTAssertEqual(fit.graphPoint(at: CGPoint(x: 0, y: 100)), .zero)
+        let anchor = CGPoint(x: 400, y: 300)
+        let offset = fit.offset(keeping: anchor, at: 1)
+        XCTAssertEqual(offset, CGPoint(x: 400, y: 100))
+        let zoomed = WorkflowCanvasViewport(size: size, extent: extent, zoom: 1, scroll: offset)
+        XCTAssertEqual(zoomed.graphPoint(at: anchor), fit.graphPoint(at: anchor))
+        XCTAssertEqual(zoomed.offset(keeping: anchor, at: 0.5), .zero)
+    }
+
     func testFitAndManualZoomCanShowEveryStepInAWideLinearWorkflow() {
         let nodes = (0..<256).map { JSONValue.object(["id": .string("s" + String($0))]) }
         let edges = (1..<256).map { JSONValue.object(["from": .string("s" + String($0 - 1)), "to": .string("s" + String($0))]) }
@@ -216,9 +229,13 @@ final class WorkflowCanvasTests: XCTestCase {
         XCTAssertEqual(plan.horizontal, true)
         for _ in 0..<1000 { XCTAssertTrue(cache.plan(for: graph, compact: true) === plan) }
         let cached = ProcessInfo.processInfo.systemUptime
-        let moved = plan.wires(drag: "route-127", delta: CGSize(width: -12, height: 8))
-        XCTAssertEqual(moved.count, 255)
-        XCTAssertEqual(zip(moved, plan.wires).filter { $0.points != $1.points }.count, 1)
+        var moved = [Int]()
+        plan.movedWires(drag: "route-127", delta: CGSize(width: -12, height: 8)) { index, wire in
+            moved.append(index)
+            XCTAssertEqual(wire.edge.target, "route-127")
+            XCTAssertNotEqual(wire.points, plan.wires[index].points)
+        }
+        XCTAssertEqual(moved.count, 1)
         print("REGIONAL_PERF coldMs=\((ready-begin)*1000) cached1000Ms=\((cached-ready)*1000) incidentDragMs=\((ProcessInfo.processInfo.systemUptime-cached)*1000)")
     }
 

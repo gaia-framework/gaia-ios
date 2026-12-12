@@ -1,42 +1,9 @@
 import GaiaSDK
 import SwiftUI
-import UIKit
-
-private enum MemorySheet: Identifiable {
-    case evidence(LearnedMemory)
-    case correct(LearnedMemory)
-    case edit(Memory)
-
-    var id: String {
-        switch self {
-        case .evidence(let item): "source-\(item.id)"
-        case .correct(let item): "correct-\(item.id)"
-        case .edit(let item): "edit-\(item.id)"
-        }
-    }
-}
-
-private enum PendingMemoryAction: Identifiable {
-    case forget(LearnedMemory)
-    case delete(Memory)
-    case clearAll
-
-    var id: String {
-        switch self {
-        case .forget(let item): "forget-\(item.id)"
-        case .delete(let item): "delete-\(item.id)"
-        case .clearAll: "clear"
-        }
-    }
-}
 
 struct MemoryManagementView: View {
     @StateObject private var viewModel: MemoryManagementViewModel
-    @State private var sheet: MemorySheet?
-    @State private var pendingAction: PendingMemoryAction?
-    @FocusState private var searching: Bool
-    @State private var expanded = false
-    @State private var hasLoaded = false
+    @State private var isVisible = false
 
     init(services: ServiceBundle) {
         self.init(memoryService: services.memoryService, projects: services.projectsService)
@@ -48,180 +15,292 @@ struct MemoryManagementView: View {
 
     var body: some View {
         Form {
-            if !searching {
-                preferences
-                if let error = viewModel.learningError {
-                    Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary) }
+            preferences
+            collections
+            if let error = viewModel.learningError {
+                Section {
+                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
+                    Button("Try again") { Task { await viewModel.refresh() } }
+                        .disabled(viewModel.learningBusy)
                 }
-                learnedSection
             }
-            savedSection
+            if let preference = viewModel.learningPreference, preference.enabled && preference.available {
+                organization
+            }
         }
         .formStyle(.grouped)
-        .gaiaReadableListContent()
+        .gaiaReadableListContent(maxWidth: 720)
         .navigationTitle("Memory")
         .navigationBarTitleDisplayMode(.inline)
-        .scrollDismissesKeyboard(.interactively)
-        .task {
-            guard !hasLoaded else { return }
-            hasLoaded = true
-            await viewModel.refresh()
-        }
-        .task(id: viewModel.searchText) {
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled else { return }
-            await viewModel.applySearch()
-        }
+        .task { await viewModel.loadIfNeeded() }
         .refreshable { await viewModel.refresh() }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                if searching {
-                    Button("Done") { searching = false }
-                } else {
-                    Button("Refresh memories", systemImage: "arrow.clockwise") {
-                        Task { await viewModel.refresh() }
-                    }
-                    .disabled(viewModel.learningBusy || viewModel.isLoading || viewModel.isMutating)
-                }
+                MemoryRefreshButton(model: viewModel)
             }
         }
-        .sheet(item: $sheet) { selection in
-            switch selection {
-            case .evidence(let item):
-                MemoryEvidenceView(item: item)
-            case .correct(let item):
-                MemoryCorrectionView(item: item, model: viewModel)
-            case .edit(let memory):
-                MemoryEditSheet(
-                    memory: memory,
-                    isSaving: viewModel.busyMemoryId == memory.id,
-                    errorMessage: viewModel.editErrorMessage,
-                    onCancel: { viewModel.clearMutationError(); sheet = nil },
-                    onSave: { content in
-                        if await viewModel.updateMemory(memory, content: content) { sheet = nil }
-                    }
-                )
-                .interactiveDismissDisabled(viewModel.isMutating)
-            }
-        }
-        .alert(item: $pendingAction) { action in
-            switch action {
-            case .forget(let item):
-                return Alert(
-                    title: Text("Forget this learned memory?"),
-                    message: Text(item.quote),
-                    primaryButton: .destructive(Text("Forget")) { Task { await viewModel.forgetLearned(item.id) } },
-                    secondaryButton: .cancel()
-                )
-            case .delete(let memory):
-                return Alert(
-                    title: Text("Delete saved memory?"),
-                    message: Text("This permanently removes the saved memory and its search index."),
-                    primaryButton: .destructive(Text("Delete")) { Task { await viewModel.deleteMemory(memory) } },
-                    secondaryButton: .cancel()
-                )
-            case .clearAll:
-                return Alert(
-                    title: Text("Clear all saved memories?"),
-                    message: Text("This permanently deletes all \(viewModel.allTotal) saved memories, including any outside this search."),
-                    primaryButton: .destructive(Text("Clear All")) { Task { await viewModel.clearAllMemories() } },
-                    secondaryButton: .cancel()
-                )
-            }
-        }
-        .alert("Memory update failed", isPresented: Binding(
-            get: { sheet == nil && viewModel.mutationErrorMessage != nil },
-            set: { if !$0 { viewModel.clearMutationError() } }
-        )) {
-            Button("OK") { viewModel.clearMutationError() }
-        } message: { Text(viewModel.mutationErrorMessage ?? "") }
+        .onAppear { isVisible = true }
+        .onDisappear { isVisible = false }
+        .memoryError(viewModel, presented: isVisible)
     }
 
-    private var preferences: some View {
-        Section("Chat preferences") {
-            if let fresh = viewModel.freshDefault {
-                VStack(alignment: .leading, spacing: 5) {
-                    Toggle("Start new chats Fresh by default", isOn: Binding(
-                        get: { fresh }, set: { value in Task { await viewModel.updateChatDefault(value) } }
-                    ))
-                    Text("Fresh chats stay in history but don’t use or add memories. Existing chats keep their setting.")
-                        .font(.footnote).foregroundStyle(.secondary)
+    @ViewBuilder private var preferences: some View {
+        if viewModel.freshDefault != nil || viewModel.learningPreference != nil {
+            Section("Chat preferences") {
+                if let fresh = viewModel.freshDefault {
+                    preference("Start new chats Fresh by default",
+                               description: "Fresh chats stay in history but don’t use or add memories. Existing chats keep their setting.",
+                               value: fresh, update: viewModel.updateChatDefault)
                 }
-                .padding(.vertical, 4)
-            }
-            if let preference = viewModel.learningPreference {
-                VStack(alignment: .leading, spacing: 5) {
-                    Toggle("Learn from future conversations", isOn: Binding(
-                        get: { preference.enabled }, set: { value in Task { await viewModel.updateLearning(value) } }
-                    ))
-                    .disabled(!preference.available && !preference.enabled)
-                    Text(preference.available
-                         ? "GAIA can learn from what you type or say in regular chats."
-                         : "Learning is unavailable on this server.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                if let learning = viewModel.learningPreference {
+                    preference("Learn from future conversations",
+                               description: learning.available
+                                   ? "GAIA can learn from what you type or say in regular chats."
+                                   : "Learning is unavailable on this server.",
+                               value: learning.enabled, update: viewModel.updateLearning)
+                        .disabled(!learning.available && !learning.enabled)
                 }
-                .padding(.vertical, 4)
             }
-            if viewModel.learningBusy && viewModel.learningPreference == nil {
-                ProgressView("Loading preferences…")
-            }
+            .disabled(viewModel.learningBusy)
+        } else if viewModel.learningBusy {
+            ProgressView("Loading preferences…")
         }
-        .disabled(viewModel.learningBusy)
     }
 
-    @ViewBuilder private var learnedSection: some View {
-        if let preference = viewModel.learningPreference, preference.enabled && preference.available {
-            Section {
-                Picker(selection: $viewModel.organizeProject) {
+    private func preference(_ title: String, description: String, value: Bool,
+                            update: @escaping (Bool) async -> Void) -> some View {
+        Toggle(isOn: Binding(get: { value }, set: { newValue in Task { await update(newValue) } })) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                Text(description).font(.footnote).foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 4)
+        }
+        .accessibilityLabel(title)
+        .accessibilityHint(description)
+    }
+
+    private var collections: some View {
+        Section("Your memories") {
+            if viewModel.hasLoadedLearning {
+                NavigationLink {
+                    LearnedMemoriesView(viewModel: viewModel)
+                } label: {
+                    collection("Review learned memories", icon: "brain.head.profile",
+                               detail: "What GAIA learned from your chats.",
+                               count: viewModel.learnedCursor == nil ? viewModel.learned.count : nil)
+                }
+                .accessibilityLabel("Review learned memories")
+                .accessibilityHint("Review evidence, pin or correct memories learned from chats")
+            }
+            NavigationLink {
+                SavedMemoriesView(viewModel: viewModel)
+            } label: {
+                collection("Saved memories", icon: "bookmark",
+                           detail: "Things you asked GAIA to remember.",
+                           count: viewModel.isLoading || viewModel.pageErrorMessage != nil ? nil : viewModel.allTotal)
+            }
+            .accessibilityLabel("Saved memories")
+            .accessibilityHint("Search, edit or delete memories you asked GAIA to save")
+        }
+    }
+
+    private func collection(_ title: String, icon: String, detail: String, count: Int?) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                Text(detail).font(.footnote).foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 5)
+        } icon: {
+            Image(systemName: icon).foregroundStyle(.tint)
+        }
+        .badge(count ?? 0)
+        .accessibilityValue(count.map { $0.formatted() } ?? "")
+    }
+
+    private var organization: some View {
+        Section {
+            Menu {
+                Picker("Memory scope", selection: $viewModel.organizeProject) {
                     Text("Personal").tag(nil as String?)
                     ForEach(viewModel.projects) { project in Text(project.name).tag(Optional(project.id)) }
+                }
+            } label: {
+                LabeledContent {
+                    HStack(spacing: 6) {
+                        Text(viewModel.organizeScope).fixedSize(horizontal: false, vertical: true)
+                        Image(systemName: "chevron.up.chevron.down").font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(.tint)
                 } label: {
                     Label("Scope", systemImage: "folder")
                 }
-                .pickerStyle(.menu)
-                .accessibilityLabel("Memory scope")
-                .accessibilityIdentifier("organizeScope")
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Memory scope")
+            .accessibilityValue(viewModel.organizeScope)
+            .accessibilityIdentifier("organizeScope")
+            Button {
+                Task { await viewModel.organize() }
+            } label: {
+                HStack {
+                    Label(viewModel.organizing ? "Organizing…" : "Organize now", systemImage: "sparkles")
+                    Spacer()
+                    if viewModel.organizing { ProgressView() }
+                }
+            }
+            .accessibilityHint("Prioritize pending memories for \(viewModel.organizeScope)")
+            if let receipt = viewModel.organizeReceipt {
+                Label {
+                    Text(receipt).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                }
+            }
+        } header: {
+            Text("Organize learned memories")
+        } footer: {
+            Text("Prioritize pending memories from personal chats or one project.")
+        }
+        .disabled(viewModel.learningBusy)
+    }
+}
+
+private struct MemoryRefreshButton: View {
+    @ObservedObject var model: MemoryManagementViewModel
+
+    var body: some View {
+        Button("Refresh memories", systemImage: "arrow.clockwise") {
+            Task { await model.refresh() }
+        }
+        .keyboardShortcut("r", modifiers: .command)
+        .help("Refresh memories")
+        .disabled(model.learningBusy || model.isLoading || model.isMutating)
+    }
+}
+
+private extension SearchFieldPlacement {
+    static func memory(_ sizeClass: UserInterfaceSizeClass?) -> SearchFieldPlacement {
+        sizeClass == .compact ? .navigationBarDrawer(displayMode: .always) : .toolbar
+    }
+}
+
+private extension View {
+    func memoryError(_ model: MemoryManagementViewModel, presented: Bool) -> some View {
+        alert("Memory update failed", isPresented: Binding(
+            get: { presented && model.mutationErrorMessage != nil },
+            set: { if !$0 { model.clearMutationError() } }
+        )) {
+            Button("OK") { model.clearMutationError() }
+        } message: { Text(model.mutationErrorMessage ?? "") }
+    }
+}
+
+private enum LearnedSheet: Identifiable {
+    case evidence(LearnedMemory)
+    case correct(LearnedMemory)
+
+    var id: String {
+        switch self {
+        case .evidence(let item): "source-\(item.id)"
+        case .correct(let item): "correct-\(item.id)"
+        }
+    }
+}
+
+private struct LearnedMemoriesView: View {
+    @ObservedObject var viewModel: MemoryManagementViewModel
+    @State private var sheet: LearnedSheet?
+    @State private var forgetting: LearnedMemory?
+    @State private var query = ""
+    @State private var pinnedOnly = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    private var matches: [LearnedMemory] {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return viewModel.learned.filter { item in
+            guard !pinnedOnly || item.pinned else { return false }
+            return text.isEmpty || item.quote.localizedCaseInsensitiveContains(text)
+                || item.displayKind.localizedCaseInsensitiveContains(text)
+                || item.state.localizedCaseInsensitiveContains(text)
+                || projectName(for: item)?.localizedCaseInsensitiveContains(text) == true
+        }
+    }
+
+    private func projectName(for item: LearnedMemory) -> String? {
+        guard let id = item.projectId else { return nil }
+        return viewModel.projects.first { $0.id == id }?.name
+    }
+
+    var body: some View {
+        let results = matches
+        List {
+            if let error = viewModel.learningError {
+                Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
+            }
+            if results.isEmpty {
+                if !query.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                } else if pinnedOnly {
+                    ContentUnavailableView("No pinned memories", systemImage: "pin",
+                        description: Text("Use a memory’s actions menu to pin it."))
+                } else {
+                    ContentUnavailableView("No learned memories yet", systemImage: "brain.head.profile",
+                        description: Text("Memories GAIA learns from regular chats appear here."))
+                }
+            } else {
+                Section {
+                    ForEach(results) { learnedRow($0) }
+                } header: {
+                    if pinnedOnly { Label("Pinned", systemImage: "pin.fill") }
+                }
+            }
+            if viewModel.learnedCursor != nil {
+                Section {
+                    Button("Load older learned memories") { Task { await viewModel.loadOlderLearning() } }
+                        .disabled(viewModel.learningBusy)
+                } footer: {
+                    Text("Search and filters include only the memories you’ve loaded.")
+                }
+            }
+        }
+        .gaiaReadableListContent(maxWidth: 720)
+        .navigationTitle("Learned memories")
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $query, placement: .memory(sizeClass),
+                    prompt: viewModel.learnedCursor == nil ? "Search memories" : "Search loaded items")
+        .toolbar {
+            if ProcessInfo.processInfo.isiOSAppOnMac {
+                ToolbarItem(placement: .primaryAction) { MemoryRefreshButton(model: viewModel) }
+            }
+            ToolbarItem(placement: .primaryAction) {
                 Button {
-                    Task { await viewModel.organize() }
+                    pinnedOnly.toggle()
                 } label: {
-                    HStack {
-                        Label("Organize now", systemImage: "sparkles")
-                        Spacer()
-                        if viewModel.organizing { ProgressView() }
-                    }
+                    Label(pinnedOnly ? "Show all memories" : "Show pinned memories",
+                          systemImage: pinnedOnly ? "pin.fill" : "pin")
                 }
-                if let receipt = viewModel.organizeReceipt {
-                    Label(receipt, systemImage: "checkmark.circle.fill")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .accessibilityAddTraits(.isStaticText)
-                }
-            } header: {
-                Text("Learned memories")
-            } footer: {
-                Text("Prioritize pending memories from personal chats or a single project.")
-            }
-            .disabled(viewModel.learningBusy)
-        }
-        if viewModel.hasLoadedLearning {
-            Section {
-                DisclosureGroup(isExpanded: $expanded) {
-                    if viewModel.learned.isEmpty {
-                        Text("No learned memories yet.").foregroundStyle(.secondary)
-                    }
-                    ForEach(viewModel.learned) { item in
-                        learnedRow(item)
-                    }
-                    if viewModel.learnedCursor != nil {
-                        Button("Load older learned memories") { Task { await viewModel.loadOlderLearning() } }
-                            .disabled(viewModel.learningBusy)
-                    }
-                } label: {
-                    Label("Review learned memories", systemImage: "brain.head.profile")
-                        .badge(viewModel.learnedCursor == nil ? viewModel.learned.count : 0)
-                }
+                .help(pinnedOnly ? "Show all memories" : "Show pinned memories")
             }
         }
+        .refreshable { await viewModel.refresh() }
+        .sheet(item: $sheet) { selection in
+            switch selection {
+            case .evidence(let item): MemoryEvidenceView(item: item, projectName: projectName(for: item))
+            case .correct(let item): MemoryEditor(target: .learned(item), model: viewModel)
+            }
+        }
+        .alert(item: $forgetting) { item in
+            Alert(title: Text("Forget this learned memory?"), message: Text(item.quote),
+                  primaryButton: .destructive(Text("Forget")) { Task { await viewModel.forgetLearned(item.id) } },
+                  secondaryButton: .cancel())
+        }
+        .memoryError(viewModel, presented: sheet == nil)
     }
 
     private func learnedRow(_ item: LearnedMemory) -> some View {
@@ -235,11 +314,15 @@ struct MemoryManagementView: View {
                     }
                     Text(item.quote).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
                     Text(item.summary).font(.footnote).foregroundStyle(.secondary)
+                    if let name = projectName(for: item) {
+                        Label(name, systemImage: "folder").font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .help("View evidence and source details")
             .accessibilityHint("Shows evidence and source details")
             Menu {
                 Button("View evidence", systemImage: "text.quote") { sheet = .evidence(item) }
@@ -258,10 +341,11 @@ struct MemoryManagementView: View {
                     }
                 }
                 Divider()
-                Button("Forget", systemImage: "trash", role: .destructive) { pendingAction = .forget(item) }
+                Button("Forget", systemImage: "trash", role: .destructive) { forgetting = item }
             } label: {
                 Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
             }
+            .help("Memory actions")
             .accessibilityLabel("Actions for \(item.quote)")
             .accessibilityIdentifier("memory.learned.actions")
             .disabled(viewModel.learningBusy)
@@ -270,67 +354,124 @@ struct MemoryManagementView: View {
         .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
     }
 
-    private var savedSection: some View {
-        Section {
-            if viewModel.allTotal > 0 || !viewModel.searchText.isEmpty {
-                HStack {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Search saved memories", text: $viewModel.searchText)
-                        .focused($searching)
-                        .submitLabel(.search)
-                        .onSubmit { searching = false }
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    if !viewModel.searchText.isEmpty {
-                        Button("Clear search", systemImage: "xmark.circle.fill") { viewModel.searchText = "" }
-                            .labelStyle(.iconOnly).buttonStyle(.borderless)
-                    }
-                }
+}
 
-            }
-            if let error = viewModel.pageErrorMessage {
-                Text(error).foregroundStyle(.secondary)
-                Button("Try again") { Task { await viewModel.loadFirstPage() } }
-            } else if viewModel.isLoading {
+private struct SavedMemoriesView: View {
+    @ObservedObject var viewModel: MemoryManagementViewModel
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var editing: Memory?
+    @State private var deleting: Memory?
+    @State private var clearing = false
+    @State private var searching = false
+
+    var body: some View {
+        List {
+            if viewModel.searchPending || viewModel.isLoading {
                 ProgressView("Loading saved memories…")
-            } else if viewModel.memories.isEmpty {
-                Text(viewModel.trimmedSearchText.isEmpty ? "No saved memories yet." : "No matching saved memories.")
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(viewModel.memories) { memory in
-                HStack(alignment: .top, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(memory.content).textSelection(.enabled)
-                        Text("Updated \(MemoryDateFormatter.display(memory.updatedAt))")
-                            .font(.footnote).foregroundStyle(.secondary)
-                        if memory.createdAt != memory.updatedAt {
-                            Text("Created \(MemoryDateFormatter.display(memory.createdAt))")
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
+            } else {
+                if let error = viewModel.pageErrorMessage {
+                    Section {
+                        Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
+                        Button("Try again") { Task { await viewModel.loadFirstPage() } }
                     }
-                    Spacer(minLength: 0)
-                    Menu {
-                        Button("Edit", systemImage: "pencil") { viewModel.clearMutationError(); sheet = .edit(memory) }
-                        Button("Delete", systemImage: "trash", role: .destructive) { pendingAction = .delete(memory) }
-                    } label: {
-                        Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
+                } else if !viewModel.hasSavedResults {
+                    if viewModel.trimmedSearchText.isEmpty {
+                        ContentUnavailableView("No saved memories yet", systemImage: "bookmark",
+                            description: Text("Ask GAIA to remember something in a regular chat."))
+                    } else {
+                        ContentUnavailableView.search(text: viewModel.trimmedSearchText)
                     }
-                    .accessibilityLabel("Actions for \(memory.content)")
                 }
-                .padding(.vertical, 4)
+                if viewModel.hasSavedResults {
+                    Section {
+                        ForEach(viewModel.memories) { memory in
+                            savedRow(memory)
+                        }
+                        if viewModel.hasMoreSaved {
+                            Button {
+                                Task { await viewModel.loadMore() }
+                            } label: {
+                                if viewModel.isLoadingMore { ProgressView("Loading more…") }
+                                else { Text("Load more saved memories") }
+                            }
+                            .disabled(viewModel.isLoadingMore)
+                        }
+                    } header: {
+                        Text(viewModel.trimmedSearchText.isEmpty
+                             ? "Saved (\(viewModel.total))" : "Matches (\(viewModel.total))")
+                    }
+                }
+                if !searching && viewModel.canClearSaved {
+                    Section {
+                        Button("Clear all saved memories", role: .destructive) { clearing = true }
+                    } footer: {
+                        Text("Learned memories are kept separately.")
+                    }
+                }
             }
-            if viewModel.nextCursor != nil {
-                Button("Load more saved memories") { Task { await viewModel.loadMore() } }
-                    .disabled(viewModel.isLoadingMore)
-            }
-            if !searching && viewModel.allTotal > 1 && viewModel.trimmedSearchText.isEmpty {
-                Button("Clear all saved memories", role: .destructive) { pendingAction = .clearAll }
-            }
-        } header: {
-            Text(viewModel.allTotal > 0 ? "Saved memories (\(viewModel.allTotal))" : "Saved memories")
-        } footer: {
-            Text("Things you explicitly asked GAIA to remember.")
         }
+        .gaiaReadableListContent(maxWidth: 720)
         .disabled(viewModel.isMutating)
+        .navigationTitle("Saved memories")
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $viewModel.searchText, isPresented: $searching,
+                    placement: .memory(sizeClass), prompt: "Search saved memories")
+        .scrollDismissesKeyboard(.interactively)
+        .toolbar {
+            if ProcessInfo.processInfo.isiOSAppOnMac {
+                ToolbarItem(placement: .primaryAction) { MemoryRefreshButton(model: viewModel) }
+            }
+        }
+        .task { await viewModel.loadIfNeeded() }
+        .task(id: viewModel.trimmedSearchText) {
+            guard viewModel.searchPending else { return }
+            if !viewModel.trimmedSearchText.isEmpty { try? await Task.sleep(for: .milliseconds(300)) }
+            guard !Task.isCancelled else { return }
+            await viewModel.applySearch()
+        }
+        .refreshable { await viewModel.refresh() }
+        .sheet(item: $editing) { memory in
+            MemoryEditor(target: .saved(memory), model: viewModel)
+        }
+        .alert(item: $deleting) { memory in
+            Alert(title: Text("Delete saved memory?"), message: Text(memory.content),
+                  primaryButton: .destructive(Text("Delete")) { Task { await viewModel.deleteMemory(memory) } },
+                  secondaryButton: .cancel())
+        }
+        .alert("Clear all saved memories?", isPresented: $clearing) {
+            Button("Clear All", role: .destructive) { Task { await viewModel.clearAllMemories() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This permanently deletes all \(viewModel.allTotal) saved memories.")
+        }
+        .memoryError(viewModel, presented: editing == nil)
+    }
+
+    private func savedRow(_ memory: Memory) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(memory.content).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                if let updated = memory.updatedAtDate {
+                    Text("Updated \(updated.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                if let created = memory.createdAtDate, memory.createdAt != memory.updatedAt {
+                    Text("Created \(created.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+            Menu {
+                Button("Edit", systemImage: "pencil") { viewModel.clearMutationError(); editing = memory }
+                Button("Delete", systemImage: "trash", role: .destructive) { deleting = memory }
+            } label: {
+                Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
+            }
+            .help("Memory actions")
+            .accessibilityLabel("Actions for \(memory.content)")
+            .accessibilityIdentifier("memory.saved.actions")
+        }
+        .padding(.vertical, 6)
     }
 }
 
@@ -368,14 +509,19 @@ private extension LearnedMemory {
 
 private struct MemoryEvidenceView: View {
     let item: LearnedMemory
+    let projectName: String?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    Text(item.quote)
-                    Text(item.summary).font(.footnote).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(item.quote)
+                        Text(item.summary).font(.footnote).foregroundStyle(.secondary)
+                        if item.pinned { Label("Pinned", systemImage: "pin.fill").font(.footnote).foregroundStyle(.tint) }
+                    }
+                    .padding(.vertical, 4)
                 } header: { Label(item.displayKind, systemImage: item.symbol) }
                 if !item.verification.isEmpty {
                     Section("Verification") { Text(item.verification) }
@@ -384,14 +530,14 @@ private struct MemoryEvidenceView: View {
                     Section("Evidence") {
                         ForEach(Array(support.enumerated()), id: \.offset) { _, entry in
                             VStack(alignment: .leading, spacing: 6) {
-                                Text(entry.role.capitalized).font(.subheadline.weight(.semibold))
+                                Text(entry.role == "user" ? "You" : entry.role.capitalized).font(.subheadline.weight(.semibold))
                                 Text(entry.quote)
                                 if let at = entry.observedAt {
                                     Text(Date(timeIntervalSince1970: Double(at) / 1000), style: .date)
                                         .font(.footnote).foregroundStyle(.secondary)
                                 }
                                 if entry.conversationId != item.conversationId {
-                                    Text(entry.conversationId).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                    DisclosureGroup("Conversation ID") { Text(entry.conversationId).font(.footnote.monospaced()) }
                                 }
                             }
                         }
@@ -411,6 +557,7 @@ private struct MemoryEvidenceView: View {
                     }
                 }
                 Section("Source") {
+                    if let projectName { Label(projectName, systemImage: "folder") }
                     DisclosureGroup("Conversation ID") {
                         Text(item.conversationId).font(.footnote.monospaced())
                     }
@@ -425,238 +572,115 @@ private struct MemoryEvidenceView: View {
     }
 }
 
-private struct MemoryCorrectionView: View {
-    let item: LearnedMemory
+private struct MemoryEditor: View {
+    enum Target {
+        case learned(LearnedMemory)
+        case saved(Memory)
+
+        var original: String {
+            switch self {
+            case .learned(let item): item.quote
+            case .saved(let item): item.content
+            }
+        }
+    }
+
+    let target: Target
     @ObservedObject var model: MemoryManagementViewModel
     @Environment(\.dismiss) private var dismiss
     @FocusState private var focused: Bool
     @State private var text: String
+    @State private var confirmingDiscard = false
+    @State private var saving = false
 
-    init(item: LearnedMemory, model: MemoryManagementViewModel) {
-        self.item = item
+    init(target: Target, model: MemoryManagementViewModel) {
+        self.target = target
         self.model = model
-        _text = State(initialValue: item.quote)
+        _text = State(initialValue: target.original)
     }
+
+    private var correcting: Bool {
+        if case .learned = target { return true }
+        return false
+    }
+    private var value: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var limit: Int { correcting ? 1200 : MemoryManagementViewModel.maxMemoryLength }
+    private var changed: Bool { value != target.original.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextEditor(text: $text).focused($focused).frame(minHeight: 140)
-                        .accessibilityLabel("Corrected memory").disabled(model.learningBusy)
+                    TextEditor(text: $text)
+                        .focused($focused)
+                        .frame(minHeight: 150)
+                        .accessibilityLabel(correcting ? "Corrected memory" : "Saved memory")
+                        .disabled(saving)
+                        .onChange(of: text) { _, _ in
+                            if model.mutationErrorMessage != nil || model.editErrorMessage != nil {
+                                model.clearMutationError()
+                            }
+                        }
+                } header: {
+                    Text(correcting ? "Correction" : "Memory")
                 } footer: {
-                    Text("\(text.count)/1200").foregroundStyle(text.count > 1200 ? Color.red : .secondary)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("\(text.count) of \(limit) characters")
+                            .monospacedDigit().foregroundStyle(text.count > limit ? Color.red : .secondary)
+                        if text.count > limit {
+                            Text("Shorten the text to save your changes.").foregroundStyle(.red)
+                        } else if case .saved(let memory) = target, let updated = memory.updatedAtDate {
+                            Text("Updated \(updated.formatted(date: .abbreviated, time: .shortened))")
+                        }
+                    }
                 }
-                if let error = model.mutationErrorMessage { Text(error).foregroundStyle(.red) }
+                if let error = correcting ? model.mutationErrorMessage : model.editErrorMessage {
+                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                }
             }
             .onAppear { focused = true }
             .scrollDismissesKeyboard(.interactively)
-            .navigationTitle("Correct memory")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }.disabled(model.learningBusy)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    Button("Save") {
-                        Task {
-                            if await model.changeLearned(item.id, content: value) { dismiss() }
-                        }
-                    }
-                    .disabled(model.learningBusy || value.isEmpty || value == item.quote || text.count > 1200)
-                }
-            }
-        }
-        .interactiveDismissDisabled(model.learningBusy)
-        .onDisappear { model.clearMutationError() }
-    }
-}
-
-private struct MemoryEditSheet: View {
-    let memory: Memory
-    let isSaving: Bool
-    let errorMessage: String?
-    let onCancel: () -> Void
-    let onSave: (String) async -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var text: String
-    @FocusState private var isEditorFocused: Bool
-
-    init(
-        memory: Memory,
-        isSaving: Bool,
-        errorMessage: String?,
-        onCancel: @escaping () -> Void,
-        onSave: @escaping (String) async -> Void
-    ) {
-        self.memory = memory
-        self.isSaving = isSaving
-        self.errorMessage = errorMessage
-        self.onCancel = onCancel
-        self.onSave = onSave
-        _text = State(initialValue: memory.content)
-    }
-
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                KeyboardDismissTapView {
-                    clearFocus()
-                }
-
-                Form {
-                    if let errorMessage {
-                        Section {
-                            Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-
-                    Section {
-                        TextEditor(text: $text)
-                            .frame(minHeight: 150)
-                            .focused($isEditorFocused)
-                            .disabled(isSaving)
-                            .onChange(of: text) { _, newValue in
-                                if newValue.count > MemoryManagementViewModel.maxMemoryLength {
-                                    text = String(newValue.prefix(MemoryManagementViewModel.maxMemoryLength))
-                                }
-                            }
-
-                        HStack {
-                            Text("\(text.count)/\(MemoryManagementViewModel.maxMemoryLength)")
-                                .foregroundStyle(text.count > MemoryManagementViewModel.maxMemoryLength ? .red : Color.gaiaMutedText)
-                            Spacer()
-                            Text("Updated \(MemoryDateFormatter.display(memory.updatedAt))")
-                                .foregroundStyle(Color.gaiaMutedText)
-                        }
-                        .font(.caption)
-                    } header: {
-                        Text("Memory")
-                    } footer: {
-                        Text("GAIA uses memories as durable facts and preferences across conversations.")
-                    }
-                }
-                .scrollDismissesKeyboard(.interactively)
-            }
-            .navigationTitle("Edit Memory")
+            .navigationTitle(correcting ? "Correct memory" : "Edit saved memory")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
-                        clearFocus()
-                        onCancel()
-                        dismiss()
+                        if changed { confirmingDiscard = true } else { dismiss() }
                     }
-                    .disabled(isSaving)
+                    .disabled(saving)
                 }
-
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
-                        clearFocus()
-                        Task {
-                            await onSave(text)
-                        }
+                        saving = true
+                        focused = false
+                        Task { await save() }
                     } label: {
-                        if isSaving {
-                            ProgressView()
-                        } else {
-                            Text("Save")
-                        }
+                        if saving { ProgressView() } else { Text("Save") }
                     }
-                    .disabled(isSaving || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(saving || !changed || value.isEmpty || text.count > limit ||
+                              (correcting ? model.learningBusy : model.isMutating))
                 }
-
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
-                    Button("Done") {
-                        clearFocus()
-                    }
+                    Button("Done") { focused = false }
                 }
             }
         }
-    }
-
-    private func clearFocus() {
-        isEditorFocused = false
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-    }
-}
-
-private struct KeyboardDismissTapView: UIViewRepresentable {
-    let onTap: () -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onTap: onTap)
-    }
-
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView(frame: .zero)
-        view.backgroundColor = .clear
-        let recognizer = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
-        recognizer.cancelsTouchesInView = false
-        recognizer.delegate = context.coordinator
-        view.addGestureRecognizer(recognizer)
-        return view
-    }
-
-    func updateUIView(_ uiView: UIView, context: Context) {
-        context.coordinator.onTap = onTap
-    }
-
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var onTap: () -> Void
-
-        init(onTap: @escaping () -> Void) {
-            self.onTap = onTap
+        .alert("Discard changes?", isPresented: $confirmingDiscard) {
+            Button("Discard changes", role: .destructive) { dismiss() }
+            Button("Keep editing", role: .cancel) {}
         }
-
-        @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
-            guard recognizer.state == .ended else { return }
-            onTap()
-        }
-
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            var view = touch.view
-            while let current = view {
-                if current is UIControl || current is UITextView || current is UITextField {
-                    return false
-                }
-                view = current.superview
-            }
-            return true
-        }
+        .interactiveDismissDisabled(saving || changed)
+        .onDisappear { model.clearMutationError() }
     }
-}
 
-private enum MemoryDateFormatter {
-    private static let displayFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        return formatter
-    }()
-
-    private static let iso8601WithFractionalSeconds: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }()
-
-    private static let iso8601: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter
-    }()
-
-    static func display(_ value: String?) -> String {
-        guard let value,
-              let date = iso8601WithFractionalSeconds.date(from: value) ?? iso8601.date(from: value) else {
-            return "Unknown"
+    private func save() async {
+        let success: Bool
+        switch target {
+        case .learned(let item): success = await model.changeLearned(item.id, content: value)
+        case .saved(let item): success = await model.updateMemory(item, content: value)
         }
-        return displayFormatter.string(from: date)
+        saving = false
+        if success { dismiss() }
     }
 }

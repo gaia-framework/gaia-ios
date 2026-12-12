@@ -2,6 +2,7 @@ import GaiaSDK
 import SwiftUI
 import MarkdownUI
 import ImageIO
+import AVKit
 
 /// A separate ephemeral session prevents GAIA credentials, cookies and disk cache reuse.
 enum SourceIconLoader {
@@ -313,8 +314,17 @@ struct ChatRow: View {
             if message.isUser {
                 Spacer()
                 VStack(alignment: .trailing) {
-                    ForEach(renderableContentEntries.filter { $0.item.type == "video" }) { entry in
-                        ChatVideoAttachment(item: entry.item, service: imageService)
+                    ForEach(renderableContentEntries.filter { ["audio", "video"].contains($0.item.type) }) { entry in
+                        if entry.item.type == "audio" {
+                            VStack(alignment: .trailing) {
+                                Label(ChatMediaAttachment.displayName(for: entry.item), systemImage: "waveform")
+                                    .font(.subheadline)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                savedAudio(entry.item)
+                            }
+                        } else {
+                            videoAttachment(entry.item)
+                        }
                     }
                     ForEach(message.content.compactMap(SavedImageReference.init), id: \.mediaId) { reference in
                         SavedImageView(reference: reference, service: imageService, showActions: false, maximumHeight: 125, showsSentSelection: true)
@@ -514,10 +524,22 @@ struct ChatRow: View {
                 if settingsManager.showToolInvocations || item.hasPendingToolApproval {
                     ToolInvocationContentView(item: item, onApprovalDecision: realtimeToolApprovalDecisionAction)
                 }
+                if message.isPending, let progress = ChatContentVisibility.generationProgress(item) {
+                    ProgressView(progress).font(.subheadline)
+                }
                 if let heading = ImageResultProjection.heading(item) {
                     Text(heading).font(.subheadline.weight(.semibold))
                     ForEach(ImageResultProjection.images(item)) { reference in
                         SavedImageView(reference: reference, service: imageService, onUseForEdit: onUseForEdit)
+                        if item.functionName == "generate_image", !reference.isGIF, let imageService {
+                            ChatLayerAction(id: reference.mediaId, model: reference.generationModel, service: imageService)
+                                .id(imageService.authorizationGeneration)
+                        }
+                    }
+                }
+                ForEach(VideoResultProjection.videos(item), id: \.mediaId) { video in
+                    if let id = video.mediaId, let imageService {
+                        GeneratedVideoView(id: id, service: imageService)
                     }
                 }
             }
@@ -526,11 +548,9 @@ struct ChatRow: View {
                 SavedImageView(reference: reference, service: imageService, onUseForEdit: onUseForEdit)
             }
         case "video":
-            ChatVideoAttachment(item: item, service: imageService)
+            videoAttachment(item)
         case "audio":
-            if message.voiceSessionId == nil || message.voice?.kind == "task_result", let mediaId = item.mediaId, let imageService {
-                SavedVoiceAudio(mediaId: mediaId, service: imageService, enabled: audioPlaybackAllowed)
-            }
+            if message.voiceSessionId == nil || message.voice?.kind == "task_result" { savedAudio(item) }
         default:
             let text = Markdown(item.text ?? "")
                 .markdownImageProvider(CustomImageProvider { url in
@@ -560,25 +580,44 @@ struct ChatRow: View {
         renderableContentItems[0...index].filter { $0.type == "reasoning_text" }.count
     }
 
+    @ViewBuilder
+    private func savedAudio(_ item: MessageContentItem) -> some View {
+        if let id = item.mediaId, !id.isEmpty, let imageService {
+            SavedVoiceAudio(mediaId: id, service: imageService, enabled: audioPlaybackAllowed,
+                            name: ChatMediaAttachment.displayName(for: item), stopReadAloud: stopReadAloud)
+        }
+    }
+
+    private func videoAttachment(_ item: MessageContentItem) -> some View {
+        ChatVideoAttachment(item: item, service: imageService, enabled: audioPlaybackAllowed, stopReadAloud: stopReadAloud)
+    }
+
     private struct ChatVideoAttachment: View {
         let item: MessageContentItem
         let service: MediaLibraryService?
+        let enabled: Bool
+        let stopReadAloud: (() -> Void)?
+        @Environment(\.dynamicTypeSize) private var dynamicTypeSize
         @State private var playing = false
-        private var name: String {
-            guard let name = item.fileName, !name.isEmpty,
-                  name.range(of: #"^[0-9]+-[a-f0-9]{64}\.mp4$"#, options: .regularExpression) == nil else {
-                return "Video attachment"
-            }
-            return name
-        }
+        private var name: String { ChatMediaAttachment.displayName(for: item) }
 
         var body: some View {
             if let id = item.mediaId, !id.isEmpty, let service {
-                Button { playing = true } label: {
+                Button {
+                    guard !VoiceSessionManager.hasActiveCall else { return }
+                    stopReadAloud?()
+                    VoiceRecordingPlayer.stopCurrent()
+                    playing = true
+                } label: {
                     Label(name, systemImage: "play.rectangle.fill")
-                        .lineLimit(2).frame(minHeight: 44)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: 44)
                 }
                 .buttonStyle(.bordered)
+                .disabled(!enabled)
+                .onChange(of: enabled) { _, allowed in if !allowed { playing = false } }
+                .onChange(of: id) { _, _ in playing = false }
                 .accessibilityLabel("Play " + name)
                 .accessibilityIdentifier("chat.video.play")
                 .sheet(isPresented: $playing) {
@@ -590,6 +629,112 @@ struct ChatRow: View {
                 Label(name, systemImage: "film")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
+        }
+    }
+
+    private struct ChatLayerAction: View {
+        let id: String
+        let model: String?
+        let service: MediaLibraryService
+        @State private var canPrepare = false
+        @State private var hasDraft = false
+        @State private var source: MediaItem?
+        @State private var error: String?
+
+        var body: some View {
+            VStack(alignment: .leading) {
+                if canPrepare || hasDraft {
+                    Button("Edit layers", systemImage: "square.3.layers.3d") {
+                        let authority = service.authorizationGeneration
+                        Task {
+                            do {
+                                let media = try await service.getMedia(id: id)
+                                guard authority == service.authorizationGeneration else { return }
+                                guard media.id == id, media.type == .image, !media.isGIF else {
+                                    throw NativeImageError.invalid
+                                }
+                                source = media
+                            }
+                            catch { self.error = error.localizedDescription }
+                        }
+                    }.buttonStyle(.bordered)
+                }
+                if let error { Text(error).font(.caption).foregroundStyle(.red) }
+            }
+            .task(id: model) {
+                let supported = await service.supportsLayers(model)
+                let saved = supported ? false : await service.hasLayerDraft(for: id)
+                guard !Task.isCancelled else { return }
+                canPrepare = supported
+                hasDraft = saved
+            }
+            .fullScreenCover(item: $source) { NativeLayerEditor(item: $0, service: service, canPrepare: canPrepare) }
+        }
+    }
+
+    private struct GeneratedVideoView: View {
+        let id: String
+        let service: MediaLibraryService
+        @StateObject private var playback = MediaPlaybackModel()
+        @State private var playing = false
+        @State private var attempt = 0
+        @State private var download: IdentifiableURL?
+        @State private var downloadedFile: URL?
+        @State private var downloadTask: Task<Void, Never>?
+        @State private var error: String?
+        @Environment(\.scenePhase) private var scenePhase
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Generated video").font(.subheadline.weight(.semibold))
+                if playing {
+                    VideoPlayer(player: playback.player).aspectRatio(16 / 9, contentMode: .fit)
+                        .overlay { if playback.isLoading { ProgressView().tint(.white) } }
+                        .task(id: attempt) {
+                            playback.setActive(scenePhase == .active)
+                            await playback.load { try await MediaLibraryViewModel.prepareVideoPlayback(id: id, service: service) }
+                        }
+                    if let failure = playback.errorMessage {
+                        Text(failure).font(.caption)
+                        Button("Retry") { attempt += 1 }
+                    }
+                } else {
+                    Button("Play video", systemImage: "play.rectangle") { playing = true }.buttonStyle(.bordered)
+                }
+                Button("Download", systemImage: "square.and.arrow.down") {
+                    guard downloadTask == nil else { return }
+                    error = nil
+                    downloadTask = Task { await prepareShare() }
+                }.disabled(downloadTask != nil)
+                if let error { Text(error).font(.caption).foregroundStyle(.red) }
+            }
+            .sheet(item: $download, onDismiss: cleanDownload) { LibraryShareSheet(items: [$0.url]) }
+            .onChange(of: scenePhase) { _, state in playback.setActive(state == .active) }
+            .onDisappear {
+                downloadTask?.cancel()
+                downloadTask = nil
+                playback.close()
+                playing = false
+                cleanDownload()
+            }
+        }
+
+        private func prepareShare() async {
+            defer { if !Task.isCancelled { downloadTask = nil } }
+            do {
+                try Task.checkCancellation()
+                let file = try await MediaLibraryViewModel.prepareVideoPlayback(id: id, service: service)
+                guard !Task.isCancelled else { MediaPlaybackFiles.remove(file); return }
+                downloadedFile = file
+                download = IdentifiableURL(url: file)
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+        }
+
+        private func cleanDownload() {
+            if let downloadedFile { MediaPlaybackFiles.remove(downloadedFile) }
+            downloadedFile = nil
         }
     }
 

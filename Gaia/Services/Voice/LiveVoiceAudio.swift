@@ -152,17 +152,21 @@ final class LiveVoiceAudio: @unchecked Sendable {
         microphone.authorize(packet.pcm, token: packet.microphoneToken)
     }
 
-    func play(_ pcm: Data) throws {
-        guard !pcm.isEmpty, pcm.count % 2 == 0, pcm.count <= 48_000 else { throw VoiceProtocolError.malformed }
-        lock.lock()
-        guard queued + pcm.count / 2 <= 24_000 else {
-            Logger(subsystem: "com.gaiaframework.gaia", category: "LiveVoice").notice("Playback limit: queued \(self.queued), incoming \(pcm.count / 2), played \(self.played), engine \(self.engine?.isRunning ?? false), player \(self.player?.isPlaying ?? false)")
-            lock.unlock(); throw VoiceProtocolError.overloaded
+    @MainActor
+    func play(_ pcm: Data) async throws -> Bool {
+        guard !pcm.isEmpty, pcm.count % 2 == 0, pcm.count / 2 <= LivePlaybackAdmission.maximumSamples else {
+            throw VoiceProtocolError.malformed
         }
-        queued += pcm.count / 2
-        let identity = generation
-        lock.unlock()
-        queue.async { [weak self] in self?.schedule(pcm, identity: identity) }
+        let identity = lock.withLock { generation }
+        return try await LivePlaybackAdmission.submit {
+            lock.withLock {
+                guard generation == identity else { return .invalidated }
+                guard queued + pcm.count / 2 <= LivePlaybackAdmission.maximumSamples else { return .busy }
+                queued += pcm.count / 2
+                queue.async { [weak self] in self?.schedule(pcm, identity: identity) }
+                return .accepted
+            }
+        }
     }
 
     private func schedule(_ pcm: Data, identity: UUID) {

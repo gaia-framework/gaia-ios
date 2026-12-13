@@ -13,7 +13,7 @@ const sdk = path => read('Sources/GaiaSDK/' + path + '.swift').replace(/\b(publi
 const directory = mkdtempSync(join(tmpdir(), 'gaia-ios-live-'));
 const files = ['Gaia/Models/Voice/VoiceModels.swift', 'Gaia/Utilities/Networking/VoiceAudioFrame.swift',
   'Gaia/Utilities/Networking/LiveVoiceProtocol.swift', 'Gaia/Services/Voice/LiveMicrophoneBuffer.swift',
-  'Gaia/Services/Voice/LiveVoiceProjection.swift'];
+  'Gaia/Services/Voice/LivePlaybackAdmission.swift', 'Gaia/Services/Voice/LiveVoiceProjection.swift'];
 const project = read('gaia-ios.xcodeproj/project.pbxproj');
 for (const file of files) {
   const name = file.split('/').at(-1);
@@ -44,18 +44,25 @@ const coordination = join(directory, 'coordination');
 mkdirSync(coordination);
 for (const file of [...files, 'Gaia/Services/Voice/LiveVoiceSocket.swift',
   'Gaia/Services/Voice/LiveVoiceSession.swift', 'Gaia/Services/Voice/VoiceService.swift',
+  'Gaia/Companion/CompanionCenter.swift',
   'Gaia/ViewModels/Realtime/VoiceSessionManager.swift', 'Gaia/ViewModels/Realtime/VoiceConversationHistoryModel.swift',
   'Sources/GaiaSDK/Models/NetworkError.swift', 'Gaia/Utilities/Networking/WebSocketRenewalClient.swift',
   'Gaia/Utilities/Networking/WebSocketAuthorization.swift', 'Gaia/Utilities/Auth/OAuthCredentialState.swift',
   'Sources/GaiaSDK/Models/TokenResponse.swift']) {
   writeFileSync(join(coordination, file.split('/').at(-1)), read(file).replace('import AVFoundation', '')
-    .replace('import Combine', '').replace('import Foundation', 'import Foundation\nimport FoundationNetworking'));
+    .replace('import Combine', '').replace('import CryptoKit', '')
+    .replace('import Foundation', 'import Foundation\nimport FoundationNetworking'));
 }
 for (const name of ['VoiceModels.swift', 'VoiceAudioFrame.swift', 'SharedModels.swift', 'VoiceConversation.swift']) {
   const source = readFileSync(join(directory, name), 'utf8');
   writeFileSync(join(coordination, name), name === 'VoiceConversation.swift' ? source.slice(source.indexOf('struct Chat:')) : source);
 }
 writeFileSync(join(coordination, 'VoiceClient.swift'), sdk('Clients/VoiceClient'));
+writeFileSync(join(coordination, 'Companion.swift'), sdk('Clients/Companion'));
+writeFileSync(join(coordination, 'RunStatusPresentation.swift'),
+  read('Gaia/Models/Chat/RunStatusPresentation.swift').split('enum ChatContentVisibility')[0] +
+  runModels.slice(runModels.indexOf('enum RunStatus:'), runModels.indexOf('enum RunApprovalStatus:')) +
+  runModels.slice(runModels.indexOf('struct RunDTO:'), runModels.indexOf('struct SavedImageReference:')));
 
 writeFileSync(join(coordination, 'PlatformShims.swift'), `import Foundation
 import FoundationNetworking
@@ -125,7 +132,17 @@ final class PortableSubagentsService {}
  func refresh(runIds: [String], conversationId: String) async {}
 }
 final class APIClient: GaiaClient {}
+enum KeychainHelper { static func getFromKeychain(key: String) -> String? { nil } }
+enum SHA256 { static func hash(data: Data) -> Data { fatalError("Typecheck only") } }
+struct RunRecoveryResponse {
+ enum Status { case running, queued, completed, failed, cancelled }
+ struct Approval { enum Status { case pending }; let status: Status }
+ let runId: String, conversationId: String, status: Status, pendingApproval: Approval?
+}
 class GaiaClient {
+ var voice: VoiceClient { VoiceClient(apiClient: self) }
+ var runs: GaiaClient { self }
+ func getRun(_ id: String) async throws -> RunDTO { throw VoiceProtocolError.notReady }
  var apiRoot = "http://127.0.0.1/api/v1"
  var baseURL = "http://127.0.0.1/api", apiVersion = "v1"
  func renewWebSocketAuthorization(challenge: String, bearerToken: String) async throws -> WebSocketRenewalClient.Grant { throw VoiceProtocolError.notReady }
@@ -161,7 +178,7 @@ final class LiveVoiceAudio {
  func setMuted(_ value: Bool) {}
  @discardableResult func stop() -> Task<Void, Never> { Task {} }
  func clearPlayback() {}
- func play(_ data: Data) throws {}
+ @MainActor func play(_ data: Data) async throws -> Bool { true }
  func position() -> LiveAudioPosition { LiveAudioPosition(playedSamples: 0, queuedSamples: 0, discardedSamples: 0, inputLevel: 0, outputLevel: 0) }
 }
 `);
@@ -169,11 +186,13 @@ const checked = spawnSync('docker', ['run', '--rm', '--network', 'none', ...affi
   `type=bind,source=${coordination},target=/checks,readonly`, 'swift:6.1.3-noble', 'bash', '-lc',
   'swiftc -swift-version 5 -typecheck /checks/*.swift'], { stdio: 'inherit' });
 assert.equal(checked.status, 0, 'Swift session coordination type checking with explicit platform shims');
-console.log(`LIVE_SWIFT_TESTS ${methods.length} passed; AVAudioSession, Bluetooth and SwiftUI require native Apple acceptance.`);
+console.log(`LIVE_SWIFT_TESTS ${methods.length} discovered. See XCTest for skipped cases. AVAudioSession, Bluetooth and SwiftUI require native Apple acceptance.`);
 
 const native = join(directory, 'native');
 mkdirSync(native);
 for (const file of ['Gaia/Services/Voice/LiveKitVoiceAudio.swift', 'Gaia/Services/Voice/LiveVoiceAudio.swift', 'Gaia/ViewModels/Realtime/VoiceSessionManager.swift',
+  'Gaia/Companion/CompanionScene.swift', 'Gaia/Companion/VoiceCompanion.swift',
+  'Gaia/Companion/CompanionWorkViews.swift', 'Gaia/Companion/CompanionSettings.swift',
   'Gaia/Components/Realtime/VoiceModelPicker.swift', 'Gaia/Components/Realtime/LiveCallDetails.swift', 'Gaia/Components/Realtime/VoiceActivityView.swift',
   'Gaia/Services/Voice/VoiceRecordingPlayer.swift', 'Gaia/ViewModels/Realtime/VoiceTaskReview.swift',
   'Gaia/Services/Voice/VoiceApprovalDecisionStore.swift',

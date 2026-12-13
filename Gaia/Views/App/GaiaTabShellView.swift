@@ -139,6 +139,16 @@ struct GaiaTabShellView: View {
 
     var body: some View {
         tabs
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if !editingLayers {
+                    CompanionDock(center: services.voiceService.companion, services: services) { work in
+                        selectedTab = .chats
+                        preferredCompactColumn = .detail
+                        chatsPath = [.conversation(ConversationRoute(id: work.conversation, runId: work.id,
+                                                                    approvalRequestId: nil))]
+                    }
+                }
+            }
             .environment(\.layerEditorWindow, windowID)
             .onAppear {
                 handlePendingConversationNavigation()

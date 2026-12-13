@@ -116,6 +116,41 @@ private actor VoiceIdentityReceiver {
 #endif
 
 final class LiveVoiceTests: XCTestCase {
+    func testCompanionUsesOnlyNewCaptionsFromCurrentCallAndEpoch() {
+        func caption(_ session: String, _ epoch: Int, _ index: Int) -> VoiceCaption {
+            VoiceCaption(id: "\(session)-\(epoch)-\(index)", messageId: "message", sessionId: session,
+                         epoch: epoch, speaker: "user", index: index, revision: 1,
+                         text: "hello", startMs: 100, endMs: 200, partial: false)
+        }
+        var state = LiveVoiceState(sessionId: "live", epoch: 2)
+        state.captions = [caption("live", 1, Int.max), caption("other", 2, Int.max)]
+        XCTAssertNil(state.companionCaptionBoundary)
+        XCTAssertTrue(state.acceptsCompanionCaption(caption("live", 2, 0), after: nil))
+        state.captions.insert(caption("live", 2, 1), at: 0)
+        let boundary = state.companionCaptionBoundary
+        XCTAssertEqual(boundary, 1)
+        XCTAssertFalse(state.acceptsCompanionCaption(caption("other", 2, 2), after: boundary))
+        XCTAssertFalse(state.acceptsCompanionCaption(caption("live", 1, 2), after: boundary))
+        XCTAssertFalse(state.acceptsCompanionCaption(caption("live", 2, 1), after: boundary))
+        XCTAssertTrue(state.acceptsCompanionCaption(caption("live", 2, 2), after: boundary))
+        XCTAssertFalse(state.acceptsCompanionCaption(caption("live", 2, Int.max), after: .max))
+    }
+
+    func testOnlyAnEstablishedLiveCallCanMinimizeDuringRecovery() {
+        var state = LiveVoiceState()
+        XCTAssertFalse(state.canMinimize)
+        state.connection = .recovering
+        XCTAssertFalse(state.canMinimize)
+        state.sessionId = "established"
+        XCTAssertTrue(state.canMinimize)
+        state.connection = .active
+        XCTAssertTrue(state.canMinimize)
+        state.connection = .closing
+        XCTAssertFalse(state.canMinimize)
+        state.connection = .closed
+        XCTAssertFalse(state.canMinimize)
+    }
+
     /// The opt-in fixture supplies a synthetic microphone clip and authorizes two disposable chats.
     func testAdaptiveIdentityVoiceInRegularAndFreshChats() async throws {
         #if targetEnvironment(simulator)
@@ -161,6 +196,36 @@ final class LiveVoiceTests: XCTestCase {
         #endif
     }
 
+    func testPlaybackRetriesOnlyUntilSpaceIsAvailable() async throws {
+        var attempts = 0
+        let accepted = try await LivePlaybackAdmission.submit {
+            attempts += 1
+            return attempts == 1 ? .busy : .accepted
+        }
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(LivePlaybackAdmission.maximumSamples, 24_000)
+    }
+
+    func testPlaybackClearDuringWaitDiscardsPendingFrame() async throws {
+        var attempts = 0
+        let accepted = try await LivePlaybackAdmission.submit {
+            attempts += 1
+            return attempts == 1 ? .busy : .invalidated
+        }
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(attempts, 2)
+    }
+
+    func testPlaybackStalledDeviceStillRecovers() async throws {
+        do {
+            _ = try await LivePlaybackAdmission.submit { .busy }
+            XCTFail("A permanently full device queue must trigger normal voice recovery")
+        } catch {
+            XCTAssertEqual(error as? VoiceProtocolError, .overloaded)
+        }
+    }
+
     func testReturnedConfirmationFinishesNativePlayback() async throws {
         #if targetEnvironment(simulator)
         guard let raw = ProcessInfo.processInfo.environment["GAIA_MEMORY_UI_PORT"], let port = UInt16(raw) else {
@@ -174,7 +239,8 @@ final class LiveVoiceTests: XCTestCase {
         _ = try await audio.start(muted: true) { _ in }
         do {
             for offset in stride(from: 0, to: pcm.count, by: 1920) {
-                try audio.play(pcm.subdata(in: offset..<min(offset + 1920, pcm.count)))
+                let accepted = try await audio.play(pcm.subdata(in: offset..<min(offset + 1920, pcm.count)))
+                XCTAssertTrue(accepted)
                 try await Task.sleep(nanoseconds: 35_000_000)
             }
             for _ in 0..<120 where audio.position().playedSamples < pcm.count / 2 {

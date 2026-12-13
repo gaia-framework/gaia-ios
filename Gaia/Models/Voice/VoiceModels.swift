@@ -36,6 +36,10 @@ struct VoiceCaptionRow: Identifiable, Sendable {
 
 struct LiveVoiceState: Sendable {
     var connection: VoiceConnectionState = .idle
+    /// Recovery keeps the established call owner. An initial connection has no owner to restore.
+    var canMinimize: Bool {
+        connection == .active || (connection == .recovering && sessionId != nil)
+    }
     var sessionId: String?
     var conversationId: String?
     var epoch = 0
@@ -58,9 +62,21 @@ struct LiveVoiceState: Sendable {
     var usageComplete = false
     var inputLevel: Float = 0
     var outputLevel: Float = 0
+    var playbackInterruptions = 0
 }
 
 extension LiveVoiceState {
+    /// A remount or a recovered connection can contain a transcript from an earlier
+    /// epoch. Its entry numbers must neither authorize old text nor hide a new turn.
+    var companionCaptionBoundary: Int? {
+        captions.last { acceptsCompanionCaption($0, after: nil) }?.index
+    }
+
+    func acceptsCompanionCaption(_ caption: VoiceCaption, after boundary: Int?) -> Bool {
+        guard let sessionId, caption.sessionId == sessionId, caption.epoch == epoch else { return false }
+        return boundary.map { caption.index > $0 } ?? true
+    }
+
     var captionRows: [VoiceCaptionRow] {
         let anchored = Dictionary(grouping: typedInputs, by: \.afterCaptionId)
         var rows = (anchored[nil] ?? []).map(VoiceCaptionRow.init)

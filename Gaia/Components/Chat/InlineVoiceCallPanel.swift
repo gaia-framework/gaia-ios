@@ -27,6 +27,8 @@ struct InlineVoiceCallPanel: View {
     }
 
     let state: State
+    @ObservedObject var manager: VoiceSessionManager
+    @ObservedObject var companion: CompanionCenter
     let onExpand: () -> Void
     let onCollapse: () -> Void
     let onClose: () -> Void
@@ -56,7 +58,7 @@ struct InlineVoiceCallPanel: View {
     private var collapsedPanel: some View {
         Button(action: onExpand) {
             HStack(spacing: 12) {
-                orb(size: 48)
+                character(size: 48)
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
@@ -113,7 +115,7 @@ struct InlineVoiceCallPanel: View {
                 .padding(.top, 1)
 
             HStack(alignment: .center, spacing: 14) {
-                orb(size: 62)
+                character(size: 62)
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text(state.title)
@@ -185,6 +187,9 @@ struct InlineVoiceCallPanel: View {
                 )
             }
 
+            if companion.prefs.enabled && state.isConnected {
+                VoiceCompanionToggle(manager: manager)
+            }
             optionsButton
         }
         .padding(14)
@@ -261,6 +266,14 @@ struct InlineVoiceCallPanel: View {
 
     private var controlSurfaceFill: Color {
         Color(uiColor: .secondarySystemFill).opacity(0.72)
+    }
+
+    @ViewBuilder private func character(size: CGFloat) -> some View {
+        if companion.prefs.enabled && manager.showsCompanion {
+            VoiceCompanion(manager).frame(width: size, height: size * 1.12)
+        } else {
+            orb(size: size)
+        }
     }
 
     private func orb(size: CGFloat) -> some View {

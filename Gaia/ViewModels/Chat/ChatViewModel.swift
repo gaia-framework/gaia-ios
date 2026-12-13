@@ -369,6 +369,7 @@ class ChatViewModel: ObservableObject {
     private var readAloudTask: Task<Void, Never>?
     private var readAloudGeneration = UUID()
     @Published var activeRunId: String?
+    @Published private(set) var latestSubmittedRunId: String?
     @Published private(set) var cancellingRunId: String?
     @Published private(set) var settledRunStatuses: [String: RunStatus] = [:]
     @Published var isStartingRun: Bool = false
@@ -2577,6 +2578,7 @@ class ChatViewModel: ObservableObject {
                 guard let self, receipt.conversationId == conversationId,
                       self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
                 let runId = receipt.runId
+                self.latestSubmittedRunId = runId
                 self.activeRunId = runId
                 self.isStartingRun = false
                 self.persistPendingRun(runId: runId, conversationId: conversationId)

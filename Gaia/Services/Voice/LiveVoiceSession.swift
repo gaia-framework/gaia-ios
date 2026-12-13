@@ -179,8 +179,11 @@ struct VoiceCallConfiguration {
                 updateMediaReadiness()
                 if event.payload["state"]?.stringValue == "disconnected" { recoverMedia() }
             case "voice.session.ready": try await ready(event, call: expected, connection: epoch)
-            case "voice.audio.delta": try output(event)
-            case "voice.playback.clear": audio.clearPlayback()
+            case "voice.audio.delta": try await output(event, call: expected, connection: epoch)
+            case "voice.playback.clear":
+                audio.clearPlayback()
+                state.outputLevel = 0
+                state.playbackInterruptions += 1
             case "voice.recording.updated":
                 diagnostic("Recording confirmed: \(event.payload["fullCallActive"]?.boolValue ?? false)")
                 let reasons = ["recording_storage_failed", "recording_state_overload", "recording_spool_overload", "worker_channel_overload"]
@@ -364,12 +367,14 @@ struct VoiceCallConfiguration {
         beginReadModels(expected)
     }
 
-    private func output(_ event: LiveVoiceEnvelope) throws {
+    private func output(_ event: LiveVoiceEnvelope, call expected: UUID, connection epoch: UUID) async throws {
         let (sequence, pcm) = try event.decodeOutputAudio()
         guard sequence > receivedAudio else { return }
+        let accepted = state.outputMuted ? false : try await audio.play(pcm)
+        // Never acknowledge a frame during a pending admission or to a replacement socket.
+        guard current(expected, epoch) else { return }
         receivedAudio = sequence
-        if !wanted || state.outputMuted { discardedAudio += pcm.count / 2 }
-        else { try audio.play(pcm) }
+        if !accepted { discardedAudio += pcm.count / 2 }
     }
 
     func setMuted(_ muted: Bool) {
@@ -383,7 +388,10 @@ struct VoiceCallConfiguration {
     func setOutputMuted(_ muted: Bool) {
         state.outputMuted = muted
         roomAudio?.setControls(active: state.connection == .active, microphoneMuted: state.muted, outputMuted: muted)
-        if muted { audio.clearPlayback() }
+        if muted {
+            audio.clearPlayback()
+            state.outputLevel = 0
+        }
         if state.connection == .active { control("voice.output.control", ["muted": .bool(muted), "clear": .bool(muted)]) }
     }
 

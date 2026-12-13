@@ -13,6 +13,9 @@ import Foundation
     @Published private var realtimeConversationId: String?
     @Published private var preparationError = false
     @Published private(set) var usesLive = false
+    @Published var showsCompanion = false
+    var companion: CompanionCenter { services.voiceService.companion }
+    let reactions = CompanionDirector()
     private(set) var liveSession: LiveVoiceSession?
     private let legacy = WebSocketManager()
     private let services: ServiceBundle
@@ -43,6 +46,7 @@ import Foundation
         return usesLive ? liveState.conversationId : realtimeConversationId
     }
     var isSessionCreated: Bool { usesLive ? liveState.connection == .active : legacy.isSessionCreated }
+    var canMinimize: Bool { usesLive && liveState.canMinimize && !isDisconnecting }
     var isDisconnecting: Bool { usesLive ? liveState.connection == .closing : legacy.isDisconnecting }
     var isReconnecting: Bool { usesLive ? liveState.connection == .recovering : legacy.isReconnecting }
     var isAssistantSpeaking: Bool { usesLive ? liveState.outputLevel > 0.03 : legacy.isAssistantSpeaking }
@@ -90,6 +94,9 @@ import Foundation
         AudioService.shared.stopAudio()
         Self.active?.disconnect()
         Self.active = self
+        companion.presenting(self)
+        showsCompanion = companion.prefs.enabled && companion.prefs.auto
+        reactions.cancel(clear: true)
         generation = UUID()
         let expected = generation
         realtimeConversationId = nil
@@ -99,7 +106,14 @@ import Foundation
             liveSession?.dispose()
             let session = LiveVoiceSession(services: services)
             liveSession = session
-            liveObservation = session.$state.sink { [weak self] in self?.liveState = $0 }
+            liveObservation = session.$state.sink { [weak self] state in
+                guard let self else { return }
+                self.liveState = state
+                if state.connection == .closed || state.connection == .failed {
+                    self.companion.release(self)
+                    self.reactions.cancel(clear: true)
+                }
+            }
             session.start(VoiceCallConfiguration(model: model, voice: selectedVoice, conversationId: conversationId,
                 reasoningModel: reasoningModel, instructions: instructions, toolNames: toolNames, delegation: delegation))
             return
@@ -110,7 +124,12 @@ import Foundation
         isPreparing = true
         let voice = selectedVoice
         preparation = Task {
-            defer { if generation == expected { isPreparing = false } }
+            defer {
+                if generation == expected {
+                    isPreparing = false
+                    if preparationError { companion.release(self) }
+                }
+            }
             do {
                 let permitted = await withCheckedContinuation { completion in
                     AVAudioSession.sharedInstance().requestRecordPermission { completion.resume(returning: $0) }
@@ -130,6 +149,9 @@ import Foundation
     }
 
     func disconnect() {
+        companion.release(self)
+        reactions.cancel(clear: true)
+        showsCompanion = false
         generation = UUID()
         preparation?.cancel()
         preparation = nil

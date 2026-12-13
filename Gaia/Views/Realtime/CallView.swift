@@ -4,6 +4,8 @@ import SwiftUI
 struct CallView: View {
     let services: ServiceBundle
     @StateObject private var webSocketManager: VoiceSessionManager
+    @ObservedObject private var companion: CompanionCenter
+    private let restoringCall: Bool
     private var isMuted: Bool { webSocketManager.isMuted }
     @State private var showEndedBanner = false
     @State private var endedCallDuration: TimeInterval = 0
@@ -24,9 +26,12 @@ struct CallView: View {
     @EnvironmentObject private var appSession: AppSessionStore
     @EnvironmentObject private var settingsManager: SettingsManager
 
-    init(services: ServiceBundle) {
+    init(services: ServiceBundle, restoring: VoiceSessionManager? = nil) {
         self.services = services
-        _webSocketManager = StateObject(wrappedValue: VoiceSessionManager(services: services))
+        restoringCall = restoring != nil
+        _companion = ObservedObject(wrappedValue: services.voiceService.companion)
+        _webSocketManager = StateObject(wrappedValue: restoring ?? VoiceSessionManager(services: services))
+        _hasStartedConnection = State(initialValue: restoring != nil)
     }
 
     private var liveAudioLevel: CGFloat {
@@ -81,6 +86,22 @@ struct CallView: View {
         .toolbar(.hidden, for: .tabBar)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbar {
+            if webSocketManager.isSessionCreated, companion.prefs.enabled {
+                ToolbarItem(placement: .topBarTrailing) {
+                    VoiceCompanionToggle(manager: webSocketManager, compact: true)
+                }
+            }
+            if webSocketManager.canMinimize,
+               companion.call === webSocketManager || (companion.prefs.enabled && webSocketManager.showsCompanion) {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Minimize call", systemImage: "arrow.down.right.and.arrow.up.left") {
+                        companion.minimize(webSocketManager)
+                        presentationMode.wrappedValue.dismiss()
+                    }
+                }
+            }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !hasStartedConnection && !webSocketManager.connectionError {
                 startConversationButton
@@ -116,15 +137,22 @@ struct CallView: View {
             }
         }
         .onAppear {
+            if !restoringCall { _ = companion.resumeInline(webSocketManager) }
             print("[CallView] View appeared. Keeping screen awake.")
             UIApplication.shared.isIdleTimerDisabled = true
         }
         .onDisappear {
             guard !showLiveDetails else { return }
-            print("[CallView] View is disappearing. Disconnecting call...")
             appSession.setPresentedVoiceConversation(nil, owner: presenceOwner)
             preparationGeneration = UUID()
-            if hasStartedConnection { webSocketManager.dispose() }
+            if hasStartedConnection, companion.call !== webSocketManager {
+                if companion.prefs.enabled && webSocketManager.showsCompanion &&
+                    webSocketManager.canMinimize {
+                    companion.minimize(webSocketManager)
+                } else {
+                    webSocketManager.dispose()
+                }
+            }
             UIApplication.shared.isIdleTimerDisabled = false
         }
         .onChange(of: webSocketManager.presentedConversationId, initial: true) { _, conversationId in
@@ -134,7 +162,7 @@ struct CallView: View {
             if webSocketManager.usesLive, hasStartedConnection, !hasTriggeredExit,
                connection == .closing || connection == .closed { endCall() }
         }
-        .task { await loadModels() }
+        .task { if !hasStartedConnection { await loadModels() } }
         .sheet(isPresented: $showLiveDetails) {
             if let session = webSocketManager.liveSession {
                 NavigationStack {
@@ -172,15 +200,19 @@ struct CallView: View {
     }
 
     private var startConversationButton: some View {
-        Button { Task { await prepareAndConnect() } } label: {
-            Label(typeSize.isAccessibilitySize ? "Start call" : "Start conversation", systemImage: "mic.fill")
+        let resume = companion.call != nil
+        return Button {
+            if resume { companion.expanded = true } else { Task { await prepareAndConnect() } }
+        } label: {
+            Label(resume ? "Return to call" : typeSize.isAccessibilitySize ? "Start call" : "Start conversation",
+                  systemImage: resume ? "phone.fill" : "mic.fill")
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 4)
         }
         .buttonStyle(.borderedProminent)
         .controlSize(.large)
-        .accessibilityLabel("Start conversation")
-        .disabled(webSocketManager.model == nil)
+        .accessibilityLabel(resume ? "Return to call" : "Start conversation")
+        .disabled(!resume && webSocketManager.model == nil)
     }
 
     private var taskSettings: some View {
@@ -238,16 +270,27 @@ struct CallView: View {
         callCanvasBase.ignoresSafeArea()
     }
 
-    private var activeCallContent: some View {
-        VoiceCallActiveContent(
-            inputLevel: liveAudioLevel,
-            assistantLevel: webSocketManager.assistantAudioLevel,
-            isAssistantSpeaking: webSocketManager.isAssistantSpeaking,
-            isMuted: isMuted,
-            duration: formattedTime(webSocketManager.callDuration),
-            connectionLabel: webSocketManager.model?.displayName ?? "Voice",
-            showsConnectionDetails: !webSocketManager.usesLive
-        )
+    @ViewBuilder private var activeCallContent: some View {
+        if companion.prefs.enabled && webSocketManager.showsCompanion {
+            VStack(spacing: 12) {
+                VoiceCompanion(webSocketManager)
+                    .frame(maxWidth: 380, maxHeight: 380)
+                Text(webSocketManager.isAssistantSpeaking ? "Speaking" : isMuted ? "Muted" : "Listening")
+                    .font(.title3.weight(.semibold))
+                Text(formattedTime(webSocketManager.callDuration))
+                    .font(.body.monospacedDigit()).foregroundStyle(.secondary)
+            }
+        } else {
+            VoiceCallActiveContent(
+                inputLevel: liveAudioLevel,
+                assistantLevel: webSocketManager.assistantAudioLevel,
+                isAssistantSpeaking: webSocketManager.isAssistantSpeaking,
+                isMuted: isMuted,
+                duration: formattedTime(webSocketManager.callDuration),
+                connectionLabel: webSocketManager.model?.displayName ?? "Voice",
+                showsConnectionDetails: !webSocketManager.usesLive
+            )
+        }
     }
 
     private var controlDock: some View {
@@ -458,6 +501,7 @@ struct CallView: View {
     }
 
     private func prepareAndConnect(forceRefresh: Bool = false) async {
+        guard companion.call == nil else { companion.expanded = true; return }
         let expected = preparationGeneration
         await loadModels(force: forceRefresh)
         guard expected == preparationGeneration, !Task.isCancelled, !hasTriggeredExit,

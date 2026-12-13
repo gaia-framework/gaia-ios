@@ -200,7 +200,7 @@ struct ChatView: View {
             }
     }
 
-    private var lifecycleContent: some View {
+    private var conversationContent: some View {
         callPresentationContent
             .onChange(of: inlineVoiceCallManager.liveState.connection) { _, connection in
                 if inlineVoiceCallManager.usesLive && connection == .closed {
@@ -230,6 +230,10 @@ struct ChatView: View {
             .onChange(of: currentConversation.map(ChatViewModel.ConversationModelSnapshot.init)) { _, snapshot in
                 if let snapshot { viewModel.observeConversationModel(snapshot) }
             }
+    }
+
+    private var messagePreferencesContent: some View {
+        conversationContent
             .onChange(of: settingsManager.showIntermediateMessages) { _, isEnabled in
                 viewModel.setShowIntermediateMessages(isEnabled)
             }
@@ -242,6 +246,10 @@ struct ChatView: View {
             .onChange(of: settingsManager.showRunStatusAndDuration) { _, _ in
                 updateRunStatusObservation()
             }
+    }
+
+    private var companionLifecycleContent: some View {
+        messagePreferencesContent
             .onChange(of: viewModel.isStartingRun) { _, starting in
                 if starting {
                     companionStarted = Date()
@@ -258,19 +266,27 @@ struct ChatView: View {
                 if !enabled { expressiveRun = nil }
             }
             .onChange(of: viewModel.activeRunId) { previous, run in
-                if run == nil, let previous, let chat = viewModel.currentChatId,
-                   viewModel.settledRunStatuses[previous] == .completed,
-                   companion.prefs.showsChat && !companionDismissed {
-                    finishingWork = CompanionWork(id: previous, conversation: chat, activity: .completed)
-                }
-                if selectedDesktop?.parent != run { selectedDesktop = nil }
-                updateRunStatusObservation()
+                handleActiveRunChange(previous: previous, current: run)
             }
             .task(id: finishingWork?.id) {
                 guard finishingWork != nil else { return }
                 try? await Task.sleep(for: .milliseconds(1200))
                 if !Task.isCancelled { finishingWork = nil }
             }
+    }
+
+    private func handleActiveRunChange(previous: String?, current: String?) {
+        if current == nil, let previous, let chat = viewModel.currentChatId,
+           viewModel.settledRunStatuses[previous] == .completed,
+           companion.prefs.showsChat, !companionDismissed {
+            finishingWork = CompanionWork(id: previous, conversation: chat, activity: .completed)
+        }
+        if selectedDesktop?.parent != current { selectedDesktop = nil }
+        updateRunStatusObservation()
+    }
+
+    private var lifecycleContent: some View {
+        companionLifecycleContent
             .onChange(of: viewModel.settledRunStatuses) { _, _ in
                 updateRunStatusObservation()
             }

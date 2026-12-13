@@ -3,7 +3,19 @@ import AVFoundation
 import Foundation
 import OSLog
 
-struct LiveAudioPacket: Sendable { let pcm: Data; let capturedAtMs: Double; let microphoneToken: UUID }
+struct LiveAudioPacket: Sendable {
+    let chunk: LiveMicrophoneChunk
+    let capturedAtMs: Double
+
+    // Muted frames keep the server session alive. They have no speech to
+    // preserve, so skip a tick instead of queueing silence behind a slow write.
+    func shouldSend(elapsedMs: Double, writerBusy: Bool) throws -> Bool {
+        let fresh = elapsedMs - capturedAtMs <= 160
+        if chunk.muted { return fresh && !writerBusy }
+        guard fresh else { throw VoiceProtocolError.overloaded }
+        return true
+    }
+}
 struct LiveAudioPosition: Sendable {
     let playedSamples: Int
     let queuedSamples: Int
@@ -139,8 +151,11 @@ final class LiveVoiceAudio: @unchecked Sendable {
         timer.schedule(deadline: .now() + .milliseconds(40), repeating: .milliseconds(40), leeway: .milliseconds(2))
         timer.setEventHandler { [weak self] in
             guard let self, let chunk = microphone.takePacket() else { return }
-            let packet = LiveAudioPacket(pcm: chunk.pcm, capturedAtMs: Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000, microphoneToken: chunk.token)
-            if case .dropped? = packets?.yield(packet) { microphone.stop(); failure?(VoiceProtocolError.overloaded) }
+            let packet = LiveAudioPacket(chunk: chunk, capturedAtMs: Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000)
+            if case .dropped(let dropped)? = packets?.yield(packet), !dropped.chunk.muted {
+                microphone.stop()
+                failure?(VoiceProtocolError.overloaded)
+            }
         }
         self.timer = timer
         timer.resume()
@@ -149,7 +164,7 @@ final class LiveVoiceAudio: @unchecked Sendable {
     func setMuted(_ value: Bool) { microphone.setMuted(value) }
 
     func authorizedInput(_ packet: LiveAudioPacket) -> Data? {
-        microphone.authorize(packet.pcm, token: packet.microphoneToken)
+        microphone.authorize(packet.chunk.pcm, token: packet.chunk.token)
     }
 
     @MainActor

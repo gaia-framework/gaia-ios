@@ -1246,7 +1246,7 @@ struct ChatView: View {
         }
 
         if inlineVoiceCallManager.isMuted {
-            return "Voice Muted"
+            return "Microphone muted"
         }
 
         if inlineVoiceCallManager.isSessionCreated {

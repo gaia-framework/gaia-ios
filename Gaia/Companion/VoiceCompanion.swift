@@ -6,26 +6,37 @@ struct VoiceCompanionToggle: View {
     var compact = false
 
     var body: some View {
-        Button {
-            manager.showsCompanion.toggle()
-            if !manager.showsCompanion { manager.reactions.cancel(clear: true) }
-        } label: {
+        Group {
             if compact {
-                Image(systemName: "sparkles")
-                    .frame(minWidth: 44, minHeight: 44)
-                    .background(.cyan.opacity(manager.showsCompanion ? 0.18 : 0), in: Circle())
+                if manager.showsCompanion {
+                    toolbarButton.buttonStyle(.borderedProminent)
+                } else {
+                    toolbarButton
+                }
             } else {
-                Label("AI Companion", systemImage: "sparkles")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(.cyan.opacity(manager.showsCompanion ? 0.15 : 0), in: Capsule())
+                Button(action: toggleCompanion) {
+                    Label("AI Companion", systemImage: "sparkles")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(.cyan.opacity(manager.showsCompanion ? 0.15 : 0), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(manager.showsCompanion ? Color.accentColor : Color.primary)
+                .accessibilityValue(manager.showsCompanion ? "On" : "Off")
             }
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(manager.showsCompanion ? Color.accentColor : Color.primary)
-        .accessibilityLabel("AI Companion")
-        .accessibilityValue(manager.showsCompanion ? "On" : "Off")
         .accessibilityIdentifier("companion.voice.toggle")
+    }
+
+    private var toolbarButton: some View {
+        Button(manager.showsCompanion ? "Hide AI Companion" : "Show AI Companion",
+               systemImage: "sparkles", action: toggleCompanion)
+            .labelStyle(.iconOnly)
+    }
+
+    private func toggleCompanion() {
+        manager.showsCompanion.toggle()
+        if !manager.showsCompanion { manager.reactions.cancel(clear: true) }
     }
 }
 

@@ -275,10 +275,12 @@ struct CallView: View {
             VStack(spacing: 12) {
                 VoiceCompanion(webSocketManager)
                     .frame(maxWidth: 380, maxHeight: 380)
-                Text(webSocketManager.isAssistantSpeaking ? "Speaking" : isMuted ? "Muted" : "Listening")
-                    .font(.title3.weight(.semibold))
-                Text(formattedTime(webSocketManager.callDuration))
-                    .font(.body.monospacedDigit()).foregroundStyle(.secondary)
+                CompanionCallStatus(
+                    speaking: webSocketManager.isAssistantSpeaking,
+                    microphoneMuted: isMuted,
+                    outputMuted: webSocketManager.usesLive && webSocketManager.liveState.outputMuted,
+                    duration: formattedTime(webSocketManager.callDuration)
+                )
             }
         } else {
             VoiceCallActiveContent(
@@ -607,6 +609,52 @@ struct CallView: View {
         let minutes = Int(timeInterval) / 60
         let seconds = Int(timeInterval) % 60
         return String(format: "%02d:%02d", minutes, seconds)
+    }
+}
+
+/// Assistant speech and the local microphone are independent. Keep the
+/// microphone state visible through short pauses in GAIA's speech.
+private struct CompanionCallStatus: View {
+    let speaking: Bool
+    let microphoneMuted: Bool
+    let outputMuted: Bool
+    let duration: String
+    @State private var holdingSpeech = false
+
+    private var activity: String {
+        if outputMuted { return "Speaker muted" }
+        if speaking || holdingSpeech { return "GAIA is speaking" }
+        return microphoneMuted ? "In call" : "Listening"
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Text(activity).font(.title3.weight(.semibold))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { details }.fixedSize(horizontal: true, vertical: false)
+                VStack(spacing: 6) { details }
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+        }
+        .multilineTextAlignment(.center)
+        .task(id: speaking && !outputMuted) {
+            if speaking && !outputMuted {
+                holdingSpeech = true
+            } else if holdingSpeech {
+                // The level can drop below the speech threshold between words.
+                do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
+                holdingSpeech = false
+            }
+        }
+    }
+
+    @ViewBuilder private var details: some View {
+        if microphoneMuted {
+            Label("Microphone muted", systemImage: "mic.slash.fill")
+        }
+        Text(duration).monospacedDigit()
+            .accessibilityLabel("Call duration").accessibilityValue(duration)
     }
 }
 

@@ -192,7 +192,7 @@ private struct MiniVoiceCall: View {
                 Image(systemName: manager.isMuted ? "mic.slash.fill" : "mic.fill")
                     .frame(width: 44, height: 44)
                     .background(.secondary.opacity(0.1), in: Circle())
-            }.accessibilityLabel(manager.isMuted ? "Unmute" : "Mute")
+            }.accessibilityLabel(manager.isMuted ? "Unmute microphone" : "Mute microphone")
             Button {
                 manager.liveSession?.setOutputMuted(!manager.liveState.outputMuted)
             } label: {

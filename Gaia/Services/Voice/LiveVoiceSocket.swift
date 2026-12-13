@@ -9,6 +9,7 @@ actor LiveVoiceSocket {
     private struct Write {
         let data: Data
         let binary: Bool
+        let muted: Bool
         let admittedAt: UInt64
         let authorize: (@Sendable () -> Data?)?
     }
@@ -83,12 +84,12 @@ actor LiveVoiceSocket {
         try enqueue(data, binary: binary)
     }
 
-    private func enqueue(_ data: Data, binary: Bool, authorize: (@Sendable () -> Data?)? = nil) throws {
+    private func enqueue(_ data: Data, binary: Bool, muted: Bool = false, authorize: (@Sendable () -> Data?)? = nil) throws {
         guard socket != nil else { throw VoiceProtocolError.notReady }
         let limit = binary ? 4_832 : 16_384
         guard data.count <= limit, pending.count < 32, queuedBytes + data.count <= 32_768,
               !binary || queuedAudioBytes + data.count <= 7_808 else { throw VoiceProtocolError.overloaded }
-        pending.append(Write(data: data, binary: binary, admittedAt: DispatchTime.now().uptimeNanoseconds, authorize: authorize))
+        pending.append(Write(data: data, binary: binary, muted: muted, admittedAt: DispatchTime.now().uptimeNanoseconds, authorize: authorize))
         queuedBytes += data.count
         if binary { queuedAudioBytes += data.count }
         if writer == nil {
@@ -107,9 +108,9 @@ actor LiveVoiceSocket {
             try Task.checkCancellation()
             guard isCurrent(identity), let pcm = audio.authorizedInput(packet) else { return }
             let elapsed = Double(DispatchTime.now().uptimeNanoseconds - startedAt) / 1_000_000
-            guard elapsed - packet.capturedAtMs <= 160 else { throw VoiceProtocolError.overloaded }
+            guard try packet.shouldSend(elapsedMs: elapsed, writerBusy: writer != nil) else { continue }
             let frame = try codec.audio(pcm, capturedAtMs: packet.capturedAtMs)
-            try enqueue(frame, binary: true, authorize: {
+            try enqueue(frame, binary: true, muted: packet.chunk.muted, authorize: {
                 guard let allowed = audio.authorizedInput(packet) else { return nil }
                 var current = frame
                 current.replaceSubrange((current.count - allowed.count)..<current.count, with: allowed)
@@ -124,6 +125,7 @@ actor LiveVoiceSocket {
             queuedBytes -= write.data.count
             if write.binary { queuedAudioBytes -= write.data.count }
             if write.binary && DispatchTime.now().uptimeNanoseconds - write.admittedAt > 160_000_000 {
+                if write.muted { continue }
                 await failed(VoiceProtocolError.overloaded, identity: identity)
                 return
             }

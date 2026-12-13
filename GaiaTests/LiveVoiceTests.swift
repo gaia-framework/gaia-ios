@@ -368,6 +368,35 @@ final class LiveVoiceTests: XCTestCase {
         XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains("data:image"))
     }
 
+    func testMutedTicksSkipSlowWriterAndResumeWithoutReplayingSilence() throws {
+        let input = LiveMicrophoneBuffer()
+        input.start(muted: true)
+        XCTAssertNil(input.token, "A muted tap should skip capture and conversion")
+        // A 400 ms stall produces ten ticks, more than the four-frame queue.
+        for tick in 1...10 {
+            let time = Double(tick * 40)
+            let packet = LiveAudioPacket(chunk: try XCTUnwrap(input.takePacket()), capturedAtMs: time)
+            XCTAssertTrue(packet.chunk.muted)
+            XCTAssertFalse(try packet.shouldSend(elapsedMs: time, writerBusy: true))
+            XCTAssertFalse(try packet.shouldSend(elapsedMs: time + 161, writerBusy: false))
+        }
+        let resumed = LiveAudioPacket(chunk: try XCTUnwrap(input.takePacket()), capturedAtMs: 440)
+        XCTAssertTrue(try resumed.shouldSend(elapsedMs: 440, writerBusy: false))
+        XCTAssertEqual(resumed.chunk.pcm, Data(repeating: 0, count: 1_920))
+
+        input.setMuted(false)
+        let empty = try XCTUnwrap(input.takePacket())
+        XCTAssertFalse(empty.muted, "A gap in active capture is not a muted heartbeat")
+        let speech = Data(repeating: 7, count: 1_920)
+        try input.append(speech, token: XCTUnwrap(input.token), level: 0.5)
+        let packet = LiveAudioPacket(chunk: try XCTUnwrap(input.takePacket()), capturedAtMs: 480)
+        XCTAssertEqual(packet.chunk.pcm, speech)
+        XCTAssertTrue(try packet.shouldSend(elapsedMs: 640, writerBusy: true))
+        XCTAssertThrowsError(try packet.shouldSend(elapsedMs: 641, writerBusy: false)) { error in
+            XCTAssertEqual(error as? VoiceProtocolError, .overloaded)
+        }
+    }
+
     func testLocalMuteDiscardsBufferedAndLateMicrophoneData() throws {
         let input = LiveMicrophoneBuffer()
         input.start(muted: false)

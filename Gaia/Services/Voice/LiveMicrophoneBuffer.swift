@@ -1,7 +1,11 @@
 import GaiaSDK
 import Foundation
 
-struct LiveMicrophoneChunk: Sendable { let pcm: Data; let token: UUID }
+struct LiveMicrophoneChunk: Sendable {
+    let pcm: Data
+    let token: UUID
+    let muted: Bool
+}
 
 /// Bounded PCM handoff from the native tap. Local mute changes the generation before any queued audio can leave.
 final class LiveMicrophoneBuffer: @unchecked Sendable {
@@ -14,7 +18,7 @@ final class LiveMicrophoneBuffer: @unchecked Sendable {
     // for conversion padding and pacing jitter, while keeping capture bounded to 200 ms.
     private static let maximumBufferedBytes = 9_600
 
-    var token: UUID? { lock.lock(); defer { lock.unlock() }; return identity }
+    var token: UUID? { lock.lock(); defer { lock.unlock() }; return muted ? nil : identity }
     var inputLevel: Float { lock.lock(); defer { lock.unlock() }; return muted ? 0 : level }
 
     func start(muted: Bool) {
@@ -48,13 +52,13 @@ final class LiveMicrophoneBuffer: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard let identity else { return nil }
         guard !muted, bytes.count >= 1_920 else {
-            return LiveMicrophoneChunk(pcm: Data(repeating: 0, count: 1_920), token: identity)
+            return LiveMicrophoneChunk(pcm: Data(repeating: 0, count: 1_920), token: identity, muted: muted)
         }
         let packetRange = bytes.startIndex..<bytes.index(bytes.startIndex, offsetBy: 1_920)
         let chunk = Data(bytes[packetRange])
         bytes.resetBytes(in: packetRange)
         bytes.removeFirst(1_920)
-        return LiveMicrophoneChunk(pcm: chunk, token: identity)
+        return LiveMicrophoneChunk(pcm: chunk, token: identity, muted: false)
     }
 
     /// Recheck privacy at the transport boundary, including packets queued before mute.

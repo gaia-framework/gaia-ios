@@ -54,6 +54,7 @@ final class LiveTestServerSelectionTests: XCTestCase {
         try await eventually("Live call becomes active", timeout: 45) { manager.isSessionCreated }
         center.minimize(manager)
         XCTAssertTrue(center.call === manager)
+        XCTAssertFalse(center.canPresentChat)
         XCTAssertFalse(center.claimRunCue("other-chat:working"))
         XCTAssertTrue(center.resumeInline(manager))
         XCTAssertTrue(center.voicePresented)
@@ -64,6 +65,9 @@ final class LiveTestServerSelectionTests: XCTestCase {
         XCTAssertFalse(center.voicePresented)
         XCTAssertNil(center.call)
         try await eventually("Live call closes", timeout: 10) { !manager.isConnected }
+        center.prefs.enabled = true
+        XCTAssertTrue(center.canPresentChat)
+        XCTAssertFalse(manager.showsCompanion)
     }
 
     func testSavedSourcesOnMarin() async throws {

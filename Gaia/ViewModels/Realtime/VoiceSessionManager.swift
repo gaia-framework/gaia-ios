@@ -32,7 +32,14 @@ import Foundation
     init(services: ServiceBundle) {
         self.services = services
         legacy.authorizationFactory = services.voiceService.authorizationFactory
-        observation = legacy.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in self?.objectWillChange.send() }
+        observation = legacy.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in
+            guard let self else { return }
+            // A recoverable transport failure still belongs to the ongoing call.
+            if !usesLive, !isPreparing, legacy.connectionError, !legacy.isConnected, !legacy.isReconnecting {
+                companion.release(self)
+            }
+            objectWillChange.send()
+        }
         // Auth posts this application event on MainActor before revocation starts.
         sessionEnding = NotificationCenter.default.publisher(for: .gaiaSessionEnding).sink { [weak self] _ in
             MainActor.assumeIsolated { self?.dispose() }
@@ -121,7 +128,6 @@ import Foundation
                 self.liveState = state
                 if state.connection == .closed || state.connection == .failed {
                     self.companion.release(self)
-                    self.reactions.cancel(clear: true)
                 }
             }
             return
@@ -162,8 +168,6 @@ import Foundation
 
     func disconnect() {
         companion.release(self)
-        reactions.cancel(clear: true)
-        showsCompanion = false
         generation = UUID()
         preparation?.cancel()
         preparation = nil

@@ -169,6 +169,8 @@ final class CompanionCenter: ObservableObject {
     }
 
     func release(_ manager: VoiceSessionManager) {
+        manager.reactions.cancel(clear: true)
+        manager.showsCompanion = false
         if call === manager { expanded = false; call = nil }
         if activeManager === manager {
             activeManager = nil
@@ -187,15 +189,18 @@ final class CompanionCenter: ObservableObject {
         return true
     }
 
+    // The inline panel can stay open after hang-up or a failed connection.
+    var canPresentChat: Bool { prefs.showsChat && !voicePresented && !previewing }
+
     // Capture this on Send, before uploads or admission. A later opt-in cannot authorize old text.
     func chatConsent(reduceMotion: Bool) -> UUID? {
-        guard prefs.canDirectChat, !reduceMotion, !voicePresented, !previewing else { return nil }
+        guard canPresentChat, prefs.canDirectChat, !reduceMotion else { return nil }
         return chatConsentVersion
     }
 
     /// Remounting a row or moving it between screens must never repeat a paid cue.
     func claimRunCue(_ key: String, now: Date = Date()) -> Bool {
-        guard prefs.canDirectChat, !voicePresented, !previewing,
+        guard canPresentChat, prefs.canDirectChat,
               !runKeys.contains(key), now.timeIntervalSince(lastRunCue) >= 2.4 else { return false }
         runKeys = Array((runKeys + [key]).suffix(128))
         lastRunCue = now

@@ -106,6 +106,9 @@ enum RunApprovalDecisionInFlight { case approving, rejecting }
 struct RealtimeChatEventHandlers {}
 struct RealtimeSessionClientConfiguration { let instructions: String?; let toolNames: [String]?; let voice: String?; let model: String? }
 final class WebSocketManager: ObservableObject {
+ static weak var latest: WebSocketManager?
+ let objectWillChange = PortablePublisher<Void>()
+ init() { Self.latest = self }
  var authorizationFactory: WebSocketAuthorizationFactory?
  var isConnected = false, isSessionCreated = false, isDisconnecting = false, isReconnecting = false
  var isAssistantSpeaking = false, isMuted = false, connectionError = false
@@ -256,6 +259,31 @@ extension CompanionPolicyTests {
             XCTAssertFalse(center.voicePresented)
             XCTAssertFalse(manager.isConnected)
         }
+        center.prefs = CompanionPreferences(enabled: true, auto: true, chat: .expressive)
+        manager.start(conversationId: "chat", reasoningModel: "test", instructions: nil,
+                      toolNames: [], handlers: RealtimeChatEventHandlers())
+        let failedSession = try XCTUnwrap(manager.liveSession)
+        failedSession.$state.send(LiveVoiceState(connection: .failed))
+        XCTAssertFalse(manager.showsCompanion)
+        XCTAssertFalse(center.voicePresented)
+        XCTAssertTrue(center.canPresentChat)
+        XCTAssertNotNil(center.chatConsent(reduceMotion: false))
+
+        let realtime = VoiceSessionManager(services: services)
+        let socket = try XCTUnwrap(WebSocketManager.latest)
+        center.presenting(realtime)
+        realtime.showsCompanion = true
+        socket.isReconnecting = true
+        socket.connectionError = true
+        socket.objectWillChange.send(())
+        XCTAssertTrue(center.voicePresented)
+        XCTAssertFalse(center.canPresentChat)
+        socket.isReconnecting = false
+        socket.objectWillChange.send(())
+        XCTAssertFalse(realtime.showsCompanion)
+        XCTAssertFalse(center.voicePresented)
+        XCTAssertTrue(center.canPresentChat)
+        XCTAssertNotNil(center.chatConsent(reduceMotion: false))
     }
 }
 `;

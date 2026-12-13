@@ -750,8 +750,7 @@ struct ChatView: View {
     }
 
     private var companionWork: CompanionWork? {
-        guard companion.prefs.enabled && (companion.prefs.showsChat || companion.prefs.tracksWork),
-              !isShowingInlineVoiceCall, !companion.voicePresented,
+        guard companion.canPresentChat, !isPreparingInlineVoiceCall,
               viewModel.executionPause == nil || viewModel.pendingApproval != nil else { return nil }
         if let id = viewModel.activeRunId, let conversation = viewModel.currentChatId {
             guard runStatusContext.cancellingRunId != id, runStatusContext.reconnectingRunId != id else { return nil }
@@ -781,7 +780,7 @@ struct ChatView: View {
     private func messageList(proxy: ScrollViewProxy) -> some View {
         let messages = displayMessages
         let startIndex = historyWindow.startIndex(in: messages.map(\.id))
-        let work = companion.prefs.showsChat && !companionDismissed ? companionWork : nil
+        let work = companionDismissed ? nil : companionWork
         let workRowID = work.flatMap { work in
             messages.dropFirst(startIndex).first {
                 !$0.isUser && !$0.isVoiceMessage && (work.id.isEmpty ? $0.isPending : $0.runId == work.id)

@@ -211,6 +211,13 @@ final class CompanionCenter: ObservableObject {
         tasks.removeAll { $0.conversation == conversation }
     }
 
+    /// A deletion can arrive from another device while the call is minimized.
+    /// Dismissing the dock or reopening the chat must never trigger this path.
+    func conversationDeleted(_ id: String) {
+        remove(conversation: id)
+        activeManager?.disconnectIfDeleted(id)
+    }
+
     var visible: [CompanionWork] {
         guard prefs.tracksWork else { return [] }
         return tasks.filter {

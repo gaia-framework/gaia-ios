@@ -219,17 +219,34 @@ extension CompanionPolicyTests {
         manager.selectModel(model.id)
         // Exercise a new and a reused manager. Keep this synchronous after start so the
         // transport task never runs. Inject only the post-start provider transitions.
-        for _ in 1...2 {
+        for attempt in 1...3 {
             center.prefs = CompanionPreferences(enabled: true, auto: true, chat: .expressive)
             manager.start(conversationId: "chat", reasoningModel: "test", instructions: nil,
                           toolNames: [], handlers: RealtimeChatEventHandlers())
             XCTAssertEqual(manager.liveState.connection, .connecting)
             XCTAssertTrue(center.voicePresented)
             let session = try XCTUnwrap(manager.liveSession)
-            session.$state.send(LiveVoiceState(connection: .active, sessionId: "live"))
+            if attempt == 3 {
+                center.conversationDeleted("chat")
+                XCTAssertFalse(center.voicePresented)
+                XCTAssertFalse(manager.isConnected)
+                continue
+            }
+            session.$state.send(LiveVoiceState(connection: .active, sessionId: "live", conversationId: "chat"))
             center.minimize(manager)
             XCTAssertTrue(center.call === manager)
             XCTAssertFalse(center.claimRunCue("other:working"))
+            if attempt == 2 {
+                center.remove(conversation: "chat")
+                center.conversationDeleted("other")
+                XCTAssertTrue(center.call === manager)
+                XCTAssertTrue(manager.isConnected)
+                center.conversationDeleted("chat")
+                XCTAssertNil(center.call)
+                XCTAssertFalse(center.voicePresented)
+                XCTAssertFalse(manager.isConnected)
+                continue
+            }
             XCTAssertTrue(center.resumeInline(manager))
             XCTAssertTrue(center.voicePresented)
             center.prefs.enabled = false

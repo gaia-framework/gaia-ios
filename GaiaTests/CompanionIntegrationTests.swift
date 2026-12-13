@@ -156,6 +156,21 @@ final class CompanionPolicyTests: XCTestCase {
         XCTAssertTrue(center.tasks.isEmpty)
     }
 
+    @MainActor func testConversationDeletionDuringRefreshOnlyRemovesMatchingWork() async throws {
+        let center = makeCenter()
+        center.prefs.background = .all
+        center.follow(.background(id: "other", conversation: "elsewhere", approval: true, pause: nil))
+        center.follow(.background(id: "r", conversation: "chat", approval: false, pause: nil))
+        await center.pollWork { id in
+            if id == "r" {
+                center.conversationDeleted("chat")
+                return self.run("waiting_for_approval")
+            }
+            throw URLError(.timedOut)
+        }
+        XCTAssertEqual(center.tasks.map(\.conversation), ["elsewhere"])
+    }
+
     @MainActor func testRetriesAreBoundedAndDismissalWins() async throws {
         let center = makeCenter()
         center.prefs.background = .important

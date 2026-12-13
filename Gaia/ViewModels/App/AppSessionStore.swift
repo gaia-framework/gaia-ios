@@ -924,6 +924,7 @@ final class AppSessionStore: ObservableObject {
 
     func removeConversation(_ id: String) {
         deletedConversationIds.insert(id)
+        services?.voiceService.companion.conversationDeleted(id)
         conversations.removeAll { $0.id == id }
         localUserMessageActivities.removeValue(forKey: id)
         inflightReadSequences.removeValue(forKey: id)

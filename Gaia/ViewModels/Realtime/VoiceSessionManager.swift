@@ -23,6 +23,7 @@ import Foundation
     private var liveObservation: AnyCancellable?
     private var sessionEnding: AnyCancellable?
     private var preparation: Task<Void, Never>?
+    private var requestedConversationId: String?
     private var generation = UUID()
     private var catalogGeneration = UUID()
     private static weak var active: VoiceSessionManager?
@@ -99,6 +100,7 @@ import Foundation
         liveSession?.dispose()
         liveSession = nil
         Self.active = self
+        requestedConversationId = conversationId
         companion.presenting(self)
         showsCompanion = companion.prefs.enabled && companion.prefs.auto
         reactions.cancel(clear: true)
@@ -151,6 +153,13 @@ import Foundation
         }
     }
 
+    func disconnectIfDeleted(_ id: String) {
+        // The chat is known before a permission prompt or session startup completes.
+        let resolvedId = usesLive ? liveState.conversationId : realtimeConversationId
+        guard (resolvedId ?? requestedConversationId) == id else { return }
+        disconnect()
+    }
+
     func disconnect() {
         companion.release(self)
         reactions.cancel(clear: true)
@@ -158,6 +167,7 @@ import Foundation
         generation = UUID()
         preparation?.cancel()
         preparation = nil
+        requestedConversationId = nil
         realtimeConversationId = nil
         isPreparing = false
         if usesLive { liveSession?.end() } else { legacy.disconnect() }

@@ -93,6 +93,11 @@ import Foundation
         VoiceRecordingPlayer.stopCurrent()
         AudioService.shared.stopAudio()
         Self.active?.disconnect()
+        // A previous session's disposal can publish a final .closed. Detach it
+        // before giving this manager ownership of the next call.
+        liveObservation = nil
+        liveSession?.dispose()
+        liveSession = nil
         Self.active = self
         companion.presenting(self)
         showsCompanion = companion.prefs.enabled && companion.prefs.auto
@@ -103,24 +108,22 @@ import Foundation
         preparationError = false
         usesLive = model.isLive
         if model.isLive {
-            liveSession?.dispose()
             let session = LiveVoiceSession(services: services)
             liveSession = session
-            liveObservation = session.$state.sink { [weak self] state in
-                guard let self else { return }
+            // start resets the transport through .closed before setting .connecting.
+            // @Published replays the current state synchronously when we subscribe.
+            session.start(VoiceCallConfiguration(model: model, voice: selectedVoice, conversationId: conversationId,
+                reasoningModel: reasoningModel, instructions: instructions, toolNames: toolNames, delegation: delegation))
+            liveObservation = session.$state.sink { [weak self, weak session] state in
+                guard let self, let session, self.liveSession === session else { return }
                 self.liveState = state
                 if state.connection == .closed || state.connection == .failed {
                     self.companion.release(self)
                     self.reactions.cancel(clear: true)
                 }
             }
-            session.start(VoiceCallConfiguration(model: model, voice: selectedVoice, conversationId: conversationId,
-                reasoningModel: reasoningModel, instructions: instructions, toolNames: toolNames, delegation: delegation))
             return
         }
-        liveSession?.dispose()
-        liveObservation = nil
-        liveSession = nil
         isPreparing = true
         let voice = selectedVoice
         preparation = Task {

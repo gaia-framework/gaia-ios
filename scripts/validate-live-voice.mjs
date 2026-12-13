@@ -62,7 +62,8 @@ writeFileSync(join(coordination, 'Companion.swift'), sdk('Clients/Companion'));
 writeFileSync(join(coordination, 'RunStatusPresentation.swift'),
   read('Gaia/Models/Chat/RunStatusPresentation.swift').split('enum ChatContentVisibility')[0] +
   runModels.slice(runModels.indexOf('enum RunStatus:'), runModels.indexOf('enum RunApprovalStatus:')) +
-  runModels.slice(runModels.indexOf('struct RunDTO:'), runModels.indexOf('struct SavedImageReference:')));
+  runModels.slice(runModels.indexOf('struct RunDTO:'), runModels.indexOf('struct SavedImageReference:')) +
+  runModels.slice(runModels.indexOf('struct RunExecutionPause:'), runModels.indexOf('struct RunExecutionSettings:')));
 
 writeFileSync(join(coordination, 'PlatformShims.swift'), `import Foundation
 import FoundationNetworking
@@ -78,16 +79,25 @@ protocol ObservableObject {}
 final class AnyCancellable {}
 @MainActor final class VoiceRecordingPlayer { static func stopCurrent() {} }
 final class AudioService { static let shared = AudioService(); func stopAudio() {} }
-struct PortablePublisher<T> {
+// Mirror @Published's initial state replay and synchronous updates for one observer.
+final class PortablePublisher<T> {
+ private var latest: T?
+ private var receiver: ((T) -> Void)?
+ init(_ value: T? = nil) { latest = value }
  func receive(on: RunLoop) -> Self { self }
- func sink(_ receive: @escaping (T) -> Void) -> AnyCancellable { AnyCancellable() }
+ func sink(_ receive: @escaping (T) -> Void) -> AnyCancellable {
+    receiver = receive
+    if let latest { receive(latest) }
+    return AnyCancellable()
+ }
+ func send(_ value: T) { latest = value; receiver?(value) }
  func send() {}
 }
 extension ObservableObject { var objectWillChange: PortablePublisher<Void> { PortablePublisher() } }
 @propertyWrapper struct Published<T> {
- var wrappedValue: T
- var projectedValue: PortablePublisher<T> { PortablePublisher() }
- init(wrappedValue: T) { self.wrappedValue = wrappedValue }
+ var wrappedValue: T { willSet { projectedValue.send(newValue) } }
+ let projectedValue: PortablePublisher<T>
+ init(wrappedValue: T) { self.wrappedValue = wrappedValue; projectedValue = PortablePublisher(wrappedValue) }
 }
 extension Notification.Name { static let gaiaSessionEnding = Notification.Name("gaia.session.ending"); static let gaiaAuthorizationChanged = Notification.Name("gaia.authorization.changed") }
 extension OAuthCredentialState { static let shared = OAuthCredentialState(read: { _ in nil }, write: { _, _ in true }, remove: { _ in }) }
@@ -137,9 +147,11 @@ enum SHA256 { static func hash(data: Data) -> Data { fatalError("Typecheck only"
 struct RunRecoveryResponse {
  enum Status { case running, queued, completed, failed, cancelled }
  struct Approval { enum Status { case pending }; let status: Status }
- let runId: String, conversationId: String, status: Status, pendingApproval: Approval?
+ let runId: String, conversationId: String, status: Status, statusDetail: String?, pendingApproval: Approval?
 }
 class GaiaClient {
+ init(endpoint: URL = URL(fileURLWithPath: "/"), apiKey: String = "") {}
+ var voiceCatalog: VoiceCatalog?
  var voice: VoiceClient { VoiceClient(apiClient: self) }
  var runs: GaiaClient { self }
  func getRun(_ id: String) async throws -> RunDTO { throw VoiceProtocolError.notReady }
@@ -147,7 +159,10 @@ class GaiaClient {
  var baseURL = "http://127.0.0.1/api", apiVersion = "v1"
  func renewWebSocketAuthorization(challenge: String, bearerToken: String) async throws -> WebSocketRenewalClient.Grant { throw VoiceProtocolError.notReady }
  func downloadFile(_ path: String, queryItems: [URLQueryItem]) async throws -> URL { throw VoiceProtocolError.notReady }
- func requestJSON<T: Decodable>(_ path: String, queryItems: [URLQueryItem] = []) async throws -> T { throw VoiceProtocolError.notReady }
+ func requestJSON<T: Decodable>(_ path: String, queryItems: [URLQueryItem] = []) async throws -> T {
+    if path == "/voice/models", let catalog = voiceCatalog as? T { return catalog }
+    throw VoiceProtocolError.notReady
+ }
  enum HTTPMethod { case POST }
  func requestJSON<R: Encodable, T: Decodable>(_ path: String, method: HTTPMethod, payload: R) async throws -> T { throw VoiceProtocolError.notReady }
  func makeWebSocketRequest(route: String, queryItems: [URLQueryItem]) throws -> URLRequest { URLRequest(url: URL(string: "http://127.0.0.1/live")!) }
@@ -163,7 +178,6 @@ final class ConversationService {
 final class AuthService {
  static func refreshSocketCredential(apiRoot: String) async throws -> String { "not-a-credential" }
  func refreshTokenAsync() async throws -> String { "not-a-credential" } }
-struct LiveAudioPacket: Sendable { let pcm: Data; let capturedAtMs: Double }
 struct LiveAudioPosition { let playedSamples: Int; let queuedSamples: Int; let discardedSamples: Int; let inputLevel: Float; let outputLevel: Float }
 @MainActor final class LiveKitVoiceAudio {
  var inputLevel: Float { 0 }; var outputLevel: Float { 0 }
@@ -173,7 +187,7 @@ struct LiveAudioPosition { let playedSamples: Int; let queuedSamples: Int; let d
  @discardableResult func stop() -> Task<Void, Never> { Task {} }
 }
 final class LiveVoiceAudio {
- func authorizedInput(_ packet: LiveAudioPacket) -> Data? { packet.pcm }
+ func authorizedInput(_ packet: LiveAudioPacket) -> Data? { packet.chunk.pcm }
  func start(muted: Bool, onFailure: @escaping @Sendable (Error) -> Void) async throws -> AsyncStream<LiveAudioPacket> { AsyncStream { $0.finish() } }
  func setMuted(_ value: Bool) {}
  @discardableResult func stop() -> Task<Void, Never> { Task {} }
@@ -182,10 +196,63 @@ final class LiveVoiceAudio {
  func position() -> LiveAudioPosition { LiveAudioPosition(playedSamples: 0, queuedSamples: 0, discardedSamples: 0, inputLevel: 0, outputLevel: 0) }
 }
 `);
+// Run the same metadata, retry, consent and dismissal tests as the application target.
+const policies = read('GaiaTests/CompanionIntegrationTests.swift');
+const policyTests = policies.slice(policies.indexOf('final class CompanionPolicyTests:')) + `
+extension CompanionPolicyTests {
+    @MainActor func testLiveStartupOwnsCompanionUntilClosed() async throws {
+        let api = APIClient()
+        let model = VoiceModel(id: "live", displayName: "Live", provider: "test", providerModel: "live",
+            runtime: "live", protocolVersion: 1, websocketRoute: "/live",
+            voices: [.init(id: "voice", displayName: "Voice", type: nil, tone: nil, description: nil)],
+            defaultVoice: "voice", audio: .init(encoding: "pcm16le", sampleRate: 24000, channels: 1),
+            capabilities: .init(continuousAudio: true, delegatedWork: true, textContext: true,
+                                assistantRecording: false, fullCallRecording: false),
+            availability: .init(configured: true, access: "test"))
+        api.voiceCatalog = VoiceCatalog(protocolVersions: [1], models: [model])
+        let services = ServiceBundle(voiceService: VoiceService(apiClient: api), conversationService: ConversationService(),
+            authService: AuthService(), runsService: RunsService(), subagentsService: PortableSubagentsService())
+        let manager = VoiceSessionManager(services: services)
+        let center = manager.companion
+        defer { manager.dispose() }
+        try await manager.loadModels(provider: "test", legacyModel: nil, voice: "")
+        manager.selectModel(model.id)
+        // Exercise a new and a reused manager. Keep this synchronous after start so the
+        // transport task never runs. Inject only the post-start provider transitions.
+        for _ in 1...2 {
+            center.prefs = CompanionPreferences(enabled: true, auto: true, chat: .expressive)
+            manager.start(conversationId: "chat", reasoningModel: "test", instructions: nil,
+                          toolNames: [], handlers: RealtimeChatEventHandlers())
+            XCTAssertEqual(manager.liveState.connection, .connecting)
+            XCTAssertTrue(center.voicePresented)
+            let session = try XCTUnwrap(manager.liveSession)
+            session.$state.send(LiveVoiceState(connection: .active, sessionId: "live"))
+            center.minimize(manager)
+            XCTAssertTrue(center.call === manager)
+            XCTAssertFalse(center.claimRunCue("other:working"))
+            XCTAssertTrue(center.resumeInline(manager))
+            XCTAssertTrue(center.voicePresented)
+            center.prefs.enabled = false
+            XCTAssertFalse(manager.showsCompanion)
+            XCTAssertTrue(manager.isConnected)
+            session.end()
+            XCTAssertFalse(center.voicePresented)
+            XCTAssertFalse(manager.isConnected)
+        }
+    }
+}
+`;
+const cases = [...policyTests.matchAll(/func (test\w+)\(\) async throws/g)].map(match => match[1]);
+assert(cases.length > 0, 'Companion policy tests were discovered');
+writeFileSync(join(coordination, 'main.swift'), `import Foundation
+import XCTest
+${policyTests}
+XCTMain([testCase([${cases.map(name => `("${name}", asyncTest(CompanionPolicyTests.${name}))`).join(',')}])])
+`);
 const checked = spawnSync('docker', ['run', '--rm', '--network', 'none', ...affinity, '--mount',
   `type=bind,source=${coordination},target=/checks,readonly`, 'swift:6.1.3-noble', 'bash', '-lc',
-  'swiftc -swift-version 5 -typecheck /checks/*.swift'], { stdio: 'inherit' });
-assert.equal(checked.status, 0, 'Swift session coordination type checking with explicit platform shims');
+  'swiftc -swift-version 5 /checks/*.swift -o /tmp/policy-tests && /tmp/policy-tests'], { stdio: 'inherit' });
+assert.equal(checked.status, 0, 'Swift coordination and companion policy tests with explicit platform shims');
 console.log(`LIVE_SWIFT_TESTS ${methods.length} discovered. See XCTest for skipped cases. AVAudioSession, Bluetooth and SwiftUI require native Apple acceptance.`);
 
 const native = join(directory, 'native');
@@ -200,11 +267,14 @@ for (const file of ['Gaia/Services/Voice/LiveKitVoiceAudio.swift', 'Gaia/Service
   'Gaia/Utilities/Media/VoiceImageInput.swift', 'Gaia/Components/Chat/MessageInput.swift',
   'Gaia/Components/Realtime/VoiceSessionHistory.swift',
   'Gaia/Components/Realtime/VoiceConversationHistory.swift', 'Gaia/ViewModels/Realtime/VoiceConversationHistoryModel.swift',
-  'Gaia/Views/Chat/ChatView.swift', 'Gaia/Views/Realtime/CallView.swift',
+  'Gaia/Views/Chat/ChatView.swift', 'Gaia/ViewModels/Chat/ChatViewModel.swift', 'Gaia/Views/Realtime/CallView.swift',
   'Gaia/Utilities/Networking/WebsocketManager.swift', 'Gaia/Services/Account/AuthService.swift', 'Gaia/Utilities/Auth/OAuthCredentialState.swift', 'Gaia/ViewModels/Account/LoginViewModel.swift']) {
   const name = file.split('/').at(-1);
   assert(project.includes(`/* ${name} in Sources */`), `${name} registered in Xcode`);
   writeFileSync(join(native, name), read(file));
+}
+for (const test of ['CompanionIntegrationTests', 'LiveRunExecutionAcceptanceTests']) {
+  writeFileSync(join(native, test + '.swift'), read('GaiaTests/' + test + '.swift'));
 }
 const parsed = spawnSync('docker', ['run', '--rm', '--network', 'none', ...affinity, '--mount',
   `type=bind,source=${native},target=/checks,readonly`, 'swift:6.1.3-noble', 'bash', '-lc',

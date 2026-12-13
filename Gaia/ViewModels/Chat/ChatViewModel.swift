@@ -370,6 +370,7 @@ class ChatViewModel: ObservableObject {
     private var readAloudGeneration = UUID()
     @Published var activeRunId: String?
     @Published private(set) var latestSubmittedRunId: String?
+    private(set) var submittedCompanionConsent: UUID?
     @Published private(set) var cancellingRunId: String?
     @Published private(set) var settledRunStatuses: [String: RunStatus] = [:]
     @Published var isStartingRun: Bool = false
@@ -576,6 +577,7 @@ class ChatViewModel: ObservableObject {
 
     func suspendChatObservation() {
         isObservingChat = false
+        submittedCompanionConsent = nil
         isChangingChatModel = false
         cancellingRunId = nil
         viewGeneration = UUID()
@@ -1178,6 +1180,7 @@ class ChatViewModel: ObservableObject {
         draftText: String,
         instructions: String?,
         settings: SettingsManager,
+        companionConsent: UUID? = nil,
         onConsumeDraft: (() -> Void)? = nil,
         onLocalUserActivity: ((LocalConversationActivity) -> Void)? = nil
     ) {
@@ -1224,6 +1227,7 @@ class ChatViewModel: ObservableObject {
         let initialChatID = chatId
         let waitForReceipt = selection != nil || !clipIDs.isEmpty
         let title = userMessage.isEmpty ? (clips.first?.kind.title ?? "Image attachment") : String(userMessage.prefix(20))
+        submittedCompanionConsent = nil
         isStartingRun = true
         reasoningText = ""
         
@@ -1341,7 +1345,8 @@ class ChatViewModel: ObservableObject {
                 }
                 messages.append(ChatMessage(id: placeholderId, message: "", isUser: false, content: [], isPending: true))
                 let saved = savedImages.map(\.runContent)
-                var handlers = makeRunStreamHandlers(placeholderId: placeholderId, conversationId: chatId)
+                var handlers = makeRunStreamHandlers(placeholderId: placeholderId, conversationId: chatId,
+                                                     companionConsent: companionConsent)
                 if waitForReceipt {
                     let handleCreated = handlers.onRunCreated
                     let needsMediaIDs = media.contains { $0.mediaId == nil }
@@ -2569,7 +2574,8 @@ class ChatViewModel: ObservableObject {
     private func makeRunStreamHandlers(
         placeholderId initialPlaceholderId: String,
         conversationId: String,
-        existingRunId: String? = nil
+        existingRunId: String? = nil,
+        companionConsent: UUID? = nil
     ) -> RunStreamHandlers {
         let generation = runGeneration
         var placeholderId = initialPlaceholderId
@@ -2578,7 +2584,11 @@ class ChatViewModel: ObservableObject {
                 guard let self, receipt.conversationId == conversationId,
                       self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
                 let runId = receipt.runId
-                self.latestSubmittedRunId = runId
+                // Only this exact submission can grant a cue. Resuming an old run never can.
+                if existingRunId == nil {
+                    self.submittedCompanionConsent = companionConsent
+                    self.latestSubmittedRunId = runId
+                }
                 self.activeRunId = runId
                 self.isStartingRun = false
                 self.persistPendingRun(runId: runId, conversationId: conversationId)

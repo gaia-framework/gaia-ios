@@ -25,8 +25,8 @@ The application target copies the entire `Gaia/CompanionRenderer` folder. The HT
 The server must implement the companion routes for AI direction. The Apple app uses the configured server and its existing authenticated Swift client.
 
 - `POST /voice/sessions/{sessionId}/companion-direction` receives a Live activity or up to four final caption lines, each limited to 480 UTF-16 units. Typed input in an active Live call can supply a user line. No microphone recording or image is sent in a direction request.
-- `POST /runs/{runId}/companion/decisions` requests a reaction for a new Expressive chat turn or activity. The server resolves the text. The client keeps a bounded record of sent cues to avoid repeat charges when the view remounts.
-- The optional background bar checks existing run metadata approximately every five seconds while the app is active. It verifies the conversation and run, and compares account identifiers when both are available. It never grants approval.
+- `POST /runs/{runId}/companion/decisions` requests a reaction for a new Expressive chat turn or activity. The server resolves the text. Expressive must be available when you press Send. Enabling it later, switching off still mode or changing personalization during upload cannot authorize that earlier message. The client keeps a bounded record of sent cues to avoid repeat charges when the view remounts.
+- The optional background bar checks existing run metadata approximately every five seconds while the app is active. It follows work already paused for budget or recovery when you leave the chat. A transient error hides the stale status while the app retries up to three times. Loss of access or a mismatched run, conversation or known account removes the item immediately. The bar never grants approval.
 - The server controls model configuration and cost. Missing, late or invalid decisions leave ordinary activity motion in place. Audio, approvals and text delivery do not wait for a reaction.
 
 ## Mac acceptance checklist
@@ -44,6 +44,10 @@ bash scripts/validate-connected-devices-macos.sh
 ```
 
 The last script resolves the local project, chooses an installed iPhone simulator, builds Debug and Release, runs the default app tests and analyzes Debug. Check that `GaiaTests/CompanionIntegrationTests.swift` ran, including its bundle check. In Xcode, open `Gaia/Companion/CompanionSettings.swift` and start the **AI Companion** SwiftUI preview for an offline animation check. Then open the **gaia-ios** scheme on iPhone, iPad and **My Mac (Designed for iPad)** where available.
+
+For an optional real call, sign in to a disposable QA deployment. Set `GAIA_LIVE_TEST_API_URL` to the exact selected HTTPS API URL and `GAIA_LIVE_COMPANION=1` in the test environment. Run only `LiveRunExecutionAcceptanceTests/testLiveCompanionOwnership`. This creates a chat, requests microphone permission and starts one billable Live session with microphone and output muted. It checks ownership during connection, minimizing, restoring, disabling the companion and hanging up. Remove the opt-in flag after testing.
+
+For an offline check with Docker, run `node scripts/validate-live-voice.mjs`. The validator uses Swift 6.1.3 and exercises permission changes, paused work, temporary failures and Live ownership. The startup test uses simulated provider state and a substitute for Combine.
 
 1. Check portrait and landscape, large Dynamic Type, VoiceOver, dark and light appearances. Confirm the canvas stays transparent and buttons have distinct labels. Record a short clip of the active preview and a still screenshot with Reduce Motion enabled.
 2. Sign in to a disposable local QA account with the matching GAIA backend. Master off, verify normal voice controls, status, elapsed time and approvals, with zero renderer and direction requests. Verify account and server switches do not carry over preferences, call state or tasks.

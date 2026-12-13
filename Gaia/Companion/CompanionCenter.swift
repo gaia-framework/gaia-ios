@@ -26,7 +26,18 @@ struct CompanionWork: Identifiable, Equatable {
     var activity: CompanionDirection.Activity
     var statusLabel: String?
     var needsAttention = false
+    var refreshFailures = 0
     var terminal: Bool { [.completed, .failed, .cancelled].contains(activity) }
+
+    // Pauses have their own inline card, but still need to follow the user out of the chat.
+    static func background(id: String, conversation: String, approval: Bool, pause: RunExecutionPause?) -> Self {
+        var item = Self(id: id, conversation: conversation, activity: approval ? .approval : .working)
+        if !approval, let pause, pause.runId == id {
+            item.statusLabel = pause.title
+            item.needsAttention = true
+        }
+        return item
+    }
 
     var title: String {
         if let statusLabel { return statusLabel }
@@ -58,6 +69,7 @@ struct CompanionWork: Identifiable, Equatable {
         guard run.id == id && run.conversationId == conversation else { return nil }
         if let owner, let user = run.userId, user != owner { return nil }
         var next = self
+        next.refreshFailures = 0
         switch run.status {
         case .completed: next.activity = .completed
         case .failed: next.activity = .failed
@@ -65,10 +77,25 @@ struct CompanionWork: Identifiable, Equatable {
         case .running, .queued:
             next.activity = run.statusDetail == "waiting_for_approval" ? .approval : .working
         }
-        next.needsAttention = ["waiting_for_budget", "waiting_for_recovery", "waiting_for_voice_context"]
+        next.needsAttention = run.isActive && ["waiting_for_budget", "waiting_for_recovery", "waiting_for_voice_context"]
             .contains(run.statusDetail ?? "")
         next.statusLabel = RunStatusPresentation.label(for: run)
         return next
+    }
+
+    func retrying(after error: Error) -> Self? {
+        guard refreshFailures < 3 else { return nil }
+        switch error {
+        case NetworkError.apiError(let code, _, _), NetworkError.httpError(let code, _):
+            guard [408, 429].contains(code) || (500...599).contains(code) else { return nil }
+        case let failure as URLError:
+            guard [.timedOut, .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost,
+                   .cannotFindHost, .dnsLookupFailed, .resourceUnavailable].contains(failure.code) else { return nil }
+        default: return nil
+        }
+        var retry = self
+        retry.refreshFailures += 1
+        return retry
     }
 }
 
@@ -79,8 +106,12 @@ final class CompanionCenter: ObservableObject {
     private var preferenceKey: String?
     private var owner: String?
     private var sessionEnding: AnyCancellable?
+    fileprivate private(set) var chatConsentVersion = UUID()
     @Published var prefs: CompanionPreferences {
         didSet {
+            if prefs.canDirectChat != oldValue.canDirectChat || prefs.personalize != oldValue.personalize {
+                chatConsentVersion = UUID()
+            }
             if !prefs.tracksWork { tasks = [] }
             if !prefs.enabled { activeManager?.showsCompanion = false }
             if !prefs.enabled || prefs.still { activeManager?.reactions.cancel(clear: true) }
@@ -132,7 +163,7 @@ final class CompanionCenter: ObservableObject {
     /// Legacy realtime approval handlers belong to the presenting view. Only Live sessions
     /// have an independent task review owner capable of surviving navigation.
     func minimize(_ manager: VoiceSessionManager) {
-        guard manager.canMinimize else { return }
+        guard activeManager === manager, manager.canMinimize else { return }
         call = manager
         expanded = false
     }
@@ -156,6 +187,12 @@ final class CompanionCenter: ObservableObject {
         return true
     }
 
+    // Capture this on Send, before uploads or admission. A later opt-in cannot authorize old text.
+    func chatConsent(reduceMotion: Bool) -> UUID? {
+        guard prefs.canDirectChat, !reduceMotion, !voicePresented, !previewing else { return nil }
+        return chatConsentVersion
+    }
+
     /// Remounting a row or moving it between screens must never repeat a paid cue.
     func claimRunCue(_ key: String, now: Date = Date()) -> Bool {
         guard prefs.canDirectChat, !voicePresented, !previewing,
@@ -176,30 +213,40 @@ final class CompanionCenter: ObservableObject {
 
     var visible: [CompanionWork] {
         guard prefs.tracksWork else { return [] }
-        return tasks.filter { prefs.background == .all || $0.activity == .approval || $0.needsAttention || $0.terminal }
+        return tasks.filter {
+            $0.refreshFailures == 0 && (prefs.background == .all || $0.activity == .approval || $0.needsAttention || $0.terminal)
+        }
     }
 
     func refreshWork() async {
         while prefs.tracksWork && !tasks.isEmpty && !Task.isCancelled {
-            for item in tasks where !item.terminal {
-                guard !Task.isCancelled else { return }
-                do {
-                    // Fetch only the run metadata, never its partial message or approval arguments.
-                    let result = try await client.runs.getRun(client.voice.pathIdentity(item.id))
-                    guard !Task.isCancelled, let i = tasks.firstIndex(of: item) else { continue }
-                    if let next = item.updating(from: result, owner: owner) {
-                        if item != next { tasks[i] = next }
-                    } else {
-                        tasks.remove(at: i)
-                    }
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    // Don't leave a stale approval or status on screen after access changes.
-                    tasks.removeAll { $0.id == item.id }
-                }
+            await pollWork { id in
+                // Fetch only the run metadata, never its partial message or approval arguments.
+                try await client.runs.getRun(client.voice.pathIdentity(id))
             }
             if tasks.allSatisfy(\.terminal) { return }
             try? await Task.sleep(for: .seconds(5))
+        }
+    }
+
+    func pollWork(fetch: (String) async throws -> RunDTO) async {
+        for item in tasks where !item.terminal {
+            guard prefs.tracksWork, !Task.isCancelled else { return }
+            guard tasks.contains(item) else { continue }
+            let next: CompanionWork?
+            do {
+                let run = try await fetch(item.id)
+                next = item.updating(from: run, owner: owner)
+            } catch {
+                // Keep transient failures hidden until a fresh, authorized snapshot restores the row.
+                next = item.retrying(after: error)
+            }
+            guard !Task.isCancelled, let index = tasks.firstIndex(of: item) else { continue }
+            if let next {
+                if item != next { tasks[index] = next }
+            } else {
+                tasks.remove(at: index)
+            }
         }
     }
 }
@@ -236,6 +283,7 @@ final class CompanionDirector: ObservableObject {
         let token = generation
         let client = center.client
         let prefs = center.prefs
+        let consentVersion = center.chatConsentVersion
         let previous = history
         request = Task { [weak self, weak center] in
             do {
@@ -243,7 +291,8 @@ final class CompanionDirector: ObservableObject {
                 guard self?.generation == token, center?.prefs == prefs else { return }
                 switch event {
                 case .message, .runActivity:
-                    guard center?.claimRunCue(key) == true else { return }
+                    guard center?.chatConsentVersion == consentVersion,
+                          center?.claimRunCue(key) == true else { return }
                 default: break
                 }
                 self?.lastKey = key

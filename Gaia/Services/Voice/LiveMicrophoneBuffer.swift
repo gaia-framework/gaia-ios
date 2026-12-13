@@ -7,6 +7,20 @@ struct LiveMicrophoneChunk: Sendable {
     let muted: Bool
 }
 
+struct LiveAudioPacket: Sendable {
+    let chunk: LiveMicrophoneChunk
+    let capturedAtMs: Double
+
+    // Muted frames keep the server session alive. They have no speech to
+    // preserve, so skip a tick instead of queueing silence behind a slow write.
+    func shouldSend(elapsedMs: Double, writerBusy: Bool) throws -> Bool {
+        let fresh = elapsedMs - capturedAtMs <= 160
+        if chunk.muted { return fresh && !writerBusy }
+        guard fresh else { throw VoiceProtocolError.overloaded }
+        return true
+    }
+}
+
 /// Bounded PCM handoff from the native tap. Local mute changes the generation before any queued audio can leave.
 final class LiveMicrophoneBuffer: @unchecked Sendable {
     private let lock = NSLock()

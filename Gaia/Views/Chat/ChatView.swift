@@ -259,10 +259,9 @@ struct ChatView: View {
                 }
             }
             .onChange(of: viewModel.latestSubmittedRunId) { _, id in
-                if companion.prefs.canDirectChat, !companionDismissed, !accessibilityReduceMotion,
-                   !companion.voicePresented, isChatVisible, scenePhase == .active { expressiveRun = id }
+                if hasSubmissionConsent, !companionDismissed, isChatVisible, scenePhase == .active { expressiveRun = id }
             }
-            .onChange(of: companion.prefs.canDirectChat) { _, enabled in
+            .onChange(of: hasSubmissionConsent) { _, enabled in
                 if !enabled { expressiveRun = nil }
             }
             .onChange(of: viewModel.activeRunId) { previous, run in
@@ -633,8 +632,11 @@ struct ChatView: View {
         conversationRuns.suspend()
         // Hidden Run metadata stops even when same-chat inspection preserves the call owner.
         guard !ChatInspectionNavigation.preservesCall(liveDetails: showLiveDetails, subagentParent: selectedSubagentParent?.conversationId) else { return }
-        if companion.prefs.tracksWork, !companionDismissed, let work = companionWork, !work.id.isEmpty {
-            companion.follow(work)
+        if companion.prefs.tracksWork, !companionDismissed,
+           let id = viewModel.activeRunId, let conversation = viewModel.currentChatId,
+           !runStatusContext.isSettled(id), viewModel.cancellingRunId != id {
+            companion.follow(.background(id: id, conversation: conversation,
+                approval: viewModel.pendingApproval?.status == .pending, pause: viewModel.executionPause))
         }
         expressiveRun = nil
         finishingWork = nil
@@ -742,6 +744,11 @@ struct ChatView: View {
                          settledRunStatuses: viewModel.settledRunStatuses)
     }
 
+    private var hasSubmissionConsent: Bool {
+        guard let consent = viewModel.submittedCompanionConsent else { return false }
+        return companion.chatConsent(reduceMotion: accessibilityReduceMotion) == consent
+    }
+
     private var companionWork: CompanionWork? {
         guard companion.prefs.enabled && (companion.prefs.showsChat || companion.prefs.tracksWork),
               !isShowingInlineVoiceCall, !companion.voicePresented,
@@ -763,7 +770,7 @@ struct ChatView: View {
         let run = conversationRuns.runs.first { $0.id == work.id }
         let storedStart = RunStatusPresentation.timestamp(run?.createdAt)
         let start = storedStart ?? (work.id.isEmpty || viewModel.latestSubmittedRunId == work.id ? companionStarted : nil)
-        return CompanionProgress(center: companion, work: work, expressive: work.id == expressiveRun,
+        return CompanionProgress(center: companion, work: work, expressive: work.id == expressiveRun && hasSubmissionConsent,
                           started: start ?? companionStarted, showTime: settingsManager.showRunStatusAndDuration && start != nil) {
             companionDismissed = true
         }

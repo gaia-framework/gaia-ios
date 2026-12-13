@@ -3,19 +3,6 @@ import AVFoundation
 import Foundation
 import OSLog
 
-struct LiveAudioPacket: Sendable {
-    let chunk: LiveMicrophoneChunk
-    let capturedAtMs: Double
-
-    // Muted frames keep the server session alive. They have no speech to
-    // preserve, so skip a tick instead of queueing silence behind a slow write.
-    func shouldSend(elapsedMs: Double, writerBusy: Bool) throws -> Bool {
-        let fresh = elapsedMs - capturedAtMs <= 160
-        if chunk.muted { return fresh && !writerBusy }
-        guard fresh else { throw VoiceProtocolError.overloaded }
-        return true
-    }
-}
 struct LiveAudioPosition: Sendable {
     let playedSamples: Int
     let queuedSamples: Int

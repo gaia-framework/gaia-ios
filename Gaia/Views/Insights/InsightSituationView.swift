@@ -27,7 +27,6 @@ struct InsightSituationView: View {
     @ObservedObject var model: InsightContinuityModel
     let id: String
 
-    @EnvironmentObject private var session: AppSessionStore
     @Environment(\.scenePhase) private var phase
     @State private var selected: String?
     @State private var exclusion: Exclusion?
@@ -88,8 +87,7 @@ struct InsightSituationView: View {
             if let selected, !evidence.contains(selected) { self.selected = nil }
             if let exclusion, !evidence.contains(exclusion.link.id) { self.exclusion = nil }
         }
-        .onChange(of: phase) { if phase != .active { clear() } }
-        .onChange(of: session.insightPolicyRefreshID) { clear() }
+        .modifier(InsightContinuityRefresh(model: model, clear: clear))
     }
 
     private func clear() {

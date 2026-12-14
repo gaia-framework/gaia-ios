@@ -835,6 +835,10 @@ final class GaiaPresentationReviewTests: XCTestCase {
         row.tap()
         let link = app.buttons["insights.situation.evidence"].firstMatch
         XCTAssertTrue(link.waitForExistence(timeout: 8))
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        XCTAssertTrue(link.waitForExistence(timeout: 15), "Returning to a situation should reverify access and reload the evidence.")
         let confirm = app.buttons["insights.situation.confirm"].firstMatch
         XCTAssertTrue(confirm.exists)
         snapshot("Insights-possible-link")

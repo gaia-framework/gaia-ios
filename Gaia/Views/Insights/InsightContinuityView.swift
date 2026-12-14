@@ -1,11 +1,42 @@
 import GaiaSDK
 import SwiftUI
 
-struct InsightContinuityView: View {
+/// Navigation can suspend the list's task while a situation stays on screen.
+/// Let the visible destination recheck its own access and refresh the shared model.
+struct InsightContinuityRefresh: ViewModifier {
     @EnvironmentObject private var session: AppSessionStore
+    @Environment(\.scenePhase) private var phase
+    let model: InsightContinuityModel
+    let clear: @MainActor () -> Void
+
+    private struct Refresh: Equatable {
+        let phase: ScenePhase
+        let change: UUID
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: phase) { if phase != .active { clear() } }
+            .onChange(of: session.insightPolicyRefreshID) { clear() }
+            .onChange(of: session.insightReviewRefreshID) {
+                if phase == .active && !model.busy { Task { await model.load() } }
+            }
+            .task(id: Refresh(phase: phase, change: session.insightsRefreshID)) {
+                guard phase == .active else { return }
+                await model.load()
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                    if !model.busy { await model.load() }
+                }
+            }
+    }
+}
+
+struct InsightContinuityView: View {
     @Environment(\.scenePhase) private var phase
     @StateObject private var model: InsightContinuityModel
     @State private var selected: String?
+    @State private var situationID: String?
     @State private var editor: Editor?
     @State private var editorInvalidated = false
     @State private var removal: Removal?
@@ -76,6 +107,9 @@ struct InsightContinuityView: View {
         .navigationDestination(isPresented: $reviewingChannels) {
             InsightPreferencesView(services: services, deliveryFirst: true)
         }
+        .navigationDestination(item: $situationID) { id in
+            InsightSituationView(services: services, model: model, id: id)
+        }
         .toolbar {
             if model.busy && model.page != nil {
                 ToolbarItem(placement: .primaryAction) { ProgressView() }
@@ -107,24 +141,7 @@ struct InsightContinuityView: View {
             }
             if model.page?.revision != removal?.revision { removal = nil }
         }
-        .onChange(of: phase) { if phase != .active { clear() } }
-        .onChange(of: session.insightPolicyRefreshID) { clear() }
-        .onChange(of: session.insightReviewRefreshID) {
-            if phase == .active && !model.busy { Task { await model.load() } }
-        }
-        .task(id: Refresh(phase: phase, change: session.insightsRefreshID)) {
-            guard phase == .active else { return }
-            await model.load()
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(60)) } catch { return }
-                if !model.busy { await model.load() }
-            }
-        }
-    }
-
-    private struct Refresh: Equatable {
-        let phase: ScenePhase
-        let change: UUID
+        .modifier(InsightContinuityRefresh(model: model, clear: clear))
     }
 
     private func clear() {
@@ -143,11 +160,18 @@ struct InsightContinuityView: View {
     private func situations(_ page: InsightContinuity) -> some View {
         Section {
             ForEach(page.situations) { situation in
-                NavigationLink {
-                    InsightSituationView(services: services, model: model, id: situation.id)
-                } label: {
-                    InsightSituationRow(situation: situation)
+                Button { situationID = situation.id } label: {
+                    HStack {
+                        InsightSituationRow(situation: situation)
+                        Spacer(minLength: 6)
+                        Image(systemName: "chevron.forward")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("insights.situation")
                 .accessibilityHint("Review the plan, change history and links to updates")
             }

@@ -32,6 +32,44 @@ final class LiveTestServerSelectionTests: XCTestCase {
 /// Creates only owned test conversations; no global policy or credentials are replaced.
 @MainActor final class LiveRunExecutionAcceptanceTests: XCTestCase {
 
+    func testLiveCompanionOwnership() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_LIVE_COMPANION"] == "1")
+        _ = try requireLiveTestServer()
+        try XCTSkipUnless(!VoiceSessionManager.hasActiveCall)
+        let services = try ServiceHelper.setupServices()
+        services.voiceService.companion = CompanionCenter(client: services.voiceService.companion.client, persistent: false)
+        let manager = VoiceSessionManager(services: services)
+        let center = manager.companion
+        defer { manager.dispose() }
+        try await manager.loadModels(provider: "", legacyModel: nil, voice: "")
+        let model = try XCTUnwrap(manager.models.first { $0.isLive && $0.availability.configured })
+        manager.selectModel(model.id)
+        center.prefs = CompanionPreferences(enabled: true, auto: true, chat: .expressive)
+        manager.start(conversationId: nil, reasoningModel: "openai/gpt-6.1-sol", instructions: nil,
+                      toolNames: [], handlers: RealtimeChatEventHandlers())
+        XCTAssertEqual(manager.liveState.connection, .connecting)
+        XCTAssertTrue(center.voicePresented)
+        manager.isMuted = true
+        manager.liveSession?.setOutputMuted(true)
+        try await eventually("Live call becomes active", timeout: 45) { manager.isSessionCreated }
+        center.minimize(manager)
+        XCTAssertTrue(center.call === manager)
+        XCTAssertFalse(center.canPresentChat)
+        XCTAssertFalse(center.claimRunCue("other-chat:working"))
+        XCTAssertTrue(center.resumeInline(manager))
+        XCTAssertTrue(center.voicePresented)
+        center.prefs.enabled = false
+        XCTAssertFalse(manager.showsCompanion)
+        XCTAssertTrue(manager.isConnected)
+        manager.disconnect()
+        XCTAssertFalse(center.voicePresented)
+        XCTAssertNil(center.call)
+        try await eventually("Live call closes", timeout: 10) { !manager.isConnected }
+        center.prefs.enabled = true
+        XCTAssertTrue(center.canPresentChat)
+        XCTAssertFalse(manager.showsCompanion)
+    }
+
     func testSavedSourcesOnMarin() async throws {
         let environment = ProcessInfo.processInfo.environment
         try XCTSkipUnless(environment["GAIA_SAVED_SOURCES_LIVE"] == "1")

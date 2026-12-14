@@ -4,6 +4,7 @@ import Foundation
 /// Catalog and read models share normal GAIA authentication and configured endpoint construction.
 final class VoiceService: VoiceClient, @unchecked Sendable {
     private let apiClient: APIClient
+    @MainActor lazy var companion = CompanionCenter(client: apiClient)
 
     init(apiClient: APIClient) {
         self.apiClient = apiClient

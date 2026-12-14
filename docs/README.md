@@ -5,6 +5,7 @@ If you just cloned the repository, start with [Run the app](../README.md#run-the
 | I want to… | Guide |
 | --- | --- |
 | Connect my iPhone, iPad, or Mac to my GAIA deployment, sign in, or switch servers | [Connect the Apple app to your server](self-hosted-server.md) |
+| Try animated voice, chat and background reactions on iPhone, iPad or Apple silicon Mac | [AI Companion and Mac acceptance checklist](ai-companion.md) |
 | Give my signed build remote reply alerts and verify delivery on a device | [Configure and test direct APNs](self-hosted-server.md#remote-notifications) |
 | Use the API from my own Swift app or package | [GaiaSDK usage, API coverage, and versioning](swift-sdk.md) |
 | Connect an MCP provider or review a tool request in chat | [MCP servers on Apple devices](mcp-servers.md) |

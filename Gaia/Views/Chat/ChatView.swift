@@ -50,6 +50,11 @@ struct ChatView: View {
     @State private var scrollToBottomTask: Task<Void, Never>?
     @State private var messageInputHeight: CGFloat = 0
     @StateObject private var inlineVoiceCallManager: VoiceSessionManager
+    @ObservedObject private var companion: CompanionCenter
+    @State private var companionStarted = Date()
+    @State private var companionDismissed = false
+    @State private var finishingWork: CompanionWork?
+    @State private var expressiveRun: String?
     @State private var inlineVoiceGeneration = UUID()
     @State private var showLiveDetails = false
     @State private var showActivity = false
@@ -86,6 +91,7 @@ struct ChatView: View {
         _viewModel = StateObject(wrappedValue: viewModel)
         _subagentActivity = StateObject(wrappedValue: SubagentActivityModel(service: services.subagentsService))
         _inlineVoiceCallManager = StateObject(wrappedValue: VoiceSessionManager(services: services))
+        _companion = ObservedObject(wrappedValue: services.voiceService.companion)
         _conversationRuns = StateObject(wrappedValue: ConversationRunsViewModel(service: services.runsService))
         self.services = services
         self.initialConversation = initialConversation
@@ -194,7 +200,7 @@ struct ChatView: View {
             }
     }
 
-    private var lifecycleContent: some View {
+    private var conversationContent: some View {
         callPresentationContent
             .onChange(of: inlineVoiceCallManager.liveState.connection) { _, connection in
                 if inlineVoiceCallManager.usesLive && connection == .closed {
@@ -224,6 +230,10 @@ struct ChatView: View {
             .onChange(of: currentConversation.map(ChatViewModel.ConversationModelSnapshot.init)) { _, snapshot in
                 if let snapshot { viewModel.observeConversationModel(snapshot) }
             }
+    }
+
+    private var messagePreferencesContent: some View {
+        conversationContent
             .onChange(of: settingsManager.showIntermediateMessages) { _, isEnabled in
                 viewModel.setShowIntermediateMessages(isEnabled)
             }
@@ -236,10 +246,46 @@ struct ChatView: View {
             .onChange(of: settingsManager.showRunStatusAndDuration) { _, _ in
                 updateRunStatusObservation()
             }
-            .onChange(of: viewModel.activeRunId) { _, run in
-                if selectedDesktop?.parent != run { selectedDesktop = nil }
-                updateRunStatusObservation()
+    }
+
+    private var companionLifecycleContent: some View {
+        messagePreferencesContent
+            .onChange(of: viewModel.isStartingRun) { _, starting in
+                if starting {
+                    companionStarted = Date()
+                    companionDismissed = false
+                    finishingWork = nil
+                    expressiveRun = nil
+                }
             }
+            .onChange(of: viewModel.latestSubmittedRunId) { _, id in
+                if hasSubmissionConsent, !companionDismissed, isChatVisible, scenePhase == .active { expressiveRun = id }
+            }
+            .onChange(of: hasSubmissionConsent) { _, enabled in
+                if !enabled { expressiveRun = nil }
+            }
+            .onChange(of: viewModel.activeRunId) { previous, run in
+                handleActiveRunChange(previous: previous, current: run)
+            }
+            .task(id: finishingWork?.id) {
+                guard finishingWork != nil else { return }
+                try? await Task.sleep(for: .milliseconds(1200))
+                if !Task.isCancelled { finishingWork = nil }
+            }
+    }
+
+    private func handleActiveRunChange(previous: String?, current: String?) {
+        if current == nil, let previous, let chat = viewModel.currentChatId,
+           viewModel.settledRunStatuses[previous] == .completed,
+           companion.prefs.showsChat, !companionDismissed {
+            finishingWork = CompanionWork(id: previous, conversation: chat, activity: .completed)
+        }
+        if selectedDesktop?.parent != current { selectedDesktop = nil }
+        updateRunStatusObservation()
+    }
+
+    private var lifecycleContent: some View {
+        companionLifecycleContent
             .onChange(of: viewModel.settledRunStatuses) { _, _ in
                 updateRunStatusObservation()
             }
@@ -521,6 +567,11 @@ struct ChatView: View {
     }
 
     private func handleChatAppear() {
+        companion.remove(conversation: viewModel.currentChatId)
+        if companion.resumeInline(inlineVoiceCallManager) {
+            isShowingInlineVoiceCall = true
+            isInlineVoiceCallExpanded = false
+        }
         isChatVisible = true
         updateRunStatusObservation()
         historyWindow.synchronize(with: displayMessages.map(\.id))
@@ -581,11 +632,25 @@ struct ChatView: View {
         conversationRuns.suspend()
         // Hidden Run metadata stops even when same-chat inspection preserves the call owner.
         guard !ChatInspectionNavigation.preservesCall(liveDetails: showLiveDetails, subagentParent: selectedSubagentParent?.conversationId) else { return }
+        if companion.prefs.tracksWork, !companionDismissed,
+           let id = viewModel.activeRunId, let conversation = viewModel.currentChatId,
+           !runStatusContext.isSettled(id), viewModel.cancellingRunId != id {
+            companion.follow(.background(id: id, conversation: conversation,
+                approval: viewModel.pendingApproval?.status == .pending, pause: viewModel.executionPause))
+        }
+        expressiveRun = nil
+        finishingWork = nil
         viewModel.stopReadAloud()
         viewModel.suspendChatObservation()
         viewModel.resetRealtimeSessionState()
         inlineVoiceGeneration = UUID()
-        inlineVoiceCallManager.dispose()
+        if companion.prefs.enabled && inlineVoiceCallManager.showsCompanion &&
+            inlineVoiceCallManager.canMinimize {
+            companion.minimize(inlineVoiceCallManager)
+            isShowingInlineVoiceCall = false
+        } else if companion.call !== inlineVoiceCallManager {
+            inlineVoiceCallManager.dispose()
+        }
 
         initialConversationScrollTask?.cancel()
         initialConversationScrollTask = nil
@@ -679,9 +744,48 @@ struct ChatView: View {
                          settledRunStatuses: viewModel.settledRunStatuses)
     }
 
+    private var hasSubmissionConsent: Bool {
+        guard let consent = viewModel.submittedCompanionConsent else { return false }
+        return companion.chatConsent(reduceMotion: accessibilityReduceMotion) == consent
+    }
+
+    private var companionWork: CompanionWork? {
+        guard companion.canPresentChat, !isPreparingInlineVoiceCall,
+              viewModel.executionPause == nil || viewModel.pendingApproval != nil else { return nil }
+        if let id = viewModel.activeRunId, let conversation = viewModel.currentChatId {
+            guard runStatusContext.cancellingRunId != id, runStatusContext.reconnectingRunId != id else { return nil }
+            let tool = viewModel.messages.last(where: { $0.runId == id && !$0.isUser })?.content
+                .contains { $0.type == "tool_invocation" && $0.status == "running" } == true
+            return CompanionWork(id: id, conversation: conversation,
+                                 activity: viewModel.pendingApproval?.status == .pending ? .approval : tool ? .tool : .working)
+        }
+        if viewModel.isStartingRun {
+            return CompanionWork(id: "", conversation: viewModel.currentChatId ?? "", activity: .working)
+        }
+        return finishingWork
+    }
+
+    private func companionRow(_ work: CompanionWork) -> some View {
+        let run = conversationRuns.runs.first { $0.id == work.id }
+        let storedStart = RunStatusPresentation.timestamp(run?.createdAt)
+        let start = storedStart ?? (work.id.isEmpty || viewModel.latestSubmittedRunId == work.id ? companionStarted : nil)
+        return CompanionProgress(center: companion, work: work, expressive: work.id == expressiveRun && hasSubmissionConsent,
+                          started: start ?? companionStarted, showTime: settingsManager.showRunStatusAndDuration && start != nil) {
+            companionDismissed = true
+        }
+        .padding(.horizontal, 10)
+        .transition(.opacity)
+    }
+
     private func messageList(proxy: ScrollViewProxy) -> some View {
         let messages = displayMessages
         let startIndex = historyWindow.startIndex(in: messages.map(\.id))
+        let work = companionDismissed ? nil : companionWork
+        let workRowID = work.flatMap { work in
+            messages.dropFirst(startIndex).first {
+                !$0.isUser && !$0.isVoiceMessage && (work.id.isEmpty ? $0.isPending : $0.runId == work.id)
+            }?.id
+        }
         let visibleIds = Set(messages.dropFirst(startIndex).map(\.id))
         let anchors = RunStatusAnchors(messages: viewModel.messages, runs: conversationRuns.runs) { message in
             visibleIds.contains(message.id) && ChatContentVisibility.isVisible(message,
@@ -710,7 +814,8 @@ struct ChatView: View {
 
             ForEach(Array(messages.enumerated().dropFirst(startIndex)), id: \.element.id) { index, message in
                 VStack(alignment: .leading, spacing: 4) {
-                    if settingsManager.showRunStatusAndDuration, let run = anchors.rows[message.id] {
+                    if let work, workRowID == message.id { companionRow(work) }
+                    if settingsManager.showRunStatusAndDuration, let run = anchors.rows[message.id], run.id != work?.id {
                         RunStatusRow(run: run, context: runStatusContext)
                             .padding(.horizontal, 10)
                     }
@@ -720,6 +825,7 @@ struct ChatView: View {
                             .accessibilityIdentifier("identity.source." + message.id)
                     }
                     chatRowView(for: message)
+                        .environment(\.companionShowsProgress, workRowID == message.id)
                 }
                     .frame(maxWidth: .infinity)
                     // Keep row heights intrinsic when approval cards and Dynamic Type reflow.
@@ -732,8 +838,9 @@ struct ChatView: View {
                     open: { selectedSubagentParent = SubagentInspectionSelection(conversationId: activity.parent.conversationId, parentRunId: activity.id) })
             }
 
+            if let work, workRowID == nil { companionRow(work) }
             if settingsManager.showRunStatusAndDuration {
-                ForEach(anchors.unanchored) { run in
+                ForEach(anchors.unanchored.filter { $0.id != work?.id }) { run in
                     RunStatusRow(run: run, context: runStatusContext)
                         .padding(.horizontal, 10)
                 }
@@ -1037,6 +1144,8 @@ struct ChatView: View {
     private var inlineVoiceCallPanel: some View {
         InlineVoiceCallPanel(
             state: inlineVoiceCallPanelState,
+            manager: inlineVoiceCallManager,
+            companion: companion,
             onExpand: expandInlineVoiceCallPanel,
             onCollapse: collapseInlineVoiceCallPanel,
             onClose: closeInlineVoiceCallPanel,
@@ -1143,7 +1252,7 @@ struct ChatView: View {
         }
 
         if inlineVoiceCallManager.isMuted {
-            return "Voice Muted"
+            return "Microphone muted"
         }
 
         if inlineVoiceCallManager.isSessionCreated {
@@ -1248,6 +1357,10 @@ struct ChatView: View {
     }
 
     private func startInlineVoiceCall() async {
+        if companion.call != nil {
+            companion.expanded = true
+            return
+        }
         isShowingInlineVoiceCall = true
         isInlineVoiceCallExpanded = false
         inlineVoiceCallError = nil

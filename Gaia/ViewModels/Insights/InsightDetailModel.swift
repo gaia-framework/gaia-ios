@@ -1,6 +1,42 @@
 import Foundation
 import GaiaSDK
 
+/// Describe the side effect before the owner confirms a preview.
+enum InsightConfirmation: String {
+    case approval = "Create approval chat"
+    case checklist = "Start Fresh chat"
+    case other = "Confirm action"
+
+    init(action: String?) {
+        switch action {
+        case "create_reminder", "create_watcher", "create_workflow_draft": self = .approval
+        case "delegate_checklist": self = .checklist
+        default: self = .other
+        }
+    }
+
+    var explanation: String? {
+        switch self {
+        case .approval:
+            "Confirming starts a regular chat that can use memory. Open it to approve the automation. Cancel to leave without creating a chat."
+        case .checklist:
+            "Confirming starts a new Fresh chat for this checklist. Cancel to leave without creating a chat."
+        case .other:
+            nil
+        }
+    }
+}
+
+extension InsightActivity {
+    /// Reopen an outstanding approval or running checklist after a cold launch.
+    var pendingRunID: String? {
+        switch status {
+        case "review_requested", "queued", "running": runId
+        default: nil
+        }
+    }
+}
+
 @MainActor
 final class InsightDetailModel: ObservableObject {
     @Published private(set) var item: Insight?

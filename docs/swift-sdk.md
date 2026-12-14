@@ -146,6 +146,8 @@ Select accounts and devices individually under **Connected sources**. Connecting
 
 Use **Request a reminder** to review a time before starting an approval chat. On servers with `timedReminders`, choose an hour from now or a custom time. A confirmed deadline also offers the deadline itself, 15 minutes or an hour earlier, or 9 AM that day in your saved time zone. Only future times within one year and no later than the deadline are valid. Pass `reminderTiming` to the SDK preview and include `remindAt` only for a custom time. The preview creates no chat. **Create approval chat** starts a new regular conversation for approval.
 
+Watcher requests and workflow drafts also use **Create approval chat**. A delegated checklist uses **Start Fresh chat**. Review the explanation and the parameters before confirming. To return to a pending approval or a running checklist later, choose **Open chat** under **Activity** on the insight.
+
 **Ask about missing dates** lets GAIA ask which day you mean when you give a time for a commitment without a day. The question stays in the same chat or call, with no new chat or notification. Select **Learned memory** under **Sources and access** and **Commitments** under **Topics** first. Fresh chats and calls are excluded. This opt-in is independent of voice offers. The SDK omits `clarifyDates` when it is absent or null, and older servers show no control.
 
 When the server provides a maximum, **Daily Insights model limit** sets a separate cap on model requests. Zero blocks Insights model work, including semantic searches. This cap does not affect regular chat. Older deployments omit `modelRequestCeiling` and hide this control. The SDK leaves `dailyModelLimit` out of a patch unless the owner changes it.

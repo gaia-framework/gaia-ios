@@ -369,6 +369,13 @@ final class InsightsTests: XCTestCase {
         } catch NetworkError.invalidResponse {}
     }
 
+    func testQuietRejectsNegativeReasonCounts() async throws {
+        do {
+            _ = try await api.quiet(scope: .init(projectId: "invalid-count"))
+            XCTFail("A negative reason count must invalidate the report")
+        } catch NetworkError.invalidResponse {}
+    }
+
     func testQuietUsesOnlyTheSpecifiedSimulationAndPreservesGlobalReasons() async throws {
         let current = try await api.quiet()
         XCTAssertEqual(current.reasons.first?.count, 0)
@@ -755,7 +762,9 @@ private final class InsightTransport: URLProtocol {
             XCTAssertEqual(body as? [String: String], ["projectId": "project", "assistantId": "atlas", "checkpoint": "opaque"])
             result = #"{"reviewed":1}"#
         case ("POST", "/quiet"):
-            if let preview = body["preview"] as? [String: Any] {
+            if body["projectId"] as? String == "invalid-count" {
+                result = #"{"asOf":"2026-01-01T00:00:00Z","eligible":0,"reasons":[{"code":"pause","label":"Paused","count":-1}],"preview":null}"#
+            } else if let preview = body["preview"] as? [String: Any] {
                 XCTAssertEqual(Set(body.keys), ["projectId", "preview"])
                 XCTAssertEqual(body["projectId"] as? String, "project")
                 XCTAssertEqual(Set(preview.keys), ["quietStart", "dailyLimit", "voice"])

@@ -420,6 +420,25 @@ final class VoiceConversationPresenceTests: XCTestCase {
 }
 
 final class InsightNavigationTests: XCTestCase {
+    func testConfirmationNamesTheTypeOfChatBeforeCreatingIt() {
+        for action in ["create_reminder", "create_watcher", "create_workflow_draft"] {
+            let confirmation = InsightConfirmation(action: action)
+            XCTAssertEqual(confirmation, .approval)
+            XCTAssertTrue(confirmation.explanation?.contains("regular chat") == true)
+        }
+        XCTAssertEqual(InsightConfirmation(action: "delegate_checklist"), .checklist)
+        XCTAssertNil(InsightConfirmation(action: "draft").explanation)
+    }
+
+    func testActivityResumesOnlyOutstandingRuns() throws {
+        for status in ["review_requested", "queued", "running", "created", "uncertain", "completed"] {
+            let data = Data(#"{"status":"\#(status)","action":"create_watcher","at":"2026-01-01T00:00:00Z","conversationId":"chat","runId":"run"}"#.utf8)
+            let activity = try JSONDecoder().decode(InsightActivity.self, from: data)
+            let pending = ["review_requested", "queued", "running"].contains(status)
+            XCTAssertEqual(activity.pendingRunID, pending ? "run" : nil)
+        }
+    }
+
     func testBehaviorLabelsDescribeActionsWithoutInferringPreferences() throws {
         let reasons = [
             "behavior_snoozed": "You snoozed this update",

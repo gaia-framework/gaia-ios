@@ -281,8 +281,9 @@ public struct InsightsClient: Sendable {
         }
         let body = Request(projectId: scope.projectId, assistantId: scope.assistantId, preview: preview)
         let report: InsightQuietReport = try await api.requestJSON(root + "/quiet", method: .POST, payload: body)
+        let reasons = report.reasons + (report.preview?.reasons ?? [])
         guard report.eligible >= 0, (report.preview?.eligible ?? 0) >= 0,
-              (report.reasons + (report.preview?.reasons ?? [])).allSatisfy({ $0.count >= 0 && !$0.label.isEmpty }),
+              reasons.allSatisfy({ (0...).contains($0.count) && !$0.label.isEmpty }),
               (preview == nil) == (report.preview == nil) else { throw NetworkError.invalidResponse }
         return report
     }

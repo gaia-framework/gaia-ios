@@ -28,7 +28,7 @@ struct InsightDetailView: View {
                     }
                 }
                 if let receipt = model.receipt {
-                    Section("Result · \(receipt.status.capitalized)") {
+                    Section("Result · \(receipt.status.replacingOccurrences(of: "_", with: " ").capitalized)") {
                         Text(receipt.summary).textSelection(.enabled)
                         if let chat = receipt.conversationId { resultLink(chat, run: receipt.runId) }
                     }
@@ -97,6 +97,7 @@ struct InsightDetailView: View {
             }
         }
         .sheet(item: $model.preview) { preview in
+            let confirmation = InsightConfirmation(action: model.previewAction)
             NavigationStack {
                 List {
                     Section {
@@ -116,12 +117,11 @@ struct InsightDetailView: View {
                         Text("Expires \(InsightClock.display(preview.expiresAt))").font(.footnote)
                     }
                     Section {
-                        if model.previewAction == "create_reminder" {
-                            Text("Confirming starts a new regular chat. Open that chat to approve the reminder. Cancel to leave without creating a chat.")
-                                .font(.subheadline)
+                        if let explanation = confirmation.explanation {
+                            Text(explanation).font(.subheadline)
                         }
                         TimelineView(.periodic(from: .now, by: 1)) { _ in
-                            Button(model.previewAction == "create_reminder" ? "Create approval chat" : "Confirm action") {
+                            Button(confirmation.rawValue) {
                                 Task {
                                     await model.confirm(preview)
                                     session.invalidateInsights()
@@ -235,9 +235,9 @@ struct InsightDetailView: View {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, entry in
                     VStack(alignment: .leading, spacing: 6) {
                         Text(actionLabel(entry.action)).font(.headline)
-                        Text("\(entry.status.capitalized) · \(InsightClock.display(entry.at))")
+                        Text("\(entry.status.replacingOccurrences(of: "_", with: " ").capitalized) · \(InsightClock.display(entry.at))")
                             .font(.footnote).foregroundStyle(.secondary)
-                        if let chat = entry.conversationId { resultLink(chat) }
+                        if let chat = entry.conversationId { resultLink(chat, run: entry.pendingRunID) }
                     }
                 }
             }

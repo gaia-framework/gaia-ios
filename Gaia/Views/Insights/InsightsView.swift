@@ -85,9 +85,17 @@ struct InsightsView: View {
                         Button("Try again") { Task { await model.load() } }
                     }
                 } else if model.status?.available == false || model.status?.shadow == true {
-                    Text(model.status?.shadow == true
-                         ? "Insights is in evaluation mode. No alerts are delivered."
-                         : "Insights is unavailable on this server.")
+                    if model.status?.shadow == true {
+                        Section {
+                            Label("Preview only", systemImage: "eye.slash")
+                            Text(model.status?.serverShadow == false
+                                 ? "GAIA checks your selected sources privately. Turn off Preview only in Sources and delivery to see your inbox, use actions and receive eligible alerts."
+                                 : "Your server is evaluating Insights privately. The inbox, actions and alerts are unavailable.")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text("Insights is unavailable on this server.")
+                    }
                 } else if let prefs = model.preferences {
                     policy(prefs)
                     if model.mayOpenDetail {

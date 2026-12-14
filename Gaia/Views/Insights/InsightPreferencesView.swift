@@ -32,6 +32,8 @@ struct InsightPreferencesView: View {
                             channels(draft, status)
                             sourceControls(draft)
                             if current.clarifyDates != nil { dateQuestions(draft, available: false) }
+                            if current.respectAvailability == true { availability(draft, status) }
+                            if current.reflectOnFeedback == true { reflections(draft, available: false) }
                             Section {
                                 Button("Turn off and revoke source access", role: .destructive) {
                                     disabling = true
@@ -44,11 +46,13 @@ struct InsightPreferencesView: View {
                         let draft = Binding(get: { model.draft ?? current }, set: { model.draft = $0 })
                         options(draft)
                         if current.enabled {
+                            if current.shadow != nil { previewOnly(draft, status) }
                             sourceControls(draft)
                             topics(draft)
                             if current.clarifyDates != nil { dateQuestions(draft, available: true) }
                             channels(draft, status)
-                            schedule(draft)
+                            if current.supportsFocus || current.respectAvailability != nil { availability(draft, status) }
+                            schedule(draft, status)
                             personalization(draft, status)
                             if let limit = current.effectiveModelLimit(on: status), let ceiling = status.modelRequestCeiling {
                                 modelBudget(draft, limit: limit, ceiling: ceiling)
@@ -130,9 +134,98 @@ struct InsightPreferencesView: View {
         }
     }
 
+    private func previewOnly(_ prefs: Binding<InsightPreferences>, _ status: InsightsStatus) -> some View {
+        Section {
+            Toggle("Preview only", isOn: Binding(
+                get: { prefs.wrappedValue.shadow == true },
+                set: { prefs.wrappedValue.shadow = $0 }
+            ))
+            .accessibilityIdentifier("insights.shadow")
+        } footer: {
+            Text(status.serverShadow == true
+                 ? "This server requires preview mode. Your inbox, actions and alerts stay hidden even if you turn this off."
+                 : "GAIA still checks your selected sources, but hides the inbox and turns off actions and alerts. To stop checking sources, use Pause checks and alerts.")
+        }
+    }
+
+    @ViewBuilder private func availability(_ prefs: Binding<InsightPreferences>, _ status: InsightsStatus) -> some View {
+        let zone = TimeZone(identifier: prefs.wrappedValue.timeZone)
+        Section {
+            if prefs.wrappedValue.supportsFocus {
+                TimelineView(.periodic(from: .now, by: 60)) { _ in
+                    let now = model.clock?.now
+                    let pause = prefs.wrappedValue.focusUntil.flatMap(InsightClock.date)
+                    Menu {
+                        if status.available {
+                            Button("For 1 hour") { setPause(prefs, hours: 1) }
+                            Button("For 4 hours") { setPause(prefs, hours: 4) }
+                            Button("Until tomorrow") { setPause(prefs, hours: nil) }
+                                .disabled(zone == nil)
+                        }
+                        Button("Off") { prefs.wrappedValue.focusUntil = nil }
+                    } label: {
+                        LabeledContent("Pause alerts") {
+                            HStack(spacing: 4) {
+                                if let pause, pause > (now ?? .distantPast) {
+                                    Text(InsightClock.display(pause, in: zone ?? .current))
+                                } else {
+                                    Text("Off")
+                                }
+                                Image(systemName: "chevron.up.chevron.down").font(.caption)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("insights.focus")
+                }
+            }
+            if prefs.wrappedValue.respectAvailability != nil {
+                Toggle("Wait until I’m available", isOn: Binding(
+                    get: { prefs.wrappedValue.respectAvailability == true },
+                    set: { prefs.wrappedValue.respectAvailability = $0 }
+                ))
+                .accessibilityIdentifier("insights.availability")
+                .disabled(!status.available && prefs.wrappedValue.respectAvailability != true)
+            }
+        } header: {
+            Text("When to interrupt")
+        } footer: {
+            Text("Pause alerts without stopping inbox updates. Tomorrow starts at midnight in \(prefs.wrappedValue.timeZone).\n\nWhen enabled, GAIA can defer alerts during meetings on connected calendars, active calls, when a linked device is busy or just after you viewed an update. This grants no new access.")
+        }
+    }
+
+    private func setPause(_ prefs: Binding<InsightPreferences>, hours: Int?) {
+        guard let now = model.clock?.now else { return }
+        if let hours {
+            prefs.wrappedValue.focusUntil = now.addingTimeInterval(Double(hours) * 3600).ISO8601Format()
+        } else if let zone = TimeZone(identifier: prefs.wrappedValue.timeZone) {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = zone
+            prefs.wrappedValue.focusUntil = calendar.dateInterval(of: .day, for: now)?.end.ISO8601Format()
+        }
+    }
+
+    private func reflections(_ prefs: Binding<InsightPreferences>, available: Bool) -> some View {
+        let eligible = prefs.wrappedValue.personalize && prefs.wrappedValue.sources.contains("identity")
+        return Toggle(isOn: Binding(
+            get: { prefs.wrappedValue.reflectOnFeedback == true && (eligible || !available) },
+            set: { prefs.wrappedValue.reflectOnFeedback = $0 }
+        )) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Reflect on feedback")
+                Text(eligible
+                     ? "With Adaptive Identity learning on, GAIA can create reflections from your feedback for you to review."
+                     : "Requires Learn from feedback and Adaptive Identity under Sources and access. Turning either off stops reflections.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .disabled(available ? !eligible : prefs.wrappedValue.reflectOnFeedback != true)
+        .accessibilityIdentifier("insights.reflect")
+    }
+
     private func personalization(_ prefs: Binding<InsightPreferences>, _ status: InsightsStatus) -> some View {
         Section {
             Toggle("Learn from feedback", isOn: prefs.personalize)
+            if prefs.wrappedValue.reflectOnFeedback != nil { reflections(prefs, available: status.available) }
             Toggle("Model ranking and reviewed runs", isOn: prefs.model)
                 .disabled(!status.modelEnabled && !prefs.wrappedValue.model)
             Toggle("Allow investigations", isOn: prefs.investigate)
@@ -174,20 +267,19 @@ struct InsightPreferencesView: View {
     }
 
     private func sourceControls(_ prefs: Binding<InsightPreferences>) -> some View {
-        Section {
+        let connected = model.sources.filter { source in
+            ["calendar", "mail", "github", "device", "document"].contains(source.kind) ||
+                ["calendar:", "mail:", "github:", "device:", "document:"].contains(where: source.id.hasPrefix)
+        }
+        let linkedIDs = Set(connected.map(\.id))
+        let selected = prefs.wrappedValue.sources.filter(linkedIDs.contains).count
+        return Section {
             DisclosureGroup {
                 if model.sources.isEmpty && prefs.wrappedValue.sources.isEmpty {
                     Text("No eligible sources are available.").foregroundStyle(.secondary)
                 }
-                ForEach(model.sources) { source in
-                    Toggle(isOn: membership(source.id, in: prefs.sources)) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(source.label)
-                            Text(source.description).font(.footnote).foregroundStyle(.secondary)
-                        }
-                    }
-                    .disabled((source.kind == "unavailable" || model.status?.available != true) &&
-                              !prefs.wrappedValue.sources.contains(source.id))
+                ForEach(model.sources.filter { !linkedIDs.contains($0.id) }) { source in
+                    sourceToggle(source, prefs)
                 }
                 ForEach(Array(prefs.wrappedValue.sources.enumerated()), id: \.element) { index, id in
                     if !model.sources.contains(where: { $0.id == id }) {
@@ -200,6 +292,19 @@ struct InsightPreferencesView: View {
                 Label("Sources and access (\(prefs.wrappedValue.sources.count))", systemImage: "checklist")
             }
             .accessibilityIdentifier("insights.sources")
+            if !connected.isEmpty {
+                DisclosureGroup {
+                    Text("Select each account or device you want GAIA to check. Connecting it elsewhere doesn’t grant Insights access.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    ForEach(connected) { source in sourceToggle(source, prefs) }
+                } label: {
+                    Label("Connected sources (\(selected) of \(connected.count))", systemImage: "link")
+                }
+                .accessibilityIdentifier("insights.integrations")
+            } else if model.original?.enabled == true && model.original?.paused == false && !model.busy {
+                Text("No eligible connected sources. Manage connections in Integrations, then return here to choose access.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
         } header: {
             Text("What GAIA checks")
         } footer: {
@@ -207,6 +312,17 @@ struct InsightPreferencesView: View {
                  ? "Save after enabling or resuming to see connected sources. Choose each project and assistant separately. Fresh chats and calls are excluded."
                  : "Choose each source, project and assistant separately. Fresh chats and calls are excluded. Turn a source off and save to revoke access.")
         }
+    }
+
+    private func sourceToggle(_ source: InsightSource, _ prefs: Binding<InsightPreferences>) -> some View {
+        Toggle(isOn: membership(source.id, in: prefs.sources)) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(source.label)
+                Text(source.description).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .disabled((source.kind == "unavailable" || model.status?.available != true) &&
+                  !prefs.wrappedValue.sources.contains(source.id))
     }
 
     private func topics(_ prefs: Binding<InsightPreferences>) -> some View {
@@ -271,7 +387,10 @@ struct InsightPreferencesView: View {
                 .disabled(!status.allowsNotifications && !prefs.wrappedValue.toast)
             Toggle("Push notifications", isOn: prefs.push)
                 .disabled((!status.allowsNotifications || push.availability != .available) && !prefs.wrappedValue.push)
-            if !status.allowsNotifications {
+            if status.shadow {
+                Text("Preview only hides your inbox and silences personal delivery. Your delivery choices are kept.")
+                    .font(.footnote)
+            } else if !status.allowsNotifications {
                 Text("This server has paused alerts and push notifications. You can still turn them off.").font(.footnote)
             } else if push.availability == .available && push.authorizationStatus == .denied {
                 Button("Open iOS notification settings") {
@@ -282,7 +401,7 @@ struct InsightPreferencesView: View {
             }
             Toggle("Offer updates during voice calls", isOn: prefs.voice)
                 .disabled(!status.allowsVoice && !prefs.wrappedValue.voice)
-            if !status.allowsVoice {
+            if !status.shadow && !status.allowsVoice {
                 Text("This server has paused voice offers. You can still turn them off.").font(.footnote)
             }
         } header: {
@@ -292,10 +411,18 @@ struct InsightPreferencesView: View {
         }
     }
 
-    private func schedule(_ prefs: Binding<InsightPreferences>) -> some View {
-        Section {
-            Stepper("Daily alert limit: \(prefs.wrappedValue.dailyLimit)", value: prefs.dailyLimit, in: 0...100)
-            if prefs.wrappedValue.dailyLimit == 0 {
+    private func schedule(_ prefs: Binding<InsightPreferences>, _ status: InsightsStatus) -> some View {
+        let ceiling = status.alertLimit
+        let limit = Binding<Int>(get: { prefs.wrappedValue.effectiveAlertLimit(on: status) },
+                                 set: { prefs.wrappedValue.dailyLimit = min(max($0, 0), ceiling) })
+        return Section {
+            Stepper("Daily alert limit: \(limit.wrappedValue)", value: limit, in: 0...ceiling)
+                .disabled(ceiling == 0)
+                .accessibilityIdentifier("insights.alert.limit")
+            if status.notificationCeiling != nil {
+                Text("Your server allows up to \(ceiling) alerts per day. Zero keeps updates in your inbox.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else if limit.wrappedValue == 0 {
                 Text("Zero keeps updates in your inbox.").font(.footnote)
             }
             Picker("Time zone", selection: prefs.timeZone) {
@@ -390,6 +517,12 @@ struct InsightPreferencesView: View {
 }
 
 extension InsightClock {
+    static func display(_ date: Date, in zone: TimeZone) -> String {
+        var style = Date.FormatStyle(date: .abbreviated, time: .shortened)
+        style.timeZone = zone
+        return date.formatted(style)
+    }
+
     static func picker(_ label: String, value: Binding<String>) -> some View {
         // Use a fixed calendar day to keep local wall times stable across today's DST transition.
         var calendar = Calendar(identifier: .gregorian)

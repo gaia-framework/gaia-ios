@@ -7,6 +7,9 @@ final class InsightDetailModel: ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var clock: InsightClock?
     @Published private(set) var actionsAvailable = false
+    @Published private(set) var timedReminders = false
+    @Published private(set) var reminderZone: TimeZone?
+    @Published private(set) var previewAction: String?
     @Published private(set) var error: String?
     @Published private(set) var receipt: InsightActionReceipt?
     @Published var preview: InsightActionPreview?
@@ -34,6 +37,9 @@ final class InsightDetailModel: ObservableObject {
         discussion = nil
         previewRevision = nil
         actionsAvailable = false
+        timedReminders = false
+        reminderZone = nil
+        previewAction = nil
         clock = nil
         receipt = nil
         busy = false
@@ -56,17 +62,23 @@ final class InsightDetailModel: ObservableObject {
             guard accepts(token) else { return }
             guard status.available, !status.shadow else { throw NetworkError.invalidResponse }
             actionsAvailable = status.actionsEnabled
-            if !actionsAvailable {
+            if !actionsAvailable || timedReminders != (status.timedReminders == true) {
                 preview = nil
                 previewRevision = nil
             }
+            timedReminders = status.timedReminders == true
             clock = try InsightClock(serverTime: status.serverTime)
             let record = try await api.detail(id)
             guard accepts(token) else { return }
             try validate(record)
+            if actionsAvailable && timedReminders && record.actions.contains("create_reminder") && reminderZone == nil {
+                let prefs = try? await api.preferences()
+                guard accepts(token) else { return }
+                reminderZone = prefs.flatMap { TimeZone(identifier: $0.timeZone) }
+            }
             if item?.revision != record.revision {
                 preview = nil
-                receipt = nil
+                if receipt?.conversationId == nil { receipt = nil }
             }
             if item?.revision != record.revision || item?.summary != record.summary || record.state != "active" {
                 discussion = nil
@@ -132,15 +144,26 @@ final class InsightDetailModel: ObservableObject {
         }
     }
 
-    func review(_ action: String) async {
+    func review(_ action: String, timing: InsightReminderTiming? = nil, remindAt: Date? = nil) async {
         _ = await change { record, token in
             guard self.actionsAvailable, record.state == "active", record.actions.contains(action) else {
                 throw NetworkError.invalidResponse
             }
-            let preview = try await self.api.preview(action, on: record)
+            if self.timedReminders && action == "create_reminder" {
+                guard let timing, let zone = self.reminderZone, let now = self.clock?.now else {
+                    throw NetworkError.invalidResponse
+                }
+                let due = record.confirmedDueAt.flatMap(InsightClock.date)
+                guard record.confirmedDueAt == nil || due != nil,
+                      timing.reminderDate(now: now, due: due, timeZone: zone, custom: remindAt) != nil else {
+                    throw NetworkError.invalidResponse
+                }
+            }
+            let preview = try await self.api.preview(action, on: record, reminderTiming: timing, remindAt: remindAt)
             guard self.accepts(token) else { return }
             guard self.clock?.isCurrent(preview.expiresAt) == true else { throw NetworkError.invalidResponse }
             self.previewRevision = record.revision
+            self.previewAction = action
             self.preview = preview
         }
     }

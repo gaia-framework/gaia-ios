@@ -244,12 +244,16 @@ struct InsightReviewView: View {
     }
 
     @ViewBuilder private func simulator(_ draft: Binding<InsightDeliveryDraft>, scroll: ScrollViewProxy) -> some View {
+        let ceiling = model.status?.alertLimit ?? 100
         Section {
+            if ceiling > 0 {
             Button(draft.wrappedValue.dailyLimit == 0 ? "Try one alert per day" : "Try inbox only") {
                 draft.dailyLimit.wrappedValue = draft.wrappedValue.dailyLimit == 0 ? 1 : 0
             }
             .accessibilityIdentifier("insights.quiet.preset")
-            Stepper("Daily interruption limit: \(draft.wrappedValue.dailyLimit)", value: draft.dailyLimit, in: 0...100)
+            }
+            Stepper("Daily interruption limit: \(draft.wrappedValue.dailyLimit)", value: draft.dailyLimit, in: 0...ceiling)
+                .disabled(ceiling == 0)
                 .accessibilityIdentifier("insights.quiet.limit")
             DisclosureGroup("Quiet hours and delivery") {
                 Picker("Initiative", selection: draft.level) {

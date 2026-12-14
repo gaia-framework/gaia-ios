@@ -146,7 +146,11 @@ final class InsightReviewModel: ObservableObject {
                 simulated = nil
                 let prefs = try? await api.preferences()
                 guard accepts(token) else { return }
-                let latest = prefs.map(InsightDeliveryDraft.init)
+                let latest = prefs.map { prefs in
+                    var current = InsightDeliveryDraft(prefs)
+                    current.dailyLimit = prefs.effectiveAlertLimit(on: health)
+                    return current
+                }
                 if saved != latest || timeZone != prefs?.timeZone { draft = latest }
                 timeZone = prefs?.timeZone ?? ""
                 saved = latest

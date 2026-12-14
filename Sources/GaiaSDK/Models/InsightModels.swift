@@ -3,6 +3,10 @@ import Foundation
 public struct InsightsStatus: Decodable, Sendable {
     public let available: Bool
     public let shadow: Bool
+    /// The operator setting alone. The effective shadow setting also includes the owner's preview.
+    public let serverShadow: Bool?
+    public let notificationCeiling: Int?
+    public let timedReminders: Bool?
     public let running: Bool
     public let oldestDueSeconds: Double?
     public let modelEnabled: Bool
@@ -18,6 +22,7 @@ public struct InsightsStatus: Decodable, Sendable {
 
     public var allowsVoice: Bool { available && !shadow && voiceEnabled != false }
     public var allowsNotifications: Bool { available && !shadow && notificationsEnabled != false }
+    public var alertLimit: Int { min(max(notificationCeiling ?? 100, 0), 100) }
 }
 
 /// A single review page bound to the exact destination used to request it.
@@ -70,11 +75,39 @@ public struct InsightQuietReport: Decodable, Sendable {
     public let preview: Simulation?
 }
 
+// Missing means unsupported while a present null means supported and switched off.
+@propertyWrapper public struct InsightFocus: Codable, Equatable, Sendable {
+    public var wrappedValue: String?
+    fileprivate let supported: Bool
+
+    public init(wrappedValue: String? = nil, supported: Bool = true) {
+        self.wrappedValue = wrappedValue
+        self.supported = supported
+    }
+}
+
+private extension KeyedDecodingContainer {
+    func decode(_ type: InsightFocus.Type, forKey key: Key) throws -> InsightFocus {
+        .init(wrappedValue: try decodeIfPresent(String.self, forKey: key), supported: contains(key))
+    }
+}
+
+private extension KeyedEncodingContainer {
+    mutating func encode(_ field: InsightFocus, forKey key: Key) throws {
+        if field.supported { try encode(field.wrappedValue, forKey: key) }
+    }
+}
+
 /// Edit a copy of the current preferences. The service checks revision on every change.
 public struct InsightPreferences: Codable, Equatable, Sendable {
     public let revision: Int
     public var enabled: Bool
     public var paused: Bool
+    public var shadow: Bool?
+    public var respectAvailability: Bool?
+    public var reflectOnFeedback: Bool?
+    @InsightFocus public var focusUntil: String?
+    public var supportsFocus: Bool { _focusUntil.supported }
     public var level: String
     public var categories: [String]
     public var sources: [String]
@@ -93,6 +126,10 @@ public struct InsightPreferences: Codable, Equatable, Sendable {
     public var semantic: Bool?
     public var toast: Bool
     public var push: Bool
+
+    public func effectiveAlertLimit(on status: InsightsStatus) -> Int {
+        min(max(dailyLimit, 0), status.alertLimit)
+    }
 
     public func effectiveModelLimit(on status: InsightsStatus) -> Int? {
         guard let ceiling = status.modelRequestCeiling, (0...1000).contains(ceiling) else { return nil }
@@ -188,6 +225,8 @@ public struct Insight: Decodable, Identifiable, Sendable {
     public let verifiedAt: String
     public let expiresAt: String
     public let snoozedUntil: String?
+    /// Present only when an exact deadline has been confirmed. Card expiry is not a deadline.
+    public let confirmedDueAt: String?
     public let projectId: String?
     public let assistantId: String?
     public let evidence: [InsightEvidence]
@@ -214,6 +253,42 @@ public struct InsightActivity: Decodable, Sendable {
 public enum InsightFeedback: String, Sendable {
     case read, snooze, dismiss, resolve, inaccurate, fewer, undo, mute
     case wrongTiming = "wrong_timing"
+}
+
+public enum InsightReminderTiming: String, CaseIterable, Codable, Sendable {
+    case deadline
+    case before15Minutes = "before_15m"
+    case beforeOneHour = "before_1h"
+    case morning
+    case inOneHour = "in_1h"
+    case custom
+
+    public var requiresDeadline: Bool { self != .inOneHour && self != .custom }
+
+    /// Preview eligibility uses the server clock and the owner's saved time zone.
+    public func reminderDate(now: Date, due: Date?, timeZone: TimeZone, custom: Date? = nil) -> Date? {
+        let date: Date
+        switch self {
+        case .inOneHour: date = now.addingTimeInterval(3600)
+        case .custom:
+            guard let custom else { return nil }
+            date = custom
+        case .deadline, .before15Minutes, .beforeOneHour, .morning:
+            guard let due else { return nil }
+            if self == .morning {
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.timeZone = timeZone
+                guard let morning = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: due,
+                                                  matchingPolicy: .strict),
+                      calendar.isDate(morning, inSameDayAs: due) else { return nil }
+                date = morning
+            } else {
+                date = due.addingTimeInterval(self == .beforeOneHour ? -3600 : self == .before15Minutes ? -900 : 0)
+            }
+        }
+        guard date > now, date <= now.addingTimeInterval(365 * 86400), date <= (due ?? .distantFuture) else { return nil }
+        return date
+    }
 }
 
 public struct InsightActionPreview: Decodable, Identifiable, Sendable {

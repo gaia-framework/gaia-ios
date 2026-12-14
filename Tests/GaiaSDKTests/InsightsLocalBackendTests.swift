@@ -63,6 +63,52 @@ final class InsightsLocalBackendTests: XCTestCase {
         XCTAssertEqual(page.items.map(\.id), unchanged.items.map(\.id))
     }
 
+    func testAlertControlsOnDisposableOwner() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_INSIGHTS_ALERTS_SAVE"] == "1",
+                          "Requires a disposable owner with a confirmed future deadline")
+        let api = try fixture()
+        let status = try await api.status()
+        let before = try await api.preferences()
+        guard status.timedReminders == true, status.serverShadow == false, before.shadow == false,
+              before.supportsFocus, before.focusUntil == nil, before.respectAvailability == false else {
+            return XCTFail("Expected a fresh owner on a server with availability controls")
+        }
+        let inbox = try await api.list()
+        let item = try XCTUnwrap(inbox.items.first { $0.confirmedDueAt != nil && $0.actions.contains("create_reminder") })
+        let due = try Date(try XCTUnwrap(item.confirmedDueAt), strategy: .iso8601)
+        for timing in InsightReminderTiming.allCases {
+            let date = timing == .custom ? due.addingTimeInterval(-1800) : nil
+            let preview = try await api.preview("create_reminder", on: item, reminderTiming: timing, remindAt: date)
+            XCTAssertTrue(preview.requiresApproval)
+        }
+        var active = before
+        active.shadow = true
+        active.respectAvailability = true
+        active.focusUntil = Date().addingTimeInterval(3600).ISO8601Format()
+        active.dailyLimit = 0
+        let saved = try await api.save(active, comparedTo: before)
+        let check = try await api.preferences()
+        XCTAssertEqual(saved, check)
+        XCTAssertEqual(check.sources, before.sources)
+        XCTAssertEqual(check.respectAvailability, true)
+        XCTAssertNotNil(check.focusUntil)
+        XCTAssertEqual(check.dailyLimit, 0)
+        let paused = try await api.status()
+        XCTAssertTrue(paused.shadow)
+        XCTAssertFalse(paused.allowsNotifications)
+        var restore = check
+        restore.shadow = before.shadow
+        restore.respectAvailability = before.respectAvailability
+        restore.focusUntil = nil
+        restore.dailyLimit = before.dailyLimit
+        let restored = try await api.save(restore, comparedTo: check)
+        let after = try await api.status()
+        XCTAssertFalse(after.shadow)
+        XCTAssertNil(restored.focusUntil)
+        XCTAssertEqual(restored.dailyLimit, before.dailyLimit)
+        XCTAssertEqual(restored.sources, before.sources)
+    }
+
     func testDateQuestionsOnDisposableOwner() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_INSIGHTS_DATES_SAVE"] == "1",
                           "Requires a disposable owner with Learned memory and Commitments enabled")

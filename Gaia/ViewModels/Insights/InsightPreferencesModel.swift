@@ -4,6 +4,7 @@ import Foundation
 @MainActor
 final class InsightPreferencesModel: ObservableObject {
     @Published private(set) var status: InsightsStatus?
+    private(set) var clock: InsightClock?
     @Published private(set) var diagnostics: InsightDiagnostics?
     @Published private(set) var original: InsightPreferences?
     @Published private(set) var sources: [InsightSource] = []
@@ -27,6 +28,7 @@ final class InsightPreferencesModel: ObservableObject {
         original = nil
         draft = nil
         status = nil
+        clock = nil
         diagnostics = nil
         busy = false
         sources = []
@@ -43,6 +45,7 @@ final class InsightPreferencesModel: ObservableObject {
             let health = try await api.status()
             guard accepts(token) else { return }
             status = health
+            clock = try? InsightClock(serverTime: health.serverTime)
             let settings = try await api.preferences()
             guard accepts(token) else { return }
             original = settings
@@ -74,12 +77,19 @@ final class InsightPreferencesModel: ObservableObject {
         next.personalize = false
         next.model = false
         if next.clarifyDates != nil { next.clarifyDates = false }
+        if next.shadow != nil { next.shadow = false }
+        if next.respectAvailability != nil { next.respectAvailability = false }
+        if next.reflectOnFeedback != nil { next.reflectOnFeedback = false }
+        next.focusUntil = nil
         if next.semantic != nil { next.semantic = false }
         draft = next
     }
 
     func save(session: AppSessionStore) async {
-        guard let draft, let original, !busy, changed, isCurrent else { return }
+        guard var draft, let original, !busy, changed, isCurrent else { return }
+        if draft.reflectOnFeedback == true && (!draft.personalize || !draft.sources.contains("identity")) {
+            draft.reflectOnFeedback = false
+        }
         let token = generation
         busy = true
         error = nil
@@ -101,6 +111,11 @@ final class InsightPreferencesModel: ObservableObject {
             notice = "Settings saved."
             NotificationCenter.default.post(name: .gaiaInsightPolicyChanged, object: nil)
             session.invalidateInsights()
+            if original.shadow != saved.shadow, let updated = try? await api.status() {
+                guard accepts(token) else { return }
+                status = updated
+                clock = try? InsightClock(serverTime: updated.serverTime)
+            }
             // Enabling or resuming makes connected sources discoverable. Never retain a revoked grant's name.
             if original.enabled != saved.enabled || original.paused != saved.paused || original.sources != saved.sources {
                 sources = []

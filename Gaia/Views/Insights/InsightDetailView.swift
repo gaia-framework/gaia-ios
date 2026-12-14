@@ -27,18 +27,18 @@ struct InsightDetailView: View {
                         Button("Reload") { Task { await model.load() } }
                     }
                 }
+                if let receipt = model.receipt {
+                    Section("Result · \(receipt.status.capitalized)") {
+                        Text(receipt.summary).textSelection(.enabled)
+                        if let chat = receipt.conversationId { resultLink(chat, run: receipt.runId) }
+                    }
+                }
                 if let item = model.item {
                     explanation(item)
                     evidence(item)
                     history(item)
                     controls(item)
                     activity(item)
-                }
-                if let receipt = model.receipt {
-                    Section("Result · \(receipt.status.capitalized)") {
-                        Text(receipt.summary).textSelection(.enabled)
-                        if let chat = receipt.conversationId { resultLink(chat) }
-                    }
                 }
                 if model.busy { ProgressView("Verifying…") }
             }
@@ -87,18 +87,33 @@ struct InsightDetailView: View {
                 List {
                     Section {
                         Text(preview.title).font(.headline)
-                        Text(preview.description)
+                        if model.previewAction == "create_reminder",
+                           let parts = reminderDetails(preview.description) {
+                            Label(parts.when, systemImage: "bell")
+                            Text(parts.summary)
+                            DisclosureGroup("Exact reminder parameters") {
+                                Text(verbatim: parts.parameters)
+                                    .font(.system(.footnote, design: .monospaced))
+                                    .textSelection(.enabled)
+                            }
+                        } else {
+                            Text(preview.description)
+                        }
                         Text("Expires \(InsightClock.display(preview.expiresAt))").font(.footnote)
                     }
                     Section {
+                        if model.previewAction == "create_reminder" {
+                            Text("Confirming starts a new regular chat. Open that chat to approve the reminder. Cancel to leave without creating a chat.")
+                                .font(.subheadline)
+                        }
                         TimelineView(.periodic(from: .now, by: 1)) { _ in
-                            Button("Confirm action") {
+                            Button(model.previewAction == "create_reminder" ? "Create approval chat" : "Confirm action") {
                                 Task {
                                     await model.confirm(preview)
                                     session.invalidateInsights()
                                 }
                             }
-                                .disabled(model.busy || model.clock?.isCurrent(preview.expiresAt) != true)
+                            .disabled(model.busy || model.clock?.isCurrent(preview.expiresAt) != true)
                         }
                     }
                 }
@@ -107,6 +122,17 @@ struct InsightDetailView: View {
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { model.preview = nil } } }
             }
         }
+    }
+
+    /// Format the server's exact scheduled instant. Keep the full description for unknown payloads.
+    private func reminderDetails(_ description: String) -> (when: String, summary: String, parameters: String)? {
+        guard let boundary = description.range(of: "\n\n{") else { return nil }
+        let raw = String(description[description.index(before: boundary.upperBound)...])
+        guard let object = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+              let schedule = object["schedule"] as? [String: Any],
+              let dueAt = schedule["dueAt"] as? String, let date = InsightClock.date(dueAt),
+              let timeZone = schedule["timezone"] as? String, let zone = TimeZone(identifier: timeZone) else { return nil }
+        return (InsightClock.display(date, in: zone) + " · " + timeZone, String(description[..<boundary.lowerBound]), raw)
     }
 
     @ViewBuilder private func history(_ item: Insight) -> some View {
@@ -196,9 +222,9 @@ struct InsightDetailView: View {
         }
     }
 
-    private func resultLink(_ id: String) -> some View {
+    private func resultLink(_ id: String, run: String? = nil) -> some View {
         NavigationLink("Open chat") {
-            ProjectChatDestination(services: services, chatID: id, authority: model.authority)
+            ProjectChatDestination(services: services, chatID: id, authority: model.authority, pendingRunID: run)
         }
     }
 
@@ -227,8 +253,20 @@ struct InsightDetailView: View {
             if model.actionsAvailable && !item.actions.isEmpty {
                 Section("Review before acting") {
                     ForEach(item.actions, id: \.self) { action in
-                        Button(actionLabel(action) + "…") {
-                            Task { await model.review(action) }
+                        if action == "create_reminder" && model.timedReminders {
+                            if let clock = model.clock, let zone = model.reminderZone {
+                                InsightReminderOptions(item: item, clock: clock, zone: zone) { timing, date in
+                                    Task { await model.review(action, timing: timing, remindAt: date) }
+                                }
+                                .id(item.revision)
+                            } else {
+                                Text("Reload to verify your Insights time zone before requesting a reminder.")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Button(actionLabel(action) + "…") {
+                                Task { await model.review(action) }
+                            }
                         }
                     }
                 }
@@ -269,6 +307,89 @@ struct InsightDetailView: View {
     private func respond(_ action: InsightFeedback, until: Date? = nil) {
         Task {
             if await model.respond(action, until: until) { session.invalidateInsights() }
+        }
+    }
+}
+
+private struct InsightReminderOptions: View {
+    let item: Insight
+    let clock: InsightClock
+    let zone: TimeZone
+    let preview: (InsightReminderTiming, Date?) -> Void
+    @State private var selected: InsightReminderTiming?
+    @State private var custom = Date()
+
+    private var deadline: Date? { item.confirmedDueAt.flatMap(InsightClock.date) }
+
+    var body: some View {
+        DisclosureGroup("Request a reminder") {
+            if item.confirmedDueAt != nil && deadline == nil {
+                Text("The deadline couldn’t be verified. Reload this insight.")
+            } else {
+                TimelineView(.periodic(from: .now, by: 15)) { _ in
+                    let now = clock.now
+                    let last = min(deadline ?? .distantFuture, now.addingTimeInterval(365 * 86400))
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(deadline.map { "Due \(InsightClock.display($0, in: zone)) · \(zone.identifier)" }
+                             ?? "No confirmed deadline · \(zone.identifier)")
+                            .font(.subheadline.weight(.medium))
+                        ForEach(InsightReminderTiming.allCases.filter { !$0.requiresDeadline || deadline != nil },
+                                id: \.self) { timing in
+                            let date = timing.reminderDate(now: now, due: deadline, timeZone: zone, custom: custom)
+                            Button {
+                                selected = timing
+                            } label: {
+                                HStack {
+                                    Image(systemName: selected == timing ? "checkmark.circle.fill" : "circle")
+                                    Text(label(timing))
+                                    Spacer()
+                                }
+                                .frame(minHeight: 40)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityAddTraits(selected == timing ? .isSelected : [])
+                            .accessibilityIdentifier("insights.reminder." + timing.rawValue)
+                            .disabled(timing == .custom ? last <= now : date == nil)
+                        }
+                        if selected == .custom, last > now {
+                            DatePicker("Remind me", selection: $custom, in: now...last)
+                                .environment(\.timeZone, zone)
+                        }
+                        if let date = selected?.reminderDate(now: now, due: deadline, timeZone: zone, custom: custom) {
+                            Text(InsightClock.display(date, in: zone) + " · " + zone.identifier)
+                                .font(.subheadline.weight(.medium))
+                        } else {
+                            Text("Choose a future time within one year and no later than any confirmed deadline.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                        Button("Review reminder") {
+                            if let selected { preview(selected, selected == .custom ? custom : nil) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("insights.reminder.preview")
+                        .disabled(selected?.reminderDate(now: now, due: deadline, timeZone: zone, custom: custom) == nil)
+                        Text("Reviewing won’t create a chat. Confirming starts a new regular chat for approval.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 5)
+                }
+            }
+        }
+        .onAppear {
+            let hour = clock.now.addingTimeInterval(3600)
+            custom = min(deadline ?? hour, hour)
+        }
+    }
+
+    private func label(_ timing: InsightReminderTiming) -> String {
+        switch timing {
+        case .deadline: "At the deadline"
+        case .before15Minutes: "15 minutes before"
+        case .beforeOneHour: "1 hour before"
+        case .morning: "9 AM on the due date"
+        case .inOneHour: "In 1 hour"
+        case .custom: "Choose a date and time"
         }
     }
 }

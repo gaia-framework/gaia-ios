@@ -85,14 +85,91 @@ final class InsightsTests: XCTestCase {
         var draft = settings
         draft.briefingTime = nil
         draft.clarifyDates = true // An older server did not advertise this preference.
+        XCTAssertFalse(draft.supportsFocus)
+        XCTAssertNil(status.timedReminders)
+        draft.shadow = true
+        draft.respectAvailability = true
+        draft.reflectOnFeedback = true
+        draft.focusUntil = "2026-02-01T01:00:00Z"
         draft.enabled = true
         draft.sources = ["memory"]
         let saved = try await api.save(draft, comparedTo: settings)
         XCTAssertNil(saved.briefingTime)
         XCTAssertNil(saved.clarifyDates)
+        XCTAssertFalse(saved.supportsFocus)
+        XCTAssertNil(saved.shadow)
         XCTAssertTrue(saved.enabled)
         XCTAssertFalse(saved.voice)
         XCTAssertFalse(saved.push)
+    }
+
+    func testAlertControlsAndExplicitNullFocus() async throws {
+        let legacy = try await api.preferences()
+        let encoded = try JSONEncoder().encode(legacy)
+        var settings = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertNil(settings["focusUntil"])
+        settings["focusUntil"] = NSNull()
+        for field in ["shadow", "respectAvailability", "reflectOnFeedback"] { settings[field] = false }
+        let current = try JSONDecoder().decode(InsightPreferences.self, from: JSONSerialization.data(withJSONObject: settings))
+        XCTAssertTrue(current.supportsFocus)
+        XCTAssertNil(current.focusUntil)
+        let data = Data(#"{"available":true,"running":true,"shadow":true,"serverShadow":false,"actionsEnabled":true,"modelEnabled":true,"timedReminders":true,"notificationCeiling":1,"serverTime":"2026-01-01T00:00:00Z"}"#.utf8)
+        let status = try JSONDecoder().decode(InsightsStatus.self, from: data)
+        XCTAssertEqual(status.serverShadow, false)
+        XCTAssertFalse(status.allowsNotifications)
+        XCTAssertFalse(status.allowsVoice)
+        XCTAssertEqual(status.timedReminders, true)
+        XCTAssertEqual(current.effectiveAlertLimit(on: status), 1)
+        var draft = current
+        draft.focusUntil = "2026-01-01T04:00:00Z"
+        draft.shadow = true
+        draft.respectAvailability = true
+        draft.dailyLimit = 0
+        let saved = try await api.save(draft, comparedTo: current)
+        XCTAssertEqual(saved.focusUntil, draft.focusUntil)
+        XCTAssertEqual(saved.effectiveAlertLimit(on: status), 0)
+        var off = saved
+        off.focusUntil = nil
+        let cleared = try await api.save(off, comparedTo: saved)
+        XCTAssertTrue(cleared.supportsFocus)
+        XCTAssertNil(cleared.focusUntil)
+    }
+
+    func testReminderBoundsAndSavedTimeZone() throws {
+        let now = try Date("2026-07-01T12:00:00Z", strategy: .iso8601)
+        let due = now.addingTimeInterval(7200)
+        let zone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        for choice in InsightReminderTiming.allCases where choice.requiresDeadline {
+            XCTAssertNil(choice.reminderDate(now: now, due: nil, timeZone: zone))
+        }
+        XCTAssertEqual(InsightReminderTiming.deadline.reminderDate(now: now, due: due, timeZone: zone), due)
+        XCTAssertEqual(InsightReminderTiming.morning.reminderDate(now: now, due: due, timeZone: zone), now.addingTimeInterval(3600))
+        XCTAssertNil(InsightReminderTiming.morning.reminderDate(now: now, due: now.addingTimeInterval(60), timeZone: zone))
+        let close = now.addingTimeInterval(900)
+        XCTAssertNil(InsightReminderTiming.before15Minutes.reminderDate(now: now, due: close, timeZone: zone))
+        XCTAssertNil(InsightReminderTiming.beforeOneHour.reminderDate(now: now, due: close, timeZone: zone))
+        XCTAssertNil(InsightReminderTiming.inOneHour.reminderDate(now: now, due: close, timeZone: zone))
+        XCTAssertNil(InsightReminderTiming.custom.reminderDate(now: now, due: close, timeZone: zone, custom: due))
+        XCTAssertNil(InsightReminderTiming.custom.reminderDate(now: now, due: nil, timeZone: zone,
+                                                              custom: now.addingTimeInterval(366 * 86400)))
+        XCTAssertEqual(InsightReminderTiming.custom.reminderDate(now: now, due: close, timeZone: zone, custom: close), close)
+    }
+
+    func testReminderPreviewRequiresMatchingTimingAndCustomInstant() async throws {
+        let item = try await api.detail("a")
+        let date = try Date("2026-07-01T12:00:00Z", strategy: .iso8601)
+        let custom = try await api.preview("create_reminder", on: item, reminderTiming: .custom, remindAt: date)
+        XCTAssertEqual(custom.id, "review-create_reminder")
+        _ = try await api.preview("create_reminder", on: item, reminderTiming: .inOneHour)
+        for (action, timing, instant) in [("draft", InsightReminderTiming.custom, date as Date?),
+                                         ("create_reminder", .custom, nil),
+                                         ("create_reminder", .deadline, nil),
+                                         ("create_reminder", .inOneHour, date)] {
+            do {
+                _ = try await api.preview(action, on: item, reminderTiming: timing, remindAt: instant)
+                XCTFail("Expected invalid reminder")
+            } catch NetworkError.invalidResponse {}
+        }
     }
 
     func testDateQuestionsAreOptionalAndIndependentOfAlertsAndVoice() async throws {
@@ -352,7 +429,13 @@ private final class InsightTransport: URLProtocol {
             }
         case ("PATCH", "/preferences"):
             XCTAssertEqual(body["revision"] as? Int, 3)
-            if body["clarifyDates"] != nil {
+            if body["shadow"] != nil {
+                XCTAssertEqual(Set(body.keys), ["revision", "shadow", "respectAvailability", "focusUntil", "dailyLimit"])
+                XCTAssertEqual(body["focusUntil"] as? String, "2026-01-01T04:00:00Z")
+            } else if body["focusUntil"] != nil {
+                XCTAssertEqual(Set(body.keys), ["revision", "focusUntil"])
+                XCTAssertTrue(body["focusUntil"] is NSNull)
+            } else if body["clarifyDates"] != nil {
                 XCTAssertEqual(Set(body.keys), ["revision", "clarifyDates"])
                 XCTAssertTrue(body["clarifyDates"] is Bool)
             } else if body["dailyModelLimit"] != nil {
@@ -407,6 +490,13 @@ private final class InsightTransport: URLProtocol {
         case ("POST", "/a/actions/preview"):
             XCTAssertEqual(body["revision"] as? Int, 2)
             let action = body["action"] as? String ?? ""
+            if let timing = body["reminderTiming"] as? String {
+                XCTAssertEqual(action, "create_reminder")
+                XCTAssertTrue(["custom", "in_1h"].contains(timing))
+                XCTAssertEqual(body["remindAt"] as? String, timing == "custom" ? "2026-07-01T12:00:00Z" : nil)
+            } else {
+                XCTAssertEqual(Set(body.keys), ["revision", "action"])
+            }
             result = #"{"id":"review-\#(action)","title":"Draft","description":"Review","expiresAt":"2026-01-01T00:02:00Z","requiresApproval":true}"#
         case ("POST", "/a/actions"):
             XCTAssertEqual(body["revision"] as? Int, 2)

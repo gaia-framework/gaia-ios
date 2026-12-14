@@ -44,6 +44,10 @@ public struct InsightsClient: Sendable {
         if let original {
             guard preferences.revision == original.revision else { throw NetworkError.invalidResponse }
             if original.clarifyDates == nil { patch.removeValue(forKey: "clarifyDates") }
+            if original.shadow == nil { patch.removeValue(forKey: "shadow") }
+            if original.respectAvailability == nil { patch.removeValue(forKey: "respectAvailability") }
+            if original.reflectOnFeedback == nil { patch.removeValue(forKey: "reflectOnFeedback") }
+            if !original.supportsFocus { patch.removeValue(forKey: "focusUntil") }
             let previous = try api.decode([String: JSONValue].self, from: api.encode(original))
             patch = patch.filter { key, value in
                 key == "revision" || (previous[key] ?? .null) != value
@@ -326,13 +330,22 @@ public struct InsightsClient: Sendable {
         }
     }
 
-    public func preview(_ action: String, on item: Insight) async throws -> InsightActionPreview {
+    public func preview(_ action: String, on item: Insight, reminderTiming: InsightReminderTiming? = nil,
+                        remindAt: Date? = nil) async throws -> InsightActionPreview {
         struct Request: Encodable {
             let action: String
             let revision: Int
+            let reminderTiming: InsightReminderTiming?
+            let remindAt: String?
+        }
+        guard reminderTiming == nil || action == "create_reminder",
+              (reminderTiming == .custom) == (remindAt != nil),
+              reminderTiming?.requiresDeadline != true || item.confirmedDueAt != nil else {
+            throw NetworkError.invalidResponse
         }
         return try await api.requestJSON(path(item.id) + "/actions/preview", method: .POST,
-                                         payload: Request(action: action, revision: item.revision))
+                                         payload: Request(action: action, revision: item.revision,
+                                                          reminderTiming: reminderTiming, remindAt: remindAt?.ISO8601Format()))
     }
 
     /// Call only after the owner has reviewed the exact preview for this revision.

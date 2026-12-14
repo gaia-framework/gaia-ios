@@ -13,6 +13,9 @@ import Foundation
     @Published private var realtimeConversationId: String?
     @Published private var preparationError = false
     @Published private(set) var usesLive = false
+    @Published var showsCompanion = false
+    var companion: CompanionCenter { services.voiceService.companion }
+    let reactions = CompanionDirector()
     private(set) var liveSession: LiveVoiceSession?
     private let legacy = WebSocketManager()
     private let services: ServiceBundle
@@ -20,6 +23,7 @@ import Foundation
     private var liveObservation: AnyCancellable?
     private var sessionEnding: AnyCancellable?
     private var preparation: Task<Void, Never>?
+    private var requestedConversationId: String?
     private var generation = UUID()
     private var catalogGeneration = UUID()
     private static weak var active: VoiceSessionManager?
@@ -28,7 +32,14 @@ import Foundation
     init(services: ServiceBundle) {
         self.services = services
         legacy.authorizationFactory = services.voiceService.authorizationFactory
-        observation = legacy.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in self?.objectWillChange.send() }
+        observation = legacy.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in
+            guard let self else { return }
+            // A recoverable transport failure still belongs to the ongoing call.
+            if !usesLive, !isPreparing, legacy.connectionError, !legacy.isConnected, !legacy.isReconnecting {
+                companion.release(self)
+            }
+            objectWillChange.send()
+        }
         // Auth posts this application event on MainActor before revocation starts.
         sessionEnding = NotificationCenter.default.publisher(for: .gaiaSessionEnding).sink { [weak self] _ in
             MainActor.assumeIsolated { self?.dispose() }
@@ -43,6 +54,7 @@ import Foundation
         return usesLive ? liveState.conversationId : realtimeConversationId
     }
     var isSessionCreated: Bool { usesLive ? liveState.connection == .active : legacy.isSessionCreated }
+    var canMinimize: Bool { usesLive && liveState.canMinimize && !isDisconnecting }
     var isDisconnecting: Bool { usesLive ? liveState.connection == .closing : legacy.isDisconnecting }
     var isReconnecting: Bool { usesLive ? liveState.connection == .recovering : legacy.isReconnecting }
     var isAssistantSpeaking: Bool { usesLive ? liveState.outputLevel > 0.03 : legacy.isAssistantSpeaking }
@@ -89,28 +101,46 @@ import Foundation
         VoiceRecordingPlayer.stopCurrent()
         AudioService.shared.stopAudio()
         Self.active?.disconnect()
+        // A previous session's disposal can publish a final .closed. Detach it
+        // before giving this manager ownership of the next call.
+        liveObservation = nil
+        liveSession?.dispose()
+        liveSession = nil
         Self.active = self
+        requestedConversationId = conversationId
+        companion.presenting(self)
+        showsCompanion = companion.prefs.enabled && companion.prefs.auto
+        reactions.cancel(clear: true)
         generation = UUID()
         let expected = generation
         realtimeConversationId = nil
         preparationError = false
         usesLive = model.isLive
         if model.isLive {
-            liveSession?.dispose()
             let session = LiveVoiceSession(services: services)
             liveSession = session
-            liveObservation = session.$state.sink { [weak self] in self?.liveState = $0 }
+            // start resets the transport through .closed before setting .connecting.
+            // @Published replays the current state synchronously when we subscribe.
             session.start(VoiceCallConfiguration(model: model, voice: selectedVoice, conversationId: conversationId,
                 reasoningModel: reasoningModel, instructions: instructions, toolNames: toolNames, delegation: delegation))
+            liveObservation = session.$state.sink { [weak self, weak session] state in
+                guard let self, let session, self.liveSession === session else { return }
+                self.liveState = state
+                if state.connection == .closed || state.connection == .failed {
+                    self.companion.release(self)
+                }
+            }
             return
         }
-        liveSession?.dispose()
-        liveObservation = nil
-        liveSession = nil
         isPreparing = true
         let voice = selectedVoice
         preparation = Task {
-            defer { if generation == expected { isPreparing = false } }
+            defer {
+                if generation == expected {
+                    isPreparing = false
+                    if preparationError { companion.release(self) }
+                }
+            }
             do {
                 let permitted = await withCheckedContinuation { completion in
                     AVAudioSession.sharedInstance().requestRecordPermission { completion.resume(returning: $0) }
@@ -129,10 +159,19 @@ import Foundation
         }
     }
 
+    func disconnectIfDeleted(_ id: String) {
+        // The chat is known before a permission prompt or session startup completes.
+        let resolvedId = usesLive ? liveState.conversationId : realtimeConversationId
+        guard (resolvedId ?? requestedConversationId) == id else { return }
+        disconnect()
+    }
+
     func disconnect() {
+        companion.release(self)
         generation = UUID()
         preparation?.cancel()
         preparation = nil
+        requestedConversationId = nil
         realtimeConversationId = nil
         isPreparing = false
         if usesLive { liveSession?.end() } else { legacy.disconnect() }

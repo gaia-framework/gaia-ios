@@ -207,6 +207,7 @@ private struct MessageSourceLink: View {
 }
 
 struct ChatRow: View {
+    @Environment(\.companionShowsProgress) private var companionShowsProgress
     @EnvironmentObject private var settingsManager: SettingsManager
     @Environment(\.openURL) private var openURL
 
@@ -447,7 +448,7 @@ struct ChatRow: View {
                     .frame(maxWidth: 680, alignment: .leading)
                 }
 
-                if showsPendingActivityFooter {
+                if showsPendingActivityFooter && !companionShowsProgress {
                     pendingActivityFooter
                         .frame(maxWidth: 680, alignment: .leading)
                 }
@@ -473,7 +474,7 @@ struct ChatRow: View {
                         onReject: rejectAction
                     )
                     .frame(maxWidth: 680, alignment: .leading)
-                } else if message.isPending && !message.isRunCancelled && !message.isRealtime && !hasVisibleMessageContent {
+                } else if message.isPending && !companionShowsProgress && !message.isRunCancelled && !message.isRealtime && !hasVisibleMessageContent {
                     HStack(spacing: 8) {
                         ProgressView()
                             .scaleEffect(0.8)

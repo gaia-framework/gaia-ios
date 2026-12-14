@@ -32,6 +32,7 @@ struct MessageInput: View {
     @State private var composerText: String = ""
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var verticalSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject var settingsManager: SettingsManager
     @EnvironmentObject private var appSession: AppSessionStore
 
@@ -720,6 +721,7 @@ struct MessageInput: View {
             draftText: submittedText,
             instructions: instructions,
             settings: settingsManager,
+            companionConsent: services.voiceService.companion.chatConsent(reduceMotion: reduceMotion),
             onConsumeDraft: {
                 if composerText == submittedText { composerText = "" }
             },

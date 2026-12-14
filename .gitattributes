@@ -1,1 +1,4 @@
 scripts/*.sh text eol=lf
+
+# Keep the generated, script-hashed offline renderer byte-identical on every host.
+Gaia/CompanionRenderer/index.html binary linguist-generated=true

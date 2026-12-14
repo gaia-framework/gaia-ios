@@ -64,6 +64,11 @@ struct SettingsView: View {
                 }
 
                 Section("Personalization") {
+                    NavigationLink {
+                        CompanionSettings(center: services.voiceService.companion)
+                    } label: {
+                        Label("AI Companion", systemImage: "sparkles")
+                    }
                     SettingsItemView(
                         title: "INSTRUCTIONS",
                         selectedValue: "Edit Instructions",

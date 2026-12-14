@@ -42,6 +42,27 @@ struct ProjectsView: View {
 
     private var api: ProjectsService { services.projectsService }
 
+    @ToolbarContentBuilder
+    private var projectToolbar: some ToolbarContent {
+        ToolbarItem(placement: .primaryAction) {
+            if projectID == nil {
+                Button("New project", systemImage: "folder.badge.plus") { present(.editor) }
+                    .disabled(busy)
+            } else if let project = selected {
+                Menu {
+                    NavigationLink {
+                        InsightsView(services: services, scope: InsightScope(projectId: project.id))
+                    } label: { Label("Insights", systemImage: "lightbulb") }
+                    Button("Settings", systemImage: "gear") { present(.editor) }
+                    Button(project.pinned ? "Unpin" : "Pin", systemImage: "pin") {
+                        run { try await api.pin(project); try await select(project.id) }
+                    }
+                    Button("Delete project", systemImage: "trash", role: .destructive) { deleting = true }
+                } label: { Label("Project actions", systemImage: "ellipsis.circle") }.disabled(busy)
+            }
+        }
+    }
+
     var body: some View {
         List {
             if let loadError {
@@ -60,20 +81,7 @@ struct ProjectsView: View {
         .gaiaReadableListContent()
         .disabled(busy)
         .navigationTitle(selected?.name ?? (projectID == nil ? "Projects" : "Project"))
-        .toolbar {
-            if projectID == nil {
-                Button("New project", systemImage: "folder.badge.plus") { present(.editor) }
-                    .disabled(busy)
-            } else if let project = selected {
-                Menu {
-                    Button("Settings", systemImage: "gear") { present(.editor) }
-                    Button(project.pinned ? "Unpin" : "Pin", systemImage: "pin") {
-                        run { try await api.pin(project); try await select(project.id) }
-                    }
-                    Button("Delete project", systemImage: "trash", role: .destructive) { deleting = true }
-                } label: { Label("Project actions", systemImage: "ellipsis.circle") }.disabled(busy)
-            }
-        }
+        .toolbar { projectToolbar }
         .overlay { if busy { ProgressView().accessibilityLabel("Loading projects") } }
         .task { await refresh() }
         .refreshable { await refresh() }
@@ -396,6 +404,7 @@ struct ProjectChatDestination: View {
     let chatID: String
     let authority: UUID
     var sourceMessageID: String? = nil
+    var pendingRunID: String? = nil
 
     @EnvironmentObject private var appSession: AppSessionStore
     @State private var viewModel: ChatViewModel?
@@ -427,7 +436,7 @@ struct ProjectChatDestination: View {
         do {
             let context = try appSession.beginConversationLoad(chatID, authority: authority)
             let chat = try await appSession.hydrateConversation(chatID, using: services.conversationService, authority: authority)
-            let model = ChatViewModel(services: services, id: chatID)
+            let model = ChatViewModel(services: services, id: chatID, pendingRunId: pendingRunID)
             model.observeConversationModel(.init(chat))
             await model.syncAssistantContext(conversationAssistantId: chat.assistantId)
             try appSession.validateConversationLoad(context)

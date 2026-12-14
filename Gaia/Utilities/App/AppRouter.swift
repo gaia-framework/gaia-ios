@@ -20,6 +20,27 @@ class AppRouter: ObservableObject {
     @Published var voiceCallRequestId: UUID?
     @Published var newChatRequest: NewChatRequest?
     @Published var watcherRequest: String?
+    struct InsightDestination: Hashable {
+        let id: String?
+        let request = UUID()
+        let authority = OAuthCredentialState.shared.currentAuthority
+        let issuer = ServerProfile.current?.issuer
+        var pushNotificationID: String?
+
+        var isCurrent: Bool {
+            issuer != nil && issuer == ServerProfile.current?.issuer && authority == OAuthCredentialState.shared.currentAuthority
+        }
+
+        init() { id = nil }
+
+        init?(_ id: String) {
+            guard (1...128).contains(id.utf8.count),
+                  id.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0)
+                      || (97...122).contains($0) || $0 == 45 || $0 == 95 }) else { return nil }
+            self.id = id
+        }
+    }
+    @Published var insightRequest: InsightDestination?
     struct LibraryDestination: Hashable {
         let mediaId: String?
         let request = UUID()
@@ -67,7 +88,11 @@ class AppRouter: ObservableObject {
 
     /// Handles deep links from native shortcuts, notifications, and account linking.
     func handleDeepLink(url: URL) {
-        print("Handling deep link path: \(url.scheme ?? "unknown")://\(url.host ?? "unknown")\(url.path)")
+        if let destination = Self.insightDestination(url.absoluteString, frontend: ServerProfile.current?.frontend) {
+            insightRequest = destination
+            return
+        }
+        if Self.isInsightLink(url.absoluteString) { return }
         if GoogleIntegrationCallback.isEndpoint(url) {
             if GoogleIntegrationCallback.hasGoogleFields(url) {
                 if MicrosoftIntegrationCallback.transactionId(url) != nil { microsoftIntegrationCallback = url }
@@ -121,6 +146,7 @@ class AppRouter: ObservableObject {
     }
 
     func navigateToLogin() {
+        insightRequest = nil
         if currentScreen == .home {
             // Deferred editor navigation belongs only to the session that received it.
             libraryRequest = nil
@@ -161,6 +187,14 @@ class AppRouter: ObservableObject {
 
     private func handlePushNotificationOpen(_ userInfo: [AnyHashable: Any]?) {
         guard let rawURL = userInfo?[PushNotificationManager.notificationURLUserInfoKey] as? String else { return }
+        if var destination = Self.insightDestination(rawURL, frontend: ServerProfile.current?.frontend) {
+            guard let id = userInfo?[PushNotificationManager.notificationIdUserInfoKey] as? String,
+                  !id.isEmpty else { return }
+            destination.pushNotificationID = id
+            insightRequest = destination
+            return
+        }
+        if Self.isInsightLink(rawURL) { return }
         if let library = Self.libraryDestination(rawURL, frontend: ServerProfile.current?.frontend) {
             libraryRequest = library
             return
@@ -176,6 +210,30 @@ class AppRouter: ObservableObject {
         if let url = resolvedURL(from: rawURL), let destination = conversationDestination(from: url) {
             openConversation(destination)
         }
+    }
+
+    nonisolated static func insightDestination(_ link: String, frontend: URL?) -> InsightDestination? {
+        guard let frontend, let parts = URLComponents(string: link),
+              parts.scheme == "https" || (parts.host == nil && link.hasPrefix("/") && !link.hasPrefix("//")),
+              let url = URL(string: link, relativeTo: frontend)?.absoluteURL,
+              ServerProfile.sharesHTTPSOrigin(url, frontend),
+              parts.query == nil, parts.fragment == nil, parts.user == nil, parts.password == nil else { return nil }
+        if parts.percentEncodedPath == "/insights" { return InsightDestination() }
+        guard parts.percentEncodedPath.hasPrefix("/insights/") else { return nil }
+        return InsightDestination(String(parts.percentEncodedPath.dropFirst("/insights/".count)))
+    }
+
+    nonisolated static func isInsightLink(_ link: String) -> Bool {
+        URLComponents(string: link)?.path.split(separator: "/").first == "insights"
+    }
+
+    nonisolated static func insightTarget(id: String?, href: String?, frontend: URL?) -> InsightDestination? {
+        guard let frontend else { return nil }
+        if let href {
+            guard let link = insightDestination(href, frontend: frontend), id == nil || link.id == id else { return nil }
+            return link
+        }
+        return id.flatMap(InsightDestination.init)
     }
 
     nonisolated static func watcherID(from link: String, frontend: URL?) -> String? {

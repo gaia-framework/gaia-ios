@@ -359,6 +359,8 @@ struct NotificationsView: View {
                     selectedWatcherID = id
                 case .workflow(let destination, _):
                     appRouter.workflowRequest = destination
+                case .insight(let destination, _):
+                    appRouter.insightRequest = destination
                 case .library(let destination, _):
                     appRouter.libraryRequest = destination
                 case .connectedDevices:
@@ -458,6 +460,12 @@ struct NotificationsView: View {
 
     private func resolvedAction(for notification: AppNotification) -> NotificationListAction? {
         if let action = notification.action {
+            if action.type == "open_insight" {
+                let destination = AppRouter.insightTarget(id: action.targetId, href: action.href,
+                                                           frontend: ServerProfile.current?.frontend)
+                return destination.map { .insight($0, label: "Open insight") }
+            }
+            if notification.type.hasPrefix("insight.") || action.href.map(AppRouter.isInsightLink) == true { return nil }
             if let href = action.href, let destination = AppRouter.libraryDestination(href, frontend: ServerProfile.current?.frontend) {
                 return .library(destination, label: actionLabel(for: action))
             }
@@ -497,6 +505,7 @@ struct NotificationsView: View {
             }
         }
 
+        if notification.type.hasPrefix("insight.") { return nil }
         if notification.sourceType == "conversation", let sourceId = notification.sourceId, !sourceId.isEmpty {
             return .conversation(
                 destination: ConversationDestination(id: sourceId, runId: nil, approvalRequestId: nil),
@@ -587,12 +596,13 @@ private enum NotificationListAction {
     case conversation(destination: NotificationsView.ConversationDestination, label: String)
     case watcher(id: String, label: String)
     case workflow(AppRouter.WorkflowDestination, label: String)
+    case insight(AppRouter.InsightDestination, label: String)
     case connectedDevices(label: String)
     case web(url: URL, label: String)
 
     var label: String {
         switch self {
-        case .library(_, let label), .conversation(_, let label), .connectedDevices(let label), .watcher(_, let label), .workflow(_, let label), .web(_, let label):
+        case .insight(_, let label), .library(_, let label), .conversation(_, let label), .connectedDevices(let label), .watcher(_, let label), .workflow(_, let label), .web(_, let label):
             return label
         }
     }

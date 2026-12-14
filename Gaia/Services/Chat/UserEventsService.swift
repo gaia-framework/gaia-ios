@@ -148,7 +148,8 @@ actor UserEventsService {
                         }
 
                         if let replayCursors = replayEnvelope.cursors {
-                            lastCursors = replayCursors
+                            // A legacy replay can omit the Insights cursor. Never move a live family backwards.
+                            lastCursors = (lastCursors ?? UserEventCursors()).merging(replayCursors)
                         }
 
                         await handlers.onReplayCompleted?(
@@ -330,6 +331,22 @@ actor UserEventsService {
         let created = UUID().uuidString.lowercased()
         UserDefaults.standard.set(created, forKey: defaultsKey)
         return created
+    }
+}
+
+extension UserEventCursors {
+    func merging(_ other: UserEventCursors) -> UserEventCursors {
+        var result = self
+        if let value = other.conversation { result = result.updating(family: "conversation", sequence: value) }
+        if let value = other.notification { result = result.updating(family: "notification", sequence: value) }
+        if let value = other.insight { result = result.updating(family: "insight", sequence: value) }
+        return result
+    }
+
+    /// Opt in to private invalidations on the existing socket. Earlier servers ignore extra cursor fields.
+    var subscription: UserEventCursors {
+        .init(conversation: max(conversation ?? 0, 0), notification: max(notification ?? 0, 0),
+              insight: max(insight ?? 0, 0))
     }
 }
 

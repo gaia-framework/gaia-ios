@@ -13,6 +13,35 @@ final class AppSessionStore: ObservableObject {
     @Published private(set) var notifications: [AppNotification] = []
     @Published private(set) var unreadNotificationCount: Int = 0
     @Published private(set) var notificationPreferences: NotificationPreferences?
+    @Published private(set) var insightsRefreshID = UUID()
+    @Published private(set) var insightReviewRefreshID = UUID()
+    @Published private(set) var insightPolicyRefreshID = UUID()
+
+    func invalidateInsights() {
+        insightsRefreshID = UUID()
+    }
+
+    func applyInsightChange(_ event: UserEvent, replayed: Bool) {
+        guard event.family == "insight", event.type == "insight.changed", !replayed else { return }
+        switch event.payload.objectValue?["reason"]?.stringValue {
+        case "review":
+            insightReviewRefreshID = UUID()
+            return
+        case "items":
+            break
+        default:
+            // Preference changes, withdrawals and unrecognized reasons invalidate consent.
+            insightPolicyRefreshID = UUID()
+            NotificationCenter.default.post(name: .gaiaInsightPolicyChanged, object: nil)
+        }
+        invalidateInsights()
+    }
+
+    func insightNotificationsAvailable() async -> Bool {
+        guard let services else { return false }
+        let status = try? await services.insights.status()
+        return self.services?.notificationService === services.notificationService && status?.allowsNotifications == true
+    }
     @Published private(set) var availableTools: [ToolInfo] = []
     @Published private(set) var isSessionConnected = false
     @Published private(set) var lastSessionEventAt: Date?
@@ -63,6 +92,7 @@ final class AppSessionStore: ObservableObject {
         }
 
         print("[AppSessionStore] configure starting session bootstrap")
+        userEventCursors = UserEventCursors()
         conversationSession = UUID()
         deletedConversationIds.removeAll()
         configuredServicesKey = nextConfigurationKey
@@ -94,6 +124,8 @@ final class AppSessionStore: ObservableObject {
     }
 
     func clear() {
+        NotificationCenter.default.post(name: .gaiaInsightPolicyChanged, object: nil)
+        invalidateInsights()
         conversationSession = UUID()
         deletedConversationIds.removeAll()
         services?.mediaLibraryService.cancelImageReads()
@@ -368,6 +400,7 @@ final class AppSessionStore: ObservableObject {
                 includeArchived: resolvedIncludeArchived,
                 limit: notificationsFetchLimit
             )
+            guard self.services?.notificationService === services.notificationService else { return }
             notifications = sortNotifications(response.notifications)
             setUnreadNotificationCount(
                 response.unreadCount,
@@ -415,6 +448,9 @@ final class AppSessionStore: ObservableObject {
     func updateNotificationChannelPreference(category: String, channel: String, enabled: Bool) async {
         guard let services else { return }
 
+        if category == "insights" && enabled {
+            guard await insightNotificationsAvailable(), self.services?.notificationService === services.notificationService else { return }
+        }
         if channel == "push" && enabled {
             let granted = await PushNotificationManager.shared.ensureAuthorizedForRemoteNotifications()
             guard self.services?.notificationService === services.notificationService else { return }
@@ -438,6 +474,7 @@ final class AppSessionStore: ObservableObject {
             let updated = try await services.notificationService.updateNotificationPreferences(request)
             guard self.services?.notificationService === services.notificationService else { return }
             notificationPreferences = updated
+            if category == "insights" { invalidateInsights() }
             await PushNotificationManager.shared.syncIfNeeded(
                 notificationService: services.notificationService,
                 preferences: notificationPreferences
@@ -453,6 +490,7 @@ final class AppSessionStore: ObservableObject {
 
         do {
             let notification = try await services.notificationService.markNotificationRead(notificationId)
+            guard self.services?.notificationService === services.notificationService else { return }
             upsertNotification(notification)
         } catch {
             lastErrorMessage = error.localizedDescription
@@ -631,23 +669,24 @@ final class AppSessionStore: ObservableObject {
             while !Task.isCancelled {
                 do {
                     print("[AppSessionStore] session channel connect attempt \(attempt + 1)")
-                    let resumeCursors = normalizedUserEventCursors()
+                    let resumeCursors = userEventCursors.subscription
                     let result = try await services.userEventsService.streamMeEvents(
                         cursors: resumeCursors,
                         handlers: UserEventStreamHandlers(
                             onEvent: { [weak self] event, metadata in
-                                guard let self else { return }
+                                guard let self, self.services?.userEventsService === services.userEventsService else { return }
+                                if event.family == "insight", event.sequence <= (self.userEventCursors.insight ?? 0) { return }
                                 self.userEventCursors = self.userEventCursors.updating(family: event.family, sequence: event.sequence)
                                 self.lastSessionSequence = max(self.lastSessionSequence ?? 0, event.sequence)
                                 self.lastSessionEventAt = Date()
                                 await self.applyUserEvent(event, delivery: metadata)
                             },
                             onReplayCompleted: { [weak self] replayStatus in
-                                guard let self else { return }
+                                guard let self, self.services?.userEventsService === services.userEventsService else { return }
                                 await self.handleUserEventsReplayCompleted(replayStatus)
                             },
                             onConnectionStateChanged: { [weak self] isConnected in
-                                guard let self else { return }
+                                guard let self, self.services?.userEventsService === services.userEventsService else { return }
                                 print("[AppSessionStore] session connection state changed isConnected=\(isConnected)")
                                 self.isSessionConnected = isConnected
                                 if isConnected {
@@ -657,16 +696,8 @@ final class AppSessionStore: ObservableObject {
                         )
                     )
 
-                    if let resultCursors = result.cursors {
-                        userEventCursors.conversation = max(
-                            userEventCursors.conversation ?? 0,
-                            resultCursors.conversation ?? 0
-                        )
-                        userEventCursors.notification = max(
-                            userEventCursors.notification ?? 0,
-                            resultCursors.notification ?? 0
-                        )
-                    }
+                    guard self.services?.userEventsService === services.userEventsService else { return }
+                    if let resultCursors = result.cursors { userEventCursors = userEventCursors.merging(resultCursors) }
 
                     if let lastSequence = result.lastSequence {
                         lastSessionSequence = max(lastSessionSequence ?? 0, lastSequence)
@@ -679,6 +710,7 @@ final class AppSessionStore: ObservableObject {
                     print("[AppSessionStore] session channel task cancelled")
                     break
                 } catch {
+                    guard self.services?.userEventsService === services.userEventsService else { return }
                     isSessionConnected = false
                     lastErrorMessage = error.localizedDescription
 
@@ -694,8 +726,10 @@ final class AppSessionStore: ObservableObject {
                 }
             }
 
-            isSessionConnected = false
-            sessionChannelTask = nil
+            if self.services?.userEventsService === services.userEventsService {
+                isSessionConnected = false
+                sessionChannelTask = nil
+            }
         }
     }
 
@@ -736,8 +770,18 @@ final class AppSessionStore: ObservableObject {
             }
         case "conversation.deleted":
             removeConversation(event.aggregateId)
+            invalidateInsights()
+        case "insight.changed":
+            applyInsightChange(event, replayed: delivery.replayed)
+        case "insight.available", "insight.updated", "insight.withdrawn":
+            if event.type != "insight.available" {
+                insightPolicyRefreshID = UUID()
+                NotificationCenter.default.post(name: .gaiaInsightPolicyChanged, object: nil)
+            }
+            invalidateInsights()
         case "notification.created", "notification.updated":
             if let notification = UserEventPayloadMapper.notification(from: event) {
+                if notification.type.hasPrefix("insight.") { invalidateInsights() }
                 upsertNotification(notification)
             } else {
                 await refreshNotifications()
@@ -778,13 +822,18 @@ final class AppSessionStore: ObservableObject {
     }
 
     private func handleUserEventsReplayCompleted(_ replayStatus: UserEventsReplayStatus) async {
+        // Refresh visible private views after reconnect, including when the replay window was lost.
+        if !replayStatus.completed || (replayStatus.replayedCount ?? 0) > 0 {
+            NotificationCenter.default.post(name: .gaiaInsightPolicyChanged, object: nil)
+        }
+        insightPolicyRefreshID = UUID()
+        invalidateInsights()
         guard replayStatus.completed else {
             return
         }
 
         if let cursors = replayStatus.cursors {
-            userEventCursors.conversation = max(userEventCursors.conversation ?? 0, cursors.conversation ?? 0)
-            userEventCursors.notification = max(userEventCursors.notification ?? 0, cursors.notification ?? 0)
+            userEventCursors = userEventCursors.merging(cursors)
         }
 
         if let lastSequence = replayStatus.lastSequence {
@@ -792,20 +841,6 @@ final class AppSessionStore: ObservableObject {
         } else {
             updateLastSessionSequenceFromCursors()
         }
-    }
-
-    private func normalizedUserEventCursors() -> UserEventCursors? {
-        let conversationCursor = max(userEventCursors.conversation ?? 0, 0)
-        let notificationCursor = max(userEventCursors.notification ?? 0, 0)
-
-        guard conversationCursor > 0 || notificationCursor > 0 else {
-            return nil
-        }
-
-        return UserEventCursors(
-            conversation: conversationCursor,
-            notification: notificationCursor
-        )
     }
 
     private func updateLastSessionSequenceFromCursors() {
@@ -912,6 +947,16 @@ final class AppSessionStore: ObservableObject {
     }
 
     private func handlePushNotificationEvent(_ notification: Notification, markReadOnOpen: Bool) async {
+        if let url = notification.userInfo?[PushNotificationManager.notificationURLUserInfoKey] as? String,
+           AppRouter.isInsightLink(url) {
+            guard AppRouter.insightDestination(url, frontend: ServerProfile.current?.frontend) != nil else { return }
+            // Only the shell can mark a push read, after matching it against this owner's private list.
+            if !markReadOnOpen {
+                invalidateInsights()
+                await refreshNotifications()
+            }
+            return
+        }
         if markReadOnOpen,
            let notificationId = notification.userInfo?[PushNotificationManager.notificationIdUserInfoKey] as? String {
             await markNotificationRead(notificationId)
@@ -923,6 +968,9 @@ final class AppSessionStore: ObservableObject {
     }
 
     func removeConversation(_ id: String) {
+        if presentedConversationId == id {
+            NotificationCenter.default.post(name: .gaiaInsightPolicyChanged, object: nil)
+        }
         deletedConversationIds.insert(id)
         services?.voiceService.companion.conversationDeleted(id)
         conversations.removeAll { $0.id == id }
@@ -932,6 +980,9 @@ final class AppSessionStore: ObservableObject {
     }
 
     func applyConversationSummary(_ summary: UserConversationSummaryProjection) {
+        if presentedConversationId == summary.id {
+            NotificationCenter.default.post(name: .gaiaInsightConversationChanged, object: nil)
+        }
         upsertConversation(mapConversation(summary))
     }
 

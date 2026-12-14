@@ -3,6 +3,7 @@ import SwiftUI
 
 struct CallView: View {
     let services: ServiceBundle
+    @State private var showingInsights = false
     @StateObject private var webSocketManager: VoiceSessionManager
     @ObservedObject private var companion: CompanionCenter
     private let restoringCall: Bool
@@ -117,6 +118,9 @@ struct CallView: View {
                             .frame(maxHeight: 280)
                     }
                     if webSocketManager.usesLive, let session = webSocketManager.liveSession {
+                        if webSocketManager.offersInsights {
+                            Button("Review Insights", systemImage: "lightbulb") { showingInsights = true }
+                        }
                         LiveCallDetailsEntry(tasks: session.tasks) {
                             showActivity = session.tasks.needsAttention
                             showLiveDetails = true
@@ -163,6 +167,19 @@ struct CallView: View {
                connection == .closing || connection == .closed { endCall() }
         }
         .task { if !hasStartedConnection { await loadModels() } }
+        .onChange(of: webSocketManager.offersInsights) {
+            if !webSocketManager.offersInsights { showingInsights = false }
+        }
+        .sheet(isPresented: $showingInsights) {
+            NavigationStack {
+                InsightsView(services: services)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { showingInsights = false }
+                        }
+                    }
+            }
+        }
         .sheet(isPresented: $showLiveDetails) {
             if let session = webSocketManager.liveSession {
                 NavigationStack {

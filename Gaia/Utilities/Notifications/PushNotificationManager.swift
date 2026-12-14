@@ -228,7 +228,7 @@ final class AppNotificationDelegate: NSObject, UNUserNotificationCenterDelegate 
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        let normalizedUserInfo = normalizedUserInfo(from: notification.request.content.userInfo)
+        let normalizedUserInfo = Self.normalizedUserInfo(from: notification.request.content.userInfo)
         NotificationCenter.default.post(name: .gaiaPushNotificationReceived, object: nil, userInfo: normalizedUserInfo)
 
         if shouldSuppressForegroundPresentation(for: normalizedUserInfo) {
@@ -251,12 +251,12 @@ final class AppNotificationDelegate: NSObject, UNUserNotificationCenterDelegate 
     }
 
     private func postNotificationEvent(name: Notification.Name, userInfo: [AnyHashable: Any]) {
-        let normalizedUserInfo = normalizedUserInfo(from: userInfo)
+        let normalizedUserInfo = Self.normalizedUserInfo(from: userInfo)
 
         NotificationCenter.default.post(name: name, object: nil, userInfo: normalizedUserInfo)
     }
 
-    private func normalizedUserInfo(from userInfo: [AnyHashable: Any]) -> [AnyHashable: Any] {
+    nonisolated static func normalizedUserInfo(from userInfo: [AnyHashable: Any]) -> [AnyHashable: Any] {
         var normalizedUserInfo: [AnyHashable: Any] = userInfo
 
         if let payload = userInfo["data"] as? [AnyHashable: Any] {
@@ -273,12 +273,13 @@ final class AppNotificationDelegate: NSObject, UNUserNotificationCenterDelegate 
     }
 
     private func shouldSuppressForegroundPresentation(for userInfo: [AnyHashable: Any]) -> Bool {
-        guard let activeConversationId = UserDefaults.standard.string(forKey: PushNotificationManager.activeConversationIdDefaultsKey),
-              let notificationConversationId = conversationId(from: userInfo) else {
+        guard let activeConversationId = UserDefaults.standard.string(forKey: PushNotificationManager.activeConversationIdDefaultsKey) else {
             return false
         }
-
-        return activeConversationId == notificationConversationId
+        // The presence marker doesn't prove the active chat or call is eligible for interruption.
+        if let link = userInfo[PushNotificationManager.notificationURLUserInfoKey] as? String,
+           AppRouter.insightDestination(link, frontend: ServerProfile.current?.frontend) != nil { return true }
+        return activeConversationId == conversationId(from: userInfo)
     }
 
     private func conversationId(from userInfo: [AnyHashable: Any]) -> String? {

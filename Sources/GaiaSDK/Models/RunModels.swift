@@ -1690,9 +1690,10 @@ public struct HydrationContinuation: Codable, Sendable {
 public struct UserEventCursors: Codable, Sendable {
     public var conversation: Int?
     public var notification: Int?
+    public var insight: Int?
 
     public func maximumSequence() -> Int? {
-        let values = [conversation, notification].compactMap { $0 }
+        let values = [conversation, notification, insight].compactMap { $0 }
         return values.max()
     }
 
@@ -1704,6 +1705,8 @@ public struct UserEventCursors: Codable, Sendable {
             updated.conversation = max(updated.conversation ?? 0, sequence)
         case "notification":
             updated.notification = max(updated.notification ?? 0, sequence)
+        case "insight":
+            updated.insight = max(updated.insight ?? 0, sequence)
         default:
             break
         }
@@ -1711,9 +1714,10 @@ public struct UserEventCursors: Codable, Sendable {
         return updated
     }
 
-    public init(conversation: Int? = nil, notification: Int? = nil) {
+    public init(conversation: Int? = nil, notification: Int? = nil, insight: Int? = nil) {
         self.conversation = conversation
         self.notification = notification
+        self.insight = insight
     }
 }
 

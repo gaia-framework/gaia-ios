@@ -80,6 +80,7 @@ struct SettingsView: View {
                         GaiaDetailLabel(title: "Memory", value: "Saved and learned")
                     }
                     NavigationLink("GAIA Identity") { AdaptiveIdentityView(services: services) }
+                    NavigationLink("Proactive Intelligence") { InsightPreferencesView(services: services) }
                 }
 
                 Section("Chat") {

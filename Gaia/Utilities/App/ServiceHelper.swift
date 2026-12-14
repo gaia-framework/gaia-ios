@@ -23,6 +23,7 @@ struct ServiceBundle {
     let realtimeMediaService: RealtimeMediaService
     let memoryService: MemoryService
     let adaptiveIdentity: AdaptiveIdentityClient
+    let insights: InsightsClient
     let promptsService: PromptsService
     let projectsService: ProjectsService
     let watchersService: WatchersService
@@ -95,6 +96,7 @@ class ServiceHelper {
             realtimeMediaService: RealtimeMediaService(apiClient: apiClient),
             memoryService: memoryService,
             adaptiveIdentity: apiClient.adaptiveIdentity,
+            insights: chatAPI.insights,
             promptsService: promptsService,
             projectsService: ProjectsService(apiClient: apiClient),
             watchersService: WatchersService(apiClient: apiClient),

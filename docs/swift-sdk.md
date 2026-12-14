@@ -97,6 +97,82 @@ swift test
 bash scripts/test-swift-sdk-consumer.sh
 ```
 
+## Proactive Intelligence
+
+Open **More → Insights** for your private inbox, briefing and history. New updates appear here without starting a chat. Tap the current inbox to switch between Personal and permitted projects and assistants. Project and assistant detail pages can also open their own inboxes.
+
+Open **Sources and delivery** in the inbox or **Settings → Proactive Intelligence**. Enable Insights and choose each source, project and assistant under **Sources and access**. Fresh chats and calls are excluded. **Save** applies changes across your devices. To stop checks and alerts while keeping your choices, turn on **Pause checks and alerts** and save. Turning off Insights requires confirmation and removes saved insights.
+
+Personal alerts are optional. Eligible alerts appear under the bell. Push requires device permission. A daily briefing alert requires in-app alerts or push. Project and assistant updates stay in their respective inboxes. The scope picker uses `destinations(for:)` to request only granted destinations. Switching the view never grants permission.
+
+**Ask about missing dates** lets GAIA ask which day you mean when you give a time for a commitment without a day. The question stays in the same chat or call, with no new chat or notification. Select **Learned memory** under **Sources and access** and **Commitments** under **Topics** first. Fresh chats and calls are excluded. This opt-in is independent of voice offers. The SDK omits `clarifyDates` when it is absent or null, and older servers show no control.
+
+When the server provides a maximum, **Daily Insights model limit** sets a separate cap on model requests. Zero blocks Insights model work, including semantic searches. This cap does not affect regular chat. Older deployments omit `modelRequestCeiling` and hide this control. The SDK leaves `dailyModelLimit` out of a patch unless the owner changes it.
+
+Choose **Discuss with GAIA** on an active insight to edit a message containing just the quoted summary and a question. Review the destination and model, select **Use a new regular chat**, then **Send**. The new chat uses the same project and assistant as the insight. It can use memory even if you normally start Fresh. Cancel leaves existing drafts alone and creates no chat.
+
+The Swift SDK rechecks the account, destination and revision through `prepareDiscussion(on:scope:preferredModel:)`. Call `sendDiscussion(_:message:regularChatConfirmed:providerStreamingEnabled:)` only after explicit review. A failed request can leave a newly created chat without a message. Check Chats before trying again.
+
+Use a signed-in owner's client. The SDK sends a revision with item and preference changes, never retries a confirmation, and keeps the project and assistant IDs separate. Re-read current state after a conflict. The server rechecks access even for a previously visible item.
+
+```swift
+let insights = client.insights
+let status = try await insights.status()
+if status.available && !status.shadow {
+    let page = try await insights.list(.inbox, scope: .personal)
+    if let item = page.items.first {
+        let detail = try await insights.detail(item.id)
+        // Render the title, reason, confidence and cited evidence privately.
+        // Offer a separate review step before calling confirm(_:on:).
+        _ = detail
+    }
+}
+```
+
+Call `save(_:comparedTo:)` with an edited copy and its original settings to avoid overwriting unrelated preferences. A nil briefing time explicitly clears the schedule. The app uses server time for expiration and reloads after foregrounding. It never queues approvals offline.
+
+Open **Personal · GAIA** to change the project and assistant. Servers advertising `reviewEnabled == true` also offer two views in that destination.
+
+- **Since my last visit** groups up to 30 new or changed items by urgency, items to review and suggestions. Opening it leaves the checkpoint alone. After reading the evidence, choose **Mark updates reviewed** to acknowledge only the displayed batch. This leaves existing inbox entries and unread marks unchanged. A conflicting checkpoint causes a fresh read and requires a new decision.
+- **Why was GAIA quiet?** explains which updates could interrupt you now and why others were held. A reason with count zero applies to the whole destination. Try a different limit, quiet hours, initiative or channels and choose **Preview changes**. This comparison leaves saved permissions and settings unchanged and sends no alerts. It remains available when checks are off or paused.
+
+```swift
+if status.reviewEnabled == true {
+    let scope = InsightScope.personal
+    let current = try await insights.quiet(scope: scope)
+    let comparison = try await insights.quiet(scope: scope, preview: .init(dailyLimit: 0))
+    // Compare current.eligible and comparison.preview?.eligible privately.
+    if status.available && !status.shadow {
+        let batch = try await insights.catchUp(scope: scope)
+        // Show batch.items and batch.remaining. Only on explicit review call
+        // try await insights.acknowledge(batch) with this exact page.
+        _ = batch
+    }
+    _ = (current, comparison)
+}
+```
+
+The detail screen exposes **Change history** when revision metadata is present. It shows the revision, reason and time without restoring old evidence. On the existing session socket the app requests an independent `insight` cursor. An `insight.changed` event invalidates the affected view. Replay refreshes from the server without showing another alert. The client also refreshes after reconnecting and periodically while visible. APNs links must match an active notification in the signed-in account's latest 100 entries before opening.
+
+- **Review past commitments** in the inbox menu previews eligible items from the last 30 days for this destination. Use `previewHistory(revision:scope:)` with the settings revision. Start with nothing selected and pass only the owner's choices to `importHistory(_:selected:)` before the preview expires. Imported items stay in the inbox and do not trigger alerts.
+- **Review before acting** shows the available actions for the current card. Display the exact preview, request explicit confirmation and render the returned summary. A reminder, Watcher or workflow request may return a conversation ID. **Open chat** leads to the run and any further approval it needs. A request receipt alone does not establish completion.
+- **Semantic search for investigations** is a separate opt-in. A reviewed investigation requires conversation recall access. With semantic search enabled, the configured embedding provider may receive part of the search text. Enabling model-assisted ranking does not grant that permission.
+- Use `diagnostics()` for the last sweep, pending work, model usage, interruptions and source checks. Map source IDs through the owner's source list. A failed check or pending retry cannot prove that a source had no updates. Servers without the diagnostics endpoint can still serve the inbox.
+
+In eligible managed calls, an opted-in owner may hear a generic offer on wired headphones or the built-in receiver after a quiet interval. **Review Insights** opens the private inbox. Speakerphone, provider-direct calls and sessions without a verified binding use the inbox. Push registration is optional. See [APNs configuration](self-hosted-server.md#remote-notifications).
+
+The server can pause voice offers independently of alerts and push. An existing choice stays visible and can be turned off while paused. The SDK exposes `allowsVoice` and `allowsNotifications` for these deployment checks. Older servers can omit the individual switches. Owner consent, session eligibility and device permission still apply.
+
+For SDK integration tests, start a fresh Framework `packages/backend-core/test/acceptance/insights/Insights.local.mts` fixture with `GAIA_INSIGHTS_FIXTURE_FILE` pointing at a private temporary file. Pass its `GAIA_INSIGHTS_FIXTURE_API` and `GAIA_INSIGHTS_FIXTURE_TOKEN` fields as environment variables to `swift test --filter Insights`. Use loopback and a disposable owner only. The test confirms a private draft, changes feedback, revokes and grants memory access, then imports one commitment. Restart the fixture before repeating. Remove the fixture file to stop the temporary backend.
+
+To preserve the seed for other clients, use `swift test --filter InsightsLocalBackendTests/testReadOnlyInboxAgainstLocalBackend`. This checks the detail, evidence and history and verifies that an unrelated voice session receives no announcement.
+
+Two additional integration tests require a separate disposable account. `GAIA_INSIGHTS_BUDGET_SAVE=1` allows `testDailyModelLimitOnDisposableOwner` to set the daily model limit to zero. `GAIA_INSIGHTS_DISCUSSION_MODEL` opts `testExplicitRegularDiscussionOnDisposableOwner` into one synthetic message in a new regular chat using that model. This can use provider credits.
+
+For a simulator check, sign into a disposable account with an enabled inbox and one current Personal card. Set `GAIA_UI_REVIEW=1` and `GAIA_INSIGHTS_UI=1` in the test environment. Run `GaiaPresentationReviewTests/testPrivateInsightsInSignedInApp` on iPhone and iPad. It captures inbox, evidence and settings screenshots. When a draft is available it requests a preview and cancels without confirming. Repeat with `GAIA_UI_LARGE_TEXT=1` and `GAIA_UI_LANDSCAPE=1`. Verify push and audio separately on a signed physical device.
+
+Run `testInsightDeliveryAndPauseControls` to verify the settings shortcut, pause switch, canceling a disable request, source list and delivery controls on a disposable owner. For review support run `testInsightQuietPreview` and `testInsightCatchUp` from the same suite. The first compares limits without saving. The second opens the source evidence without acknowledging by default. Set `GAIA_INSIGHTS_HISTORY=1` with the fixture's three revisions to expand the history. To check real-time convergence, start `testInsightCatchUp` on a second simulator with `GAIA_INSIGHTS_WATCH_ACK=1`, then run it on the first with `GAIA_INSIGHTS_ACK=1`. The second simulator must reach the empty state before the periodic refresh.
+
 ## Adaptive Identity
 
 Open **Settings → GAIA Identity** for the signed-in user's built-in identity. Open an Assistant's detail page and choose **View identity** for its separate journal. Overview shows current tendencies. Changes shows when tendencies were added or withdrawn. Journal supports search and filters for destination, kind, author and the dates an experience occurred. Open an entry to see its source evidence, review revisions, or pin, correct, retire or forget it. Sharing a named Assistant's lesson with built-in GAIA requires confirmation and preserves its destination.

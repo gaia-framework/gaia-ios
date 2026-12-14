@@ -47,6 +47,7 @@ struct VoiceCallConfiguration {
     let tasks: VoiceTaskReview
     let subagents: SubagentActivityModel
     private let services: ServiceBundle
+    private let insightOffer = InsightVoiceOffer()
     private var audio = LiveVoiceAudio()
     private var roomAudio: LiveKitVoiceAudio?
     private var mediaTask: Task<Void, Never>?
@@ -119,6 +120,7 @@ struct VoiceCallConfiguration {
                 let conversation = try await requested.resolveConversation(using: services.conversationService)
                 guard current(expected) else { return }
                 state.conversationId = conversation.id
+                insightOffer.prepare(for: conversation)
                 try await connect(expected)
             } catch {
                 if current(expected), !(error is CancellationError) { fail("Voice could not start. Check model access and conversation permissions.") }
@@ -170,6 +172,9 @@ struct VoiceCallConfiguration {
             if !wanted && ["voice.session.ready", "voice.session.media", "voice.session.media.state", "voice.audio.delta"].contains(event.type) { return }
             if ["voice.session.ready", "voice.session.media", "voice.session.media.state", "voice.session.closed"].contains(event.type) {
                 diagnostic("Lifecycle event: \(event.type)")
+            }
+            if ["conversation.entry.added", "conversation.entry.updated", "voice.audio.delta"].contains(event.type) {
+                insightOffer.interrupt()
             }
             switch event.type {
             case "voice.session.media": try prepareMedia(event, call: expected, connection: epoch)
@@ -378,6 +383,7 @@ struct VoiceCallConfiguration {
     }
 
     func setMuted(_ muted: Bool) {
+        if muted { insightOffer.interrupt() }
         audio.setMuted(muted)
         state.muted = muted
         roomAudio?.setControls(active: state.connection == .active, microphoneMuted: muted, outputMuted: state.outputMuted)
@@ -386,6 +392,7 @@ struct VoiceCallConfiguration {
     }
 
     func setOutputMuted(_ muted: Bool) {
+        if muted { insightOffer.interrupt() }
         state.outputMuted = muted
         roomAudio?.setControls(active: state.connection == .active, microphoneMuted: state.muted, outputMuted: muted)
         if muted {
@@ -420,6 +427,7 @@ struct VoiceCallConfiguration {
         guard imageDataUrls.count + imageMediaIds.count <= 4 else { throw VoiceProtocolError.invalidImage }
         let expected = call
         let expectedConnection = connection
+        insightOffer.interrupt()
         state.pendingText = true
         defer { if call == expected { state.pendingText = false } }
         var ids = imageMediaIds
@@ -458,6 +466,8 @@ struct VoiceCallConfiguration {
     }
 
     private func stopAudio() {
+        insightOffer.stop()
+        state.offeredInsight = false
         mediaTask?.cancel(); mediaTask = nil
         let previousShutdown = mediaShutdown
         let roomShutdown = roomAudio?.stop()
@@ -481,6 +491,7 @@ struct VoiceCallConfiguration {
     }
 
     func end() {
+        insightOffer.stop()
         diagnostic("Call end requested")
         wanted = false
         startTask?.cancel()
@@ -616,6 +627,10 @@ struct VoiceCallConfiguration {
                 state.inputLevel = roomAudio?.inputLevel ?? position.inputLevel
                 state.outputLevel = roomAudio?.outputLevel ?? position.outputLevel
                 state.duration = Double(DispatchTime.now().uptimeNanoseconds - startedAt) / 1_000_000_000
+                insightOffer.tick(state, services: services) { [weak self] offered in
+                    guard let self, self.current(expected, epoch) else { return }
+                    self.state.offeredInsight = offered
+                }
                 if reports % 120 == 0 {
                     if let roomAudio, let progress = roomAudio.playback() {
                         diagnostic("RTC audio progress: received \(progress["receivedBytes"]?.voiceNumber ?? 0), sent \(progress["sentBytes"]?.voiceNumber ?? 0), playback seconds \(progress["playbackSeconds"]?.voiceNumber ?? 0)")

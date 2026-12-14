@@ -26,6 +26,9 @@ class AppRouter: ObservableObject {
         let authority = OAuthCredentialState.shared.currentAuthority
         let issuer = ServerProfile.current?.issuer
         var pushNotificationID: String?
+        var inboxNotificationID: String?
+        /// Only populated from an authenticated detail response. Never resolved from a URL.
+        var projectID: String?
 
         var isCurrent: Bool {
             issuer != nil && issuer == ServerProfile.current?.issuer && authority == OAuthCredentialState.shared.currentAuthority
@@ -77,6 +80,11 @@ class AppRouter: ObservableObject {
             Task { @MainActor in
                 self.handlePushNotificationOpen(notification.userInfo)
             }
+        }
+        // The tap may have reached the launch delegate before SwiftUI created
+        // the router. The authenticated shell still verifies the notification.
+        if let tap = InsightPushHandoff.shared.take(), tap.isCurrent {
+            insightRequest = tap
         }
     }
 
@@ -186,6 +194,12 @@ class AppRouter: ObservableObject {
     }
 
     private func handlePushNotificationOpen(_ userInfo: [AnyHashable: Any]?) {
+        if let request = userInfo?[InsightPushHandoff.key] as? UUID {
+            if let tap = InsightPushHandoff.shared.take(request), tap.isCurrent {
+                insightRequest = tap
+            }
+            return
+        }
         guard let rawURL = userInfo?[PushNotificationManager.notificationURLUserInfoKey] as? String else { return }
         if var destination = Self.insightDestination(rawURL, frontend: ServerProfile.current?.frontend) {
             guard let id = userInfo?[PushNotificationManager.notificationIdUserInfoKey] as? String,

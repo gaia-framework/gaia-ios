@@ -16,12 +16,18 @@ public struct InsightsStatus: Decodable, Sendable {
     public let notificationsEnabled: Bool?
     /// Catch-up and quiet explanations require an explicit capability.
     public let reviewEnabled: Bool?
+    public let continuityEnabled: Bool?
+    public let reliabilityEnabled: Bool?
+    public let automaticRemindersEnabled: Bool?
     /// Absent on deployments without owner-level model budgets.
     public let modelRequestCeiling: Int?
     public let serverTime: String
 
     public var allowsVoice: Bool { available && !shadow && voiceEnabled != false }
     public var allowsNotifications: Bool { available && !shadow && notificationsEnabled != false }
+    public var supportsAutomaticReminders: Bool {
+        available && actionsEnabled && reliabilityEnabled == true && automaticRemindersEnabled != false
+    }
     public var alertLimit: Int { min(max(notificationCeiling ?? 100, 0), 100) }
 }
 
@@ -106,6 +112,7 @@ public struct InsightPreferences: Codable, Equatable, Sendable {
     public var shadow: Bool?
     public var respectAvailability: Bool?
     public var reflectOnFeedback: Bool?
+    public var reliability: InsightReliability?
     @InsightFocus public var focusUntil: String?
     public var supportsFocus: Bool { _focusUntil.supported }
     public var level: String
@@ -220,6 +227,9 @@ public struct Insight: Decodable, Identifiable, Sendable {
     public let classification: String
     public let state: String
     public let urgent: Bool
+    public let priority: String?
+    public let planningNote: String?
+    public let delivery: InsightDelivery?
     public let read: Bool
     public let createdAt: String
     public let verifiedAt: String
@@ -227,6 +237,7 @@ public struct Insight: Decodable, Identifiable, Sendable {
     public let snoozedUntil: String?
     /// Present only when an exact deadline has been confirmed. Card expiry is not a deadline.
     public let confirmedDueAt: String?
+    public let investigation: String?
     public let projectId: String?
     public let assistantId: String?
     public let evidence: [InsightEvidence]

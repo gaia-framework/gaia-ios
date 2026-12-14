@@ -9,13 +9,15 @@ struct InsightsView: View {
     @State private var selected: String?
     @State private var pending: String?
     @State private var configuring = false
+    @State private var continuity = false
     @State private var review: InsightReviewKind?
     private let services: ServiceBundle
 
     init(services: ServiceBundle, destination: AppRouter.InsightDestination? = nil, scope: InsightScope = .personal) {
         self.services = services
         _pending = State(initialValue: destination?.id)
-        _model = StateObject(wrappedValue: .init(services: services, scope: scope,
+        let resolved = destination?.projectID.map { InsightScope(projectId: $0) } ?? scope
+        _model = StateObject(wrappedValue: .init(services: services, scope: resolved,
                                                  briefing: destination != nil && destination?.id == nil))
     }
 
@@ -27,6 +29,9 @@ struct InsightsView: View {
         .privacySensitive()
         .navigationTitle("Insights")
         .navigationDestination(isPresented: $configuring) { InsightPreferencesView(services: services) }
+        .navigationDestination(isPresented: $continuity) {
+            InsightContinuityView(services: services, scope: model.query.scope, destination: model.destinationName)
+        }
         .navigationDestination(item: $review) { kind in
             InsightReviewView(services: services, kind: kind, scope: model.query.scope, destination: model.destinationName)
         }
@@ -77,7 +82,14 @@ struct InsightsView: View {
     private var inbox: some View {
         List {
             if phase == .active, model.isCurrent {
-                controls
+                if model.preferences?.enabled == false && model.status?.available == true {
+                    introduction
+                    if model.status?.reviewEnabled == true {
+                        reviewLink(.quiet, icon: "bell.slash")
+                    }
+                } else if model.status != nil || model.error != nil {
+                    controls
+                }
                 if model.reviewingHistory { ProgressView("Checking past commitments…") }
                 if let error = model.error {
                     Section {
@@ -97,7 +109,7 @@ struct InsightsView: View {
                         Text("Insights is unavailable on this server.")
                     }
                 } else if let prefs = model.preferences {
-                    policy(prefs)
+                    if prefs.enabled { policy(prefs) }
                     if model.mayOpenDetail {
                         rows
                     }
@@ -110,6 +122,32 @@ struct InsightsView: View {
         .refreshable {
             await model.load()
             await model.loadScopes()
+        }
+    }
+
+    private var introduction: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 12) {
+                Label("A private inbox for updates", systemImage: "lightbulb")
+                    .font(.headline).accessibilityAddTraits(.isHeader)
+                Text("Keep track of commitments, upcoming deadlines and changes to your projects. GAIA checks only the sources you choose.")
+                    .font(.subheadline)
+                Label("Fresh chats and calls stay private.", systemImage: "lock")
+                Label("Alerts and voice offers are optional.", systemImage: "bell")
+                Label("You decide when to start a chat.", systemImage: "bubble.left")
+            }
+            .font(.subheadline)
+            .padding(.vertical, 8)
+            .accessibilityElement(children: .combine)
+            Button { configuring = true } label: {
+                Label("Set up Insights", systemImage: "slider.horizontal.3")
+                    .frame(maxWidth: .infinity, minHeight: 36)
+            }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("insights.controls")
+            .accessibilityHint("Choose sources and delivery before saving")
+        } footer: {
+            Text("Insights is off. Opening setup changes nothing until you save.")
         }
     }
 
@@ -135,6 +173,13 @@ struct InsightsView: View {
                 Label("Sources and delivery", systemImage: "slider.horizontal.3")
             }
             .accessibilityIdentifier("insights.controls")
+            if model.status?.continuityEnabled == true && model.mayOpenDetail {
+                Button { continuity = true } label: {
+                    Label("Goals, situations & learning", systemImage: "target")
+                }
+                .accessibilityIdentifier("insights.continuity")
+                .accessibilityHint("Review progress, linked evidence, plans and feedback preferences")
+            }
             if model.status?.reviewEnabled == true {
                 if model.mayOpenDetail {
                     reviewLink(.catchUp, icon: "clock.arrow.circlepath")
@@ -147,7 +192,7 @@ struct InsightsView: View {
             if !typeSize.isAccessibilitySize {
                 Text(model.query.scope == .personal
                      ? "Updates appear here without starting a new chat. Bell alerts, push, briefings and voice offers are optional."
-                     : "Updates stay in this private inbox. GAIA won’t start a chat or send alerts about this project or assistant.")
+                     : "Details stay in this inbox. Projects can send generic alerts if you opt in. Assistant updates stay here. GAIA won’t start a chat.")
             }
         }
         if model.mayOpenDetail {
@@ -208,11 +253,11 @@ struct InsightsView: View {
     }
 
     @ViewBuilder private func policy(_ prefs: InsightPreferences) -> some View {
-        if !prefs.enabled || prefs.sources.isEmpty || prefs.paused || !model.scopeGranted {
+        if prefs.sources.isEmpty || prefs.paused || !model.scopeGranted || prefs.categories.isEmpty {
             Section {
-                Text(!prefs.enabled ? "Proactive Intelligence is off." :
-                        prefs.paused ? "Checks and alerts are paused. Your choices are saved." :
+                Text(prefs.paused ? "Checks and alerts are paused. Your choices are saved." :
                         !model.scopeGranted ? "This project or assistant doesn’t have Insights access." :
+                        prefs.categories.isEmpty ? "Select at least one topic for updates to appear." :
                         "Choose sources for GAIA to check.")
                 Button(prefs.paused ? "Review pause settings" : "Manage access") { configuring = true }
             }
@@ -293,17 +338,28 @@ struct InsightRow: View {
                         Image(systemName: "circle.fill").font(.system(size: 8)).accessibilityLabel("Unread")
                     }
                     Text(item.kindLabel)
-                    if item.urgent {
-                        Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange).accessibilityLabel("Urgent")
+                    if let priority = item.highlightedPriority {
+                        Label(priority, systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange)
                     }
                 }
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(Color.gaiaAccentBlue)
                 Text(item.title).font(.headline).foregroundStyle(.primary)
+                if item.delivery?.protected == true {
+                    Label("Always remind me", systemImage: "bell.badge").font(.footnote)
+                }
                 Text(item.summary).lineLimit(typeSize.isAccessibilitySize ? nil : 3).foregroundStyle(.secondary)
                 Text(item.why).font(.subheadline).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 if let label = item.evidence.first?.label {
                     Label(label, systemImage: "doc.text").font(.footnote).foregroundStyle(.secondary)
+                }
+                if let investigation = item.investigation, !investigation.isEmpty {
+                    Label {
+                        Text(verbatim: investigation)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                    } icon: { Image(systemName: "text.magnifyingglass") }
+                    .font(.footnote)
+                    .accessibilityLabel("Background investigation. " + investigation)
                 }
                 Text("\(item.confidence) · \(item.state.capitalized) · Checked \(InsightClock.display(item.verifiedAt))")
                     .font(.footnote).foregroundStyle(.secondary)

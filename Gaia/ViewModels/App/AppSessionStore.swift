@@ -949,11 +949,14 @@ final class AppSessionStore: ObservableObject {
     private func handlePushNotificationEvent(_ notification: Notification, markReadOnOpen: Bool) async {
         if let url = notification.userInfo?[PushNotificationManager.notificationURLUserInfoKey] as? String,
            AppRouter.isInsightLink(url) {
-            guard AppRouter.insightDestination(url, frontend: ServerProfile.current?.frontend) != nil else { return }
+            guard let target = AppRouter.insightDestination(url, frontend: ServerProfile.current?.frontend) else { return }
             // Only the shell can mark a push read, after matching it against this owner's private list.
             if !markReadOnOpen {
                 invalidateInsights()
                 await refreshNotifications()
+                if let notificationID = notification.userInfo?[PushNotificationManager.notificationIdUserInfoKey] as? String {
+                    await verifyForegroundReceipt(notificationID, target: target)
+                }
             }
             return
         }
@@ -965,6 +968,26 @@ final class AppSessionStore: ObservableObject {
         }
 
         await refreshConversations()
+    }
+
+    private func verifyForegroundReceipt(_ notificationID: String, target: AppRouter.InsightDestination) async {
+        guard let id = target.id, target.isCurrent, let services,
+              let notice = notifications.first(where: { $0.id == notificationID && !$0.archived }),
+              notice.type == "insight.available", let action = notice.action, action.type == "open_insight",
+              AppRouter.insightTarget(id: action.targetId, href: action.href, frontend: ServerProfile.current?.frontend)?.id == id,
+              let item = try? await services.insights.detail(id),
+              self.services?.notificationService === services.notificationService, !Task.isCancelled else { return }
+        recordInsightReceipt(notificationID, item: item, target: target)
+    }
+
+    /// Seeing the notification on this device is distinct from the owner acknowledging it.
+    func recordInsightReceipt(_ notificationID: String, item: Insight, target: AppRouter.InsightDestination) {
+        guard let services, target.isCurrent, item.id == target.id, item.assistantId == nil,
+              item.state == "active", item.delivery?.notificationId == notificationID else { return }
+        Task { [weak self] in
+            guard let self, self.services?.notificationService === services.notificationService, target.isCurrent else { return }
+            _ = try? await services.insights.reportReceipt(notificationId: notificationID, on: item)
+        }
     }
 
     func removeConversation(_ id: String) {

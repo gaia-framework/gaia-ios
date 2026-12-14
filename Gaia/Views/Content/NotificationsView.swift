@@ -360,7 +360,11 @@ struct NotificationsView: View {
                 case .workflow(let destination, _):
                     appRouter.workflowRequest = destination
                 case .insight(let destination, _):
-                    appRouter.insightRequest = destination
+                    var target = destination
+                    if notification.type == "insight.available", !notification.archived {
+                        target.inboxNotificationID = notification.id
+                    }
+                    appRouter.insightRequest = target
                 case .library(let destination, _):
                     appRouter.libraryRequest = destination
                 case .connectedDevices:

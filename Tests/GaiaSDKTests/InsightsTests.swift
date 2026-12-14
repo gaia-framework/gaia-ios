@@ -220,6 +220,134 @@ final class InsightsTests: XCTestCase {
         XCTAssertTrue(hidden.isEmpty)
     }
 
+    func testGoalsAndLearningBindEveryCommandToOneScopeAndRevision() async throws {
+        let legacy = try await api.status()
+        XCTAssertNil(legacy.continuityEnabled)
+        let item = try await api.detail("a")
+        XCTAssertNil(item.investigation)
+        let checked = try await api.detail("checked")
+        XCTAssertEqual(checked.investigation, "Read-only findings")
+        let scope = InsightScope(projectId: "project", assistantId: "atlas")
+        let page = try await api.continuity(scope: scope)
+        XCTAssertEqual(page.scope, scope)
+        XCTAssertTrue(page.rememberFeedback && page.smartCatchUp && page.reviewBehavior)
+        XCTAssertFalse(page.backgroundInvestigations)
+        XCTAssertEqual(page.groups.first?.itemIds, ["a"])
+        XCTAssertEqual(page.groups.first?.urgent, true)
+        XCTAssertEqual(page.reflections, ["Review"])
+        XCTAssertEqual(page.signals.first?.reason, "fewer")
+        let goal = try XCTUnwrap(page.goals.first)
+        XCTAssertEqual(goal.matches, ["a"])
+        XCTAssertTrue(goal.steps[0].automatic)
+        XCTAssertEqual(goal.steps[0].detail, "Checked")
+        var draft = InsightGoalDraft(goal: goal)
+        draft.state = .paused
+        draft.steps[1].done = true
+        let saved = try await api.updateContinuity(.saveGoal(draft), on: page)
+        XCTAssertEqual(saved.revision, 8)
+        XCTAssertEqual(saved.scope, scope)
+        let changed = try await api.updateContinuity(.settings(smartCatchUp: false), on: saved)
+        let reset = try await api.updateContinuity(.reset(id: "signal"), on: changed)
+        _ = try await api.updateContinuity(.deleteGoal(id: goal.id), on: reset)
+    }
+
+    func testPersonalGoalAndResetOmitMissingIDs() async throws {
+        let page = try await api.continuity()
+        XCTAssertEqual(page.scope, .personal)
+        XCTAssertNil(page.investigationLimit)
+        XCTAssertTrue(page.situations.isEmpty)
+        do {
+            _ = try await api.updateContinuity(.settings(investigationLimit: 3), on: page)
+            XCTFail("An older server received a setting it did not advertise.")
+        } catch NetworkError.invalidResponse {}
+        var draft = InsightGoalDraft()
+        draft.title = "  Plan  "
+        draft.steps = [.init(label: " Review notes ")]
+        let saved = try await api.updateContinuity(.saveGoal(draft), on: page)
+        _ = try await api.updateContinuity(.reset(), on: saved)
+        _ = try await api.updateContinuity(.settings(rememberFeedback: false, backgroundInvestigations: true,
+                                                      reviewBehavior: false), on: page)
+    }
+
+    func testSituationLinksAreScopedAndOnlyOfferValidTransitions() async throws {
+        let scope = InsightScope(projectId: "project", assistantId: "atlas")
+        let page = try await api.continuity(scope: scope)
+        let situation = try XCTUnwrap(page.situations.first)
+        XCTAssertEqual(situation.id, page.goals.first?.id)
+        XCTAssertEqual(situation.plan, "Start early")
+        XCTAssertEqual(situation.investigation, "Awaiting checks")
+        XCTAssertEqual(situation.history.first?.detail, "Updated target")
+        XCTAssertEqual(page.suggestions.first?.question, true)
+        XCTAssertEqual(page.suggestions.first?.evidence, "Two reviews")
+        for link in situation.links {
+            for decision in [InsightSituation.Decision.confirm, .exclude, .restore] {
+                let valid: Bool
+                switch decision {
+                case .confirm: valid = ["available", "suggested"].contains(link.id)
+                case .exclude: valid = ["verified", "confirmed", "suggested"].contains(link.id)
+                case .restore: valid = link.id == "excluded"
+                }
+                let change = InsightContinuityChange.situationLink(id: situation.id, itemId: link.id, decision: decision)
+                do {
+                    let updated = try await api.updateContinuity(change, on: page)
+                    XCTAssertTrue(valid)
+                    XCTAssertEqual(updated.scope, scope)
+                    XCTAssertEqual(updated.revision, page.revision + 1)
+                } catch NetworkError.invalidResponse {
+                    XCTAssertFalse(valid)
+                }
+            }
+        }
+        let invalid: [InsightContinuityChange] = [
+            .situationLink(id: "goal", itemId: "another", decision: .confirm),
+            .situationLink(id: "other", itemId: "available", decision: .confirm),
+            .settings(investigationLimit: -1), .settings(investigationLimit: 13)
+        ]
+        for command in invalid {
+            do {
+                _ = try await api.updateContinuity(command, on: page)
+                XCTFail("An unbound link or invalid limit reached the server.")
+            } catch NetworkError.invalidResponse {}
+        }
+        for limit in [0, 12] {
+            let updated = try await api.updateContinuity(.settings(investigationLimit: limit), on: page)
+            XCTAssertEqual(updated.investigationLimit, limit)
+        }
+    }
+
+    func testGoalValidationProtectsAutomaticStepsAndRejectsUnknownTargets() async throws {
+        let page = try await api.continuity()
+        for label in ["pr owner/repo#123", "release owner/repo v1.2.3", "npm @scope/pkg@1.2.3",
+                      "npm sample@1.2.3-rc.1", "consumer owner/app @scope/pkg@1.2.3"] {
+            let step = InsightGoalDraft.Step(label: label)
+            XCTAssertTrue(step.valid && step.automatic, label)
+        }
+        for label in ["pr owner", "npm @Scope/Package@latest", "consumer missing", "release owner/repo",
+                      "pr owner/repo#1234567890", "npm .private@1.2.3", "release owner/repo ..", "npm\tname@1.2.3",
+                      "npm name@*", "npm package@1.2", "first\nsecond", String(repeating: "a", count: 181)] {
+            XCTAssertFalse(InsightGoalDraft.Step(label: label).valid, label)
+        }
+        var draft = InsightGoalDraft()
+        draft.title = "Quarterly review"
+        XCTAssertEqual(page.availableChecks(excluding: nil), 11)
+        XCTAssertEqual(page.availableChecks(excluding: "goal"), 12)
+        draft.steps = [.init(label: "Same"), .init(label: " Same ")]
+        XCTAssertFalse(draft.valid)
+        draft.steps = []
+        XCTAssertFalse(draft.valid)
+        draft.steps = (0...10).map { .init(label: "Step \($0)") }
+        XCTAssertFalse(draft.valid)
+        draft.steps.removeLast()
+        XCTAssertTrue(draft.valid)
+        draft.title = String(repeating: "a", count: 101)
+        for command in [InsightContinuityChange.saveGoal(draft), .settings(), .deleteGoal(id: "foreign"), .reset(id: "foreign")] {
+            do {
+                _ = try await api.updateContinuity(command, on: page)
+                XCTFail("Unexpected request")
+            } catch NetworkError.invalidResponse {}
+        }
+    }
+
     func testCatchUpBindsAcknowledgementToTheDisplayedBatchAndScope() async throws {
         let scope = InsightScope(projectId: "project", assistantId: "atlas")
         let page = try await api.catchUp(scope: scope)
@@ -356,6 +484,194 @@ final class InsightsTests: XCTestCase {
         }
     }
 
+    func testAutomaticRemindersHonorIndependentDeploymentControls() throws {
+        for (capability, supported) in [("", false), (#","reliabilityEnabled":true"#, true),
+                                         (#","reliabilityEnabled":true,"automaticRemindersEnabled":false"#, false)] {
+            for actions in [false, true] {
+                let payload = #"{"available":true,"running":true,"shadow":false,"actionsEnabled":\#(actions),"modelEnabled":false,"serverTime":"2026-01-01T00:00:00Z"\#(capability)}"#
+                let status = try JSONDecoder().decode(InsightsStatus.self, from: Data(payload.utf8))
+                XCTAssertEqual(status.supportsAutomaticReminders, actions && supported)
+            }
+        }
+    }
+
+    func testReliabilityRevokesDependentPermissionsWithoutGrantingOthers() async throws {
+        var prefs = try await api.preferences()
+        XCTAssertNil(prefs.reliability)
+        prefs.sources = ["learned", "activity", "project:p", "assistant:a", "github:repo"]
+        prefs.categories = ["commitment", "dependency"]
+        prefs.investigate = true
+        prefs.personalize = true
+        var rules = InsightReliability()
+        rules.priorities = ["  Deadlines ", "", "Release blockers"]
+        rules.criticalSources = prefs.sources
+        rules.criticalCategories = ["dependency", "failure"]
+        rules.alertProjects = ["p", "other"]
+        rules.reserve = 6
+        rules.autoReminders = true
+        rules.discoverDependencies = true
+        rules.learnOutcomes = true
+        rules.learnBehavior = true
+        rules.planning = true
+        rules.predictiveAlerts = true
+        prefs.reliability = rules
+        prefs.reconcileReliability()
+        let allowed = try XCTUnwrap(prefs.reliability)
+        XCTAssertEqual(allowed.priorities, ["Deadlines", "Release blockers"])
+        XCTAssertEqual(allowed.criticalCategories, ["dependency"])
+        XCTAssertEqual(allowed.criticalSources, ["learned", "activity", "github:repo"])
+        XCTAssertEqual(allowed.alertProjects, ["p"])
+        XCTAssertEqual(allowed.reserve, prefs.dailyLimit)
+        XCTAssertTrue(allowed.autoReminders && allowed.discoverDependencies && allowed.learnOutcomes)
+        XCTAssertEqual(allowed.learnBehavior, true)
+        XCTAssertEqual(allowed.predictiveAlerts, true)
+
+        prefs.sources = ["learned"]
+        prefs.personalize = false
+        prefs.reliability?.planning = false
+        prefs.dailyLimit = 0
+        prefs.reconcileReliability()
+        let reduced = try XCTUnwrap(prefs.reliability)
+        XCTAssertEqual(reduced.criticalSources, ["learned"])
+        XCTAssertTrue(reduced.alertProjects.isEmpty)
+        XCTAssertEqual(reduced.reserve, 0)
+        XCTAssertFalse(reduced.autoReminders || reduced.discoverDependencies || reduced.learnOutcomes)
+        XCTAssertEqual(reduced.learnBehavior, false)
+        XCTAssertEqual(reduced.predictiveAlerts, false)
+        XCTAssertFalse(prefs.toast || prefs.push || prefs.voice)
+    }
+
+    func testReliabilitySettingsAreBoundedAndOlderServersOmitThem() async throws {
+        let legacy = try await api.preferences()
+        var current = legacy
+        current.reliability = InsightReliability()
+        var changed = current
+        changed.reliability?.priorities = ["  Release blockers ", "Deadlines"]
+        changed.reliability?.retryMinutes = 5
+        changed.reliability?.retryLimit = 3
+        changed.reliability?.learnBehavior = true
+        changed.reliability?.predictiveAlerts = true
+        let saved = try await api.save(changed, comparedTo: current)
+        XCTAssertNil(saved.reliability?.learnBehavior)
+        XCTAssertNil(saved.reliability?.predictiveAlerts)
+        XCTAssertEqual(saved.reliability?.priorities, ["Release blockers", "Deadlines"])
+        XCTAssertEqual(saved.reliability?.retryMinutes, 5)
+        XCTAssertEqual(saved.reliability?.retryLimit, 3)
+        for priorities in [["Meetings", "meetings"], [String(repeating: "x", count: 141)],
+                           (1...11).map(String.init), ["Two\nlines"]] {
+            changed.reliability?.priorities = priorities
+            XCTAssertEqual(changed.reliability?.validPriorities, false)
+        }
+        changed.reliability?.priorities = []
+        changed.reliability?.retryMinutes = 4
+        do {
+            _ = try await api.save(changed, comparedTo: current)
+            XCTFail("Invalid follow-up interval reached the network.")
+        } catch NetworkError.invalidResponse {}
+        changed.semantic = true
+        let legacySave = try await api.save(changed, comparedTo: legacy)
+        XCTAssertNil(legacySave.reliability)
+    }
+
+    func testOptInSettingsRoundTripWithoutGrantingChannels() async throws {
+        var original = try await api.preferences()
+        original.personalize = true
+        original.reliability = InsightReliability()
+        original.reliability?.planning = true
+        original.reliability?.predictiveAlerts = false
+        original.reliability?.learnBehavior = false
+        var next = original
+        next.reliability?.learnBehavior = true
+        next.reliability?.predictiveAlerts = true
+        let saved = try await api.save(next, comparedTo: original)
+        XCTAssertEqual(saved.reliability?.learnBehavior, true)
+        XCTAssertEqual(saved.reliability?.predictiveAlerts, true)
+        XCTAssertFalse(saved.push || saved.toast || saved.voice)
+    }
+
+    func testDeliveryReceiptIsBoundToCurrentNotificationAndSeparateFromAcknowledgment() async throws {
+        let card = try await api.detail("alert")
+        XCTAssertEqual(card.priority, "critical")
+        XCTAssertEqual(card.planningNote, "Allow 30 minutes.")
+        let notification = try XCTUnwrap(card.delivery?.notificationId)
+        for id in ["invalid", UUID().uuidString] {
+            do {
+                _ = try await api.reportReceipt(notificationId: id, on: card)
+                XCTFail("Invalid notification reached the network.")
+            } catch NetworkError.invalidResponse {}
+        }
+        let received = try await api.reportReceipt(notificationId: notification, on: card)
+        XCTAssertEqual(received.delivery?.stage, "received")
+        XCTAssertEqual(received.delivery?.acknowledged, false)
+        let acknowledged = try await api.respond(.acknowledge, on: card)
+        XCTAssertEqual(acknowledged.delivery?.acknowledged, true)
+        do {
+            _ = try await api.respond(.acknowledge, on: acknowledged)
+            XCTFail("A duplicate acknowledgment reached the network.")
+        } catch NetworkError.invalidResponse {}
+        let protected = try await api.respond(.protect, on: card)
+        XCTAssertEqual(protected.delivery?.protected, true)
+        let unprotected = try await api.respond(.unprotect, on: protected)
+        XCTAssertEqual(unprotected.delivery?.protected, false)
+        for action: InsightResponseAction in [.useful, .badTiming, .preferPush, .preferVoice, .accurate,
+                                              .incorrect, .alreadyDone, .missed, .clearOutcome] {
+            XCTAssertTrue(action.isOutcome)
+            let result = try await api.respond(action, on: card)
+            XCTAssertEqual(result.delivery?.outcome, action == .clearOutcome ? nil : action.rawValue)
+        }
+        let old = try await api.detail("a")
+        do {
+            _ = try await api.respond(.acknowledge, on: old)
+            XCTFail("A response for an unsupported item reached the network.")
+        } catch NetworkError.invalidResponse {}
+    }
+
+    func testChannelAdviceCannotGrantDeliveryAndBriefingCanBeUndone() async throws {
+        let page = try await api.continuity(scope: .init(projectId: "project", assistantId: "atlas"))
+        let channel = try XCTUnwrap(page.suggestions.first { $0.effect == "channels" })
+        XCTAssertFalse(channel.canAccept)
+        do {
+            _ = try await api.updateContinuity(.reviewSuggestion(id: channel.id, accept: true), on: page)
+            XCTFail("Channel advice reached the network as an approval.")
+        } catch NetworkError.invalidResponse {}
+        let dismissed = try await api.updateContinuity(.reviewSuggestion(id: channel.id, accept: false), on: page)
+        XCTAssertTrue(dismissed.suggestions.isEmpty)
+        let briefing = try XCTUnwrap(page.suggestions.first { $0.effect == "briefing" })
+        XCTAssertTrue(briefing.canAccept)
+        let accepted = try await api.updateContinuity(.reviewSuggestion(id: briefing.id, accept: true), on: page)
+        let undo = try XCTUnwrap(accepted.suggestions.first { $0.undo == true && $0.effect == "briefing" })
+        let restored = try await api.updateContinuity(.reviewSuggestion(id: undo.id, accept: true), on: accepted)
+        XCTAssertTrue(restored.suggestions.isEmpty)
+    }
+
+    func testSuggestionReviewIsBoundToCurrentRevisionAndScope() async throws {
+        let scope = InsightScope(projectId: "project", assistantId: "atlas")
+        let page = try await api.continuity(scope: scope)
+        let suggestion = try XCTUnwrap(page.suggestions.first)
+        XCTAssertEqual(suggestion.text, "Group similar releases")
+        for accept in [false, true] {
+            let updated = try await api.updateContinuity(.reviewSuggestion(id: suggestion.id, accept: accept), on: page)
+            XCTAssertEqual(updated.scope, scope)
+            XCTAssertEqual(updated.revision, page.revision + 1)
+            if accept {
+                let restore = try XCTUnwrap(updated.suggestions.first)
+                XCTAssertEqual(restore.undo, true)
+                do {
+                    _ = try await api.updateContinuity(.reviewSuggestion(id: restore.id, accept: false), on: updated)
+                    XCTFail("Restore controls cannot be dismissed.")
+                } catch NetworkError.invalidResponse {}
+                let standard = try await api.updateContinuity(.reviewSuggestion(id: restore.id, accept: true), on: updated)
+                XCTAssertTrue(standard.suggestions.isEmpty)
+            } else {
+                XCTAssertTrue(updated.suggestions.isEmpty)
+            }
+        }
+        do {
+            _ = try await api.updateContinuity(.reviewSuggestion(id: "other", accept: true), on: page)
+            XCTFail("An unrelated suggestion reached the network.")
+        } catch NetworkError.invalidResponse {}
+    }
+
     func testObsoleteOrMalformedTargetsCannotFallThrough() async throws {
         for id in ["", ".", "..", "x/y", "x\\y"] {
             do {
@@ -393,6 +709,39 @@ private final class InsightTransport: URLProtocol {
         case ("GET", "/status"):
             result = #"{"available":true,"running":true,"shadow":false,"actionsEnabled":true,"modelEnabled":false,"serverTime":"2026-01-01T00:00:00Z"}"#
         case ("GET", "/preferences"): result = settings
+        case ("GET", "/checked"):
+            result = item.replacingOccurrences(of: #""id":"a""#, with: #""id":"checked","investigation":"Read-only findings""#)
+        case ("GET", "/continuity"), ("POST", "/continuity"):
+            if request.httpMethod == "GET", !query.isEmpty {
+                XCTAssertEqual(query, [.init(name: "projectId", value: "project"), .init(name: "assistantId", value: "atlas")])
+            }
+            if request.httpMethod == "POST" { verifyContinuity(body) }
+            let revision = ((body["revision"] as? Int) ?? 6) + 1
+            let suggestions: String
+            switch body["action"] as? String {
+            case "accept_suggestion" where body["id"] as? String == "brief":
+                suggestions = #"[{"id":"unbrief","text":"Undo briefing","effect":"briefing","undo":true}]"#
+            case "accept_suggestion" where revision == 8:
+                suggestions = #"[{"id":"restore","text":"Restore normal ranking","undo":true}]"#
+            case "accept_suggestion", "dismiss_suggestion":
+                suggestions = "[]"
+            default:
+                suggestions = #"""
+                [{"id":"proposal","text":"Group similar releases","question":true,"evidence":"Two reviews"},
+                 {"id":"brief","text":"Use your briefing","effect":"briefing"},
+                 {"id":"channel","text":"Review delivery channels","effect":"channels"}]
+                """#
+            }
+            let situation = query.isEmpty && body["projectId"] == nil ? "" : Self.situation(body)
+            result = #"""
+            {"revision":\#(revision),"rememberFeedback":true,"smartCatchUp":true,"backgroundInvestigations":false,
+             "reviewBehavior":true,"goals":[{"id":"goal","title":"Release","state":"active","matches":["a"],
+               "steps":[{"label":"npm @scope/pkg@1.2.3","done":true,"detail":"Checked"},
+                        {"label":"Review notes","done":false,"detail":""}]}],
+             "signals":[{"id":"signal","kind":"meeting","reason":"fewer","expiresAt":"2027-01-01T00:00:00Z"}],
+             "groups":[{"title":"Updates","summary":"Change","itemIds":["a"],"urgent":true}],
+             "reflections":["Review"],"suggestions":\#(suggestions),\#(situation)"futureKey":true}
+            """#
         case ("GET", "/catch-up"):
             if query.isEmpty {
                 result = #"{"items":[],"remaining":0,"asOf":"2026-01-01T00:00:00Z","checkpoint":null,"lastVisitAt":null}"#
@@ -429,7 +778,18 @@ private final class InsightTransport: URLProtocol {
             }
         case ("PATCH", "/preferences"):
             XCTAssertEqual(body["revision"] as? Int, 3)
-            if body["shadow"] != nil {
+            if let rules = body["reliability"] as? [String: Any] {
+                XCTAssertEqual(Set(body.keys), ["revision", "reliability"])
+                if rules["planning"] as? Bool == true {
+                    XCTAssertEqual(rules["predictiveAlerts"] as? Bool, true)
+                    XCTAssertEqual(rules["learnBehavior"] as? Bool, true)
+                } else {
+                    XCTAssertNil(rules["predictiveAlerts"])
+                    XCTAssertNil(rules["learnBehavior"])
+                    XCTAssertEqual(rules["retryLimit"] as? Int, 3)
+                    XCTAssertEqual(rules["priorities"] as? [String], ["Release blockers", "Deadlines"])
+                }
+            } else if body["shadow"] != nil {
                 XCTAssertEqual(Set(body.keys), ["revision", "shadow", "respectAvailability", "focusUntil", "dailyLimit"])
                 XCTAssertEqual(body["focusUntil"] as? String, "2026-01-01T04:00:00Z")
             } else if body["focusUntil"] != nil {
@@ -460,6 +820,26 @@ private final class InsightTransport: URLProtocol {
             XCTAssertEqual(query.map(\.name), ["limit"])
             result = #"{"items":[]}"#
         case ("GET", "/a"): result = item
+        case ("GET", "/alert"), ("POST", "/alert/response"):
+            let latest = "e7d1d040-f8c5-4dcd-8134-bd27494413ad"
+            let action = body["action"] as? String
+            if request.httpMethod == "POST" {
+                XCTAssertEqual(Set(body.keys), action == "received" ? ["revision", "action", "notificationId"] : ["revision", "action"])
+                XCTAssertEqual(body["notificationId"] as? String, action == "received" ? latest : nil)
+                XCTAssertEqual(body["revision"] as? Int, 2)
+            }
+            var delivery: [String: Any] = ["notificationId": latest, "attempts": 1, "canProtect": true, "events": [],
+                "stage": action ?? "accepted", "acknowledged": action == "acknowledge", "protected": action == "protect"]
+            if let action, !["received", "acknowledge", "protect", "unprotect", "clear_outcome"].contains(action) {
+                delivery["outcome"] = action
+            }
+            var card = try! JSONSerialization.jsonObject(with: Data(item.utf8)) as! [String: Any]
+            card["id"] = "alert"
+            card.removeValue(forKey: "assistantId")
+            card["priority"] = "critical"
+            card["planningNote"] = "Allow 30 minutes."
+            card["delivery"] = delivery
+            result = String(decoding: try! JSONSerialization.data(withJSONObject: card), as: UTF8.self)
         case ("GET", "/a/evidence"): result = #"{"evidence":\#(evidence)}"#
         case ("POST", "/a/feedback"):
             XCTAssertEqual(body["revision"] as? Int, 2)
@@ -518,6 +898,88 @@ private final class InsightTransport: URLProtocol {
                             cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(result.utf8))
         client?.urlProtocolDidFinishLoading(self)
+    }
+
+    private static func situation(_ body: [String: Any]) -> String {
+        let links = ["available", "verified", "excluded", "confirmed", "suggested"].map { label in
+            #"{"title":"Update","itemId":"\#(label)","relationship":"\#(label)","reason":"Details"}"#
+        }.joined(separator: ",")
+        return #"""
+        "investigationLimit":\#(body["investigationLimit"] as? Int ?? 4),
+        "situations":[{"id":"goal","title":"Release","summary":"Checks running",
+          "plan":"Start early","investigation":"Awaiting checks","updatedAt":"2026-10-06T10:00:00Z",
+          "links":[\#(links)],"history":[{"at":"2026-10-06T09:00:00Z","detail":"Updated target"}]}],
+        """#
+    }
+
+    private func verifyContinuity(_ body: [String: Any]) {
+        let scoped = body["projectId"] != nil
+        let keys: Set<String> = scoped ? ["projectId", "assistantId", "action", "revision"] : ["action", "revision"]
+        if scoped {
+            XCTAssertEqual(body["projectId"] as? String, "project")
+            XCTAssertEqual(body["assistantId"] as? String, "atlas")
+        }
+        let revision = body["revision"] as? Int
+        switch body["action"] as? String {
+        case "situation_link":
+            XCTAssertTrue(scoped)
+            XCTAssertEqual(revision, 7)
+            XCTAssertEqual(body["id"] as? String, "goal")
+            XCTAssertEqual(Set(body.keys), keys.union(["id", "itemId", "decision"]))
+            let links: [String: Set<String>] = [
+                "confirm": ["available", "suggested"], "exclude": ["verified", "confirmed", "suggested"],
+                "restore": ["excluded"]
+            ]
+            XCTAssertEqual(links[body["decision"] as? String ?? ""]?.contains(body["itemId"] as? String ?? ""), true)
+        case "settings" where body["investigationLimit"] != nil:
+            XCTAssertTrue(scoped)
+            XCTAssertEqual(revision, 7)
+            XCTAssertEqual(Set(body.keys), keys.union(["investigationLimit"]))
+            XCTAssertTrue([0, 12].contains(body["investigationLimit"] as? Int ?? -1))
+        case "accept_suggestion", "dismiss_suggestion":
+            XCTAssertTrue(scoped)
+            XCTAssertEqual(Set(body.keys), keys.union(["id"]))
+            if ["restore", "unbrief"].contains(body["id"] as? String ?? "") {
+                XCTAssertEqual(body["action"] as? String, "accept_suggestion")
+                XCTAssertEqual(revision, 8)
+            } else {
+                XCTAssertEqual(revision, 7)
+                XCTAssertTrue(["proposal", "brief", "channel"].contains(body["id"] as? String ?? ""))
+                if body["id"] as? String == "channel" {
+                    XCTAssertEqual(body["action"] as? String, "dismiss_suggestion")
+                }
+            }
+        case "settings" where scoped:
+            XCTAssertEqual(revision, 8)
+            XCTAssertEqual(Set(body.keys), keys.union(["smartCatchUp"]))
+            XCTAssertEqual(body["smartCatchUp"] as? Bool, false)
+        case "settings":
+            XCTAssertEqual(Set(body.keys), keys.union(["rememberFeedback", "backgroundInvestigations", "reviewBehavior"]))
+            XCTAssertEqual(body["rememberFeedback"] as? Bool, false)
+            XCTAssertEqual(body["backgroundInvestigations"] as? Bool, true)
+            XCTAssertEqual(body["reviewBehavior"] as? Bool, false)
+        case "reset":
+            XCTAssertEqual(revision, scoped ? 9 : 8)
+            XCTAssertEqual(body["id"] as? String, scoped ? "signal" : nil)
+            XCTAssertEqual(Set(body.keys), scoped ? keys.union(["id"]) : keys)
+        case "delete_goal":
+            XCTAssertEqual(revision, 10)
+            XCTAssertEqual(Set(body.keys), keys.union(["id"]))
+            XCTAssertEqual(body["id"] as? String, "goal")
+        case "save_goal":
+            XCTAssertEqual(revision, 7)
+            XCTAssertEqual(Set(body.keys), keys.union(scoped ? ["steps", "id", "title", "state"] : ["steps", "title", "state"]))
+            XCTAssertEqual(body["id"] as? String, scoped ? "goal" : nil)
+            XCTAssertEqual(body["state"] as? String, scoped ? "paused" : "active")
+            XCTAssertEqual(body["title"] as? String, scoped ? "Release" : "Plan")
+            let steps = body["steps"] as? [[String: Any]] ?? []
+            XCTAssertEqual(steps.count, scoped ? 2 : 1)
+            for step in steps { XCTAssertEqual(Set(step.keys), ["label", "done"]) }
+            XCTAssertEqual(steps.first?["done"] as? Bool, false)
+            XCTAssertEqual(steps.last?["label"] as? String, "Review notes")
+            XCTAssertEqual(steps.last?["done"] as? Bool, scoped)
+        default: XCTFail("Unexpected continuity command")
+        }
     }
 
     private func discussion(_ url: URL) {

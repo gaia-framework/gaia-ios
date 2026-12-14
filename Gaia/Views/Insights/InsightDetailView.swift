@@ -35,7 +35,21 @@ struct InsightDetailView: View {
                 }
                 if let item = model.item {
                     explanation(item)
+                    if let delivery = item.delivery {
+                        InsightDeliveryView(item: item, delivery: delivery, model: model)
+                            .id(item.revision)
+                            .disabled(model.busy)
+                    }
                     evidence(item)
+                    if let investigation = item.investigation, !investigation.isEmpty {
+                        Section {
+                            Text(verbatim: investigation).textSelection(.enabled)
+                        } header: {
+                            Label("Background investigation", systemImage: "text.magnifyingglass")
+                        } footer: {
+                            Text("Read-only review. Check the evidence before acting.")
+                        }
+                    }
                     history(item)
                     controls(item)
                     activity(item)
@@ -159,7 +173,11 @@ struct InsightDetailView: View {
 
     @ViewBuilder private func explanation(_ item: Insight) -> some View {
         Section(item.kindLabel) {
-            if item.urgent { Label("Time-sensitive", systemImage: "clock.badge.exclamationmark") }
+            if let label = item.highlightedPriority {
+                Label(label, systemImage: "clock.badge.exclamationmark")
+            } else if let priority = item.priority {
+                LabeledContent("Priority", value: priority.capitalized)
+            }
             Text(item.title).font(.title3.bold()).accessibilityIdentifier("insights.detail.title")
             Text(item.summary)
             if item.state == "active" {
@@ -180,6 +198,10 @@ struct InsightDetailView: View {
         }
         Section("Why now?") {
             Text(item.why)
+            if let note = item.planningNote, !note.isEmpty {
+                Label { Text(verbatim: note) } icon: { Image(systemName: "calendar.badge.clock") }
+                    .accessibilityIdentifier("insights.planning.note")
+            }
             LabeledContent("Last verified", value: InsightClock.display(item.verifiedAt))
             LabeledContent("Expires", value: InsightClock.display(item.expiresAt))
         }

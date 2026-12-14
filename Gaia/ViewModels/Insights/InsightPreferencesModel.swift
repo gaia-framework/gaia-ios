@@ -76,6 +76,7 @@ final class InsightPreferencesModel: ObservableObject {
         next.investigate = false
         next.personalize = false
         next.model = false
+        if next.reliability != nil { next.reliability = .init() }
         if next.clarifyDates != nil { next.clarifyDates = false }
         if next.shadow != nil { next.shadow = false }
         if next.respectAvailability != nil { next.respectAvailability = false }
@@ -87,6 +88,16 @@ final class InsightPreferencesModel: ObservableObject {
 
     func save(session: AppSessionStore) async {
         guard var draft, let original, !busy, changed, isCurrent else { return }
+        draft.reconcileReliability()
+        guard draft.reliability?.validPriorities != false else {
+            error = "Use up to 10 different priorities, each 140 characters or fewer."
+            return
+        }
+        if draft.reliability?.autoReminders == true, original.reliability?.autoReminders != true,
+           draft.paused || draft.shadow == true || status?.serverShadow == true || status?.supportsAutomaticReminders != true {
+            error = "Resume checks and leave Preview only before enabling automatic reminders. Your server must allow actions and scheduled tasks."
+            return
+        }
         if draft.reflectOnFeedback == true && (!draft.personalize || !draft.sources.contains("identity")) {
             draft.reflectOnFeedback = false
         }

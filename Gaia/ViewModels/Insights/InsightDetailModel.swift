@@ -8,6 +8,8 @@ final class InsightDetailModel: ObservableObject {
     @Published private(set) var clock: InsightClock?
     @Published private(set) var actionsAvailable = false
     @Published private(set) var timedReminders = false
+    @Published private(set) var learnOutcomes = false
+    @Published private(set) var deliveryHint: String?
     @Published private(set) var reminderZone: TimeZone?
     @Published private(set) var previewAction: String?
     @Published private(set) var error: String?
@@ -38,6 +40,8 @@ final class InsightDetailModel: ObservableObject {
         previewRevision = nil
         actionsAvailable = false
         timedReminders = false
+        learnOutcomes = false
+        deliveryHint = nil
         reminderZone = nil
         previewAction = nil
         clock = nil
@@ -71,10 +75,16 @@ final class InsightDetailModel: ObservableObject {
             let record = try await api.detail(id)
             guard accepts(token) else { return }
             try validate(record)
-            if actionsAvailable && timedReminders && record.actions.contains("create_reminder") && reminderZone == nil {
+            let needsZone = actionsAvailable && timedReminders && record.actions.contains("create_reminder") && reminderZone == nil
+            let hasDelivery = status.reliabilityEnabled == true && record.delivery != nil
+            learnOutcomes = false
+            deliveryHint = nil
+            if needsZone || hasDelivery {
                 let prefs = try? await api.preferences()
                 guard accepts(token) else { return }
                 reminderZone = prefs.flatMap { TimeZone(identifier: $0.timeZone) }
+                learnOutcomes = hasDelivery && prefs?.personalize == true && prefs?.reliability?.learnOutcomes == true
+                if hasDelivery { deliveryHint = alertRestriction(prefs, status: status) }
             }
             if item?.revision != record.revision {
                 preview = nil
@@ -92,6 +102,22 @@ final class InsightDetailModel: ObservableObject {
         }
     }
 
+    private func alertRestriction(_ prefs: InsightPreferences?, status: InsightsStatus) -> String? {
+        guard let prefs else { return "Reload to check which alerts are available." }
+        if scope.assistantId != nil { return "Assistant updates stay in this inbox." }
+        if let project = scope.projectId, prefs.reliability?.alertProjects.contains(project) != true {
+            return "This project is inbox only. Choose it under Project alerts to allow a generic alert."
+        }
+        if prefs.effectiveAlertLimit(on: status) == 0 { return "Your daily limit is zero. Alerts are off." }
+        if prefs.level == "minimal" { return "Briefing only is on. Individual deadline alerts are off." }
+        let notifications = status.allowsNotifications && (prefs.push || prefs.toast)
+        if notifications { return nil }
+        if scope == .personal && status.allowsVoice && prefs.voice {
+            return "An update can be offered only during an eligible call. In-app alerts and push are off."
+        }
+        return "No alert channel is active. Review Sources and delivery to receive alerts."
+    }
+
     func respond(_ action: InsightFeedback, until: Date? = nil) async -> Bool {
         await change { record, token in
             let updated = try await self.api.feedback(action, on: record, until: until)
@@ -99,6 +125,21 @@ final class InsightDetailModel: ObservableObject {
             try self.validate(updated)
             self.item = updated
             self.preview = nil
+            self.receipt = nil
+        }
+    }
+
+    func respondToDelivery(_ action: InsightResponseAction, revision: Int) async -> Bool {
+        await change { record, token in
+            guard revision == record.revision, !action.isOutcome || self.learnOutcomes else {
+                throw NetworkError.invalidResponse
+            }
+            let updated = try await self.api.respond(action, on: record)
+            guard self.accepts(token) else { return }
+            try self.validate(updated)
+            self.item = updated
+            self.preview = nil
+            self.discussion = nil
             self.receipt = nil
         }
     }

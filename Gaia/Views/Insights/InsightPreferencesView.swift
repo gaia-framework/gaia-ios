@@ -9,8 +9,12 @@ struct InsightPreferencesView: View {
     @StateObject private var model: InsightPreferencesModel
     @State private var deleting = false
     @State private var disabling = false
+    @State private var choosingSources = false
+    @State private var showDiagnostics = false
+    private let deliveryFirst: Bool
 
-    init(services: ServiceBundle) {
+    init(services: ServiceBundle, deliveryFirst: Bool = false) {
+        self.deliveryFirst = deliveryFirst
         _model = StateObject(wrappedValue: .init(api: services.insights))
     }
 
@@ -39,28 +43,47 @@ struct InsightPreferencesView: View {
                                     disabling = true
                                 }
                             } footer: {
-                                Text("This removes retained insights. Your source conversations and memories are kept.")
+                                Text("This removes saved insights and goals. Your source conversations and memories are kept.")
                             }
                         }
                     } else if let current = model.draft {
                         let draft = Binding(get: { model.draft ?? current }, set: { model.draft = $0 })
+                        if deliveryFirst && current.enabled { channels(draft, status) }
                         options(draft)
                         if current.enabled {
                             if current.shadow != nil { previewOnly(draft, status) }
                             sourceControls(draft)
                             topics(draft)
                             if current.clarifyDates != nil { dateQuestions(draft, available: true) }
-                            channels(draft, status)
+                            if !deliveryFirst { channels(draft, status) }
                             if current.supportsFocus || current.respectAvailability != nil { availability(draft, status) }
                             schedule(draft, status)
+                            if status.reliabilityEnabled == true, let rules = Binding(draft.reliability) {
+                                InsightReliabilityView(rules: rules, settings: current, status: status, sources: model.sources)
+                            }
                             personalization(draft, status)
                             if let limit = current.effectiveModelLimit(on: status), let ceiling = status.modelRequestCeiling {
                                 modelBudget(draft, limit: limit, ceiling: ceiling)
                             }
                         }
-                        health(status)
-                        diagnostics
-                        sectionForDeletion
+                        if model.original?.enabled == true || !status.running {
+                            health(status)
+                            diagnostics
+                            if model.original?.enabled == true { sectionForDeletion }
+                        } else {
+                            Section {
+                                Button {
+                                    showDiagnostics.toggle()
+                                } label: {
+                                    Label(showDiagnostics ? "Hide service details" : "Show service details",
+                                          systemImage: "waveform.path.ecg")
+                                }
+                            }
+                            if showDiagnostics {
+                                health(status)
+                                diagnostics
+                            }
+                        }
                     }
                 }
                 if model.busy { ProgressView("Updating settings…") }
@@ -81,7 +104,8 @@ struct InsightPreferencesView: View {
                     }
                 }
                     .accessibilityIdentifier("insights.save")
-                    .disabled(!model.changed || model.busy)
+                    .disabled(!model.changed || model.busy ||
+                              (model.draft?.enabled == true && model.draft?.reliability?.validPriorities == false))
             }
         }
         .alert("Turn off Insights on every device?", isPresented: $disabling) {
@@ -89,9 +113,12 @@ struct InsightPreferencesView: View {
                 model.prepareDisable()
                 Task { await model.save(session: session) }
             }
-            Button("Cancel", role: .cancel) {}
+            Button("Cancel", role: .cancel) {
+                // Keep other unsaved edits, but don't leave a destructive change pending.
+                if model.original?.enabled == true { model.draft?.enabled = true }
+            }
         } message: {
-            Text("This removes saved insights, revokes access and stops alerts. Chats, memories, tasks and automations stay in place. To keep your choices, cancel and use Pause checks and alerts.")
+            Text("This deletes saved insights and goals, revokes access and stops alerts. Chats, memories, tasks and automations stay in place. To keep your goals and choices, cancel and use Pause checks and alerts.")
         }
         .task(id: phase) {
             if phase == .background { model.clear() }
@@ -110,26 +137,36 @@ struct InsightPreferencesView: View {
         Section {
             VStack(alignment: .leading, spacing: 5) {
                 Label("Your private inbox", systemImage: "lock.fill").font(.headline)
-                Text("Updates appear in More → Insights without starting a new chat. Project and assistant updates stay in their own inboxes.")
+                Text("Find updates in More → Insights. Project and assistant updates stay in their own inboxes. Fresh chats and calls are excluded.")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             .padding(.vertical, 4)
             .accessibilityElement(children: .combine)
             Toggle("Enable Insights", isOn: prefs.enabled)
                 .accessibilityIdentifier("insights.enabled")
-            if prefs.wrappedValue.enabled {
+                .onChange(of: prefs.wrappedValue.enabled) { _, enabled in
+                    if enabled && model.original?.enabled == false {
+                        choosingSources = prefs.wrappedValue.sources.isEmpty
+                    }
+                }
+            if prefs.wrappedValue.enabled && model.original?.enabled == false {
+                Text("Choose what GAIA can check. Leave alerts off for a quiet inbox.")
+                    .font(.subheadline)
+            } else if prefs.wrappedValue.enabled {
                 Toggle("Pause checks and alerts", isOn: prefs.paused)
                     .accessibilityIdentifier("insights.pause")
             }
         } footer: {
-            if prefs.wrappedValue.enabled {
+            if prefs.wrappedValue.enabled && model.original?.enabled == false {
+                Text("Save applies your choices across devices.")
+            } else if prefs.wrappedValue.enabled {
                 Text(prefs.wrappedValue.paused
                      ? "Your choices are kept. Turn pause off and save to resume on all devices."
-                     : "Pause to keep your choices. Turning off removes saved insights. Save applies changes on all devices.")
+                     : "Pausing keeps your goals and choices. Turning off deletes saved insights and goals. Save applies changes on all devices.")
             } else if model.original?.enabled == true {
-                Text("Saving will remove your insights and source access. To pause instead, turn Insights back on and choose Pause checks and alerts.")
+                Text("Saving deletes your insights and goals and revokes source access. To keep your goals, turn Insights back on and choose Pause checks and alerts.")
             } else {
-                Text("Enable Insights to choose sources and delivery. Save to apply changes on all devices.")
+                Text("Turn on Insights to review sources and optional alerts. Nothing changes until you save.")
             }
         }
     }
@@ -144,7 +181,7 @@ struct InsightPreferencesView: View {
         } footer: {
             Text(status.serverShadow == true
                  ? "This server requires preview mode. Your inbox, actions and alerts stay hidden even if you turn this off."
-                 : "GAIA still checks your selected sources, but hides the inbox and turns off actions and alerts. To stop checking sources, use Pause checks and alerts.")
+                 : "GAIA still checks selected sources. Preview hides the inbox and disables actions and alerts.")
         }
     }
 
@@ -223,13 +260,38 @@ struct InsightPreferencesView: View {
     }
 
     private func personalization(_ prefs: Binding<InsightPreferences>, _ status: InsightsStatus) -> some View {
-        Section {
+        let supportsDependencies = status.reliabilityEnabled == true && prefs.wrappedValue.reliability != nil
+        let canInvestigate = prefs.wrappedValue.sources.contains("recall") ||
+            (supportsDependencies && prefs.wrappedValue.sources.contains(where: { $0.hasPrefix("github:") }))
+        return Section {
             Toggle("Learn from feedback", isOn: prefs.personalize)
+            if supportsDependencies, let rules = Binding(prefs.reliability) {
+                if let behavior = Binding(rules.learnBehavior) {
+                    Toggle("Learn from how I handle alerts", isOn: behavior)
+                        .disabled(!prefs.wrappedValue.personalize && !behavior.wrappedValue)
+                        .accessibilityIdentifier("insights.behavior")
+                    Text("Requires Learn from feedback. For up to 30 days, remember topics and sources of alerts you snooze, dismiss, resolve early or investigate. Review or forget them in Goals, situations & learning. Your ratings take precedence.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Toggle("Learn from alert outcomes", isOn: rules.learnOutcomes)
+                    .disabled(!prefs.wrappedValue.personalize && !rules.wrappedValue.learnOutcomes)
+                    .accessibilityIdentifier("insights.outcomes")
+                Text("Requires Learn from feedback. Keep topic and source feedback, including requests for fewer alerts, for up to 30 days. Review suggestions in Goals, situations & learning. This grants no notification permissions. Turning it off leaves the separate seven-day Remember feedback setting unchanged.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             if prefs.wrappedValue.reflectOnFeedback != nil { reflections(prefs, available: status.available) }
             Toggle("Model ranking and reviewed runs", isOn: prefs.model)
                 .disabled(!status.modelEnabled && !prefs.wrappedValue.model)
             Toggle("Allow investigations", isOn: prefs.investigate)
-                .disabled((!status.actionsEnabled || !prefs.wrappedValue.sources.contains("recall")) && !prefs.wrappedValue.investigate)
+                .disabled((!status.actionsEnabled || !canInvestigate) && !prefs.wrappedValue.investigate)
+            if supportsDependencies, let rules = Binding(prefs.reliability) {
+                Toggle("Find repository dependencies", isOn: rules.discoverDependencies)
+                    .disabled((!prefs.wrappedValue.hasDependencyAccess || !status.actionsEnabled) &&
+                              !rules.wrappedValue.discoverDependencies)
+                    .accessibilityIdentifier("insights.dependencies")
+                Text("Choose a GitHub source, select Dependency and allow investigations. Turn on Background investigations in Goals, situations & learning. For published npm milestones, GAIA can check manifests and compatibility failures in selected repositories.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             if prefs.wrappedValue.semantic != nil {
                 Toggle("Semantic search for investigations", isOn: Binding(
                     get: { prefs.wrappedValue.semantic == true },
@@ -240,7 +302,7 @@ struct InsightPreferencesView: View {
         } header: {
             Text("Personalization and investigations")
         } footer: {
-            Text("Ranking sends short titles to the configured model. Model-assisted runs need a separate review. Investigations require Conversation recall under Sources and access. Semantic search may send a private search phrase to an embedding provider.")
+            Text("Ranking sends short titles to the configured model. Model-assisted runs need a separate review. Searching chats requires Conversation recall. Semantic search may send a private search phrase to an embedding provider.")
         }
     }
 
@@ -273,8 +335,9 @@ struct InsightPreferencesView: View {
         }
         let linkedIDs = Set(connected.map(\.id))
         let selected = prefs.wrappedValue.sources.filter(linkedIDs.contains).count
+        let shared = prefs.wrappedValue.sources.count - selected
         return Section {
-            DisclosureGroup {
+            DisclosureGroup(isExpanded: $choosingSources) {
                 if model.sources.isEmpty && prefs.wrappedValue.sources.isEmpty {
                     Text("No eligible sources are available.").foregroundStyle(.secondary)
                 }
@@ -289,7 +352,7 @@ struct InsightPreferencesView: View {
                     }
                 }
             } label: {
-                Label("Sources and access (\(prefs.wrappedValue.sources.count))", systemImage: "checklist")
+                Label("Sources and access (\(shared))", systemImage: "checklist")
             }
             .accessibilityIdentifier("insights.sources")
             if !connected.isEmpty {
@@ -308,6 +371,10 @@ struct InsightPreferencesView: View {
         } header: {
             Text("What GAIA checks")
         } footer: {
+            if prefs.wrappedValue.sources.isEmpty {
+                Label("No sources selected. GAIA won’t check for updates until you choose a source and save.",
+                      systemImage: "info.circle")
+            }
             Text(model.original?.enabled != true || model.original?.paused == true
                  ? "Save after enabling or resuming to see connected sources. Choose each project and assistant separately. Fresh chats and calls are excluded."
                  : "Choose each source, project and assistant separately. Fresh chats and calls are excluded. Turn a source off and save to revoke access.")
@@ -335,6 +402,10 @@ struct InsightPreferencesView: View {
                     Toggle(name == "commitment" ? "Commitments" : name.replacingOccurrences(of: "_", with: " ").capitalized,
                            isOn: membership(name, in: prefs.categories))
                 }
+            }
+            if prefs.wrappedValue.categories.isEmpty {
+                Label("Select a topic for updates to appear.", systemImage: "info.circle")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
         }
     }
@@ -386,6 +457,7 @@ struct InsightPreferencesView: View {
                 .accessibilityIdentifier("insights.toast")
                 .disabled(!status.allowsNotifications && !prefs.wrappedValue.toast)
             Toggle("Push notifications", isOn: prefs.push)
+                .accessibilityIdentifier("insights.push")
                 .disabled((!status.allowsNotifications || push.availability != .available) && !prefs.wrappedValue.push)
             if status.shadow {
                 Text("Preview only hides your inbox and silences personal delivery. Your delivery choices are kept.")
@@ -393,19 +465,27 @@ struct InsightPreferencesView: View {
             } else if !status.allowsNotifications {
                 Text("This server has paused alerts and push notifications. You can still turn them off.").font(.footnote)
             } else if push.availability == .available && push.authorizationStatus == .denied {
+                Text("Notifications are blocked on this device. Allow them in iOS Settings to receive push alerts here.")
+                    .font(.footnote).foregroundStyle(.secondary)
                 Button("Open iOS notification settings") {
                     if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
                 }
+            } else if push.availability == .loading {
+                Text("Checking push availability…").font(.footnote).foregroundStyle(.secondary)
             } else if push.availability != .available {
                 Text("Push is unavailable on this device. Your inbox still works.").font(.footnote)
+            } else if prefs.wrappedValue.push && push.authorizationStatus == .notDetermined {
+                Text("When you save, iOS will ask permission to send notifications on this device.")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
             Toggle("Offer updates during voice calls", isOn: prefs.voice)
+                .accessibilityIdentifier("insights.voice")
                 .disabled(!status.allowsVoice && !prefs.wrappedValue.voice)
             if !status.shadow && !status.allowsVoice {
                 Text("This server has paused voice offers. You can still turn them off.").font(.footnote)
             }
         } header: {
-            Text("Personal delivery")
+            Text("Delivery channels")
         } footer: {
             Text("Leave these switches off for inbox only. Eligible alerts appear under the bell. Push also notifies your device. In a private call, GAIA can offer an update without reading it aloud.")
         }

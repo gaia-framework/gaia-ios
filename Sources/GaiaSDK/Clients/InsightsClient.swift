@@ -37,6 +37,17 @@ public struct InsightsClient: Sendable {
     }
 
     public func save(_ preferences: InsightPreferences, comparedTo original: InsightPreferences? = nil) async throws -> InsightPreferences {
+        var preferences = preferences
+        if let original, original.reliability == nil { preferences.reliability = nil }
+        if let previous = original?.reliability, var rules = preferences.reliability {
+            // Only write extensions advertised by this deployment. Retain the
+            // previous choice if a caller edited an older set of rules.
+            rules.learnBehavior = previous.learnBehavior.map { rules.learnBehavior ?? $0 }
+            rules.predictiveAlerts = previous.predictiveAlerts.map { rules.predictiveAlerts ?? $0 }
+            preferences.reliability = rules
+        }
+        preferences.reconcileReliability()
+        guard preferences.reliability?.validLimits != false else { throw NetworkError.invalidResponse }
         // Optional Codable fields are otherwise omitted, which would leave a briefing enabled.
         let data = try api.encode(preferences)
         var patch = try api.decode([String: JSONValue].self, from: data)
@@ -199,6 +210,21 @@ public struct InsightsClient: Sendable {
         return run
     }
 
+    public func continuity(scope: InsightScope = .personal) async throws -> InsightContinuity {
+        var query: [URLQueryItem] = []
+        if let project = scope.projectId { query.append(.init(name: "projectId", value: project)) }
+        if let assistant = scope.assistantId { query.append(.init(name: "assistantId", value: assistant)) }
+        let response: InsightContinuity.Response = try await api.requestJSON(root + "/continuity", queryItems: query)
+        return try response.bound(to: scope)
+    }
+
+    /// Sends exactly one owner command. After a conflict, refresh and ask the owner to review again.
+    public func updateContinuity(_ change: InsightContinuityChange, on page: InsightContinuity) async throws -> InsightContinuity {
+        let body = try change.payload(for: page)
+        let response: InsightContinuity.Response = try await api.requestJSON(root + "/continuity", method: .POST, payload: body)
+        return try response.bound(to: page.scope)
+    }
+
     public func catchUp(scope: InsightScope = .personal) async throws -> InsightCatchUp {
         struct Page: Decodable {
             let items: [Insight]
@@ -275,6 +301,43 @@ public struct InsightsClient: Sendable {
         }
         let change = Change(revision: item.revision, action: action.rawValue, until: until?.ISO8601Format())
         return try await api.requestJSON(path(item.id) + "/feedback", method: .POST, payload: change)
+    }
+
+    public func respond(_ action: InsightResponseAction, on item: Insight) async throws -> Insight {
+        guard let delivery = item.delivery else { throw NetworkError.invalidResponse }
+        switch action {
+        case .acknowledge where delivery.acknowledged,
+             .protect where !delivery.canProtect || delivery.protected,
+             .unprotect where !delivery.protected:
+            throw NetworkError.invalidResponse
+        default:
+            return try await response(action.rawValue, on: item)
+        }
+    }
+
+    /// Use only after associating an authenticated notification with the current user and alert.
+    public func reportReceipt(notificationId: String, on item: Insight) async throws -> Insight {
+        guard let id = UUID(uuidString: notificationId),
+              let latest = item.delivery?.notificationId, UUID(uuidString: latest) == id else {
+            throw NetworkError.invalidResponse
+        }
+        return try await response("received", on: item, notificationId: latest)
+    }
+
+    private func response(_ action: String, on item: Insight, notificationId: String? = nil) async throws -> Insight {
+        struct Response: Encodable {
+            let action: String
+            let revision: Int
+            let notificationId: String?
+        }
+        guard item.state == "active" else { throw NetworkError.invalidResponse }
+        let payload = Response(action: action, revision: item.revision, notificationId: notificationId)
+        let result: Insight = try await api.requestJSON(path(item.id) + "/response", method: .POST, payload: payload)
+        guard result.id == item.id, result.revision >= item.revision,
+              result.projectId == item.projectId, result.assistantId == item.assistantId else {
+            throw NetworkError.invalidResponse
+        }
+        return result
     }
 
     public func refresh(scope: InsightScope = .personal) async throws -> Int {

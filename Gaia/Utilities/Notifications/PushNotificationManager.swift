@@ -220,6 +220,34 @@ extension Notification.Name {
     static let gaiaPushNotificationOpened = Notification.Name("gaia.push.notification.opened")
 }
 
+/// An APNs tap can precede the first scene. Retain only one short-lived,
+/// validated destination in memory, bound to the server and account at receipt.
+final class InsightPushHandoff: @unchecked Sendable {
+    static let shared = InsightPushHandoff()
+    static let key = "gaia.insight.tap"
+    private let lock = NSLock()
+    private var pending: (target: AppRouter.InsightDestination, expires: ContinuousClock.Instant)?
+
+    func capture(_ info: [AnyHashable: Any], frontend: URL?,
+                 now: ContinuousClock.Instant = .now) -> UUID? {
+        guard let link = info[PushNotificationManager.notificationURLUserInfoKey] as? String,
+              let id = info[PushNotificationManager.notificationIdUserInfoKey] as? String,
+              !id.isEmpty, id.utf8.count <= 128,
+              var target = AppRouter.insightDestination(link, frontend: frontend) else { return nil }
+        target.pushNotificationID = id
+        lock.withLock { pending = (target, now.advanced(by: .seconds(120))) }
+        return target.request
+    }
+
+    func take(_ request: UUID? = nil, now: ContinuousClock.Instant = .now) -> AppRouter.InsightDestination? {
+        lock.withLock {
+            guard let value = pending, request == nil || request == value.target.request else { return nil }
+            pending = nil
+            return now < value.expires ? value.target : nil
+        }
+    }
+}
+
 final class AppNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
     static let shared = AppNotificationDelegate()
 
@@ -243,17 +271,17 @@ final class AppNotificationDelegate: NSObject, UNUserNotificationCenterDelegate 
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        postNotificationEvent(
-            name: .gaiaPushNotificationOpened,
-            userInfo: response.notification.request.content.userInfo
-        )
-        completionHandler()
-    }
-
-    private func postNotificationEvent(name: Notification.Name, userInfo: [AnyHashable: Any]) {
-        let normalizedUserInfo = Self.normalizedUserInfo(from: userInfo)
-
-        NotificationCenter.default.post(name: name, object: nil, userInfo: normalizedUserInfo)
+        defer { completionHandler() }
+        guard response.actionIdentifier != UNNotificationDismissActionIdentifier else { return }
+        var info = Self.normalizedUserInfo(from: response.notification.request.content.userInfo)
+        info.removeValue(forKey: InsightPushHandoff.key)
+        if let link = info[PushNotificationManager.notificationURLUserInfoKey] as? String,
+           AppRouter.isInsightLink(link) {
+            guard let request = InsightPushHandoff.shared.capture(info, frontend: ServerProfile.current?.frontend)
+            else { return }
+            info[InsightPushHandoff.key] = request
+        }
+        NotificationCenter.default.post(name: .gaiaPushNotificationOpened, object: nil, userInfo: info)
     }
 
     nonisolated static func normalizedUserInfo(from userInfo: [AnyHashable: Any]) -> [AnyHashable: Any] {

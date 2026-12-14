@@ -489,9 +489,19 @@ struct GaiaTabShellView: View {
             }
         }
         guard !Task.isCancelled, destination.isCurrent, appRouter.insightRequest == destination else { return }
+        var resolved = destination
+        if let id = destination.id, let item = try? await services.insights.detail(id),
+           item.id == id, item.assistantId == nil {
+            guard !Task.isCancelled, destination.isCurrent, appRouter.insightRequest == destination else { return }
+            resolved.projectID = item.projectId
+            if let notificationID = destination.pushNotificationID ?? destination.inboxNotificationID {
+                appSession.recordInsightReceipt(notificationID, item: item, target: destination)
+            }
+        }
+        guard !Task.isCancelled, destination.isCurrent, appRouter.insightRequest == destination else { return }
         selectedTab = .more
         preferredCompactColumn = .detail
-        morePath = [.insights(destination)]
+        morePath = [.insights(resolved)]
     }
 
     private func handlePendingConversationNavigation() {

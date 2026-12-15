@@ -116,6 +116,26 @@ private actor VoiceIdentityReceiver {
 #endif
 
 final class LiveVoiceTests: XCTestCase {
+    func testCompanionCaptionDelayTracksLateCorrectionsAndReply() {
+        func line(_ index: Int, _ speaker: String, partial: Bool = false) -> VoiceCaption {
+            VoiceCaption(id: String(index), messageId: "message", sessionId: "call", epoch: 1,
+                         speaker: speaker, index: index, revision: 1, text: "text",
+                         startMs: 10, endMs: 20, partial: partial)
+        }
+        var state = LiveVoiceState(sessionId: "call", epoch: 1)
+        let draft = line(1, "user", partial: true)
+        let final = line(1, "user")
+        state.captions = [draft]
+        XCTAssertNil(state.companionDelay(for: draft, after: nil))
+        XCTAssertEqual(state.companionDelay(for: final, after: nil), 350)
+        state.captions.append(line(2, "assistant"))
+        XCTAssertEqual(state.companionDelay(for: draft, after: nil), 250)
+        XCTAssertEqual(state.companionDelay(for: final, after: nil), 0)
+        XCTAssertNil(state.companionDelay(for: final, after: 1))
+        state.captions.append(line(3, "user"))
+        XCTAssertNil(state.companionDelay(for: final, after: nil))
+    }
+
     func testCompanionUsesOnlyNewCaptionsFromCurrentCallAndEpoch() {
         func caption(_ session: String, _ epoch: Int, _ index: Int) -> VoiceCaption {
             VoiceCaption(id: "\(session)-\(epoch)-\(index)", messageId: "message", sessionId: session,

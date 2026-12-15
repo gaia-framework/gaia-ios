@@ -111,7 +111,7 @@ struct InsightsView: View {
                 } else if let prefs = model.preferences {
                     if prefs.enabled { policy(prefs) }
                     if model.mayOpenDetail {
-                        rows
+                        Section { rows }
                     }
                 } else if model.loading {
                     ProgressView("Checking insights…")
@@ -224,6 +224,7 @@ struct InsightsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: 5, leading: 20, bottom: 5, trailing: 20))
     }
 
     @ViewBuilder private var scopePickers: some View {
@@ -366,7 +367,7 @@ struct InsightRow: View {
                 .foregroundStyle(Color.gaiaAccentBlue)
                 Text(item.title).font(.headline).foregroundStyle(.primary)
                 if item.delivery?.protected == true {
-                    Label("Always remind me", systemImage: "bell.badge").font(.footnote)
+                    Label("Deadline protected", systemImage: "bell.badge").font(.footnote)
                 }
                 Text(item.summary).lineLimit(typeSize.isAccessibilitySize ? nil : 3).foregroundStyle(.secondary)
                 Text(item.why).font(.subheadline).lineLimit(typeSize.isAccessibilitySize ? nil : 2)

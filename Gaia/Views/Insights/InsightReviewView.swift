@@ -85,7 +85,7 @@ struct InsightReviewView: View {
                 Label(destination, systemImage: "person.crop.circle").font(.subheadline.weight(.medium))
                 if let lastVisit = page.lastVisitAt {
                     Text("New or changed since \(InsightClock.display(lastVisit))")
-                } else if !typeSize.isAccessibilitySize {
+                } else {
                     Text("Your first review includes current updates in this inbox.")
                 }
                 Text("Checked \(InsightClock.display(page.asOf))").font(.footnote).foregroundStyle(.secondary)

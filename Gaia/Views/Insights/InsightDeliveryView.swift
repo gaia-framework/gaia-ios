@@ -18,16 +18,17 @@ struct InsightDeliveryView: View {
     @ObservedObject var model: InsightDetailModel
     @EnvironmentObject private var session: AppSessionStore
     @State private var confirmingProtection = false
+    @State private var confirmingSilence = false
 
     var body: some View {
         Section {
-            LabeledContent("Status", value: stage(delivery.stage))
+            LabeledContent("Status", value: delivery.statusLabel)
                 .accessibilityIdentifier("insights.delivery.stage")
             if !delivery.events.isEmpty {
                 DisclosureGroup {
-                    ForEach(Array(delivery.events.enumerated()), id: \.offset) { _, event in
+                    ForEach(Array(delivery.timeline.enumerated()), id: \.offset) { _, event in
                         VStack(alignment: .leading, spacing: 5) {
-                            Text(stage(event.stage)).font(.subheadline.weight(.medium))
+                            Text(InsightDelivery.stageLabel(event.stage)).font(.subheadline.weight(.medium))
                             if !event.detail.isEmpty { Text(verbatim: event.detail).font(.subheadline) }
                             Text(InsightClock.display(event.at)).font(.footnote).foregroundStyle(.secondary)
                         }
@@ -44,9 +45,18 @@ struct InsightDeliveryView: View {
             }
             if delivery.acknowledged {
                 Label("Acknowledged", systemImage: "checkmark.circle.fill")
+            } else if item.state == "active" && delivery.attempts == 0 {
+                Button("Stop alerts for this update", systemImage: "bell.slash") { confirmingSilence = true }
+                    .accessibilityIdentifier("insights.acknowledge")
+                    .alert("Stop alerts for this update?", isPresented: $confirmingSilence) {
+                        Button("Stop alerts", role: .destructive) { respond(.acknowledge) }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("This marks the update acknowledged across your devices. It stays in your inbox. Any scheduled task stays active.")
+                    }
             } else if item.state == "active" {
                 Button("Acknowledge", systemImage: "checkmark.circle") { respond(.acknowledge) }
-                    .accessibilityHint("Stop follow-up alerts and keep this insight in your inbox")
+                    .accessibilityHint("Stop follow-up alerts across your devices and keep this insight in your inbox")
                     .accessibilityIdentifier("insights.acknowledge")
             }
             if item.state == "active" {
@@ -56,8 +66,8 @@ struct InsightDeliveryView: View {
         } header: {
             Text("Alert delivery")
         } footer: {
-            if item.state == "active", !delivery.acknowledged {
-                Text("Acknowledge to stop follow-ups. This keeps the insight in your inbox.")
+            if item.state == "active", !delivery.acknowledged, delivery.attempts > 0 {
+                Text("Acknowledging stops follow-ups across your devices and keeps this update in your inbox.")
             }
         }
     }
@@ -68,16 +78,16 @@ struct InsightDeliveryView: View {
                 .font(.footnote).foregroundStyle(.secondary)
         }
         if delivery.protected {
-            Button("Turn off Always remind me", systemImage: "bell.slash") { respond(.unprotect) }
+            Button("Remove deadline protection", systemImage: "bell.slash") { respond(.unprotect) }
                 .accessibilityIdentifier("insights.unprotect")
         } else if delivery.canProtect && item.assistantId == nil {
-            Button("Always remind me", systemImage: "bell.badge") { confirmingProtection = true }
+            Button("Protect this deadline", systemImage: "bell.badge") { confirmingProtection = true }
                 .accessibilityIdentifier("insights.protect")
-                .alert("Always remind me about this?", isPresented: $confirmingProtection) {
-                    Button("Always remind me") { respond(.protect) }
+                .alert("Protect this deadline?", isPresented: $confirmingProtection) {
+                    Button("Protect deadline") { respond(.protect) }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text("Give this deadline critical priority and request a due alert under your existing rules and daily limit. This resets acknowledgment and won’t create a task." + (model.deliveryHint.map { "\n\n" + $0 } ?? ""))
+                    Text("GAIA can alert you as the deadline approaches, even if you’ve read the update. Quiet hours and alert limits still apply. This won’t create a task." + (model.deliveryHint.map { "\n\n" + $0 } ?? ""))
                 }
         }
     }
@@ -127,8 +137,34 @@ struct InsightDeliveryView: View {
         }
     }
 
-    private func stage(_ key: String) -> String {
+    private func respond(_ action: InsightResponseAction) {
+        let revision = item.revision
+        Task {
+            if await model.respondToDelivery(action, revision: revision) { session.invalidateInsights() }
+        }
+    }
+}
+
+extension InsightDelivery {
+    var statusLabel: String { Self.stageLabel(stage) }
+
+    // Rechecking a source can move its timestamp past actions already in the history.
+    var timeline: [Event] {
+        events.sorted {
+            (InsightClock.date($0.at) ?? .distantFuture) < (InsightClock.date($1.at) ?? .distantFuture)
+        }
+    }
+
+    static func stageLabel(_ key: String) -> String {
         switch key {
+        case "detected": "Added to inbox"
+        case "verified": "Source checked"
+        case "protected": "Deadline protected"
+        case "unprotected": "Protection removed"
+        case "pending": "Preparing reminder"
+        case "scheduled": "Reminder scheduled"
+        case "completed": "Reminder completed"
+        case "uncertain": "Check Scheduled Tasks"
         case "received": "Received on a device"
         case "accepted": "Accepted by push provider"
         case "created": "In-app notification created"
@@ -138,13 +174,6 @@ struct InsightDeliveryView: View {
         case "voice_offered": "Offered during a call"
         case "acknowledged": "Acknowledged"
         default: key.replacingOccurrences(of: "_", with: " ").capitalized
-        }
-    }
-
-    private func respond(_ action: InsightResponseAction) {
-        let revision = item.revision
-        Task {
-            if await model.respondToDelivery(action, revision: revision) { session.invalidateInsights() }
         }
     }
 }

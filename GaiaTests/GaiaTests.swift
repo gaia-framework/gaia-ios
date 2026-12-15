@@ -460,6 +460,22 @@ final class InsightNavigationTests: XCTestCase {
                           session: URLSession(configuration: config)) { _ in "fixture" }.insights
     }
 
+    @MainActor func testSwitchingServersInvalidatesPrivateViewsEvenBeforeCredentialRotation() throws {
+        let previous = UserDefaults.standard.data(forKey: ServerProfile.storageKey)
+        defer { UserDefaults.standard.set(previous, forKey: ServerProfile.storageKey) }
+        let client = reviewAPI()
+        let first = try XCTUnwrap(URL(string: "https://review.example.test"))
+        try ServerProfile(issuer: first, frontend: first, api: first.appending(path: "api/v1")).save()
+        let settings = InsightPreferencesModel(api: client)
+        let review = InsightReviewModel(api: client, scope: .personal, kind: .catchUp)
+        XCTAssertTrue(settings.isCurrent)
+        XCTAssertTrue(review.isCurrent)
+        let second = try XCTUnwrap(URL(string: "https://other.example.test"))
+        try ServerProfile(issuer: second, frontend: second, api: second.appending(path: "api/v1")).save()
+        XCTAssertFalse(settings.isCurrent)
+        XCTAssertFalse(review.isCurrent)
+    }
+
     @MainActor func testDeliveryResponsesRequireTheDisplayedRevisionScopeAndConsent() async throws {
         let writes = RequestCounter()
         let learned = RequestCounter()
@@ -789,6 +805,23 @@ final class InsightNavigationTests: XCTestCase {
             XCTAssertNil(AppRouter.insightDestination(target, frontend: frontend))
         }
         XCTAssertNil(AppRouter.insightDestination("/insights/a", frontend: nil))
+    }
+
+    func testDeliveryTimelineSeparatesEvidenceChecksFromReceiptAndSortsActualInstants() throws {
+        let data = Data(#"""
+        {"stage":"verified","attempts":0,"acknowledged":false,"protected":false,"canProtect":true,
+         "events":[{"stage":"verified","at":"2026-12-15T17:00:00.000Z","detail":"Source checked"},
+                   {"stage":"detected","at":"2026-12-15T18:30:00+02:00","detail":"Added to inbox"}]}
+        """#.utf8)
+        let delivery = try JSONDecoder().decode(InsightDelivery.self, from: data)
+        XCTAssertEqual(delivery.timeline.map(\.stage), ["detected", "verified"])
+        XCTAssertEqual(delivery.statusLabel, "Source checked")
+        XCTAssertNotEqual(InsightDelivery.stageLabel("accepted"), InsightDelivery.stageLabel("received"))
+        let due = try XCTUnwrap(InsightClock.date(delivery.events[0].at))
+        let utc = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let eastern = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        XCTAssertTrue(InsightClock.zoned(due, in: utc).hasSuffix(" · UTC"))
+        XCTAssertTrue(InsightClock.zoned(due, in: eastern).hasSuffix(" · America/New_York"))
     }
 
     func testExpiryUsesServerTimeAndRejectsUnknownTimestamps() throws {

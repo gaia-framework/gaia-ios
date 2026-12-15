@@ -198,12 +198,17 @@ struct InsightDetailView: View {
         }
         Section("Why now?") {
             Text(item.why)
+            if let due = item.confirmedDueAt.flatMap(InsightClock.date) {
+                LabeledContent("Deadline", value: InsightClock.zoned(due, in: model.reminderZone ?? .current))
+            }
             if let note = item.planningNote, !note.isEmpty {
                 Label { Text(verbatim: note) } icon: { Image(systemName: "calendar.badge.clock") }
                     .accessibilityIdentifier("insights.planning.note")
             }
             LabeledContent("Last verified", value: InsightClock.display(item.verifiedAt))
-            LabeledContent("Expires", value: InsightClock.display(item.expiresAt))
+            if let expiry = InsightClock.date(item.expiresAt) {
+                LabeledContent("Insight expires", value: InsightClock.zoned(expiry, in: model.reminderZone ?? .current))
+            }
         }
     }
 
@@ -352,7 +357,7 @@ private struct InsightReminderOptions: View {
                     let now = clock.now
                     let last = min(deadline ?? .distantFuture, now.addingTimeInterval(365 * 86400))
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(deadline.map { "Due \(InsightClock.display($0, in: zone)) · \(zone.identifier)" }
+                        Text(deadline.map { "Due \(InsightClock.zoned($0, in: zone))" }
                              ?? "No confirmed deadline · \(zone.identifier)")
                             .font(.subheadline.weight(.medium))
                         ForEach(InsightReminderTiming.allCases.filter { !$0.requiresDeadline || deadline != nil },
@@ -379,7 +384,7 @@ private struct InsightReminderOptions: View {
                                 .environment(\.timeZone, zone)
                         }
                         if let date = selected?.reminderDate(now: now, due: deadline, timeZone: zone, custom: custom) {
-                            Text(InsightClock.display(date, in: zone) + " · " + zone.identifier)
+                            Text(InsightClock.zoned(date, in: zone))
                                 .font(.subheadline.weight(.medium))
                         } else {
                             Text("Choose a future time within one year and no later than any confirmed deadline.")

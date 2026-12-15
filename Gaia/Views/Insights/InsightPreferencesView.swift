@@ -597,6 +597,11 @@ struct InsightPreferencesView: View {
 }
 
 extension InsightClock {
+    static func zoned(_ date: Date, in zone: TimeZone) -> String {
+        let name = zone.identifier == "GMT" ? "UTC" : zone.identifier
+        return display(date, in: zone) + " · " + name
+    }
+
     static func display(_ date: Date, in zone: TimeZone) -> String {
         var style = Date.FormatStyle(date: .abbreviated, time: .shortened)
         style.timeZone = zone

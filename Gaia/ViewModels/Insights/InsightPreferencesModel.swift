@@ -14,13 +14,14 @@ final class InsightPreferencesModel: ObservableObject {
     @Published var draft: InsightPreferences?
     let api: InsightsClient
     private let authority = OAuthCredentialState.shared.currentAuthority
+    private let profile = ServerProfile.current
     private var generation = UUID()
 
     init(api: InsightsClient) {
         self.api = api
     }
 
-    var isCurrent: Bool { authority == OAuthCredentialState.shared.currentAuthority }
+    var isCurrent: Bool { authority == OAuthCredentialState.shared.currentAuthority && profile == ServerProfile.current }
     var changed: Bool { draft != original }
 
     func clear() {

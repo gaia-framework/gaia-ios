@@ -63,6 +63,7 @@ final class InsightReviewModel: ObservableObject {
     let kind: InsightReviewKind
     private let api: InsightsClient
     private let authority = OAuthCredentialState.shared.currentAuthority
+    private let profile = ServerProfile.current
     private var generation = UUID()
     private var clock: InsightClock?
     @Published private(set) var status: InsightsStatus?
@@ -85,7 +86,7 @@ final class InsightReviewModel: ObservableObject {
         self.kind = kind
     }
 
-    var isCurrent: Bool { authority == OAuthCredentialState.shared.currentAuthority }
+    var isCurrent: Bool { authority == OAuthCredentialState.shared.currentAuthority && profile == ServerProfile.current }
     var canCompare: Bool { !busy && draft != nil && saved != draft && simulated != draft }
     var comparison: InsightQuietReport.Simulation? { draft == simulated ? report?.preview : nil }
     var canReview: Bool {

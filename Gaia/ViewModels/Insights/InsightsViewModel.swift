@@ -79,6 +79,7 @@ final class InsightsViewModel: ObservableObject {
     @Published var historyPreview: InsightHistoryPreview?
     private(set) var historyClock: InsightClock?
     private let authority = OAuthCredentialState.shared.currentAuthority
+    private let profile = ServerProfile.current
     private let services: ServiceBundle
     private var generation = UUID()
 
@@ -87,7 +88,7 @@ final class InsightsViewModel: ObservableObject {
         query = Query(scope: scope, tab: briefing ? .briefing : .inbox)
     }
 
-    var isCurrent: Bool { authority == OAuthCredentialState.shared.currentAuthority }
+    var isCurrent: Bool { authority == OAuthCredentialState.shared.currentAuthority && profile == ServerProfile.current }
     var destinationName: String {
         let project = query.scope.projectId.map { id in projects.first { $0.id == id }?.name ?? "Selected project" }
         let assistant = query.scope.assistantId.map { id in assistants.first { $0.id == id }?.name ?? "Selected assistant" }

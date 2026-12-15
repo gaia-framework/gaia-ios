@@ -49,6 +49,8 @@ struct VoiceCompanion: View {
     @State private var ready = false
     @State private var captionBoundary: Int?
     @State private var firstTypedIndex = 0
+    @State private var captionDeadline: ContinuousClock.Instant?
+    @State private var userTurn = 0
     @State private var pendingTyped: (id: String, deadline: ContinuousClock.Instant)?
 
     init(_ manager: VoiceSessionManager) {
@@ -66,14 +68,22 @@ struct VoiceCompanion: View {
         let speaking = manager.isAssistantSpeaking
         let raw = speaking ? manager.assistantAudioLevel : manager.isMuted ? 0 : manager.smoothedAudioLevel
         let level = raw.isFinite ? (min(1, max(0, Double(raw))) * 32).rounded() / 32 : 0
-        return CompanionFrame(phase: speaking ? .speaking : manager.isMuted ? .idle : .attend,
-                              level: level, style: center.prefs.style, interrupt: state.playbackInterruptions,
+        // A quiet breath after a reply must not interrupt the remaining beats.
+        let attending = !manager.isMuted && state.captions.last?.speaker != "assistant"
+        return CompanionFrame(phase: speaking ? .speaking : attending ? .attend : .idle,
+                              level: level, style: center.prefs.style, interrupt: state.playbackInterruptions &+ userTurn,
                               moodReset: state.epoch, direction: ready ? director.direction : nil, cueId: director.cue)
     }
 
     private var caption: VoiceCaption? {
         guard motion else { return nil }
         return state.captions.last { $0.speaker == "user" && state.acceptsCompanionCaption($0, after: captionBoundary) }
+    }
+
+    private var replyingTo: String? {
+        guard let caption, let last = state.captions.last, last.speaker == "assistant",
+              last.index > caption.index, state.acceptsCompanionCaption(last, after: captionBoundary) else { return nil }
+        return caption.id
     }
 
     private var activity: CompanionWork? {
@@ -95,7 +105,7 @@ struct VoiceCompanion: View {
                 markCurrentTurn()
             }
             .onChange(of: state.playbackInterruptions) { _, _ in
-                pendingTyped = nil
+                markCurrentTurn()
                 director.cancel()
             }
             .onChange(of: center.prefs.personalize) { _, _ in
@@ -107,24 +117,45 @@ struct VoiceCompanion: View {
                 if !active { director.cancel(clear: true) }
             }
             .onChange(of: ready) { _, active in
-                guard active else { director.cancel(); return }
+                guard active else {
+                    director.cancel()
+                    captionDeadline = nil
+                    return
+                }
                 if let pending = pendingTyped {
                     pendingTyped = nil
                     guard ContinuousClock.now < pending.deadline,
                           let input = state.typedInputs.last, input.messageId == pending.id else { return }
                     directTyped(input)
-                } else { directCaption() }
+                } else if let deadline = captionDeadline {
+                    captionDeadline = nil
+                    if ContinuousClock.now < deadline { directCaption() }
+                    else { captionBoundary = state.companionCaptionBoundary }
+                }
             }
-            .onChange(of: caption) { _, latest in
-                if latest != nil { pendingTyped = nil }
+            .onChange(of: caption) { previous, latest in
+                guard let latest else { return }
+                if previous?.id != latest.id {
+                    userTurn &+= 1
+                    director.cancel()
+                }
+                pendingTyped = nil
+                captionDeadline = ready ? nil : ContinuousClock.now + .milliseconds(2400)
                 directCaption()
+            }
+            .onChange(of: replyingTo) { _, turn in
+                if turn != nil { directCaption() }
             }
             .onChange(of: state.typedInputs.last) { _, input in
                 guard motion, manager.usesLive, manager.isSessionCreated,
                       let input, state.typedInputs.count > firstTypedIndex, !input.text.isEmpty else { return }
+                userTurn &+= 1
+                director.cancel()
+                captionBoundary = state.companionCaptionBoundary
+                captionDeadline = nil
                 // Keep only the id of the newest typed turn during WebKit startup.
                 if ready { directTyped(input) }
-                else { pendingTyped = (input.messageId, ContinuousClock.now + .seconds(3)) }
+                else { pendingTyped = (input.messageId, ContinuousClock.now + .milliseconds(2400)) }
             }
             .onChange(of: activity) { _, work in
                 guard let session, let work else { return }
@@ -137,6 +168,7 @@ struct VoiceCompanion: View {
     private func markCurrentTurn() {
         captionBoundary = state.companionCaptionBoundary
         firstTypedIndex = state.typedInputs.count
+        captionDeadline = nil
         pendingTyped = nil
     }
 
@@ -147,14 +179,15 @@ struct VoiceCompanion: View {
     }
 
     private func directCaption() {
-        guard let session, let caption, !caption.partial, !caption.text.isEmpty else { return }
+        guard let session, let caption,
+              let delay = state.companionDelay(for: caption, after: captionBoundary) else { return }
         let lines = state.captions.filter {
-            !$0.partial && state.acceptsCompanionCaption($0, after: captionBoundary) && $0.index <= caption.index
+            (!$0.partial || $0.id == caption.id) && state.acceptsCompanionCaption($0, after: captionBoundary) && $0.index <= caption.index
         }.suffix(4).compactMap { row -> CompanionLine? in
             guard let speaker = CompanionLine.Speaker(rawValue: row.speaker) else { return nil }
             return CompanionLine(speaker: speaker, text: row.text)
         }
         director.direct(.voice(session: session, captions: lines, personalize: center.prefs.personalize),
-                        key: "voice:\(state.epoch):\(caption.id)", center: center, delay: 170)
+                        key: "voice:\(state.epoch):\(caption.id)", center: center, delay: delay)
     }
 }

@@ -1,6 +1,7 @@
 import GaiaSDK
 import SwiftUI
 import WebKit
+import OSLog
 
 struct CompanionFrame: Encodable, Equatable {
     enum Phase: String, Encodable { case idle, attend, busy, speaking }
@@ -64,9 +65,7 @@ private struct CompanionWebView: UIViewRepresentable {
         view.scrollView.isScrollEnabled = false
         view.isUserInteractionEnabled = false
         view.navigationDelegate = context.coordinator
-        if let url = Coordinator.entry {
-            view.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
-        }
+        context.coordinator.start(view)
         return view
     }
 
@@ -75,7 +74,7 @@ private struct CompanionWebView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
-        coordinator.poll?.cancel()
+        coordinator.stop()
         view.navigationDelegate = nil
         view.stopLoading()
         view.evaluateJavaScript("window.gaiaCompanion?.dispose()", completionHandler: nil)
@@ -85,9 +84,50 @@ private struct CompanionWebView: UIViewRepresentable {
         static let entry = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "CompanionRenderer")
         private let ready: Binding<Bool>
         private var loaded = false
+        private var warming = false
         private var last: CompanionFrame?
         private var pending: CompanionFrame?
-        var poll: Task<Void, Never>?
+        private var poll: Task<Void, Never>?
+        private var timeout: Task<Void, Never>?
+        private var retried = false
+        private let log = Logger(subsystem: "com.gaiaframework.gaia", category: "Companion")
+
+        func stop() {
+            poll?.cancel()
+            timeout?.cancel()
+        }
+
+        func start(_ view: WKWebView) {
+            guard let url = Self.entry else { return }
+            warming = false
+            view.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+            armTimeout(view, after: .seconds(12))
+        }
+
+        private func armTimeout(_ view: WKWebView, after duration: Duration) {
+            timeout?.cancel()
+            timeout = Task { [weak self, weak view] in
+                try? await Task.sleep(for: duration)
+                guard !Task.isCancelled, let self, let view, !loaded else { return }
+                recover(view)
+            }
+        }
+
+        private func recover(_ view: WKWebView, retry: Bool = true) {
+            stop()
+            loaded = false
+            last = nil
+            ready.wrappedValue = false
+            view.stopLoading()
+            view.evaluateJavaScript("window.gaiaCompanion?.dispose()", completionHandler: nil)
+            guard retry, !retried else {
+                log.debug("Renderer using still fallback")
+                return
+            }
+            log.debug("Retrying renderer startup")
+            retried = true
+            start(view)
+        }
 
         init(ready: Binding<Bool>) { self.ready = ready }
 
@@ -100,33 +140,43 @@ private struct CompanionWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             poll?.cancel()
             poll = Task { [weak self, weak webView] in
-                for _ in 0..<80 {
+                while !Task.isCancelled {
                     guard !Task.isCancelled, let self, let webView else { return }
                     let value = try? await webView.evaluateJavaScript("window.gaiaCompanion?.status()")
                     guard !Task.isCancelled else { return }
+                    // The page is responsive. Allow a single graphics warm-up
+                    // window, with no extension on subsequent polls.
+                    if !warming, value as? String == "loading" {
+                        warming = true
+                        armTimeout(webView, after: .seconds(30))
+                    }
                     if value as? String == "ready" {
+                        timeout?.cancel()
+                        log.debug("First frame ready")
                         loaded = true
                         ready.wrappedValue = true
                         if let pending { push(pending, to: webView) }
                         return
                     }
-                    if value as? String == "failed" || value as? String == "still" { break }
+                    if let status = value as? String, status == "failed" || status == "still" {
+                        recover(webView, retry: status == "failed")
+                        return
+                    }
                     try? await Task.sleep(for: .milliseconds(200))
                 }
-                guard !Task.isCancelled else { return }
-                webView?.evaluateJavaScript("window.gaiaCompanion?.dispose()", completionHandler: nil)
             }
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            poll?.cancel()
-            loaded = false
-            ready.wrappedValue = false
+            recover(webView)
         }
 
         func push(_ frame: CompanionFrame, to view: WKWebView) {
             pending = frame
             guard loaded, last != frame, let json = try? JSONEncoder().encode(frame) else { return }
+            if frame.direction != nil, last?.cueId != frame.cueId {
+                log.debug("Forwarding validated direction to renderer")
+            }
             last = frame
             let source = "window.gaiaCompanion.update(\(String(decoding: json, as: UTF8.self)))"
             view.evaluateJavaScript(source, completionHandler: nil)

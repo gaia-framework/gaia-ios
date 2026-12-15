@@ -172,6 +172,20 @@ final class InsightsTests: XCTestCase {
         XCTAssertNil(cleared.focusUntil)
     }
 
+    func testRevocationOmitsUnchangedUnsupportedTimeZone() async throws {
+        var original = try await api.preferences()
+        original.enabled = true
+        original.sources = ["memory"]
+        original.timeZone = "Legacy/Unknown"
+        var revoked = original
+        revoked.sources = []
+        let sourcesOnly = try await api.save(revoked, comparedTo: original)
+        XCTAssertTrue(sourcesOnly.sources.isEmpty)
+        revoked.enabled = false
+        let disabled = try await api.save(revoked, comparedTo: original)
+        XCTAssertFalse(disabled.enabled)
+    }
+
     func testPreferencesRejectUnknownAndFixedOffsetZonesBeforeSaving() async throws {
         let original = try await api.preferences()
         for invalid in ["", "America/Unknown", "EST", "+07:00", "GMT+01"] {
@@ -877,6 +891,9 @@ private final class InsightTransport: URLProtocol {
                 XCTAssertEqual(body["dailyModelLimit"] as? Int, 0)
             } else if body["semantic"] != nil {
                 XCTAssertEqual(Set(body.keys), ["revision", "semantic"])
+            } else if let sources = body["sources"] as? [String], sources.isEmpty {
+                XCTAssertNil(body["timeZone"])
+                XCTAssertEqual(Set(body.keys), body["enabled"] == nil ? ["revision", "sources"] : ["revision", "sources", "enabled"])
             } else {
                 XCTAssertEqual(Set(body.keys), ["revision", "enabled", "sources", "briefingTime"])
                 XCTAssertTrue(body["briefingTime"] is NSNull)

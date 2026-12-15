@@ -34,8 +34,9 @@ final class InsightBriefingTests: XCTestCase {
         try await fixture.wait(for: 1)
         fixture.speaker.finish?()
         fixture.offer.answer(accept: false, state: fixture.state)
-        try await Task.sleep(for: .milliseconds(100))
+        for _ in 0..<100 where fixture.speaker.finish != nil { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(fixture.speaker.phrases.count, 1)
+        XCTAssertNil(fixture.speaker.finish, "Declining must release the active offer")
         fixture.start(fresh: false)
         try await fixture.wait(for: 2)
         fixture.speaker.finish?()
@@ -83,6 +84,26 @@ final class InsightBriefingTests: XCTestCase {
         fixture.poll(1)
         try await fixture.wait(for: 2)
         XCTAssertEqual(fixture.speaker.phrases.last, "Release ready for review.")
+        fixture.offer.stop()
+    }
+
+    @MainActor
+    func testPollingImmediatelyAfterApprovalDoesNotShortenQuietTime() async throws {
+        let fixture = BriefingFixture()
+        fixture.start(fresh: false)
+        try await fixture.wait(for: 1)
+        fixture.speaker.finish?()
+        fixture.sendApproval("Read my")
+        fixture.poll(3)
+        fixture.extendApproval()
+        fixture.poll(1, step: .zero)
+        fixture.poll(7)
+        XCTAssertTrue(fixture.ready, "Eight samples can arrive in only 1.75 seconds")
+        fixture.poll(1, step: .milliseconds(249))
+        XCTAssertTrue(fixture.ready)
+        fixture.poll(1, step: .milliseconds(1))
+        try await fixture.wait(for: 2)
+        XCTAssertFalse(fixture.ready)
         fixture.offer.stop()
     }
 
@@ -187,7 +208,8 @@ private final class BriefingFixture {
     }
 
     let speaker = Speaker()
-    lazy var offer = InsightVoiceOffer(output: speaker)
+    private var now = ContinuousClock.Instant.now
+    lazy var offer = InsightVoiceOffer(output: speaker, now: { [weak self] in self?.now ?? .now })
     var state = LiveVoiceState(connection: .active, sessionId: "live", conversationId: "existing", epoch: 3)
     var ready = false
     private let conversations = VoiceConversationFixture()
@@ -205,8 +227,9 @@ private final class BriefingFixture {
         poll(8)
     }
 
-    func poll(_ times: Int) {
+    func poll(_ times: Int, step: Duration = .milliseconds(250)) {
         for _ in 0..<times {
+            now = now.advanced(by: step)
             offer.tick(state, source: source) { [weak self] offered, count in
                 if offered { XCTAssertEqual(count, 2) }
                 self?.ready = offered

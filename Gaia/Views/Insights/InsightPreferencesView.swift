@@ -487,7 +487,10 @@ struct InsightPreferencesView: View {
         } header: {
             Text("Delivery channels")
         } footer: {
-            Text("Leave these switches off for inbox only. Eligible alerts appear under the bell. Push also notifies your device. Private calls can offer updates. To hear details after confirmation, enable Spoken briefings in Goals, situations & learning.")
+            Text("Leave these switches off for inbox only. Eligible alerts appear under the bell. Push also notifies your device.")
+            if status.allowsVoice && status.continuityEnabled == true {
+                Text("To hear details after confirmation in private calls, enable Spoken briefings in Goals, situations & learning.")
+            }
         }
     }
 

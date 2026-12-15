@@ -415,11 +415,13 @@ struct InsightContinuityView: View {
                 .accessibilityHint(help)
             }
             if let spoken = page.spokenBriefings {
+                let requirement = InsightContinuityModel.spokenRequirement(serverAllowsVoice: model.serverAllowsVoice,
+                                                                           ownerAllowsVoice: preferences.voice)
                 option("Spoken briefings", id: "spoken", enabled: spoken,
                        help: "When GAIA offers an update in a private call, say “Read my briefing” or tap Read aloud. Fresh calls are excluded.",
-                       requirement: preferences.voice ? nil : "Turn on Offer updates during voice calls in Sources and delivery first.",
+                       requirement: requirement,
                        revision: page.revision) { .settings(spokenBriefings: $0) }
-                if spoken, preferences.voice, let length = page.briefingLength {
+                if spoken, requirement == nil, let length = page.briefingLength {
                     Picker("Spoken detail", selection: Binding(get: { length }, set: { value in
                         if value != length { submit(.settings(briefingLength: value), revision: page.revision) }
                     })) {

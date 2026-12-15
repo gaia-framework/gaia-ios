@@ -18,6 +18,7 @@ final class InsightContinuityModel: ObservableObject {
     let scope: InsightScope
     @Published private(set) var page: InsightContinuity?
     @Published private(set) var preferences: InsightPreferences?
+    @Published private(set) var serverAllowsVoice = false
     @Published private(set) var titles: [String: String] = [:]
     @Published private(set) var busy = false
     @Published private(set) var error: String?
@@ -37,6 +38,12 @@ final class InsightContinuityModel: ObservableObject {
         authority == OAuthCredentialState.shared.currentAuthority && profile == ServerProfile.current
     }
 
+    static func spokenRequirement(serverAllowsVoice: Bool, ownerAllowsVoice: Bool) -> String? {
+        guard serverAllowsVoice else { return "This server has paused voice offers. You can still turn off spoken briefings." }
+        guard ownerAllowsVoice else { return "Turn on Offer updates during voice calls in Sources and delivery first." }
+        return nil
+    }
+
     var planningZone: TimeZone? {
         (page?.timeZone ?? preferences?.timeZone).flatMap(InsightTimeZone.resolve)
     }
@@ -53,6 +60,7 @@ final class InsightContinuityModel: ObservableObject {
         generation = UUID()
         page = nil
         preferences = nil
+        serverAllowsVoice = false
         titles = [:]
         busy = false
         error = nil
@@ -86,6 +94,7 @@ final class InsightContinuityModel: ObservableObject {
             }
             let fresh = try await api.continuity(scope: scope)
             guard accepts(token) else { return }
+            serverAllowsVoice = health.allowsVoice
             page = fresh
             preferences = prefs
             titles = [:]

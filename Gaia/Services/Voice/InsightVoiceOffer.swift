@@ -143,6 +143,8 @@ final class InsightVoiceOffer {
     }
 
     private let speech: any InsightSpeechOutput
+    private let now: @MainActor () -> ContinuousClock.Instant
+    private var quietUntil: ContinuousClock.Instant?
     private var task: Task<Void, Never>?
     private var observers = Set<AnyCancellable>()
     private var authority: UUID?
@@ -157,7 +159,8 @@ final class InsightVoiceOffer {
     private var boundary: Int?
     private var current: LiveVoiceState?
 
-    init(output: (any InsightSpeechOutput)? = nil) {
+    init(output: (any InsightSpeechOutput)? = nil, now: @escaping @MainActor () -> ContinuousClock.Instant = { .now }) {
+        self.now = now
         speech = output ?? PrivateInsightSpeech()
         for notification in [UIApplication.willResignActiveNotification, AVAudioSession.interruptionNotification,
                              .gaiaSessionEnding, .gaiaInsightPolicyChanged] {
@@ -198,7 +201,7 @@ final class InsightVoiceOffer {
 
     private func active(_ call: Call) -> Bool {
         guard let current, current.sessionId == call.session, current.conversationId == call.conversation else { return false }
-        return authorized && Self.idle(current) && .now < call.expires
+        return authorized && Self.idle(current) && now() < call.expires
     }
 
     /// Called by the session's existing 250ms playback report loop.
@@ -210,7 +213,7 @@ final class InsightVoiceOffer {
         guard authority != nil else { return }
         guard authorized, Self.connected(state) else { interrupt(); return }
         current = state
-        if let call, pending != nil, .now >= call.expires { stop(); return }
+        if let call, pending != nil, now() >= call.expires { stop(); return }
         if turn != nil {
             waitForAnswer(state)
             return
@@ -241,7 +244,7 @@ final class InsightVoiceOffer {
         let prefs = try await services.insights.preferences()
         guard prefs.enabled, prefs.voice, !prefs.paused, prefs.shadow != true, epoch == token else { return }
         let call = Call(conversation: chatID, session: sessionID, revision: prefs.revision,
-                        expires: .now.advanced(by: .seconds(60)), services: services)
+                        expires: now().advanced(by: .seconds(60)), services: services)
         let chat = try await services.conversationService.fetchChat(chatId: chatID)
         guard chat.id == chatID, chat.fresh == false, chat.assistantId == nil, epoch == token else { return }
         guard active(call), epoch == token, !Task.isCancelled else { return }
@@ -273,13 +276,20 @@ final class InsightVoiceOffer {
     func caption(_ caption: VoiceCaption, in state: LiveVoiceState) {
         guard turn != nil, callerSpoke, let call, call.session == state.sessionId,
               call.conversation == state.conversationId else { interrupt(); return }
-        quietTicks = 0
+        restartAnswerDelay()
         turn?.observe(caption, in: state)
         if turn?.cancelled == true { stop() }
     }
 
     func outputStarted() {
-        if turn?.started == true { quietTicks = 0 } else { interrupt() }
+        if turn?.started == true { restartAnswerDelay() } else { interrupt() }
+    }
+
+    private func restartAnswerDelay() {
+        // The first audio poll can arrive immediately after a late caption fragment.
+        // Require both eight quiet samples and two full seconds since the last activity.
+        quietTicks = 0
+        quietUntil = now().advanced(by: .seconds(2))
     }
 
     private func waitForAnswer(_ state: LiveVoiceState) {
@@ -288,12 +298,12 @@ final class InsightVoiceOffer {
                 if turn?.hasReply == true { stop(); return }
                 callerSpoke = true
             }
-            quietTicks = 0
+            restartAnswerDelay()
             return
         }
-        guard turn?.hasReply == true else { return }
+        guard turn?.hasReply == true, let quietUntil else { return }
         quietTicks += 1
-        guard quietTicks >= 8 else { return }
+        guard quietTicks >= 8, now() >= quietUntil else { return }
         guard let decision = turn?.decision else { stop(); return }
         answer(accept: decision == .accept, state: state)
     }
@@ -307,16 +317,19 @@ final class InsightVoiceOffer {
         display?(false, nil)
         let token = epoch
         task = Task { [weak self] in
-            guard let self else { return }
+            guard let self, epoch == token else { return }
             do {
                 let details = try await call.services.insights.answerBriefing(pending, answer: accept ? .accept : .decline)
-                guard accept, let details, epoch == token, try await authorized(call),
-                      epoch == token else { return }
-                speech.speak(details) { [weak self] in self?.stop() }
+                if accept, let details, epoch == token, try await authorized(call), epoch == token {
+                    speech.speak(details) { [weak self] in
+                        if self?.epoch == token { self?.stop() }
+                    }
+                    return
+                }
             } catch {
                 // A withdrawal or an uncertain delivery leaves the items in the inbox. Never retry.
-                if epoch == token { stop() }
             }
+            if epoch == token { stop() }
         }
     }
 
@@ -331,6 +344,7 @@ final class InsightVoiceOffer {
         task?.cancel()
         task = nil
         quietTicks = 0
+        quietUntil = nil
         authority = nil
         attempted = true
         pending = nil

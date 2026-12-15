@@ -156,7 +156,7 @@ Choose **Discuss with GAIA** on an active insight to edit a message containing j
 
 The Swift SDK rechecks the account, destination and revision through `prepareDiscussion(on:scope:preferredModel:)`. Call `sendDiscussion(_:message:regularChatConfirmed:providerStreamingEnabled:)` only after explicit review. A failed request can leave a newly created chat without a message. Check Chats before trying again.
 
-Use a signed-in owner's client. The SDK sends a revision with item and preference changes, never retries a confirmation, and keeps the project and assistant IDs separate. Re-read current state after a conflict. The server rechecks access even for a previously visible item.
+Use a signed-in owner's client. The generated Insights operations, including `GaiaOperation.listInsights` and `GaiaOperation.getInsight(id:)`, require a bearer session. An API key alone cannot access the inbox. The typed SDK sends a revision with item and preference changes, never retries a confirmation, and keeps the project and assistant IDs separate. Re-read current state after a conflict. The server rechecks access even for a previously visible item.
 
 ```swift
 let insights = client.insights

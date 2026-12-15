@@ -20,6 +20,23 @@ final class InsightsTests: XCTestCase {
                           session: URLSession(configuration: config)) { _ in "owner" }.insights
     }
 
+    func testGeneratedInsightsOperationsRequireOwnerCredentials() async throws {
+        let operation = try GaiaOperation.respondToInsightAlert(id: "review 1")
+        XCTAssertEqual(operation.method, .POST)
+        XCTAssertEqual(operation.path, "/me/insights/review%201/response")
+        XCTAssertEqual(operation.access, .bearer)
+        XCTAssertThrowsError(try GaiaOperation.getInsight(id: "../other"))
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [InsightTransport.self]
+        let client = GaiaClient(endpoint: URL(string: "https://gaia.example/api/v1")!,
+                                apiKey: "fixture-key", session: URLSession(configuration: configuration))
+        do {
+            _ = try await client.perform(.listInsights)
+            XCTFail("An API key must not access private insights")
+        } catch NetworkError.missingBearerToken {}
+    }
+
     func testDiscussionRequiresReviewAndPreservesExplicitScope() async throws {
         for scenario in ["personal", "project", "named"] {
             let client = discussionClient(scenario)

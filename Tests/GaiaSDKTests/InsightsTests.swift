@@ -37,6 +37,26 @@ final class InsightsTests: XCTestCase {
         } catch NetworkError.missingBearerToken {}
     }
 
+    func testTypedInsightsRejectKeyOnlyClientsAndNeverForwardTheKey() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [InsightTransport.self]
+        let endpoint = URL(string: "https://gaia.example/api/v1")!
+        let session = URLSession(configuration: config)
+        let keyOnly = GaiaClient(endpoint: endpoint, apiKey: "fixture-key", session: session).insights
+        do {
+            _ = try await keyOnly.status()
+            XCTFail("Private status requires an owner")
+        } catch NetworkError.missingBearerToken {}
+        do {
+            _ = try await keyOnly.refresh()
+            XCTFail("A service key cannot request checks")
+        } catch NetworkError.missingBearerToken {}
+
+        let owner = GaiaClient(endpoint: endpoint, apiKey: "fixture-key", session: session) { _ in "owner" }
+        let status = try await owner.insights.status()
+        XCTAssertTrue(status.available)
+    }
+
     func testDiscussionRequiresReviewAndPreservesExplicitScope() async throws {
         for scenario in ["personal", "project", "named"] {
             let client = discussionClient(scenario)
@@ -721,6 +741,7 @@ private final class InsightTransport: URLProtocol {
         let root = "/api/v1/me/insights"
         XCTAssertTrue(url.path.hasPrefix(root))
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer owner")
+        XCTAssertNil(request.value(forHTTPHeaderField: "x-api-key"))
         let suffix = String(url.path.dropFirst(root.count))
         let body = (try? JSONSerialization.jsonObject(with: data())) as? [String: Any] ?? [:]
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []

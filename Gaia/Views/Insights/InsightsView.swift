@@ -132,7 +132,7 @@ struct InsightsView: View {
                     .font(.headline).accessibilityAddTraits(.isHeader)
                 Text("Keep track of commitments, upcoming deadlines and changes to your projects. GAIA checks only the sources you choose.")
                     .font(.subheadline)
-                Label("Fresh chats and calls stay private.", systemImage: "lock")
+                Label("GAIA excludes Fresh chats and Fresh calls.", systemImage: "lock")
                 Label("Alerts and voice offers are optional.", systemImage: "bell")
                 Label("You decide when to start a chat.", systemImage: "bubble.left")
             }
@@ -169,16 +169,12 @@ struct InsightsView: View {
                 .accessibilityHint("Switch the project or assistant shown here")
             }
             .accessibilityIdentifier("insights.scope")
-            Button { configuring = true } label: {
-                Label("Sources and delivery", systemImage: "slider.horizontal.3")
-            }
-            .accessibilityIdentifier("insights.controls")
+            destinationRow("Sources and delivery", icon: "slider.horizontal.3") { configuring = true }
+                .accessibilityIdentifier("insights.controls")
             if model.status?.continuityEnabled == true && model.mayOpenDetail {
-                Button { continuity = true } label: {
-                    Label("Goals, situations & learning", systemImage: "target")
-                }
-                .accessibilityIdentifier("insights.continuity")
-                .accessibilityHint("Review progress, linked evidence, plans and feedback preferences")
+                destinationRow("Goals, situations & learning", icon: "target") { continuity = true }
+                    .accessibilityIdentifier("insights.continuity")
+                    .accessibilityHint("Review progress, linked evidence, plans and feedback preferences")
             }
             if model.status?.reviewEnabled == true {
                 if model.mayOpenDetail {
@@ -189,11 +185,9 @@ struct InsightsView: View {
         } header: {
             Text("Private inbox")
         } footer: {
-            if !typeSize.isAccessibilitySize {
-                Text(model.query.scope == .personal
-                     ? "Updates appear here without starting a new chat. Bell alerts, push, briefings and voice offers are optional."
-                     : "Details stay in this inbox. Projects can send generic alerts if you opt in. Assistant updates stay here. GAIA won’t start a chat.")
-            }
+            Text(model.query.scope == .personal
+                 ? "You decide when to start a chat. Alerts, briefings and voice offers are optional."
+                 : "Details stay in this inbox. Project alerts are optional and hide details. Assistant updates stay here.")
         }
         if model.mayOpenDetail {
             if typeSize.isAccessibilitySize {
@@ -207,21 +201,29 @@ struct InsightsView: View {
     }
 
     private func reviewLink(_ kind: InsightReviewKind, icon: String) -> some View {
-        Button {
-            review = kind
-        } label: {
-            HStack {
-                if typeSize.isAccessibilitySize {
-                    Text(kind.title).font(.subheadline)
-                } else {
-                    Label(kind.title, systemImage: icon)
+        destinationRow(kind.title, icon: icon) { review = kind }
+            .accessibilityIdentifier(kind == .quiet ? "insights.quiet" : "insights.catchUp")
+    }
+
+    private func destinationRow(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Label {
+                    Text(title).foregroundStyle(.primary)
+                        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    if !typeSize.isAccessibilitySize {
+                        Image(systemName: icon).foregroundStyle(.tint).accessibilityHidden(true)
+                    }
                 }
-                Spacer()
-                Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary).accessibilityHidden(true)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary).accessibilityHidden(true)
             }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .accessibilityIdentifier(kind == .quiet ? "insights.quiet" : "insights.catchUp")
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder private var scopePickers: some View {
@@ -272,8 +274,7 @@ struct InsightsView: View {
             if model.loading {
                 ProgressView("Loading…")
             } else {
-                ContentUnavailableView("No items to show", systemImage: "tray",
-                                       description: Text("This view is empty for \(model.destinationName). Check source status in Sources and delivery."))
+                emptyState.accessibilityIdentifier("insights.empty")
             }
         } else {
             ForEach(model.items) { item in
@@ -282,6 +283,20 @@ struct InsightsView: View {
         }
         if model.next != nil {
             Button("Load more") { Task { await model.load(more: true) } }.disabled(model.loading)
+        }
+    }
+
+    @ViewBuilder private var emptyState: some View {
+        switch model.query.tab {
+        case .inbox:
+            ContentUnavailableView("No updates yet", systemImage: "tray",
+                                   description: Text("Review your sources or pull down to refresh \(model.destinationName)."))
+        case .briefing:
+            ContentUnavailableView("No briefing yet", systemImage: "newspaper",
+                                   description: Text("Highlights from \(model.destinationName) appear here when available."))
+        case .history:
+            ContentUnavailableView("No past updates", systemImage: "clock.arrow.circlepath",
+                                   description: Text("Review previous updates for \(model.destinationName) here."))
         }
     }
 }
@@ -333,11 +348,16 @@ struct InsightRow: View {
     var body: some View {
         Button { selected = item.id } label: {
             VStack(alignment: .leading, spacing: 7) {
-                HStack(alignment: .firstTextBaseline) {
-                    if !item.read {
-                        Image(systemName: "circle.fill").font(.system(size: 8)).accessibilityLabel("Unread")
+                let layout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
+                layout {
+                    HStack(alignment: .firstTextBaseline) {
+                        if !item.read {
+                            Image(systemName: "circle.fill").font(.system(size: 8)).accessibilityLabel("Unread")
+                        }
+                        Text(item.kindLabel)
                     }
-                    Text(item.kindLabel)
                     if let priority = item.highlightedPriority {
                         Label(priority, systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange)
                     }

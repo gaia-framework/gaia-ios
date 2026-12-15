@@ -18,22 +18,21 @@ public struct InsightDiscussion: Identifiable, Sendable {
 /// Owner-authenticated Proactive Intelligence. A missing scope always means Personal.
 public struct InsightsClient: Sendable {
     private let api: GaiaClient
-    private let root = "/me/insights"
 
     public init(api: GaiaClient) {
         self.api = api
     }
 
     public func status() async throws -> InsightsStatus {
-        try await api.requestJSON(root + "/status")
+        try await ownerRequest(.getInsightStatus)
     }
 
     public func diagnostics() async throws -> InsightDiagnostics {
-        try await api.requestJSON(root + "/diagnostics")
+        try await ownerRequest(.getInsightDiagnostics)
     }
 
     public func preferences() async throws -> InsightPreferences {
-        try await api.requestJSON(root + "/preferences")
+        try await ownerRequest(.getInsightPreferences)
     }
 
     public func save(_ preferences: InsightPreferences, comparedTo original: InsightPreferences? = nil) async throws -> InsightPreferences {
@@ -64,12 +63,12 @@ public struct InsightsClient: Sendable {
                 key == "revision" || (previous[key] ?? .null) != value
             }
         }
-        return try await api.requestJSON(root + "/preferences", method: .PATCH, payload: patch)
+        return try await ownerRequest(.updateInsightPreferences, payload: patch)
     }
 
     public func sources() async throws -> [InsightSource] {
         struct Response: Decodable { let sources: [InsightSource] }
-        let response: Response = try await api.requestJSON(root + "/sources")
+        let response: Response = try await ownerRequest(.listInsightSources)
         return response.sources
     }
 
@@ -77,7 +76,7 @@ public struct InsightsClient: Sendable {
     public func destinations(for settings: InsightPreferences) async throws -> [InsightSource] {
         guard settings.enabled, !settings.paused else { return [] }
         struct Response: Decodable { let sources: [InsightSource] }
-        let response: Response = try await api.requestJSON(root + "/sources",
+        let response: Response = try await ownerRequest(.listInsightSources,
             queryItems: [.init(name: "destinationsOnly", value: "true")])
         let grants = Set(settings.sources)
         return response.sources.filter {
@@ -96,12 +95,11 @@ public struct InsightsClient: Sendable {
         for (name, value) in [("projectId", scope.projectId), ("assistantId", scope.assistantId), ("after", after)] {
             if let value { query.append(.init(name: name, value: value)) }
         }
-        let path = list == .briefing ? root + "/briefing" : root
-        return try await api.requestJSON(path, queryItems: query)
+        return try await ownerRequest(list == .briefing ? .getInsightBriefing : .listInsights, queryItems: query)
     }
 
     public func detail(_ id: String) async throws -> Insight {
-        try await api.requestJSON(path(id))
+        try await ownerRequest(.getInsight(id: id))
     }
 
     /// Load a current, active summary. Source excerpts, links and private metadata stay out of the draft.
@@ -121,8 +119,8 @@ public struct InsightsClient: Sendable {
 
     private func currentDiscussion(id: String, revision: Int, scope: InsightScope, preferredModel: String) async throws -> InsightDiscussion {
         let verify = api.cancellationCheck()
-        let account = try await api.users.currentAccountID()
         let settings = try await preferences()
+        let account = try await api.users.currentAccountID()
         guard !account.isEmpty, settings.enabled, !settings.paused, !settings.sources.isEmpty else {
             throw NetworkError.invalidResponse
         }
@@ -214,14 +212,14 @@ public struct InsightsClient: Sendable {
         var query: [URLQueryItem] = []
         if let project = scope.projectId { query.append(.init(name: "projectId", value: project)) }
         if let assistant = scope.assistantId { query.append(.init(name: "assistantId", value: assistant)) }
-        let response: InsightContinuity.Response = try await api.requestJSON(root + "/continuity", queryItems: query)
+        let response: InsightContinuity.Response = try await ownerRequest(.getInsightContinuity, queryItems: query)
         return try response.bound(to: scope)
     }
 
     /// Sends exactly one owner command. After a conflict, refresh and ask the owner to review again.
     public func updateContinuity(_ change: InsightContinuityChange, on page: InsightContinuity) async throws -> InsightContinuity {
         let body = try change.payload(for: page)
-        let response: InsightContinuity.Response = try await api.requestJSON(root + "/continuity", method: .POST, payload: body)
+        let response: InsightContinuity.Response = try await ownerRequest(.updateInsightContinuity, payload: body)
         return try response.bound(to: page.scope)
     }
 
@@ -236,7 +234,7 @@ public struct InsightsClient: Sendable {
         var query = [URLQueryItem]()
         if let project = scope.projectId { query.append(.init(name: "projectId", value: project)) }
         if let assistant = scope.assistantId { query.append(.init(name: "assistantId", value: assistant)) }
-        let page: Page = try await api.requestJSON(root + "/catch-up", queryItems: query)
+        let page: Page = try await ownerRequest(.getInsightCatchUp, queryItems: query)
         // Never acknowledge a filtered subset under the original batch checkpoint.
         guard page.items.count <= 30, page.remaining >= 0, Set(page.items.map(\.id)).count == page.items.count,
               page.items.allSatisfy({ scope.contains($0) && $0.state == "active" && !$0.id.isEmpty }) else {
@@ -259,7 +257,7 @@ public struct InsightsClient: Sendable {
         }
         let body = Acknowledgement(projectId: page.scope.projectId, assistantId: page.scope.assistantId,
                                    checkpoint: checkpoint)
-        let result: Receipt = try await api.requestJSON(root + "/catch-up/acknowledge", method: .POST, payload: body)
+        let result: Receipt = try await ownerRequest(.acknowledgeInsightCatchUp, payload: body)
         return result.reviewed
     }
 
@@ -280,7 +278,7 @@ public struct InsightsClient: Sendable {
             }
         }
         let body = Request(projectId: scope.projectId, assistantId: scope.assistantId, preview: preview)
-        let report: InsightQuietReport = try await api.requestJSON(root + "/quiet", method: .POST, payload: body)
+        let report: InsightQuietReport = try await ownerRequest(.explainQuietInsights, payload: body)
         let reasons = report.reasons + (report.preview?.reasons ?? [])
         guard report.eligible >= 0, (report.preview?.eligible ?? 0) >= 0,
               reasons.allSatisfy({ (0...).contains($0.count) && !$0.label.isEmpty }),
@@ -290,7 +288,7 @@ public struct InsightsClient: Sendable {
 
     public func evidence(_ id: String) async throws -> [InsightEvidence] {
         struct Response: Decodable { let evidence: [InsightEvidence] }
-        let response: Response = try await api.requestJSON(path(id) + "/evidence")
+        let response: Response = try await ownerRequest(.getInsightEvidence(id: id))
         return response.evidence
     }
 
@@ -301,7 +299,7 @@ public struct InsightsClient: Sendable {
             let until: String?
         }
         let change = Change(revision: item.revision, action: action.rawValue, until: until?.ISO8601Format())
-        return try await api.requestJSON(path(item.id) + "/feedback", method: .POST, payload: change)
+        return try await ownerRequest(.recordInsightFeedback(id: item.id), payload: change)
     }
 
     public func respond(_ action: InsightResponseAction, on item: Insight) async throws -> Insight {
@@ -333,7 +331,7 @@ public struct InsightsClient: Sendable {
         }
         guard item.state == "active" else { throw NetworkError.invalidResponse }
         let payload = Response(action: action, revision: item.revision, notificationId: notificationId)
-        let result: Insight = try await api.requestJSON(path(item.id) + "/response", method: .POST, payload: payload)
+        let result: Insight = try await ownerRequest(.respondToInsightAlert(id: item.id), payload: payload)
         guard result.id == item.id, result.revision >= item.revision,
               result.projectId == item.projectId, result.assistantId == item.assistantId else {
             throw NetworkError.invalidResponse
@@ -343,13 +341,13 @@ public struct InsightsClient: Sendable {
 
     public func refresh(scope: InsightScope = .personal) async throws -> Int {
         struct Response: Decodable { let queued: Int }
-        let response: Response = try await api.requestJSON(root + "/refresh", method: .POST, payload: scope)
+        let response: Response = try await ownerRequest(.refreshInsights, payload: scope)
         return response.queued
     }
 
     public func clearHistory() async throws -> Int {
         struct Response: Decodable { let cleared: Int }
-        let response: Response = try await api.requestJSON(root + "/history", method: .DELETE)
+        let response: Response = try await ownerRequest(.clearInsightHistory)
         return response.cleared
     }
 
@@ -360,7 +358,7 @@ public struct InsightsClient: Sendable {
             let items: [InsightHistoryPreview.Item]
         }
         let request = HistoryRequest(revision: revision, scope: scope)
-        let response: Response = try await api.requestJSON(root + "/history/preview", method: .POST, payload: request)
+        let response: Response = try await ownerRequest(.previewInsightHistory, payload: request)
         guard !response.previewId.isEmpty, Set(response.items.map(\.id)).count == response.items.count else {
             throw NetworkError.invalidResponse
         }
@@ -374,7 +372,7 @@ public struct InsightsClient: Sendable {
         guard !ids.isEmpty, ids.count == selected.count else { throw NetworkError.invalidResponse }
         struct Response: Decodable { let imported: Int }
         let request = HistoryRequest(revision: preview.revision, scope: preview.scope, previewId: preview.id, ids: ids)
-        let response: Response = try await api.requestJSON(root + "/history/import", method: .POST, payload: request)
+        let response: Response = try await ownerRequest(.importInsightHistory, payload: request)
         return response.imported
     }
 
@@ -407,7 +405,7 @@ public struct InsightsClient: Sendable {
               reminderTiming?.requiresDeadline != true || item.confirmedDueAt != nil else {
             throw NetworkError.invalidResponse
         }
-        return try await api.requestJSON(path(item.id) + "/actions/preview", method: .POST,
+        return try await ownerRequest(.previewInsightAction(id: item.id),
                                          payload: Request(action: action, revision: item.revision,
                                                           reminderTiming: reminderTiming, remindAt: remindAt?.ISO8601Format()))
     }
@@ -418,19 +416,30 @@ public struct InsightsClient: Sendable {
             let previewId: String
             let revision: Int
         }
-        return try await api.requestJSON(path(item.id) + "/actions", method: .POST,
+        return try await ownerRequest(.confirmInsightAction(id: item.id),
                                          payload: Request(previewId: preview.id, revision: item.revision))
     }
 
     /// Claims at most one generic offer for an eligible, authenticated live session.
     public func voiceOffer(conversationId: String, sessionId: String) async throws -> String? {
         struct Response: Decodable { let announcement: String? }
-        let response: Response = try await api.requestJSON(
-            root + "/voice", method: .POST, payload: ["conversationId": conversationId, "sessionId": sessionId])
+        let response: Response = try await ownerRequest(
+            .requestInsightOffer, payload: ["conversationId": conversationId, "sessionId": sessionId])
         return response.announcement
     }
 
-    private func path(_ id: String) throws -> String {
-        try root + "/" + GaiaOperation.segment(id)
+    // Generated operations keep the owner-only authentication policy in sync with the contract.
+    private func ownerRequest<Result: Decodable>(_ operation: GaiaOperation, queryItems: [URLQueryItem] = [],
+                                                 body: Data? = nil) async throws -> Result {
+        guard operation.access == .bearer else { throw NetworkError.missingBearerToken }
+        let (data, _) = try await api.perform(operation, query: queryItems, body: body)
+        guard !data.isEmpty else { throw NetworkError.noData }
+        return try api.decode(Result.self, from: data)
+    }
+
+    private func ownerRequest<Payload: Encodable, Result: Decodable>(
+        _ operation: GaiaOperation, payload: Payload
+    ) async throws -> Result {
+        try await ownerRequest(operation, body: api.encode(payload))
     }
 }

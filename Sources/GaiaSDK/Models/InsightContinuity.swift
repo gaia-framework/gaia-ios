@@ -15,6 +15,14 @@ public struct InsightContinuity: Sendable {
     public let suggestions: [Suggestion]
     public let situations: [InsightSituation]
     public let investigationLimit: Int?
+    public let spokenBriefings: Bool?
+    public let briefingLength: InsightBriefingLength?
+    public let evaluation: InsightEvaluation?
+    public let workSchedule: [InsightWorkday]?
+    public let timeZone: String?
+
+    /// The planning fields arrived with the opt-in spoken briefing capability.
+    public var supportsGoalPlanning: Bool { spokenBriefings != nil }
 
     public static let investigationLimits = 0...12
 
@@ -63,11 +71,26 @@ public struct InsightContinuity: Sendable {
         let suggestions: [Suggestion]?
         let situations: [InsightSituation]?
         let investigationLimit: Int?
+        let spokenBriefings: Bool?
+        let briefingLength: InsightBriefingLength?
+        let evaluation: InsightEvaluation?
+        let workSchedule: [InsightWorkday]?
+        let timeZone: String?
 
         func bound(to scope: InsightScope) throws -> InsightContinuity {
             let suggestions = self.suggestions ?? []
             let situations = self.situations ?? []
             try InsightSituation.validate(situations, goals: goals)
+            try evaluation?.validate()
+            if let workSchedule, InsightWorkday.problem(in: workSchedule) != nil { throw NetworkError.invalidResponse }
+            for goal in goals {
+                if let target = goal.targetAt, InsightGoalDraft.date(target) == nil { throw NetworkError.invalidResponse }
+                for step in goal.steps {
+                    if let minutes = step.minutes, !InsightGoalDraft.effortRange.contains(minutes) {
+                        throw NetworkError.invalidResponse
+                    }
+                }
+            }
             if let investigationLimit, !InsightContinuity.investigationLimits.contains(investigationLimit) {
                 throw NetworkError.invalidResponse
             }
@@ -81,7 +104,10 @@ public struct InsightContinuity: Sendable {
                                      smartCatchUp: smartCatchUp, backgroundInvestigations: backgroundInvestigations,
                                      reviewBehavior: reviewBehavior, goals: goals, signals: signals,
                                      groups: groups, reflections: reflections, suggestions: suggestions,
-                                     situations: situations, investigationLimit: investigationLimit)
+                                     situations: situations, investigationLimit: investigationLimit,
+                                     spokenBriefings: spokenBriefings, briefingLength: briefingLength,
+                                     evaluation: evaluation, workSchedule: workSchedule?.sorted { $0.day < $1.day },
+                                     timeZone: timeZone)
         }
     }
 }
@@ -93,6 +119,7 @@ public struct InsightGoal: Decodable, Identifiable, Sendable {
     public let id: String
     public let title: String
     public let state: State
+    public let targetAt: String?
     public let steps: [Step]
     public let matches: [String]
 
@@ -100,6 +127,7 @@ public struct InsightGoal: Decodable, Identifiable, Sendable {
         public let label: String
         public let done: Bool
         public let detail: String
+        public let minutes: Int?
         public var automatic: Bool { InsightGoalDraft.Step.isTracked(label) }
     }
 }
@@ -108,13 +136,33 @@ public struct InsightGoalDraft: Sendable, Equatable {
     public let id: String?
     public var title: String
     public var state: InsightGoal.State
+    public var targetAt: Date?
     public var steps: [Step]
+
+    public static let effortRange = 1...4800
+
+    // The value-type ISO formatter can truncate a millisecond on each edit.
+    // Preserve the server’s millisecond precision when toggling a milestone.
+    private static var timestamp: ISO8601DateFormatter {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }
+
+    static func date(_ value: String) -> Date? {
+        timestamp.date(from: value) ?? (try? Date(value, strategy: .iso8601))
+    }
+
+    var encodedTarget: JSONValue {
+        targetAt.map { .string(Self.timestamp.string(from: $0)) } ?? .null
+    }
 
     public init(goal: InsightGoal? = nil) {
         id = goal?.id
         title = goal?.title ?? ""
         state = goal?.state ?? .active
-        steps = goal?.steps.map { Step(label: $0.label, done: $0.done) } ?? [Step()]
+        targetAt = goal?.targetAt.flatMap(Self.date)
+        steps = goal?.steps.map { Step(label: $0.label, done: $0.done, minutes: $0.minutes) } ?? [Step()]
     }
 
     public var validTitle: Bool {
@@ -136,7 +184,10 @@ public struct InsightGoalDraft: Sendable, Equatable {
         public var label: String
         public var done: Bool
 
-        public init(label: String = "", done: Bool = false) {
+        public var minutes: Int?
+
+        public init(label: String = "", done: Bool = false, minutes: Int? = nil) {
+            self.minutes = minutes
             self.label = label
             self.done = done
         }
@@ -150,6 +201,7 @@ public struct InsightGoalDraft: Sendable, Equatable {
         }
 
         public var valid: Bool {
+            if let minutes, !InsightGoalDraft.effortRange.contains(minutes) { return false }
             let value = trimmed
             guard (1...180).contains(value.utf16.count), InsightGoalDraft.singleLine(value) else { return false }
             guard automatic else { return true }
@@ -173,7 +225,9 @@ public struct InsightGoalDraft: Sendable, Equatable {
 public enum InsightContinuityChange: Sendable {
     case settings(rememberFeedback: Bool? = nil, smartCatchUp: Bool? = nil,
                   backgroundInvestigations: Bool? = nil, reviewBehavior: Bool? = nil,
-                  investigationLimit: Int? = nil)
+                  investigationLimit: Int? = nil, spokenBriefings: Bool? = nil,
+                  briefingLength: InsightBriefingLength? = nil, workSchedule: [InsightWorkday]? = nil,
+                  timeZone: String? = nil)
     case situationLink(id: String, itemId: String, decision: InsightSituation.Decision)
     case saveGoal(InsightGoalDraft)
     case deleteGoal(id: String)
@@ -185,13 +239,34 @@ public enum InsightContinuityChange: Sendable {
         if let project = page.scope.projectId { body["projectId"] = .string(project) }
         if let assistant = page.scope.assistantId { body["assistantId"] = .string(assistant) }
         switch self {
-        case let .settings(feedback, catchUp, investigations, behavior, limit):
+        case let .settings(feedback, catchUp, investigations, behavior, limit, spoken, length, schedule, zone):
+            if let zone {
+                guard page.timeZone != nil, InsightTimeZone.resolve(zone) != nil else {
+                    throw NetworkError.invalidResponse
+                }
+                if zone != page.timeZone { body["timeZone"] = .string(zone) }
+            }
+            if let schedule {
+                guard page.workSchedule != nil, InsightWorkday.problem(in: schedule) == nil else {
+                    throw NetworkError.invalidResponse
+                }
+                body["workSchedule"] = .array(schedule.sorted { $0.day < $1.day }.map(\.payload))
+            }
+            if let spoken {
+                guard page.spokenBriefings != nil else { throw NetworkError.invalidResponse }
+                body["spokenBriefings"] = .bool(spoken)
+            }
+            if let length {
+                guard page.briefingLength != nil else { throw NetworkError.invalidResponse }
+                body["briefingLength"] = .string(length.rawValue)
+            }
             if let limit {
                 guard page.investigationLimit != nil, InsightContinuity.investigationLimits.contains(limit) else {
                     throw NetworkError.invalidResponse
                 }
                 body["investigationLimit"] = .number(Double(limit))
-            } else if [feedback, catchUp, investigations, behavior].allSatisfy({ $0 == nil }) {
+            } else if body["timeZone"] == nil, schedule == nil, length == nil,
+                      [feedback, catchUp, investigations, behavior, spoken].allSatisfy({ $0 == nil }) {
                 throw NetworkError.invalidResponse
             }
             body["action"] = .string("settings")
@@ -219,8 +294,17 @@ public enum InsightContinuityChange: Sendable {
             body["action"] = .string("save_goal")
             body["title"] = .string(draft.title.trimmingCharacters(in: .whitespacesAndNewlines))
             body["state"] = .string(draft.state.rawValue)
+            if page.supportsGoalPlanning {
+                body["targetAt"] = draft.encodedTarget
+            } else if draft.targetAt != nil || draft.steps.contains(where: { $0.minutes != nil }) {
+                throw NetworkError.invalidResponse
+            }
             body["steps"] = .array(draft.steps.map { step in
-                .object(["label": .string(step.trimmed), "done": .bool(!step.automatic && step.done)])
+                var value: [String: JSONValue] = ["label": .string(step.trimmed), "done": .bool(!step.automatic && step.done)]
+                if page.supportsGoalPlanning {
+                    value["minutes"] = step.minutes.map { .number(Double($0)) } ?? .null
+                }
+                return .object(value)
             })
         case .deleteGoal(let id):
             guard page.goals.contains(where: { $0.id == id }) else { throw NetworkError.invalidResponse }

@@ -18,6 +18,36 @@ final class InsightsLocalBackendTests: XCTestCase {
         return GaiaClient(endpoint: url) { _ in token }.insights
     }
 
+    func testWorkingHoursOnDisposableOwner() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_INSIGHTS_HOURS_SAVE"] == "1")
+        let api = try fixture()
+        let original = try await api.continuity()
+        let defaults = try XCTUnwrap(original.workSchedule)
+        let originalZone = try await api.preferences().timeZone
+        let target = [InsightWorkday(day: 1, start: "22:00", end: "06:00"), .init(day: 5)]
+        let targetZone = originalZone == "America/Los_Angeles" ? "Europe/Paris" : "America/Los_Angeles"
+        let zone = original.timeZone == nil ? nil : targetZone
+        if let initial = original.timeZone { XCTAssertEqual(initial, originalZone) }
+        let saved = try await api.updateContinuity(.settings(workSchedule: target, timeZone: zone), on: original)
+        XCTAssertEqual(saved.timeZone, zone)
+        XCTAssertEqual(saved.workSchedule, target)
+        let refreshed = try await api.continuity()
+        XCTAssertEqual(refreshed.workSchedule, target)
+        XCTAssertEqual(refreshed.timeZone, zone)
+        let newPreferences = try await api.preferences()
+        XCTAssertEqual(newPreferences.timeZone, zone ?? originalZone)
+        do {
+            _ = try await api.updateContinuity(.settings(workSchedule: defaults), on: original)
+            XCTFail("A stale schedule overwrote the current workweek")
+        } catch NetworkError.httpError(statusCode: 409, message: _),
+                NetworkError.apiError(statusCode: 409, message: _, code: _) {}
+        let restored = try await api.updateContinuity(.settings(workSchedule: defaults, timeZone: original.timeZone), on: refreshed)
+        XCTAssertEqual(restored.timeZone, original.timeZone)
+        XCTAssertEqual(restored.workSchedule, defaults)
+        let finalZone = try await api.preferences().timeZone
+        XCTAssertEqual(finalZone, originalZone)
+    }
+
     func testReadOnlyInboxAgainstLocalBackend() async throws {
         let api = try fixture()
         let status = try await api.status()
@@ -120,6 +150,60 @@ final class InsightsLocalBackendTests: XCTestCase {
         restore.reliability = original.reliability
         let restored = try await api.save(restore, comparedTo: check)
         XCTAssertEqual(restored.reliability, original.reliability)
+    }
+
+    func testGoalReplanningAndBriefingConsentOnDisposableOwner() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_INSIGHTS_HORIZON_SAVE"] == "1",
+                          "Requires an isolated goal, linked evidence, enabled voice offers and outcome learning")
+        let api = try fixture()
+        let start = try await api.continuity()
+        let goal = try XCTUnwrap(start.goals.first)
+        let first = try XCTUnwrap(start.situations.first { $0.id == goal.id }?.outlook)
+        let previousStart = try XCTUnwrap(first.startBy)
+        XCTAssertFalse(first.evidenceIds.isEmpty)
+        XCTAssertNotNil(start.evaluation)
+        let source = try await api.detail(try XCTUnwrap(first.evidenceIds.first))
+        XCTAssertTrue(start.scope.contains(source))
+        let original = InsightGoalDraft(goal: goal)
+        var draft = original
+        draft.steps[0].minutes = 960
+        draft.targetAt = try XCTUnwrap(draft.targetAt).addingTimeInterval(7 * 86400)
+        let updated = try await api.updateContinuity(.saveGoal(draft), on: start)
+        let plan = try XCTUnwrap(updated.situations.first { $0.id == goal.id }?.outlook)
+        XCTAssertNotEqual(plan.startBy, previousStart)
+        XCTAssertEqual(plan.milestones.first?.minutes, 960)
+        let readBack = try await api.continuity()
+        XCTAssertEqual(InsightGoalDraft(goal: readBack.goals.first).targetAt, draft.targetAt)
+        draft.targetAt = nil
+        draft.steps[0].minutes = nil
+        let cleared = try await api.updateContinuity(.saveGoal(draft), on: readBack)
+        XCTAssertNil(cleared.goals.first?.targetAt)
+        XCTAssertNil(cleared.goals.first?.steps.first?.minutes)
+        let restored = try await api.updateContinuity(.saveGoal(original), on: cleared)
+        XCTAssertEqual(restored.situations.first { $0.id == goal.id }?.outlook?.startBy, previousStart)
+        let enable = InsightContinuityChange.settings(spokenBriefings: true, briefingLength: .detailed)
+        let approved = try await api.updateContinuity(enable, on: restored)
+        XCTAssertEqual(approved.spokenBriefings, true)
+        XCTAssertEqual(approved.briefingLength, .detailed)
+        let absent = try await api.callOffer(conversationId: UUID().uuidString, sessionId: UUID().uuidString, spokenBriefings: true)
+        XCTAssertNil(absent, "A nonexistent call must never have a briefing.")
+        let restore = InsightContinuityChange.settings(spokenBriefings: start.spokenBriefings, briefingLength: start.briefingLength)
+        let after = try await api.updateContinuity(restore, on: approved)
+        XCTAssertEqual(after.spokenBriefings, start.spokenBriefings)
+        XCTAssertEqual(after.briefingLength, start.briefingLength)
+
+        let observed = try await api.detail(source.id)
+        guard let baseline = after.evaluation, observed.delivery?.outcome == nil else {
+            return XCTFail("Use a disposable unrated update for feedback checks")
+        }
+        let rated = try await api.respond(.useful, on: observed)
+        let feedback = try await api.continuity()
+        XCTAssertEqual(feedback.evaluation?.helpful, baseline.helpful + 1)
+        XCTAssertEqual(feedback.evaluation?.rated, baseline.rated + 1)
+        _ = try await api.respond(.clearOutcome, on: rated)
+        let reset = try await api.continuity()
+        XCTAssertEqual(reset.evaluation?.rated, baseline.rated)
+        XCTAssertEqual(reset.evaluation?.helpful, baseline.helpful)
     }
 
     func testSituationsOnDisposableOwner() async throws {

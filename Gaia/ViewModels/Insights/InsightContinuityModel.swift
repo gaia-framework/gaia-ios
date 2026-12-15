@@ -37,6 +37,10 @@ final class InsightContinuityModel: ObservableObject {
         authority == OAuthCredentialState.shared.currentAuthority && profile == ServerProfile.current
     }
 
+    var planningZone: TimeZone? {
+        (page?.timeZone ?? preferences?.timeZone).flatMap(InsightTimeZone.resolve)
+    }
+
     var linkedIDs: Set<String> {
         guard let page else { return [] }
         let grouped = page.smartCatchUp ? page.groups.flatMap(\.itemIds) : []
@@ -133,6 +137,13 @@ final class InsightContinuityModel: ObservableObject {
         do {
             let updated = try await api.updateContinuity(change, on: page)
             guard accepts(token) else { return }
+            let zoneChanged = updated.timeZone.map { $0 != preferences?.timeZone } ?? false
+            if zoneChanged || updated.workSchedule != page.workSchedule {
+                // Recheck policy and refresh both revisions after an account-wide edit.
+                NotificationCenter.default.post(name: .gaiaInsightPolicyChanged, object: nil)
+                await load()
+                return
+            }
             self.page = updated
             titles = [:]
             error = nil

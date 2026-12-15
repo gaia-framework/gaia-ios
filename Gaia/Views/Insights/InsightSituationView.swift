@@ -7,7 +7,12 @@ struct InsightSituationRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(verbatim: situation.title).font(.headline)
-            Text(verbatim: situation.summary).font(.subheadline).lineLimit(3)
+            if let outlook = situation.outlook {
+                InsightOutlookStatus(status: outlook.status)
+                Text(verbatim: outlook.summary).font(.subheadline).lineLimit(3)
+            } else {
+                Text(verbatim: situation.summary).font(.subheadline).lineLimit(3)
+            }
             if situation.links.contains(where: { $0.relationship == .suggested }) {
                 Label("Review possible links", systemImage: "questionmark.circle")
                     .font(.footnote.weight(.medium)).foregroundStyle(.tint)
@@ -51,6 +56,12 @@ struct InsightSituationView: View {
                 if let situation, let page = model.page {
                     if let notice = model.notice { Text(notice).foregroundStyle(.secondary) }
                     overview(situation)
+                    if let outlook = situation.outlook {
+                        InsightOutlookView(outlook: outlook, links: situation.links,
+                                           zone: model.planningZone) {
+                            selected = $0
+                        }
+                    }
                     links(situation, revision: page.revision)
                     if !situation.history.isEmpty { history(situation.history) }
                 } else if model.busy {
@@ -104,7 +115,7 @@ struct InsightSituationView: View {
                 Text("Updated \(InsightClock.display(value.updatedAt))").font(.footnote).foregroundStyle(.secondary)
             }
             .padding(.vertical, 5)
-            if let plan = value.plan, !plan.isEmpty {
+            if value.outlook == nil, let plan = value.plan, !plan.isEmpty {
                 note("Current plan", text: plan, icon: "calendar.badge.clock")
             }
             if let findings = value.investigation, !findings.isEmpty {

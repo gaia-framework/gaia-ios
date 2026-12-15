@@ -9,6 +9,7 @@ public struct InsightSituation: Decodable, Identifiable, Sendable {
     public let updatedAt: String
     public let plan: String?
     public let investigation: String?
+    public let outlook: InsightOutlook?
     public let links: [Link]
     public let history: [Event]
 
@@ -49,6 +50,7 @@ public struct InsightSituation: Decodable, Identifiable, Sendable {
             throw NetworkError.invalidResponse
         }
         for situation in situations {
+            try situation.outlook?.validate(links: situation.links)
             guard !situation.title.isEmpty, !situation.updatedAt.isEmpty,
                   Set(situation.links.map(\.id)).count == situation.links.count,
                   situation.links.allSatisfy({ !$0.id.isEmpty && !$0.title.isEmpty }) else {

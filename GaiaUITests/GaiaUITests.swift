@@ -820,6 +820,155 @@ final class GaiaPresentationReviewTests: XCTestCase {
         XCTAssertTrue(discuss.exists)
     }
 
+    func testWorkingHoursEditor() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_INSIGHTS_HORIZON_UI"] == "1",
+                          "Requires a disposable account with default working hours")
+        tap("More")
+        tap("navigation.insights")
+        let continuity = app.buttons["insights.continuity"].firstMatch
+        XCTAssertTrue(continuity.waitForExistence(timeout: 15))
+        continuity.tap()
+        let hours = app.buttons["insights.hours"].firstMatch
+        for _ in 0..<8 where !hours.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(hours.waitForExistence(timeout: 8))
+        hours.tap()
+        let save = app.buttons["insights.hours.save"].firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 8))
+        XCTAssertFalse(save.isEnabled)
+        snapshot("Insights-horizon-hours")
+        let verifyZone = ProcessInfo.processInfo.environment["GAIA_INSIGHTS_ZONE_SAVE"] == "1"
+        if verifyZone {
+            app.buttons["insights.zone.choose"].firstMatch.tap()
+            let device = app.buttons["insights.zone.device"].firstMatch
+            XCTAssertTrue(device.waitForExistence(timeout: 6))
+            device.tap()
+            XCTAssertTrue(save.waitForExistence(timeout: 6))
+        }
+        let toggle = app.switches["insights.hours.day.1"].firstMatch
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
+        XCTAssertTrue(save.isEnabled)
+        snapshot("Insights-horizon-hours-draft")
+        app.buttons["Cancel"].firstMatch.tap()
+        hours.tap()
+        XCTAssertTrue(save.waitForExistence(timeout: 8))
+        XCTAssertFalse(save.isEnabled)
+        guard ProcessInfo.processInfo.environment["GAIA_INSIGHTS_HOURS_SAVE"] == "1" else { return }
+        for count in [4, 5] {
+            let identifier = count == 4 ? "Asia/Tokyo" : "UTC"
+            if verifyZone {
+                selectInsightsZone(identifier, capture: count == 4)
+            }
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
+            XCTAssertTrue(save.isEnabled)
+            save.tap()
+            let changed = app.buttons.matching(identifier: "insights.hours")
+                .matching(NSPredicate(format: "label CONTAINS %@", "\(count) days")).firstMatch
+            XCTAssertTrue(changed.waitForExistence(timeout: 10))
+            if verifyZone { XCTAssertTrue(changed.label.contains(identifier)) }
+            if count == 4 {
+                changed.tap()
+                XCTAssertTrue(save.waitForExistence(timeout: 8))
+                XCTAssertFalse(save.isEnabled)
+            }
+        }
+    }
+
+    private func selectInsightsZone(_ identifier: String, capture: Bool) {
+        app.buttons["insights.zone.choose"].firstMatch.tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 6))
+        search.tap()
+        search.typeText(identifier == "Asia/Tokyo" ? "Tokyo" : identifier)
+        let zone = app.buttons["insights.zone.\(identifier)"].firstMatch
+        XCTAssertTrue(zone.waitForExistence(timeout: 6))
+        if capture { snapshot("Insights-horizon-zone-search") }
+        zone.tap()
+        XCTAssertTrue(app.buttons["insights.hours.save"].firstMatch.waitForExistence(timeout: 6))
+        if capture { snapshot("Insights-horizon-zone-draft") }
+    }
+
+    func testInsightsSettingsTimeZone() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_INSIGHTS_ZONE_SAVE"] == "1",
+                          "Requires an enabled disposable Insights account")
+        tap("More")
+        tap("navigation.insights")
+        let controls = app.buttons["insights.controls"].firstMatch
+        XCTAssertTrue(controls.waitForExistence(timeout: 15))
+        controls.tap()
+        let zone = app.buttons["insights.zone.choose"].firstMatch
+        for _ in 0..<13 where !zone.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(zone.isHittable)
+        if zone.frame.midY > app.frame.height * 0.60 {
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.80))
+            let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.40))
+            from.press(forDuration: 0.15, thenDragTo: to)
+        }
+        snapshot("Insights-horizon-zone-settings")
+        zone.tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 8))
+        search.tap()
+        search.typeText("-04:00")
+        XCTAssertFalse(app.buttons["insights.zone.-04:00"].exists)
+        XCTAssertFalse(app.buttons["insights.zone.GMT-04:00"].exists)
+    }
+
+    func testInsightOutlookAndFeedback() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_INSIGHTS_HORIZON_UI"] == "1",
+                          "Requires an isolated Personal goal with a forecast, linked evidence, opt-in voice and outcome learning")
+        tap("More")
+        tap("navigation.insights")
+        let continuity = app.buttons["insights.continuity"].firstMatch
+        XCTAssertTrue(continuity.waitForExistence(timeout: 15))
+        continuity.tap()
+        let row = app.descendants(matching: .any).matching(identifier: "insights.situation").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        snapshot("Insights-horizon")
+        row.tap()
+        let schedule = app.descendants(matching: .any).matching(identifier: "insights.outlook.schedule").firstMatch
+        XCTAssertTrue(schedule.waitForExistence(timeout: 15))
+        schedule.tap()
+        snapshot("Insights-horizon-plan")
+        let link = app.buttons["insights.outlook.evidence"].firstMatch
+        for _ in 0..<6 where !link.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(link.isHittable)
+        snapshot("Insights-horizon-evidence")
+        link.tap()
+        XCTAssertTrue(app.staticTexts["insights.detail.title"].firstMatch.waitForExistence(timeout: 12))
+        app.navigationBars["Insight"].buttons.firstMatch.tap()
+        let back = app.navigationBars["Situation"].buttons.firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 8))
+        back.tap()
+        let add = app.buttons["insights.goal.add"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 8))
+        if !add.isHittable { app.swipeUp(velocity: .slow) }
+        add.tap()
+        let target = app.switches["insights.goal.target"].firstMatch
+        XCTAssertTrue(target.waitForExistence(timeout: 8))
+        target.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "insights.goal.finishBy").firstMatch.waitForExistence(timeout: 6))
+        snapshot("Insights-horizon-target-zone")
+        let input = app.textFields["insights.goal.minutes"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 6))
+        input.tap()
+        input.typeText("960")
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertFalse(app.buttons["insights.goal.save"].firstMatch.isEnabled)
+        snapshot("Insights-horizon-effort")
+        app.buttons["Cancel"].firstMatch.tap()
+        let spoken = app.switches["insights.learning.spoken"].firstMatch
+        for _ in 0..<8 where !spoken.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(spoken.isHittable)
+        snapshot("Insights-horizon-voice")
+        let ratings = app.descendants(matching: .any).matching(identifier: "insights.evaluation").firstMatch
+        for _ in 0..<6 where !ratings.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(ratings.isHittable)
+        ratings.tap()
+        app.swipeUp(velocity: .slow)
+        XCTAssertTrue(app.staticTexts["Rated updates"].firstMatch.exists)
+        snapshot("Insights-horizon-feedback")
+    }
+
     func testSituationEvidenceReview() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_INSIGHTS_SITUATIONS_UI"] == "1",
                           "Requires a disposable Personal goal with one suggested link and history")

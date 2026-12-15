@@ -2,11 +2,17 @@ import GaiaSDK
 import Foundation
 
 enum LiveVoiceProjection {
-    static func apply(_ event: LiveVoiceEnvelope, to state: inout LiveVoiceState) throws {
+    /// Only a newly applied caption may advance a pending spoken decision.
+    @discardableResult
+    static func apply(_ event: LiveVoiceEnvelope, to state: inout LiveVoiceState) throws -> VoiceCaption? {
         switch event.type {
         case "conversation.entry.added", "conversation.entry.updated":
             struct Payload: Decodable { let entry: VoiceCaption }
-            state.captions = VoiceCaption.merge(state.captions, [try event.decodePayload(Payload.self).entry])
+            let caption = try event.decodePayload(Payload.self).entry
+            let previous = state.captions.last { $0.id == caption.id }
+            guard caption.revision > (previous?.revision ?? -1) else { return nil }
+            state.captions = VoiceCaption.merge(state.captions, [caption])
+            return caption
         case "message.persisted":
             applyTypedMessage(event, to: &state)
         case "voice.recording.updated":
@@ -25,6 +31,7 @@ enum LiveVoiceProjection {
             state.usageComplete = event.payload["complete"]?.boolValue == true
         default: break
         }
+        return nil
     }
 
     private static func applyTypedMessage(_ event: LiveVoiceEnvelope, to state: inout LiveVoiceState) {

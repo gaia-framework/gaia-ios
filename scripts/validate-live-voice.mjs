@@ -83,7 +83,10 @@ final class AnyCancellable {}
  func prepare(for chat: Chat) {}
  func interrupt() {}
  func stop() {}
- func tick(_ state: LiveVoiceState, services: ServiceBundle, onOffer: @escaping (Bool) -> Void) {}
+ func caption(_ caption: VoiceCaption, in state: LiveVoiceState) {}
+ func outputStarted() {}
+ func answer(accept: Bool, state: LiveVoiceState) {}
+ func tick(_ state: LiveVoiceState, services: ServiceBundle, onOffer: @escaping (Bool, Int?) -> Void) {}
 }
 final class AudioService { static let shared = AudioService(); func stopAudio() {} }
 // Mirror @Published's initial state replay and synchronous updates for one observer.
@@ -335,7 +338,7 @@ for (const file of ['Gaia/Services/Voice/LiveKitVoiceAudio.swift', 'Gaia/Service
   assert(project.includes(`/* ${name} in Sources */`), `${name} registered in Xcode`);
   writeFileSync(join(native, name), read(file));
 }
-for (const test of ['CompanionIntegrationTests', 'LiveRunExecutionAcceptanceTests']) {
+for (const test of ['CompanionIntegrationTests', 'LiveRunExecutionAcceptanceTests', 'InsightBriefingTests']) {
   writeFileSync(join(native, test + '.swift'), read('GaiaTests/' + test + '.swift'));
 }
 const parsed = spawnSync('docker', ['run', '--rm', '--network', 'none', ...affinity, '--mount',

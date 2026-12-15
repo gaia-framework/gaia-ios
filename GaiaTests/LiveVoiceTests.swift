@@ -538,8 +538,8 @@ final class LiveVoiceTests: XCTestCase {
         var state = LiveVoiceState()
         state.sessionId = "session"
         let first = try event("first", revision: 2, index: 0, text: "Copper lantern ready.")
-        try LiveVoiceProjection.apply(first, to: &state)
-        try LiveVoiceProjection.apply(first, to: &state)
+        XCTAssertEqual(try LiveVoiceProjection.apply(first, to: &state)?.id, "first")
+        XCTAssertNil(try LiveVoiceProjection.apply(first, to: &state), "Replays must not authorize speech twice")
         // Equal words from a distinct backend entry must not be silently discarded.
         try LiveVoiceProjection.apply(event("second", revision: 3, index: 1, text: "Copper lantern ready."), to: &state)
         let saved = state.captions
@@ -831,7 +831,7 @@ final class LiveVoiceTests: XCTestCase {
     }
 }
 
-private final class VoiceConversationFixture: VoiceConversationServing {
+final class VoiceConversationFixture: VoiceConversationServing {
     var existing = Chat(id: "existing", title: "Existing", model: "model")
     var fetched: [String] = []
     var created: [Chat] = []

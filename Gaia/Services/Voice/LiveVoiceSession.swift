@@ -173,9 +173,7 @@ struct VoiceCallConfiguration {
             if ["voice.session.ready", "voice.session.media", "voice.session.media.state", "voice.session.closed"].contains(event.type) {
                 diagnostic("Lifecycle event: \(event.type)")
             }
-            if ["conversation.entry.added", "conversation.entry.updated", "voice.audio.delta"].contains(event.type) {
-                insightOffer.interrupt()
-            }
+            if event.type == "voice.audio.delta" { insightOffer.outputStarted() }
             switch event.type {
             case "voice.session.media": try prepareMedia(event, call: expected, connection: epoch)
             case "voice.session.media.state":
@@ -209,7 +207,9 @@ struct VoiceCallConfiguration {
                 if wanted && event.payload["state"]?.stringValue == "disconnected" { recover() }
                 else { finish() }
             default:
-                try LiveVoiceProjection.apply(event, to: &state)
+                if let caption = try LiveVoiceProjection.apply(event, to: &state) {
+                    insightOffer.caption(caption, in: state)
+                }
                 if ["conversation.entry.added", "conversation.entry.updated"].contains(event.type),
                    let entry = event.payload["entry"]?.objectValue, entry["voiceClip"] != nil,
                    let sessionId = event.sessionId, let entryId = entry["id"]?.stringValue {
@@ -382,6 +382,10 @@ struct VoiceCallConfiguration {
         if !accepted { discardedAudio += pcm.count / 2 }
     }
 
+    func answerInsightBriefing(accept: Bool) {
+        insightOffer.answer(accept: accept, state: state)
+    }
+
     func setMuted(_ muted: Bool) {
         if muted { insightOffer.interrupt() }
         audio.setMuted(muted)
@@ -468,6 +472,7 @@ struct VoiceCallConfiguration {
     private func stopAudio() {
         insightOffer.stop()
         state.offeredInsight = false
+        state.offeredBriefingCount = nil
         mediaTask?.cancel(); mediaTask = nil
         let previousShutdown = mediaShutdown
         let roomShutdown = roomAudio?.stop()
@@ -627,8 +632,9 @@ struct VoiceCallConfiguration {
                 state.inputLevel = roomAudio?.inputLevel ?? position.inputLevel
                 state.outputLevel = roomAudio?.outputLevel ?? position.outputLevel
                 state.duration = Double(DispatchTime.now().uptimeNanoseconds - startedAt) / 1_000_000_000
-                insightOffer.tick(state, services: services) { [weak self] offered in
+                insightOffer.tick(state, services: services) { [weak self] offered, count in
                     guard let self, self.current(expected, epoch) else { return }
+                    self.state.offeredBriefingCount = count
                     self.state.offeredInsight = offered
                 }
                 if reports % 120 == 0 {

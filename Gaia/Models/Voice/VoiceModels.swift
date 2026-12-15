@@ -47,6 +47,7 @@ struct LiveVoiceState: Sendable {
     var muted = false
     var outputMuted = false
     var offeredInsight = false
+    var offeredBriefingCount: Int?
     var recordingAllowed = false
     var recordingActive = false
     var recordingStatus = "off"

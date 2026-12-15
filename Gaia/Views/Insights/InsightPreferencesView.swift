@@ -186,7 +186,7 @@ struct InsightPreferencesView: View {
     }
 
     @ViewBuilder private func availability(_ prefs: Binding<InsightPreferences>, _ status: InsightsStatus) -> some View {
-        let zone = TimeZone(identifier: prefs.wrappedValue.timeZone)
+        let zone = InsightTimeZone.resolve(prefs.wrappedValue.timeZone)
         Section {
             if prefs.wrappedValue.supportsFocus {
                 TimelineView(.periodic(from: .now, by: 60)) { _ in
@@ -204,7 +204,7 @@ struct InsightPreferencesView: View {
                         LabeledContent("Pause alerts") {
                             HStack(spacing: 4) {
                                 if let pause, pause > (now ?? .distantPast) {
-                                    Text(InsightClock.display(pause, in: zone ?? .current))
+                                    Text(zone.map { InsightClock.display(pause, in: $0) } ?? "Check time zone")
                                 } else {
                                     Text("Off")
                                 }
@@ -234,7 +234,7 @@ struct InsightPreferencesView: View {
         guard let now = model.clock?.now else { return }
         if let hours {
             prefs.wrappedValue.focusUntil = now.addingTimeInterval(Double(hours) * 3600).ISO8601Format()
-        } else if let zone = TimeZone(identifier: prefs.wrappedValue.timeZone) {
+        } else if let zone = InsightTimeZone.resolve(prefs.wrappedValue.timeZone) {
             var calendar = Calendar(identifier: .gregorian)
             calendar.timeZone = zone
             prefs.wrappedValue.focusUntil = calendar.dateInterval(of: .day, for: now)?.end.ISO8601Format()
@@ -487,7 +487,7 @@ struct InsightPreferencesView: View {
         } header: {
             Text("Delivery channels")
         } footer: {
-            Text("Leave these switches off for inbox only. Eligible alerts appear under the bell. Push also notifies your device. In a private call, GAIA can offer an update without reading it aloud.")
+            Text("Leave these switches off for inbox only. Eligible alerts appear under the bell. Push also notifies your device. Private calls can offer updates. To hear details after confirmation, enable Spoken briefings in Goals, situations & learning.")
         }
     }
 
@@ -505,10 +505,7 @@ struct InsightPreferencesView: View {
             } else if limit.wrappedValue == 0 {
                 Text("Zero keeps updates in your inbox.").font(.footnote)
             }
-            Picker("Time zone", selection: prefs.timeZone) {
-                ForEach(Array(Set(TimeZone.knownTimeZoneIdentifiers + ["UTC", prefs.wrappedValue.timeZone])).sorted(),
-                        id: \.self) { Text($0).tag($0) }
-            }
+            InsightTimeZoneField(selection: prefs.timeZone)
             InsightClock.picker("Quiet from", value: prefs.quietStart)
             InsightClock.picker("Until", value: prefs.quietEnd)
             Toggle("Daily briefing", isOn: Binding(

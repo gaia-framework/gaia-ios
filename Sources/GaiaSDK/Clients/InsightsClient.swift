@@ -63,6 +63,9 @@ public struct InsightsClient: Sendable {
                 key == "revision" || (previous[key] ?? .null) != value
             }
         }
+        if patch["timeZone"] != nil, InsightTimeZone.resolve(preferences.timeZone) == nil {
+            throw NetworkError.invalidResponse
+        }
         return try await ownerRequest(.updateInsightPreferences, payload: patch)
     }
 
@@ -426,6 +429,35 @@ public struct InsightsClient: Sendable {
         let response: Response = try await ownerRequest(
             .requestInsightOffer, payload: ["conversationId": conversationId, "sessionId": sessionId])
         return response.announcement
+    }
+
+    /// Claim one private offer. On older servers omit the capability flag entirely.
+    public func callOffer(conversationId: String, sessionId: String, spokenBriefings: Bool) async throws -> InsightCallOffer? {
+        struct Request: Encodable {
+            let conversationId: String
+            let sessionId: String
+            let briefing: Bool?
+        }
+        let payload = Request(conversationId: conversationId, sessionId: sessionId, briefing: spokenBriefings ? true : nil)
+        let response: InsightVoiceResponse
+        do {
+            response = try await ownerRequest(.requestInsightOffer, payload: payload)
+        } catch NetworkError.httpError(statusCode: 400, message: _) where spokenBriefings,
+                NetworkError.apiError(statusCode: 400, message: _, code: _) where spokenBriefings {
+            // Legacy, strict request decoders reject the capability before reserving an alert.
+            // Never retry a timeout, malformed reply, denial or an uncertain write.
+            try Task.checkCancellation()
+            return try await callOffer(conversationId: conversationId, sessionId: sessionId, spokenBriefings: false)
+        }
+        return try response.offer(conversationId: conversationId, sessionId: sessionId, enabled: spokenBriefings)
+    }
+
+    /// Submit the owner's decision for the original conversation and call. Never retry an uncertain response.
+    public func answerBriefing(_ offer: InsightVoiceBriefing, answer: InsightVoiceBriefing.Answer) async throws -> String? {
+        let request = ["conversationId": offer.conversationId, "sessionId": offer.sessionId,
+                       "offerId": offer.offerId, "answer": answer.rawValue]
+        let response: InsightVoiceResponse = try await ownerRequest(.requestInsightOffer, payload: request)
+        return try response.details(for: answer)
     }
 
     // Generated operations keep the owner-only authentication policy in sync with the contract.

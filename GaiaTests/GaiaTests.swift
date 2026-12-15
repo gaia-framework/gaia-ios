@@ -420,6 +420,17 @@ final class VoiceConversationPresenceTests: XCTestCase {
 }
 
 final class InsightNavigationTests: XCTestCase {
+    @MainActor
+    func testOutlookDetailShowsOneLocalizedStartTime() {
+        let start = "2026-12-23T14:00:00Z"
+        for summary in ["Estimated latest start · Dec 23, 2:00 PM UTC.", "Start by Dec 23, 2:00 PM UTC to finish on time."] {
+            XCTAssertNil(InsightOutlookView.detailSummary(summary, startBy: start))
+            XCTAssertEqual(InsightOutlookView.detailSummary(summary, startBy: nil), summary)
+        }
+        let risk = "Review is still waiting on approval."
+        XCTAssertEqual(InsightOutlookView.detailSummary(risk, startBy: start), risk)
+    }
+
     func testConfirmationNamesTheTypeOfChatBeforeCreatingIt() {
         for action in ["create_reminder", "create_watcher", "create_workflow_draft"] {
             let confirmation = InsightConfirmation(action: action)

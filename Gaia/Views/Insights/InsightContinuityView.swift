@@ -38,6 +38,7 @@ struct InsightContinuityView: View {
     @State private var selected: String?
     @State private var situationID: String?
     @State private var editor: Editor?
+    @State private var hours: InsightWorkScheduleEditor.Snapshot?
     @State private var editorInvalidated = false
     @State private var removal: Removal?
     @State private var reviewingChannels = false
@@ -78,7 +79,7 @@ struct InsightContinuityView: View {
                         Button("Try again") { Task { await model.load() } }
                     } else if let page = model.page, let prefs = model.preferences {
                         if editorInvalidated {
-                            Text("Your goals changed elsewhere. Reopen the latest version before editing.")
+                            Text("Your goals or settings changed elsewhere. Reopen the latest version before editing.")
                                 .foregroundStyle(.secondary)
                         }
                         if let notice = model.notice { Text(notice).foregroundStyle(.secondary) }
@@ -91,6 +92,9 @@ struct InsightContinuityView: View {
                         if page.smartCatchUp { groupedUpdates(page) }
                         goals(page)
                         settings(page, prefs)
+                        if prefs.personalize, prefs.reliability?.learnOutcomes == true, let evaluation = page.evaluation {
+                            InsightFeedbackReview(evaluation: evaluation, includesBehavior: prefs.reliability?.learnBehavior == true)
+                        }
                         learning(page)
                     } else {
                         ProgressView("Checking goals and learning…")
@@ -115,9 +119,21 @@ struct InsightContinuityView: View {
                 ToolbarItem(placement: .primaryAction) { ProgressView() }
             }
         }
+        .sheet(item: $hours) { snapshot in
+            if phase == .active, model.isCurrent, snapshot.revision == model.page?.revision {
+                InsightWorkScheduleEditor(snapshot: snapshot) { schedule, zone in
+                    hours = nil
+                    submit(.settings(workSchedule: schedule, timeZone: zone), revision: snapshot.revision)
+                }
+                .disabled(model.busy)
+            }
+        }
         .sheet(item: $editor) { edit in
             if model.isCurrent, let page = model.page, edit.revision == page.revision, phase == .active {
                 InsightGoalEditor(initial: edit.initial, destination: destination,
+                                  zone: page.supportsGoalPlanning ? model.planningZone : nil,
+                                  needsZone: page.supportsGoalPlanning && model.planningZone == nil,
+                                  planning: model.preferences?.reliability?.planning == true,
                                   checks: page.availableChecks(excluding: edit.initial.id)) { draft in
                     editor = nil
                     submit(.saveGoal(draft), revision: edit.revision)
@@ -135,6 +151,10 @@ struct InsightContinuityView: View {
             if let selected, !model.linkedIDs.contains(selected) { self.selected = nil }
         }
         .onChange(of: model.page?.revision) {
+            if let hours, model.page?.revision != hours.revision {
+                editorInvalidated = model.page != nil
+                self.hours = nil
+            }
             if let editor, model.page?.revision != editor.revision {
                 editorInvalidated = model.page != nil
                 self.editor = nil
@@ -145,6 +165,7 @@ struct InsightContinuityView: View {
     }
 
     private func clear() {
+        hours = nil
         editor = nil
         editorInvalidated = false
         removal = nil
@@ -236,6 +257,11 @@ struct InsightContinuityView: View {
                     let stopped = goal.state != .active && goal.steps.contains(where: \.automatic)
                     VStack(alignment: .leading, spacing: 7) {
                         Text(verbatim: goal.title).font(.headline)
+                        if let target = goal.targetAt.flatMap(InsightClock.date),
+                           let zone = model.planningZone {
+                            Label("Target \(InsightClock.zoned(target, in: zone))", systemImage: "calendar")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                         if stopped {
                             Text("\(goal.state.rawValue.capitalized) · Tracking stopped")
                                 .font(.subheadline).foregroundStyle(.secondary)
@@ -337,6 +363,27 @@ struct InsightContinuityView: View {
         let reflect = preferences.reflectOnFeedback == true && preferences.personalize &&
             preferences.sources.contains("identity") && preferences.sources.contains("learned")
         return Section {
+            if let schedule = page.workSchedule {
+                let zone = page.timeZone ?? preferences.timeZone
+                Button {
+                    editorInvalidated = false
+                    hours = .init(initial: schedule, revision: page.revision, zone: zone, canEditZone: page.timeZone != nil)
+                } label: {
+                    HStack {
+                        Label {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Working hours")
+                                Text("\(schedule.count) \(schedule.count == 1 ? "day" : "days") a week · \(zone)")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
+                        } icon: { Image(systemName: "calendar.badge.clock") }
+                        Spacer()
+                        Image(systemName: "chevron.forward").font(.footnote).accessibilityHidden(true)
+                    }
+                    .frame(minHeight: 44)
+                }
+                .accessibilityIdentifier("insights.hours")
+            }
             option("Group related updates", id: "catchUp", enabled: page.smartCatchUp,
                    help: "Bring related changes and held updates together for a quick review.",
                    revision: page.revision) { .settings(smartCatchUp: $0) }
@@ -367,6 +414,21 @@ struct InsightContinuityView: View {
                 .accessibilityIdentifier("insights.investigation.limit")
                 .accessibilityHint(help)
             }
+            if let spoken = page.spokenBriefings {
+                option("Spoken briefings", id: "spoken", enabled: spoken,
+                       help: "When GAIA offers an update in a private call, say “Read my briefing” or tap Read aloud. Fresh calls are excluded.",
+                       requirement: preferences.voice ? nil : "Turn on Offer updates during voice calls in Sources and delivery first.",
+                       revision: page.revision) { .settings(spokenBriefings: $0) }
+                if spoken, preferences.voice, let length = page.briefingLength {
+                    Picker("Spoken detail", selection: Binding(get: { length }, set: { value in
+                        if value != length { submit(.settings(briefingLength: value), revision: page.revision) }
+                    })) {
+                        Text("Brief").tag(InsightBriefingLength.brief)
+                        Text("Detailed").tag(InsightBriefingLength.detailed)
+                    }
+                    .accessibilityIdentifier("insights.learning.length")
+                }
+            }
             option("Review behavior", id: "behavior", enabled: page.reviewBehavior,
                    help: "Get periodic summaries of how GAIA responds to your feedback.",
                    requirement: reflect ? nil : "Requires Learn from feedback, Reflect on feedback, Adaptive Identity and Learned memory.",
@@ -379,7 +441,7 @@ struct InsightContinuityView: View {
         } header: {
             Text("Across your account")
         } footer: {
-            Text("Changes save immediately across all inboxes and devices. Choose any required permissions in Sources and delivery.")
+            Text("These settings apply across inboxes and devices. Switches save immediately. Choose any required permissions in Sources and delivery.")
         }
     }
 
@@ -507,10 +569,17 @@ private struct InsightGoalEditor: View {
     @State private var confirmRegistry = false
     private let initial: InsightGoalDraft
     private let destination: String
+    private let zone: TimeZone?
+    private let needsZone: Bool
+    private let planning: Bool
     private let checks: Int
     private let save: (InsightGoalDraft) -> Void
 
-    init(initial: InsightGoalDraft, destination: String, checks: Int, save: @escaping (InsightGoalDraft) -> Void) {
+    init(initial: InsightGoalDraft, destination: String, zone: TimeZone?, needsZone: Bool, planning: Bool,
+         checks: Int, save: @escaping (InsightGoalDraft) -> Void) {
+        self.zone = zone
+        self.needsZone = needsZone
+        self.planning = planning
         self.initial = initial
         self.destination = destination
         self.checks = checks
@@ -549,10 +618,19 @@ private struct InsightGoalEditor: View {
                         Text("Enter a single line of up to 100 characters.").foregroundStyle(.red)
                     }
                 }
+                if let zone {
+                    schedule(zone)
+                } else if needsZone {
+                    Section("Planning") {
+                        Label("Choose a supported time zone under Sources and delivery before editing the target date.",
+                              systemImage: "exclamationmark.triangle")
+                    }
+                }
                 Section {
                     ForEach($draft.steps) { $step in
                         milestone($step)
                     }
+                    .onMove { draft.steps.move(fromOffsets: $0, toOffset: $1) }
                     .onDelete { indexes in
                         if draft.steps.count > indexes.count { draft.steps.remove(atOffsets: indexes) }
                     }
@@ -564,6 +642,9 @@ private struct InsightGoalEditor: View {
                     Text("Milestones (\(draft.steps.count) of 10)")
                 } footer: {
                     Text("Add 1–10 distinct milestones, up to 180 characters each. Use a plain description for a manual checklist.")
+                    if zone != nil {
+                        Text("Drag to reorder steps. GAIA plans unfinished milestones in this order. Enter working minutes or choose an estimate.")
+                    }
                     if draft.hasRepeatedSteps {
                         Text("Give each milestone a different name.").foregroundStyle(.red)
                     }
@@ -591,10 +672,17 @@ private struct InsightGoalEditor: View {
             }
             .gaiaReadableListContent()
             .privacySensitive()
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(draft.id == nil ? "New goal" : "Edit goal")
             .navigationBarTitleDisplayMode(.inline)
             .interactiveDismissDisabled(hasChanges)
             .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    }
+                }
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
@@ -610,6 +698,36 @@ private struct InsightGoalEditor: View {
                 Button("Save goal") { save(draft) }
             } message: {
                 Text("Automatic npm checks send the package name and exact version to the public registry. Only enter package information you can share publicly.")
+            }
+        }
+    }
+
+    private func schedule(_ zone: TimeZone) -> some View {
+        Section {
+            Toggle("Set a target date", isOn: Binding(get: { draft.targetAt != nil }, set: { enabled in
+                var calendar = Calendar.current
+                calendar.timeZone = zone
+                let nextWeek = calendar.date(byAdding: .day, value: 7, to: .now) ?? .now
+                draft.targetAt = enabled ? calendar.date(bySettingHour: 17, minute: 0, second: 0, of: nextWeek) : nil
+            }))
+            .accessibilityIdentifier("insights.goal.target")
+            if let target = Binding($draft.targetAt) {
+                DatePicker("Finish by", selection: target)
+                    .environment(\.timeZone, zone)
+                    .accessibilityIdentifier("insights.goal.finishBy")
+                if zone.identifier != TimeZone.current.identifier {
+                    Text("On this device · \(InsightClock.zoned(target.wrappedValue, in: .current))")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } header: {
+            Text("Planning · \(zone.identifier == "GMT" ? "UTC" : zone.identifier)")
+        } footer: {
+            if !planning {
+                Text("Turn on Schedule conflicts in Sources and delivery to use these estimates.")
+            } else {
+                Text("GAIA works back from the target or the earliest confirmed linked deadline. Changing a target won’t change a commitment or schedule an alert.")
             }
         }
     }
@@ -647,7 +765,8 @@ private struct InsightGoalEditor: View {
                     .accessibilityLabel("Remove milestone " + entry.trimmed)
                 }
             }
-            if !entry.trimmed.isEmpty && !entry.valid {
+            if zone != nil { InsightEffortEditor(minutes: step.minutes) }
+            if !entry.trimmed.isEmpty && !entry.valid && entry.minutes.map(InsightGoalDraft.effortRange.contains) != false {
                 Text(entry.automatic ? "Check the release format below and use at most 180 characters." :
                     "Use one line with at most 180 characters.")
                     .font(.footnote).foregroundStyle(.secondary)

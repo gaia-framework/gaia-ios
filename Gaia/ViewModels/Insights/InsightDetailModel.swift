@@ -118,7 +118,7 @@ final class InsightDetailModel: ObservableObject {
             if needsZone || hasDelivery {
                 let prefs = try? await api.preferences()
                 guard accepts(token) else { return }
-                reminderZone = prefs.flatMap { TimeZone(identifier: $0.timeZone) }
+                reminderZone = prefs.flatMap { InsightTimeZone.resolve($0.timeZone) }
                 learnOutcomes = hasDelivery && prefs?.personalize == true && prefs?.reliability?.learnOutcomes == true
                 if hasDelivery { deliveryHint = alertRestriction(prefs, status: status) }
             }

@@ -172,6 +172,32 @@ final class InsightsTests: XCTestCase {
         XCTAssertNil(cleared.focusUntil)
     }
 
+    func testRevocationOmitsUnchangedUnsupportedTimeZone() async throws {
+        var original = try await api.preferences()
+        original.enabled = true
+        original.sources = ["memory"]
+        original.timeZone = "Legacy/Unknown"
+        var revoked = original
+        revoked.sources = []
+        let sourcesOnly = try await api.save(revoked, comparedTo: original)
+        XCTAssertTrue(sourcesOnly.sources.isEmpty)
+        revoked.enabled = false
+        let disabled = try await api.save(revoked, comparedTo: original)
+        XCTAssertFalse(disabled.enabled)
+    }
+
+    func testPreferencesRejectUnknownAndFixedOffsetZonesBeforeSaving() async throws {
+        let original = try await api.preferences()
+        for invalid in ["", "America/Unknown", "EST", "+07:00", "GMT+01"] {
+            var changed = original
+            changed.timeZone = invalid
+            do {
+                _ = try await api.save(changed, comparedTo: original)
+                XCTFail("An unsupported time zone was sent")
+            } catch NetworkError.invalidResponse {}
+        }
+    }
+
     func testReminderBoundsAndSavedTimeZone() throws {
         let now = try Date("2026-07-01T12:00:00Z", strategy: .iso8601)
         let due = now.addingTimeInterval(7200)
@@ -474,6 +500,21 @@ final class InsightsTests: XCTestCase {
         }
         let cleared = try await api.clearHistory()
         XCTAssertEqual(cleared, 1)
+    }
+
+    func testOlderVoiceEndpointRejectsCapabilityBeforeClaim() async throws {
+        let result = try await api.callOffer(conversationId: "legacy", sessionId: "session", spokenBriefings: true)
+        guard case .review = result else { return XCTFail("Expected a generic offer after a 400 response") }
+    }
+
+    func testSingleUseVoiceDecisionsDoNotClaimAnotherOffer() async throws {
+        let result = try await api.callOffer(conversationId: "call", sessionId: "session", spokenBriefings: true)
+        guard case .briefing(let context) = result else { return XCTFail("Expected a bound offer") }
+        XCTAssertEqual(context.count, 2)
+        let text = try await api.answerBriefing(context, answer: .accept)
+        XCTAssertEqual(text, "Two updates.")
+        let old = try await api.callOffer(conversationId: "call", sessionId: "session", spokenBriefings: false)
+        XCTAssertNil(old)
     }
 
     func testReviewedActionAndVoiceBinding() async throws {
@@ -850,6 +891,9 @@ private final class InsightTransport: URLProtocol {
                 XCTAssertEqual(body["dailyModelLimit"] as? Int, 0)
             } else if body["semantic"] != nil {
                 XCTAssertEqual(Set(body.keys), ["revision", "semantic"])
+            } else if let sources = body["sources"] as? [String], sources.isEmpty {
+                XCTAssertNil(body["timeZone"])
+                XCTAssertEqual(Set(body.keys), body["enabled"] == nil ? ["revision", "sources"] : ["revision", "sources", "enabled"])
             } else {
                 XCTAssertEqual(Set(body.keys), ["revision", "enabled", "sources", "briefingTime"])
                 XCTAssertTrue(body["briefingTime"] is NSNull)
@@ -929,10 +973,28 @@ private final class InsightTransport: URLProtocol {
             XCTAssertEqual(body["revision"] as? Int, 2)
             XCTAssertTrue((body["previewId"] as? String)?.hasPrefix("review-") == true)
             result = #"{"status":"completed","summary":"Draft","conversationId":"receipt-chat","runId":"receipt-run"}"#
+        case ("POST", "/voice") where body["conversationId"] as? String == "legacy":
+            if body["briefing"] != nil {
+                code = 400
+                result = ""
+            } else {
+                result = #"{"announcement":"A generic update"}"#
+            }
         case ("POST", "/voice"):
             XCTAssertEqual(body["conversationId"] as? String, "call")
             XCTAssertEqual(body["sessionId"] as? String, "session")
-            result = #"{"announcement":null}"#
+            if body["briefing"] as? Bool == true {
+                XCTAssertEqual(Set(body.keys), ["conversationId", "sessionId", "briefing"])
+                result = #"{"announcement":"\#(InsightVoiceBriefing.prompt)","offerId":"4ea5033a-34ca-4115-a3e4-1387da147d37","count":2}"#
+            } else if let id = body["offerId"] as? String {
+                XCTAssertEqual(Set(body.keys), ["conversationId", "sessionId", "answer", "offerId"])
+                XCTAssertEqual(id, "4ea5033a-34ca-4115-a3e4-1387da147d37")
+                XCTAssertEqual(body["answer"] as? String, "accept")
+                result = #"{"announcement":null,"briefing":"Two updates."}"#
+            } else {
+                XCTAssertNil(body["briefing"])
+                result = #"{"announcement":null}"#
+            }
         case ("GET", "/stale"):
             result = ""
             code = 409

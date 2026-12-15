@@ -45,6 +45,7 @@
 		69BDB7948084D36B66EB0C48 /* LiveMicrophoneBuffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5ADAE0E9C4CAB12A389B5A13 /* LiveMicrophoneBuffer.swift */; };
 		970AE3B315E295A2BD24CB74 /* LivePlaybackAdmission.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDA97E23CF3571870C2BC55E /* LivePlaybackAdmission.swift */; };
 		E8EF649DB3060F378B71D807 /* LiveVoiceSocket.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E3C18128CB608A3D5F779DB /* LiveVoiceSocket.swift */; };
+		ADEC12061214CE00000000C1 /* InsightBriefingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADEC12061214CE00000000C0 /* InsightBriefingTests.swift */; };
 		5A099F7DAAAEEB220DB8FFBA /* LiveVoiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 582FA38124AA9F653F050B51 /* LiveVoiceTests.swift */; };
 		FE2D3659185D818871C57C46 /* LiveRunExecutionAcceptanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86850FC2F4B37BC0A4D11679 /* LiveRunExecutionAcceptanceTests.swift */; };
 		BF4B1096285C83CF4F31558C /* LiveVoiceProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DF5B0F3BA8AAA79849AFE65 /* LiveVoiceProtocol.swift */; };
@@ -67,6 +68,9 @@
 		ADEC1206121300000000000D /* InsightVoiceOffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADEC1206121300000000000C /* InsightVoiceOffer.swift */; };
 		ADEC1206121300000000000F /* InsightReviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADEC1206121300000000000E /* InsightReviewView.swift */; };
 		ADEC1206121400000000000F /* InsightContinuityView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADEC1206121400000000000E /* InsightContinuityView.swift */; };
+		ADEC12061214CE00000000D1 /* InsightWorkScheduleEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADEC12061214CE00000000D0 /* InsightWorkScheduleEditor.swift */; };
+		ADEC12061214CE00000000E1 /* InsightTimeZoneField.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADEC12061214CE00000000E0 /* InsightTimeZoneField.swift */; };
+		ADEC12061214CE00000000B1 /* InsightOutlookView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADEC12061214CE00000000B0 /* InsightOutlookView.swift */; };
 		ADEC12061214CE00000000A1 /* InsightSituationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADEC12061214CE00000000A0 /* InsightSituationView.swift */; };
 		ADEC12061214EE00000000A1 /* InsightReliabilityView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADEC12061214EE00000000A0 /* InsightReliabilityView.swift */; };
 		ADEC12061214EE00000000A3 /* InsightDeliveryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADEC12061214EE00000000A2 /* InsightDeliveryView.swift */; };
@@ -338,6 +342,7 @@
 		5ADAE0E9C4CAB12A389B5A13 /* LiveMicrophoneBuffer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Gaia/Services/Voice/LiveMicrophoneBuffer.swift"; sourceTree = SOURCE_ROOT; };
 		DDA97E23CF3571870C2BC55E /* LivePlaybackAdmission.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Gaia/Services/Voice/LivePlaybackAdmission.swift"; sourceTree = SOURCE_ROOT; };
 		3E3C18128CB608A3D5F779DB /* LiveVoiceSocket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Gaia/Services/Voice/LiveVoiceSocket.swift"; sourceTree = SOURCE_ROOT; };
+		ADEC12061214CE00000000C0 /* InsightBriefingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GaiaTests/InsightBriefingTests.swift"; sourceTree = SOURCE_ROOT; };
 		582FA38124AA9F653F050B51 /* LiveVoiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GaiaTests/LiveVoiceTests.swift"; sourceTree = SOURCE_ROOT; };
 		86850FC2F4B37BC0A4D11679 /* LiveRunExecutionAcceptanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GaiaTests/LiveRunExecutionAcceptanceTests.swift"; sourceTree = SOURCE_ROOT; };
 		8DF5B0F3BA8AAA79849AFE65 /* LiveVoiceProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Gaia/Utilities/Networking/LiveVoiceProtocol.swift"; sourceTree = SOURCE_ROOT; };
@@ -359,6 +364,9 @@
 		ADEC1206121300000000000C /* InsightVoiceOffer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Gaia/Services/Voice/InsightVoiceOffer.swift"; sourceTree = SOURCE_ROOT; };
 		ADEC1206121300000000000E /* InsightReviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsightReviewView.swift; sourceTree = "<group>"; };
 		ADEC1206121400000000000E /* InsightContinuityView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsightContinuityView.swift; sourceTree = "<group>"; };
+		ADEC12061214CE00000000D0 /* InsightWorkScheduleEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsightWorkScheduleEditor.swift; sourceTree = "<group>"; };
+		ADEC12061214CE00000000E0 /* InsightTimeZoneField.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsightTimeZoneField.swift; sourceTree = "<group>"; };
+		ADEC12061214CE00000000B0 /* InsightOutlookView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsightOutlookView.swift; sourceTree = "<group>"; };
 		ADEC12061214CE00000000A0 /* InsightSituationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsightSituationView.swift; sourceTree = "<group>"; };
 		ADEC12061214EE00000000A0 /* InsightReliabilityView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsightReliabilityView.swift; sourceTree = "<group>"; };
 		ADEC12061214EE00000000A2 /* InsightDeliveryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsightDeliveryView.swift; sourceTree = "<group>"; };
@@ -722,6 +730,7 @@
 				19CF2D7D001FFF808A75AC3C /* OAuthCredentialStateTests.swift */,
 				BA92971A17CD4B1B8CE30A31 /* TextMessageDraftTests.swift */,
 				0ECADA4271FD148AEBF2119F /* WebSocketRenewalTests.swift */,
+				ADEC12061214CE00000000C0 /* InsightBriefingTests.swift */,
 				582FA38124AA9F653F050B51 /* LiveVoiceTests.swift */,
 				A254E376461F5A0EC732B706 /* CompanionIntegrationTests.swift */,
 				86850FC2F4B37BC0A4D11679 /* LiveRunExecutionAcceptanceTests.swift */,
@@ -758,6 +767,9 @@
 				ADEC1206121300000000000A /* InsightPreferencesView.swift */,
 				ADEC1206121300000000000E /* InsightReviewView.swift */,
 				ADEC1206121400000000000E /* InsightContinuityView.swift */,
+				ADEC12061214CE00000000D0 /* InsightWorkScheduleEditor.swift */,
+				ADEC12061214CE00000000E0 /* InsightTimeZoneField.swift */,
+				ADEC12061214CE00000000B0 /* InsightOutlookView.swift */,
 				ADEC12061214CE00000000A0 /* InsightSituationView.swift */,
 				ADEC12061214EE00000000A0 /* InsightReliabilityView.swift */,
 				ADEC12061214EE00000000A2 /* InsightDeliveryView.swift */,
@@ -1589,6 +1601,9 @@
 				ADEC1206121300000000000D /* InsightVoiceOffer.swift in Sources */,
 				ADEC1206121300000000000F /* InsightReviewView.swift in Sources */,
 				ADEC1206121400000000000F /* InsightContinuityView.swift in Sources */,
+				ADEC12061214CE00000000D1 /* InsightWorkScheduleEditor.swift in Sources */,
+				ADEC12061214CE00000000E1 /* InsightTimeZoneField.swift in Sources */,
+				ADEC12061214CE00000000B1 /* InsightOutlookView.swift in Sources */,
 				ADEC12061214CE00000000A1 /* InsightSituationView.swift in Sources */,
 				ADEC12061214EE00000000A1 /* InsightReliabilityView.swift in Sources */,
 				ADEC12061214EE00000000A3 /* InsightDeliveryView.swift in Sources */,
@@ -1707,6 +1722,7 @@
 				F3401D7E7A7EB0D8091EF854 /* OAuthCredentialStateTests.swift in Sources */,
 				AA92971A17CD4B1B8CE30A31 /* TextMessageDraftTests.swift in Sources */,
 				46D9933779C2E4919738E196 /* WebSocketRenewalTests.swift in Sources */,
+				ADEC12061214CE00000000C1 /* InsightBriefingTests.swift in Sources */,
 				5A099F7DAAAEEB220DB8FFBA /* LiveVoiceTests.swift in Sources */,
 				A254E376461F5A0EC732B716 /* CompanionIntegrationTests.swift in Sources */,
 				FE2D3659185D818871C57C46 /* LiveRunExecutionAcceptanceTests.swift in Sources */,

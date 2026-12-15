@@ -51,6 +51,27 @@ struct CallView: View {
         Color(uiColor: .systemGroupedBackground)
     }
 
+    private func briefingOffer(count: Int, session: LiveVoiceSession) -> some View {
+        VStack(spacing: 6) {
+            Text(count == 1 ? "One update to hear" : "\(count) updates to hear")
+                .font(.subheadline.weight(.medium))
+            ViewThatFits(in: .horizontal) {
+                HStack { briefingActions(session) }
+                VStack { briefingActions(session) }
+            }
+        }
+        .privacySensitive()
+    }
+
+    @ViewBuilder private func briefingActions(_ session: LiveVoiceSession) -> some View {
+        Button("Read aloud", systemImage: "speaker.wave.2") { session.answerInsightBriefing(accept: true) }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("insights.call.listen")
+        Button("Not now") { session.answerInsightBriefing(accept: false) }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("insights.call.decline")
+    }
+
     var body: some View {
         ZStack {
             backgroundView
@@ -119,7 +140,11 @@ struct CallView: View {
                     }
                     if webSocketManager.usesLive, let session = webSocketManager.liveSession {
                         if webSocketManager.offersInsights {
-                            Button("Review Insights", systemImage: "lightbulb") { showingInsights = true }
+                            if let count = webSocketManager.liveState.offeredBriefingCount {
+                                briefingOffer(count: count, session: session)
+                            } else {
+                                Button("Review Insights", systemImage: "lightbulb") { showingInsights = true }
+                            }
                         }
                         LiveCallDetailsEntry(tasks: session.tasks) {
                             showActivity = session.tasks.needsAttention

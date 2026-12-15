@@ -419,6 +419,451 @@ final class VoiceConversationPresenceTests: XCTestCase {
     }
 }
 
+final class InsightNavigationTests: XCTestCase {
+    @MainActor
+    func testSpokenBriefingsRequireBothVoicePermissions() {
+        XCTAssertNotNil(InsightContinuityModel.spokenRequirement(serverAllowsVoice: false, ownerAllowsVoice: true))
+        XCTAssertNotNil(InsightContinuityModel.spokenRequirement(serverAllowsVoice: false, ownerAllowsVoice: false))
+        XCTAssertNotNil(InsightContinuityModel.spokenRequirement(serverAllowsVoice: true, ownerAllowsVoice: false))
+        XCTAssertNil(InsightContinuityModel.spokenRequirement(serverAllowsVoice: true, ownerAllowsVoice: true))
+    }
+
+    @MainActor
+    func testOutlookDetailShowsOneLocalizedStartTime() {
+        let start = "2026-12-23T14:00:00Z"
+        for summary in ["Estimated latest start · Dec 23, 2:00 PM UTC.", "Start by Dec 23, 2:00 PM UTC to finish on time."] {
+            XCTAssertNil(InsightOutlookView.detailSummary(summary, startBy: start))
+            XCTAssertEqual(InsightOutlookView.detailSummary(summary, startBy: nil), summary)
+        }
+        let risk = "Review is still waiting on approval."
+        XCTAssertEqual(InsightOutlookView.detailSummary(risk, startBy: start), risk)
+    }
+
+    func testConfirmationNamesTheTypeOfChatBeforeCreatingIt() {
+        for action in ["create_reminder", "create_watcher", "create_workflow_draft"] {
+            let confirmation = InsightConfirmation(action: action)
+            XCTAssertEqual(confirmation, .approval)
+            XCTAssertTrue(confirmation.explanation?.contains("regular chat") == true)
+        }
+        XCTAssertEqual(InsightConfirmation(action: "delegate_checklist"), .checklist)
+        XCTAssertNil(InsightConfirmation(action: "draft").explanation)
+    }
+
+    func testActivityResumesOnlyOutstandingRuns() throws {
+        for status in ["review_requested", "queued", "running", "created", "uncertain", "completed"] {
+            let data = Data(#"{"status":"\#(status)","action":"create_watcher","at":"2026-01-01T00:00:00Z","conversationId":"chat","runId":"run"}"#.utf8)
+            let activity = try JSONDecoder().decode(InsightActivity.self, from: data)
+            let pending = ["review_requested", "queued", "running"].contains(status)
+            XCTAssertEqual(activity.pendingRunID, pending ? "run" : nil)
+        }
+    }
+
+    func testBehaviorLabelsDescribeActionsWithoutInferringPreferences() throws {
+        let reasons = [
+            "behavior_snoozed": "You snoozed this update",
+            "behavior_dismissed": "You dismissed this update",
+            "behavior_resolved_early": "You resolved this before an alert",
+            "behavior_investigated": "You asked GAIA to investigate",
+        ]
+        for (reason, expected) in reasons {
+            let data = Data(#"{"id":"action","reason":"\#(reason)","kind":"meeting","expiresAt":"2027-01-01T00:00:00Z"}"#.utf8)
+            let signal = try JSONDecoder().decode(InsightContinuity.Signal.self, from: data)
+            XCTAssertEqual(signal.reasonLabel, expected)
+        }
+    }
+
+    private func reviewAPI() -> InsightsClient {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubDeviceURLProtocol.self]
+        return GaiaClient(endpoint: URL(string: "https://review.example.test/api/v1")!,
+                          session: URLSession(configuration: config)) { _ in "fixture" }.insights
+    }
+
+    @MainActor func testSwitchingServersInvalidatesPrivateViewsEvenBeforeCredentialRotation() throws {
+        let previous = UserDefaults.standard.data(forKey: ServerProfile.storageKey)
+        defer { UserDefaults.standard.set(previous, forKey: ServerProfile.storageKey) }
+        let client = reviewAPI()
+        let first = try XCTUnwrap(URL(string: "https://review.example.test"))
+        try ServerProfile(issuer: first, frontend: first, api: first.appending(path: "api/v1")).save()
+        let settings = InsightPreferencesModel(api: client)
+        let review = InsightReviewModel(api: client, scope: .personal, kind: .catchUp)
+        XCTAssertTrue(settings.isCurrent)
+        XCTAssertTrue(review.isCurrent)
+        let second = try XCTUnwrap(URL(string: "https://other.example.test"))
+        try ServerProfile(issuer: second, frontend: second, api: second.appending(path: "api/v1")).save()
+        XCTAssertFalse(settings.isCurrent)
+        XCTAssertFalse(review.isCurrent)
+    }
+
+    @MainActor func testDeliveryResponsesRequireTheDisplayedRevisionScopeAndConsent() async throws {
+        let writes = RequestCounter()
+        let learned = RequestCounter()
+        let revoked = RequestCounter()
+        defer { StubDeviceURLProtocol.handler = nil }
+        StubDeviceURLProtocol.handler = { request in
+            switch request.url?.lastPathComponent {
+            case "status":
+                return (200, Data(#"{"available":true,"running":true,"shadow":false,"actionsEnabled":true,"modelEnabled":false,"reliabilityEnabled":true,"serverTime":"2026-01-01T00:00:00Z"}"#.utf8))
+            case "preferences":
+                var rules = InsightReliability()
+                rules.learnOutcomes = learned.value > 0
+                let policy = String(decoding: try JSONEncoder().encode(rules), as: UTF8.self)
+                return (200, Data(#"{"revision":1,"enabled":true,"paused":false,"level":"balanced","categories":["commitment"],"sources":["memory","project:p"],"timeZone":"UTC","quietStart":"22:00","quietEnd":"08:00","dailyLimit":3,"voice":false,"personalize":true,"model":false,"investigate":false,"toast":false,"push":false,"reliability":\#(policy)}"#.utf8))
+            case "card", "response":
+                if request.httpMethod == "POST" { writes.increment() }
+                let project = revoked.value == 0 ? "p" : "other"
+                return (200, Data(#"""
+                {"id":"card","revision":3,"projectId":"\#(project)","title":"Check deadline","summary":"Tomorrow",
+                "why":"Deadline approaching","kind":"commitment","classification":"verified","state":"active",
+                "urgent":false,"read":false,"createdAt":"2026-01-01T00:00:00Z","verifiedAt":"2026-01-01T00:00:00Z",
+                "expiresAt":"2026-01-02T00:00:00Z","actions":[],"evidence":[],"priority":"critical",
+                "delivery":{"stage":"verified","events":[],"attempts":0,"acknowledged":false,"protected":false,"canProtect":true}}
+                """#.utf8))
+            default: XCTFail("Unexpected delivery request"); return (404, Data())
+            }
+        }
+        let model = InsightDetailModel(api: reviewAPI(), id: "card", scope: .init(projectId: "p"))
+        await model.load()
+        XCTAssertEqual(model.item?.highlightedPriority, "Critical")
+        XCTAssertTrue(model.deliveryHint?.contains("Project alerts") == true)
+        XCTAssertFalse(model.learnOutcomes)
+        let declined = await model.respondToDelivery(.useful, revision: 3)
+        XCTAssertFalse(declined)
+        learned.increment()
+        await model.load()
+        XCTAssertTrue(model.learnOutcomes)
+        let stale = await model.respondToDelivery(.protect, revision: 2)
+        XCTAssertFalse(stale)
+        XCTAssertEqual(writes.value, 0)
+        let accepted = await model.respondToDelivery(.useful, revision: 3)
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(writes.value, 1)
+        revoked.increment()
+        await model.load()
+        XCTAssertNil(model.item)
+        XCTAssertFalse(model.learnOutcomes)
+        XCTAssertNil(model.deliveryHint)
+    }
+
+    @MainActor func testContinuityConflictReplacesOldGoalsAndWithdrawalClearsContent() async throws {
+        let writes = RequestCounter()
+        let blocked = RequestCounter()
+        defer { StubDeviceURLProtocol.handler = nil }
+        StubDeviceURLProtocol.handler = { request in
+            switch request.url?.lastPathComponent {
+            case "status":
+                return (200, Data(#"{"available":true,"running":true,"shadow":false,"actionsEnabled":true,"modelEnabled":false,"continuityEnabled":true,"serverTime":"2026-01-01T00:00:00Z"}"#.utf8))
+            case "preferences":
+                return (200, Data(#"{"revision":1,"enabled":true,"paused":false,"level":"balanced","categories":["dependency"],"sources":["memory","project:p"],"timeZone":"UTC","quietStart":"22:00","quietEnd":"08:00","dailyLimit":3,"voice":false,"personalize":false,"model":false,"investigate":false,"toast":false,"push":false}"#.utf8))
+            case "continuity":
+                if request.httpMethod == "POST" {
+                    writes.increment()
+                    return (409, Data())
+                }
+                XCTAssertEqual(request.url?.query, "projectId=p")
+                if blocked.value > 0 { return (404, Data()) }
+                let title = writes.value == 0 ? "Previous" : "Updated"
+                let revision = writes.value == 0 ? 1 : 2
+                return (200, Data(#"""
+                {"revision":\#(revision),"rememberFeedback":false,"smartCatchUp":true,
+                 "backgroundInvestigations":false,"reviewBehavior":false,"investigationLimit":6,
+                 "goals":[{"id":"g","state":"active","title":"\#(title)",
+                           "steps":[{"label":"Step","done":false,"detail":""}],"matches":["card"]}],
+                 "situations":[{"id":"g","title":"\#(title)","summary":"Check the schedule",
+                                "updatedAt":"2026-12-14T10:00:00Z","history":[],
+                                "links":[{"itemId":"card","title":"\#(title)",
+                                          "reason":"Similar topic","relationship":"suggested"}]}],
+                 "groups":[],"signals":[],"reflections":[]}
+                """#.utf8))
+            default: XCTFail("Unexpected request"); return (404, Data())
+            }
+        }
+        let model = InsightContinuityModel(api: reviewAPI(), scope: .init(projectId: "p"))
+        await model.load()
+        XCTAssertEqual(model.page?.goals.first?.title, "Previous")
+        XCTAssertEqual(model.page?.situations.first?.links.first?.title, "Previous")
+        XCTAssertTrue(model.linkedIDs.isEmpty, "A possible link appeared as verified evidence in the goal.")
+        await model.submit(.situationLink(id: "g", itemId: "card", decision: .confirm), revision: 1)
+        XCTAssertEqual(model.page?.revision, 2)
+        XCTAssertEqual(model.page?.goals.first?.title, "Updated")
+        XCTAssertEqual(model.page?.situations.first?.links.first?.title, "Updated")
+        XCTAssertNotNil(model.notice)
+        await model.submit(.deleteGoal(id: "g"), revision: 1)
+        XCTAssertEqual(writes.value, 1)
+        blocked.increment()
+        await model.load()
+        XCTAssertNil(model.page)
+        XCTAssertTrue(model.linkedIDs.isEmpty)
+        XCTAssertNil(model.preferences)
+        XCTAssertTrue(model.titles.isEmpty)
+        XCTAssertNotNil(model.error)
+    }
+
+    @MainActor func testContinuityUnavailableOnLegacyOrPreviewServer() async throws {
+        defer { StubDeviceURLProtocol.handler = nil }
+        for capability in ["", #","continuityEnabled":true"#] {
+            StubDeviceURLProtocol.handler = { request in
+                XCTAssertEqual(request.url?.lastPathComponent, "status")
+                let shadow = !capability.isEmpty
+                return (200, Data(#"{"available":true,"running":true,"shadow":\#(shadow),"actionsEnabled":true,"modelEnabled":false,"serverTime":"2026-01-01T00:00:00Z"\#(capability)}"#.utf8))
+            }
+            let model = InsightContinuityModel(api: reviewAPI(), scope: .personal)
+            await model.load()
+            XCTAssertNil(model.page)
+            XCTAssertNotNil(model.error)
+        }
+    }
+
+    @MainActor func testContinuitySkipsGoalsWhenDisabledPausedOrOutsideGrantedScope() async throws {
+        defer { StubDeviceURLProtocol.handler = nil }
+        for (enabled, paused, scope) in [(false, false, InsightScope.personal), (true, true, .personal),
+                                         (true, false, .init(projectId: "other")), (true, false, .init(assistantId: "other"))] {
+            StubDeviceURLProtocol.handler = { request in
+                switch request.url?.lastPathComponent {
+                case "status":
+                    return (200, Data(#"{"available":true,"running":true,"shadow":false,"actionsEnabled":true,"modelEnabled":false,"continuityEnabled":true,"serverTime":"2026-01-01T00:00:00Z"}"#.utf8))
+                case "preferences":
+                    return (200, Data(#"{"revision":1,"enabled":\#(enabled),"paused":\#(paused),"level":"balanced","categories":["dependency"],"sources":["memory","project:p"],"timeZone":"UTC","quietStart":"22:00","quietEnd":"08:00","dailyLimit":3,"voice":false,"personalize":false,"model":false,"investigate":false,"toast":false,"push":false}"#.utf8))
+                default: XCTFail("Continuity must remain private"); return (404, Data())
+                }
+            }
+            let model = InsightContinuityModel(api: reviewAPI(), scope: scope)
+            await model.load()
+            XCTAssertNil(model.page)
+            XCTAssertNil(model.preferences)
+            XCTAssertTrue(model.linkedIDs.isEmpty)
+            XCTAssertNotNil(model.error)
+        }
+    }
+
+    @MainActor func testQuietRemainsAvailableWhenTheDeploymentIsOff() async throws {
+        defer { StubDeviceURLProtocol.handler = nil }
+        StubDeviceURLProtocol.handler = { request in
+            switch request.url?.lastPathComponent {
+            case "status":
+                return (200, Data(#"{"available":false,"reviewEnabled":true,"running":false,"shadow":true,"actionsEnabled":false,"modelEnabled":false,"serverTime":"2026-01-01T00:00:00Z"}"#.utf8))
+            case "quiet":
+                return (200, Data(#"{"asOf":"2026-01-01T00:00:00Z","eligible":0,"reasons":[{"code":"off","label":"Checks are off","count":0}],"preview":null}"#.utf8))
+            case "preferences":
+                return (403, Data())
+            default: XCTFail("Unexpected access"); return (404, Data())
+            }
+        }
+        let model = InsightReviewModel(api: reviewAPI(), scope: .personal, kind: .quiet)
+        await model.load()
+        XCTAssertEqual(model.report?.reasons.first?.code, "off")
+        XCTAssertFalse(model.canCompare)
+        XCTAssertNil(model.draft)
+        model.clear()
+        XCTAssertNil(model.report)
+    }
+
+    @MainActor func testReviewConflictRehydratesWithoutReplayingTheAcknowledgement() async throws {
+        let writes = RequestCounter()
+        defer { StubDeviceURLProtocol.handler = nil }
+        StubDeviceURLProtocol.handler = { request in
+            switch request.url?.lastPathComponent {
+            case "status":
+                return (200, Data(#"{"available":true,"reviewEnabled":true,"running":true,"shadow":false,"actionsEnabled":false,"modelEnabled":false,"serverTime":"2026-01-01T00:00:00Z"}"#.utf8))
+            case "catch-up":
+                let checkpoint = writes.value == 0 ? "before" : "after"
+                let item = #"{"id":"a","revision":1,"kind":"commitment","title":"Example","summary":"Current","why":"Date","classification":"supported","state":"active","urgent":false,"read":false,"createdAt":"2026-01-01T00:00:00Z","verifiedAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-03T00:00:00Z","evidence":[],"actions":[]}"#
+                return (200, Data(#"{"asOf":"2026-01-01T00:00:00Z","items":[\#(item)],"checkpoint":"\#(checkpoint)","remaining":0}"#.utf8))
+            case "acknowledge":
+                writes.increment()
+                return (409, Data())
+            default: XCTFail("Unexpected access"); return (404, Data())
+            }
+        }
+        let model = InsightReviewModel(api: reviewAPI(), scope: .personal, kind: .catchUp)
+        await model.load()
+        let first = try XCTUnwrap(model.batch)
+        XCTAssertEqual(InsightReviewGroup(try XCTUnwrap(first.items.first)), .review)
+        await model.acknowledge(first)
+        XCTAssertEqual(model.batch?.checkpoint, "after")
+        XCTAssertTrue(model.notice?.contains("changed") == true)
+        await model.acknowledge(first)
+        XCTAssertEqual(writes.value, 1)
+        model.clear()
+        XCTAssertNil(model.batch)
+        XCTAssertFalse(model.canReview)
+    }
+
+    func testInsightTargetDoesNotTrustConflictingOrCrossServerNotificationFields() {
+        let site = URL(string: "https://gaia.example.test")!
+        XCTAssertEqual(AppRouter.insightTarget(id: "abc", href: nil, frontend: site)?.id, "abc")
+        XCTAssertEqual(AppRouter.insightTarget(id: nil, href: "/insights/abc", frontend: site)?.id, "abc")
+        XCTAssertNil(AppRouter.insightTarget(id: "abc", href: "/insights/other", frontend: site))
+        XCTAssertNil(AppRouter.insightTarget(id: "abc", href: "https://other.example/insights/abc", frontend: site))
+        XCTAssertNil(AppRouter.insightTarget(id: "a/b", href: "/insights/abc", frontend: site))
+        XCTAssertNil(AppRouter.insightTarget(id: "abc", href: nil, frontend: nil))
+        for path in ["//gaia.example.test/insights/abc", "/foo/../insights/abc", "insights/abc",
+                     "/insights/abc/conversations/xyz"] {
+            XCTAssertNil(AppRouter.insightDestination(path, frontend: site))
+        }
+        XCTAssertTrue(AppRouter.isInsightLink("/insights/abc/conversations/xyz"))
+    }
+
+    @MainActor func testInsightEventsOnlyRefreshTheIntendedViewsAndDoNotReplay() {
+        let store = AppSessionStore()
+        func changed(_ reason: String, replay: Bool = false) {
+            let event = UserEvent(id: "change", userId: "owner", sequence: 3, family: "insight",
+                                  type: "insight.changed", aggregateType: "account", aggregateId: "opaque",
+                                  payloadVersion: 1, payload: .object(["reason": .string(reason)]),
+                                  occurredAt: "", createdAt: "")
+            store.applyInsightChange(event, replayed: replay)
+        }
+        let review = store.insightReviewRefreshID
+        let data = store.insightsRefreshID
+        let policy = store.insightPolicyRefreshID
+        changed("withdrawal", replay: true)
+        XCTAssertEqual(policy, store.insightPolicyRefreshID)
+        changed("review")
+        XCTAssertNotEqual(review, store.insightReviewRefreshID)
+        XCTAssertEqual(data, store.insightsRefreshID)
+        changed("items")
+        XCTAssertNotEqual(data, store.insightsRefreshID)
+        XCTAssertEqual(policy, store.insightPolicyRefreshID)
+        changed("withdrawal")
+        XCTAssertNotEqual(policy, store.insightPolicyRefreshID)
+        let updated = store.insightPolicyRefreshID
+        changed("preferences")
+        XCTAssertNotEqual(updated, store.insightPolicyRefreshID)
+    }
+
+    func testSubscriptionOptsInFromZeroAndLegacyReplayPreservesCursor() throws {
+        let start = UserEventCursors(conversation: 7, notification: 13).subscription
+        let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(start))
+        XCTAssertEqual(object as? [String: Int], ["conversation": 7, "notification": 13, "insight": 0])
+        let next = start.updating(family: "insight", sequence: 9)
+        let replay = next.merging(.init(conversation: 15, notification: 12)).subscription
+        XCTAssertEqual(replay.insight, 9)
+        XCTAssertEqual(replay.notification, 13)
+        XCTAssertEqual(replay.conversation, 15)
+        XCTAssertEqual(replay.merging(.init(insight: 21)).subscription.insight, 21)
+    }
+
+    func testAPNsNestedInsightAndBriefingTargetsKeepTheNotificationID() throws {
+        let frontend = URL(string: "https://gaia.example.test")!
+        for path in ["/insights", "/insights/abc-123"] {
+            let input: [AnyHashable: Any] = [
+                "aps": ["alert": ["title": "GAIA Insights"]],
+                "data": ["notificationId": "alert-1", "url": path],
+            ]
+            let info = AppNotificationDelegate.normalizedUserInfo(from: input)
+            XCTAssertEqual(info[PushNotificationManager.notificationIdUserInfoKey] as? String, "alert-1")
+            let link = try XCTUnwrap(info[PushNotificationManager.notificationURLUserInfoKey] as? String)
+            let destination = try XCTUnwrap(AppRouter.insightDestination(link, frontend: frontend))
+            XCTAssertEqual(destination.id, path == "/insights" ? nil : "abc-123")
+        }
+    }
+
+    func testInsightTapBeforeLaunchIsConsumedOnceAndExpires() throws {
+        let buffer = InsightPushHandoff()
+        let now = ContinuousClock.now
+        let site = URL(string: "https://gaia.example.test")!
+        let input = AppNotificationDelegate.normalizedUserInfo(from: [
+            "data": ["notificationId": "n1", "url": "/insights/early"]
+        ])
+        let first = try XCTUnwrap(buffer.capture(input, frontend: site, now: now))
+        let target = try XCTUnwrap(buffer.take(now: now.advanced(by: .seconds(2))))
+        XCTAssertEqual(target.id, "early")
+        XCTAssertEqual(target.pushNotificationID, "n1")
+        XCTAssertEqual(target.request, first)
+        XCTAssertNil(buffer.take(first))
+        _ = buffer.capture(input, frontend: site, now: now)
+        XCTAssertNil(buffer.take(now: now.advanced(by: .seconds(121))))
+        XCTAssertNil(buffer.take())
+    }
+
+    @MainActor func testColdLaunchRouterConsumesOnlyOriginalServerTap() throws {
+        let previous = UserDefaults.standard.data(forKey: ServerProfile.storageKey)
+        defer {
+            UserDefaults.standard.set(previous, forKey: ServerProfile.storageKey)
+            _ = InsightPushHandoff.shared.take()
+        }
+        let root = URL(string: "https://gaia.example.test")!
+        try ServerProfile(issuer: root, frontend: root, api: root.appending(path: "api/v1")).save()
+        let input = ["notificationId": "n1", "url": "/insights/early"]
+        let request = try XCTUnwrap(InsightPushHandoff.shared.capture(input, frontend: root))
+        let router = AppRouter()
+        XCTAssertEqual(router.insightRequest?.request, request)
+        XCTAssertEqual(router.insightRequest?.pushNotificationID, "n1")
+        XCTAssertNil(AppRouter().insightRequest)
+
+        XCTAssertNotNil(InsightPushHandoff.shared.capture(input, frontend: root))
+        let other = URL(string: "https://other.example.test")!
+        try ServerProfile(issuer: other, frontend: other, api: other.appending(path: "api/v1")).save()
+        XCTAssertNil(AppRouter().insightRequest)
+    }
+
+    func testInsightTapWhileRunningAcceptsOnlyLatestValidRequest() throws {
+        let buffer = InsightPushHandoff()
+        let site = URL(string: "https://gaia.example.test")!
+        let first = try XCTUnwrap(buffer.capture(["notificationId": "n1", "url": "/insights/x"], frontend: site))
+        let latest = try XCTUnwrap(buffer.capture(["notificationId": "n2", "url": "/insights"], frontend: site))
+        XCTAssertNil(buffer.capture(["notificationId": "n3", "url": "https://other.test/insights"], frontend: site))
+        XCTAssertNil(buffer.capture(["url": "/insights/x"], frontend: site))
+        XCTAssertNil(buffer.take(first))
+        let tap = try XCTUnwrap(buffer.take(latest))
+        XCTAssertEqual(tap.pushNotificationID, "n2")
+        XCTAssertNil(tap.id)
+        XCTAssertNil(buffer.take())
+    }
+
+    func testOnlyTrustedPrivateTargetsOpenAndRepeatedTapsReopen() throws {
+        let frontend = URL(string: "https://gaia.example.test")!
+        let first = try XCTUnwrap(AppRouter.insightDestination("/insights/abc-123", frontend: frontend))
+        let next = try XCTUnwrap(AppRouter.insightDestination("https://gaia.example.test/insights/abc-123", frontend: frontend))
+        XCTAssertEqual(first.id, next.id)
+        XCTAssertNotEqual(first.request, next.request)
+        let briefing = try XCTUnwrap(AppRouter.insightDestination("/insights", frontend: frontend))
+        XCTAssertNil(briefing.id)
+        for target in ["/insights/", "/insights/../admin", "/insights/c%2Fd", "/insights/a?projectId=b",
+                       "/insights/a#x", "https://other.example.test/insights/abc", "http://gaia.example.test/insights/abc"] {
+            XCTAssertNil(AppRouter.insightDestination(target, frontend: frontend))
+        }
+        XCTAssertNil(AppRouter.insightDestination("/insights/a", frontend: nil))
+    }
+
+    func testDeliveryTimelineSeparatesEvidenceChecksFromReceiptAndSortsActualInstants() throws {
+        let data = Data(#"""
+        {"stage":"verified","attempts":0,"acknowledged":false,"protected":false,"canProtect":true,
+         "events":[{"stage":"verified","at":"2026-12-15T17:00:00.000Z","detail":"Source checked"},
+                   {"stage":"detected","at":"2026-12-15T18:30:00+02:00","detail":"Added to inbox"}]}
+        """#.utf8)
+        let delivery = try JSONDecoder().decode(InsightDelivery.self, from: data)
+        XCTAssertEqual(delivery.timeline.map(\.stage), ["detected", "verified"])
+        XCTAssertEqual(delivery.statusLabel, "Source checked")
+        XCTAssertNotEqual(InsightDelivery.stageLabel("accepted"), InsightDelivery.stageLabel("received"))
+        let due = try XCTUnwrap(InsightClock.date(delivery.events[0].at))
+        let utc = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let eastern = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        XCTAssertTrue(InsightClock.zoned(due, in: utc).hasSuffix(" · UTC"))
+        XCTAssertTrue(InsightClock.zoned(due, in: eastern).hasSuffix(" · America/New_York"))
+    }
+
+    func testExpiryUsesServerTimeAndRejectsUnknownTimestamps() throws {
+        let clock = try InsightClock(serverTime: "2035-01-01T00:00:00.000Z")
+        XCTAssertFalse(clock.isCurrent("2034-12-31T23:59:59Z"))
+        XCTAssertTrue(clock.isCurrent("2035-01-01T01:00:00.000Z"))
+        XCTAssertFalse(clock.isCurrent("missing"))
+    }
+
+    @MainActor func testVoiceRequiresIdleAuthenticatedManagedState() {
+        var state = LiveVoiceState(connection: .active, sessionId: "session", conversationId: "chat")
+        XCTAssertTrue(InsightVoiceOffer.idle(state))
+        state.inputLevel = 0.1
+        XCTAssertFalse(InsightVoiceOffer.idle(state))
+        state.inputLevel = 0
+        state.outputMuted = true
+        XCTAssertFalse(InsightVoiceOffer.idle(state))
+        state.outputMuted = false
+        state.sessionId = nil
+        XCTAssertFalse(InsightVoiceOffer.idle(state))
+    }
+}
+
 final class WatcherNotificationRouteTests: XCTestCase {
     func testWorkflowDestinationsRequireTheSelectedServerAndOneIdentifier() throws {
         let website = try XCTUnwrap(URL(string: "https://gaia.example.test"))

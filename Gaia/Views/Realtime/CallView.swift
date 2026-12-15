@@ -3,6 +3,7 @@ import SwiftUI
 
 struct CallView: View {
     let services: ServiceBundle
+    @State private var showingInsights = false
     @StateObject private var webSocketManager: VoiceSessionManager
     @ObservedObject private var companion: CompanionCenter
     private let restoringCall: Bool
@@ -48,6 +49,27 @@ struct CallView: View {
 
     private var callCanvasBase: Color {
         Color(uiColor: .systemGroupedBackground)
+    }
+
+    private func briefingOffer(count: Int, session: LiveVoiceSession) -> some View {
+        VStack(spacing: 6) {
+            Text(count == 1 ? "One update to hear" : "\(count) updates to hear")
+                .font(.subheadline.weight(.medium))
+            ViewThatFits(in: .horizontal) {
+                HStack { briefingActions(session) }
+                VStack { briefingActions(session) }
+            }
+        }
+        .privacySensitive()
+    }
+
+    @ViewBuilder private func briefingActions(_ session: LiveVoiceSession) -> some View {
+        Button("Read aloud", systemImage: "speaker.wave.2") { session.answerInsightBriefing(accept: true) }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("insights.call.listen")
+        Button("Not now") { session.answerInsightBriefing(accept: false) }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("insights.call.decline")
     }
 
     var body: some View {
@@ -117,6 +139,13 @@ struct CallView: View {
                             .frame(maxHeight: 280)
                     }
                     if webSocketManager.usesLive, let session = webSocketManager.liveSession {
+                        if webSocketManager.offersInsights {
+                            if let count = webSocketManager.liveState.offeredBriefingCount {
+                                briefingOffer(count: count, session: session)
+                            } else {
+                                Button("Review Insights", systemImage: "lightbulb") { showingInsights = true }
+                            }
+                        }
                         LiveCallDetailsEntry(tasks: session.tasks) {
                             showActivity = session.tasks.needsAttention
                             showLiveDetails = true
@@ -163,6 +192,19 @@ struct CallView: View {
                connection == .closing || connection == .closed { endCall() }
         }
         .task { if !hasStartedConnection { await loadModels() } }
+        .onChange(of: webSocketManager.offersInsights) {
+            if !webSocketManager.offersInsights { showingInsights = false }
+        }
+        .sheet(isPresented: $showingInsights) {
+            NavigationStack {
+                InsightsView(services: services)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { showingInsights = false }
+                        }
+                    }
+            }
+        }
         .sheet(isPresented: $showLiveDetails) {
             if let session = webSocketManager.liveSession {
                 NavigationStack {

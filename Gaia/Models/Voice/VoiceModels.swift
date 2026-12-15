@@ -46,6 +46,8 @@ struct LiveVoiceState: Sendable {
     var generation = 0
     var muted = false
     var outputMuted = false
+    var offeredInsight = false
+    var offeredBriefingCount: Int?
     var recordingAllowed = false
     var recordingActive = false
     var recordingStatus = "off"
@@ -75,6 +77,16 @@ extension LiveVoiceState {
     func acceptsCompanionCaption(_ caption: VoiceCaption, after boundary: Int?) -> Bool {
         guard let sessionId, caption.sessionId == sessionId, caption.epoch == epoch else { return false }
         return boundary.map { caption.index > $0 } ?? true
+    }
+
+    /// A reply can race the final transcription. Only the latest caller line is eligible.
+    func companionDelay(for caption: VoiceCaption, after boundary: Int?) -> Int? {
+        guard caption.speaker == "user", acceptsCompanionCaption(caption, after: boundary),
+              !caption.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let next = captions.last { $0.index > caption.index && acceptsCompanionCaption($0, after: boundary) }
+        if next?.speaker == "user" { return nil }
+        if caption.partial { return next?.speaker == "assistant" ? 250 : nil }
+        return next?.speaker == "assistant" ? 0 : 350
     }
 
     var captionRows: [VoiceCaptionRow] {

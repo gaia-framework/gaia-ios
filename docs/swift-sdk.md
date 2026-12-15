@@ -97,6 +97,168 @@ swift test
 bash scripts/test-swift-sdk-consumer.sh
 ```
 
+## Proactive Intelligence
+
+Open **More → Insights** for your private inbox, briefing and history. New updates appear here without starting a chat. Tap the current inbox to switch between Personal and permitted projects and assistants. Project and assistant detail pages can also open their own inboxes.
+
+Open **Sources and delivery** in the inbox or **Settings → Proactive Intelligence**. Enable Insights and choose each source, project and assistant under **Sources and access**. Fresh chats and calls are excluded. **Save** applies changes across your devices. To stop checks and alerts while keeping your goals and choices, turn on **Pause checks and alerts** and save. Turning off Insights requires confirmation and deletes saved insights and goals.
+
+Open **Goals, situations & learning** in an enabled inbox to track up to 12 goals. Each goal has 1–10 distinct milestones. Check off ordinary milestones yourself. Automatic checks require **Background investigations** and the **Dependency** topic. You can track up to 12 automatic milestones per inbox.
+
+For automatic checks, enter one exact line per milestone, such as `pr owner/repo#123`, `release owner/repo v1.2.3`, `npm @scope/pkg@1.2.3` or `consumer owner/app @scope/pkg@1.2.3`. GitHub checks require selected sources. An npm check sends the package name and exact version to the public npm registry. Review that disclosure before saving.
+
+Open a situation to see how a goal is progressing after you have read earlier updates. Review the current plan, investigation, linked evidence and change history where available. A verified link comes from corroborated evidence. Suggested links await your judgment. Tap a title to open the current update and check its evidence. **Confirm link** records your choice. **Exclude** keeps an update out of this situation and retains the original insight. In **Manage links**, link another eligible update or restore one you excluded.
+
+### Forecasts and feedback
+
+Open **Sources and delivery → Schedule conflicts** and turn on **Flag competing deadlines and conflicts**. In **Goals, situations & learning**, add or edit a goal and choose **Set a target date**. Drag milestones into work order. Choose an effort preset or enter 1–4,800 working minutes per milestone. Leave a duration empty to use the default. You can omit a target when a linked commitment has a confirmed deadline.
+
+The situation shows the latest forecast, known facts, risks and linked evidence. GAIA works backward across up to six weeks using your working hours in your Insights time zone. Review calendar gaps, blocked dependencies and proposed date changes before relying on an estimate. The plan updates as commitments, meetings and progress change. Editing a goal does not reschedule a linked commitment. The private list refreshes when visible and supports pull-to-refresh.
+
+Open **Insights → Goals, situations & learning → Working hours** to select one or more workdays, set individual times, copy one day’s hours to the other selected days or restore Monday through Friday, 9 AM to 5 PM. If the finish is earlier than the start, the shift continues overnight. Changes affect planning across inboxes. Editing only workdays keeps the saved time zone.
+
+On servers that include `InsightContinuity.timeZone`, **Working hours → Time zone** lets you search by city or enter a supported IANA identifier. **Use device time zone** copies the current zone once. Check the clock preview and save to update the week and zone together. The zone applies across devices to planning, quiet hours and briefings. Travel does not change it automatically. **Finish by** uses the labeled Insights time zone and displays the corresponding device time when the zones differ.
+
+The same picker is available in **More → Settings → Personalization → Proactive Intelligence → Schedule and quiet hours**. Use this path on older servers that only support changing `InsightPreferences.timeZone`. If iOS can’t use the saved zone, it asks you to choose another one before editing a target. It never substitutes the phone’s time zone for the saved one.
+
+When `InsightContinuity.workSchedule` is present, pass `.settings(workSchedule:timeZone:)` and the current continuity snapshot to `updateContinuity(_:on:)`. Send `timeZone` only when changed and supported. Use `InsightTimeZone.resolve(_:)` to check for UTC, GMT or a supported named IANA zone. Raw offsets and abbreviations such as EST are rejected. Refresh the account preferences after a zone change so subsequent edits use their latest revision. A day uses ISO weekday numbering (Monday 1 to Sunday 7) and local 24-hour `HH:mm` strings. Supply one interval per enabled day. `InsightWorkday.problem(in:)` detects duplicates, invalid times, equal start and end, and overlaps including Sunday into Monday. Refresh before editing after a revision conflict. Older servers omit the schedule and iOS hides the editor.
+
+Use `InsightGoalDraft(goal:)` to retain existing estimates when checking off a milestone. On a server with `page.supportsGoalPlanning`, set `targetAt` to a date and `steps[index].minutes` to the estimated effort. Setting either to `nil` clears that field when you save. Older servers receive the original payload with neither field. Present `situation.outlook` when available and use its `evidenceIds` only with verified or owner-confirmed links from the same snapshot.
+
+Enable **Learn from feedback** and **Learn from alert outcomes** to see this inbox’s feedback review. It compares the latest 15 days with the previous 15. A small sample stays inconclusive. **Ratings and outcomes** separates useful, inaccurate, poorly timed and reported missed updates. Dismissals appear separately when behavior learning is enabled. An unrated item adds no usefulness rating. This review cannot identify every missed event or prove overall accuracy.
+
+The switches in **Goals, situations & learning** apply across the account and save independently. Each inbox has its own goals and feedback.
+
+- **Group related updates** brings current and held updates together. Open a linked insight to review the latest evidence.
+- **Remember feedback** requires **Learn from feedback**. Review each signal and its expiry, forget one or reset this inbox.
+- **Background investigations** requires **Allow investigations**. Findings appear beside the evidence. GAIA only reads the allowed sources. When available, set **Daily investigation limit** to 0–12 across the account. **None** sets it to zero. Changing this limit does not grant access or modify your daily alert budget.
+- **Spoken briefings** requires **Offer updates during voice calls**. Choose **Brief** for up to three updates or **Detailed** for up to five. Each briefing requires your permission during the call.
+- **Review behavior** shows periodic feedback summaries. Enable **Learn from feedback**, **Reflect on feedback**, **Adaptive Identity** and **Learned memory** first.
+
+When `status.continuityEnabled == true` and the inbox is available, call `continuity(scope:)`. Pass the returned snapshot to `updateContinuity(_:on:)` for one explicit change. Use the returned revision for the next edit. After HTTP 409, reload the destination and have the owner review the latest version. On loss of access, clear private content. Older deployments omit this screen.
+
+`InsightContinuity.situations` defaults to an empty list on older servers. A situation ID matches a goal in the same inbox. Use `link.allows(_:)` before offering a decision, then submit `.situationLink(id: situation.id, itemId: link.itemId, decision: decision)`. Only expose `.settings(investigationLimit:)` when the snapshot includes a limit. A feedback suggestion with `question == true` is a clarification. Show its optional evidence and let the owner accept or dismiss it using the existing review command. Suggestions about delivery channels continue to open settings for the owner's explicit approval.
+
+Personal alerts are optional. Eligible alerts appear under the bell. Push requires device permission. A daily briefing alert requires in-app alerts or push. Project alerts require a separate opt-in per granted project and use generic previews. Assistant updates stay in their own inbox. The scope picker uses `destinations(for:)` to request only granted destinations. Switching the view never grants permission.
+
+### Priorities, alerts and planning
+
+When `status.reliabilityEnabled == true` and preferences include `reliability`, open **Settings → Proactive Intelligence**. Edit the current preferences and use `save(_:comparedTo:)` to retain revision checks. Older deployments omit these options.
+
+- **My priorities** accepts up to ten ordered phrases of 140 characters each. These influence ranking. **What counts as critical** separately selects the topics or sources that can qualify current, supported updates.
+- **When GAIA can interrupt** can reserve part of the daily limit for urgent or critical items, skip their cooldown, allow important alerts while busy or allow critical alerts during quiet hours. Focus and the daily limit still apply. **Critical follow-ups** permits up to three retries separated by 5–120 minutes.
+- **Schedule conflicts** sets estimated effort and travel time for planning. **Personal commitments** can authorize automatic tasks for newly learned, confirmed Personal deadlines. This requires **Learned memory**, **Tasks and Watchers**, **Commitments**, an eligible source chat and server action support. Review the prompt and save to authorize it. Turning it off leaves existing tasks intact.
+- **Find repository dependencies** requires a selected GitHub source, the Dependency topic and both investigation switches. GAIA verifies an explicit public npm milestone first. Then it checks the default-branch root package manifest and up to eight declared workspaces per selected repository. A declaration alone cannot verify installation or compatibility.
+- **Learn from alert outcomes** needs Learn from feedback. It retains topic and source feedback for up to 30 days, including requests for fewer alerts. The separate seven-day Remember feedback option remains available.
+- **Learn from how I handle alerts** separately opts into remembering snoozes, dismissals, early resolutions and investigations for up to 30 days. Review, forget or reset these records under **Goals, situations & learning**. Explicit ratings take precedence.
+- **Alert me when it’s time to start** requires deadline planning. GAIA estimates the last uninterrupted opening using permitted bookings, travel buffers and the estimated effort. It can hold routine alerts to preserve capacity. The deadline, owner protection, quiet hours and delivery limits stay unchanged. A missing `predictiveAlerts` or `learnBehavior` key hides that setting on older deployments.
+
+An insight can include a priority, planning hint and delivery history. **Source checked** refers to the evidence. Provider acceptance does not prove device receipt. The app checks the signed-in owner, notification action, target and latest notification ID before calling `reportReceipt(notificationId:on:)`. It never infers receipt from loading the inbox.
+
+**Acknowledge** stops follow-ups across devices without resolving the item. Before the first alert, **Stop alerts for this update** asks for confirmation before acknowledging. **Protect this deadline** gives an eligible deadline critical priority under the existing delivery rules. Use **Request a reminder** for a separately scheduled task.
+
+Use `respond(_:on:)` for owner actions. Use `updateContinuity(.reviewSuggestion(id:accept:), on:)` with the current scope and revision for suggestions. Check `canAccept` first. Ranking and briefing rules can be accepted or undone for the current inbox. Channel advice opens delivery settings for a separate choice, or can be dismissed. Reload on conflict and let the owner review the new state before retrying.
+
+### Delivery and permissions
+
+Select accounts and devices individually under **Connected sources**. Connecting an account elsewhere grants no Insights access. **Preview only** keeps checking selected sources silently and hides the inbox, actions and alerts. The server can require this mode. **Pause alerts** keeps the inbox open and can last one hour, four hours or until midnight in your saved time zone. Select **Off** to resume. **Wait until I’m available** allows GAIA to defer interruptions during meetings, calls, busy periods on linked devices and just after you open an update. The daily alert limit ranges from zero to the server maximum.
+
+**Reflect on feedback** requires both **Learn from feedback** and the **Adaptive Identity** source. When Adaptive Identity learning is also enabled, GAIA can prepare reflections for you to review. Save a copy of the current preferences using `save(_:comparedTo:)` so only changed fields are sent. If `supportsFocus` is true, set `focusUntil` to a UTC ISO instant or clear it with nil. Servers without these options omit the controls.
+
+Use **Request a reminder** to review a time before starting an approval chat. On servers with `timedReminders`, choose an hour from now or a custom time. A confirmed deadline also offers the deadline itself, 15 minutes or an hour earlier, or 9 AM that day in your saved time zone. Only future times within one year and no later than the deadline are valid. Pass `reminderTiming` to the SDK preview and include `remindAt` only for a custom time. The preview creates no chat. **Create approval chat** starts a new regular conversation for approval.
+
+Watcher requests and workflow drafts also use **Create approval chat**. A delegated checklist uses **Start Fresh chat**. Review the explanation and the parameters before confirming. To return to a pending approval or a running checklist later, choose **Open chat** under **Activity** on the insight.
+
+**Ask about missing dates** lets GAIA ask which day you mean when you give a time for a commitment without a day. The question stays in the same chat or call, with no new chat or notification. Select **Learned memory** under **Sources and access** and **Commitments** under **Topics** first. Fresh chats and calls are excluded. This opt-in is independent of voice offers. The SDK omits `clarifyDates` when it is absent or null, and older servers show no control.
+
+When the server provides a maximum, **Daily Insights model limit** sets a separate cap on model requests. Zero blocks Insights model work, including semantic searches. This cap does not affect regular chat. Older deployments omit `modelRequestCeiling` and hide this control. The SDK leaves `dailyModelLimit` out of a patch unless the owner changes it.
+
+Choose **Discuss with GAIA** on an active insight to edit a message containing just the quoted summary and a question. Review the destination and model, select **Use a new regular chat**, then **Send**. The new chat uses the same project and assistant as the insight. It can use memory even if you normally start Fresh. Cancel leaves existing drafts alone and creates no chat.
+
+The Swift SDK rechecks the account, destination and revision through `prepareDiscussion(on:scope:preferredModel:)`. Call `sendDiscussion(_:message:regularChatConfirmed:providerStreamingEnabled:)` only after explicit review. A failed request can leave a newly created chat without a message. Check Chats before trying again.
+
+Use a signed-in owner's client. The generated Insights operations, including `GaiaOperation.listInsights` and `GaiaOperation.getInsight(id:)`, require a bearer session. An API key alone cannot access the inbox. The typed SDK sends a revision with item and preference changes, never retries a confirmation, and keeps the project and assistant IDs separate. Re-read current state after a conflict. The server rechecks access even for a previously visible item.
+
+```swift
+let insights = client.insights
+let status = try await insights.status()
+if status.available && !status.shadow {
+    let page = try await insights.list(.inbox, scope: .personal)
+    if let item = page.items.first {
+        let detail = try await insights.detail(item.id)
+        // Render the title, reason, confidence and cited evidence privately.
+        // Offer a separate review step before calling confirm(_:on:).
+        _ = detail
+    }
+}
+```
+
+Call `save(_:comparedTo:)` with an edited copy and its original settings to avoid overwriting unrelated preferences. A nil briefing time explicitly clears the schedule. The app uses server time for expiration and reloads after foregrounding. It never queues approvals offline.
+
+Open **Personal · GAIA** to change the project and assistant. Servers advertising `reviewEnabled == true` also offer two views in that destination.
+
+- **Since my last visit** groups up to 30 new or changed items by urgency, items to review and suggestions. Opening it leaves the checkpoint alone. After reading the evidence, choose **Mark updates reviewed** to acknowledge only the displayed batch. This leaves existing inbox entries and unread marks unchanged. A conflicting checkpoint causes a fresh read and requires a new decision.
+- **Why was GAIA quiet?** explains which updates could interrupt you now and why others were held. A reason with count zero applies to the whole destination. Try a different limit, quiet hours, initiative or channels and choose **Preview changes**. This comparison leaves saved permissions and settings unchanged and sends no alerts. It remains available when checks are off or paused.
+
+```swift
+if status.reviewEnabled == true {
+    let scope = InsightScope.personal
+    let current = try await insights.quiet(scope: scope)
+    let comparison = try await insights.quiet(scope: scope, preview: .init(dailyLimit: 0))
+    // Compare current.eligible and comparison.preview?.eligible privately.
+    if status.available && !status.shadow {
+        let batch = try await insights.catchUp(scope: scope)
+        // Show batch.items and batch.remaining. Only on explicit review call
+        // try await insights.acknowledge(batch) with this exact page.
+        _ = batch
+    }
+    _ = (current, comparison)
+}
+```
+
+The detail screen exposes **Change history** when revision metadata is present. It shows the revision, reason and time without restoring old evidence. On the existing session socket the app requests an independent `insight` cursor. An `insight.changed` event invalidates the affected view. Replay refreshes from the server without showing another alert. The client also refreshes after reconnecting and periodically while visible. APNs links must match an active notification in the signed-in account's latest 100 entries before opening.
+
+- **Review past commitments** in the inbox menu previews eligible items from the last 30 days for this destination. Use `previewHistory(revision:scope:)` with the settings revision. Start with nothing selected and pass only the owner's choices to `importHistory(_:selected:)` before the preview expires. Imported items stay in the inbox and do not trigger alerts.
+- **Review before acting** shows the available actions for the current card. Display the exact preview, request explicit confirmation and render the returned summary. A reminder, Watcher or workflow request may return a conversation ID. **Open chat** leads to the run and any further approval it needs. A request receipt alone does not establish completion.
+- **Semantic search for investigations** is a separate opt-in. A reviewed investigation requires conversation recall access. With semantic search enabled, the configured embedding provider may receive part of the search text. Enabling model-assisted ranking does not grant that permission.
+- Use `diagnostics()` for the last sweep, pending work, model usage, interruptions and source checks. Map source IDs through the owner's source list. A failed check or pending retry cannot prove that a source had no updates. Servers without the diagnostics endpoint can still serve the inbox.
+
+In eligible managed calls, an opted-in owner may hear a generic offer on wired headphones or the built-in receiver after a quiet interval. **Review Insights** opens the private inbox. Speakerphone, provider-direct calls and sessions without a verified binding use the inbox. Push registration is optional. See [APNs configuration](self-hosted-server.md#remote-notifications).
+
+A spoken briefing begins with a fixed prompt. Wait until it finishes, then tap **Read aloud** or say “Read my briefing” or “Yes, go ahead.” A spoken answer requires a new caller turn in the same call, a following assistant turn and two quiet seconds. If the caller’s words are ambiguous, use the inbox. **Not now**, a route change, an interrupted prompt or an expired offer keeps details private. Fresh and named Assistant calls are excluded. The app never places a call to deliver an update.
+
+Use `callOffer(conversationId:sessionId:spokenBriefings:)` to advertise playback support. A legacy 400 response can fall back to the original generic request. A contextual offer has a validated prompt and a single-use identifier bound to the call. Pass that offer to `answerBriefing(_:answer:)` within 60 seconds. Speak details only after explicit acceptance and renewed route, session and policy checks. Never retry an uncertain response.
+
+The server can pause voice offers independently of alerts and push. An existing choice stays visible and can be turned off while paused. The SDK exposes `allowsVoice` and `allowsNotifications` for these deployment checks. Older servers can omit the individual switches. Owner consent, session eligibility and device permission still apply.
+
+For SDK integration tests, start a fresh Framework `packages/backend-core/test/acceptance/insights/Insights.local.mts` fixture with `GAIA_INSIGHTS_FIXTURE_FILE` pointing at a private temporary file. Pass its `GAIA_INSIGHTS_FIXTURE_API` and `GAIA_INSIGHTS_FIXTURE_TOKEN` fields as environment variables to `swift test --filter Insights`. Use loopback and a disposable owner only. The test confirms a private draft, changes feedback, revokes and grants memory access, then imports one commitment. Restart the fixture before repeating. Remove the fixture file to stop the temporary backend.
+
+To preserve the seed for other clients, use `swift test --filter InsightsLocalBackendTests/testReadOnlyInboxAgainstLocalBackend`. This checks the detail, evidence and history and verifies that an unrelated voice session receives no announcement.
+
+For a disposable owner with a default workweek, `GAIA_INSIGHTS_HOURS_SAVE=1` enables `InsightsLocalBackendTests/testWorkingHoursOnDisposableOwner`. It saves an overnight shift and, where supported, a new account time zone. It checks the preferences and continuity endpoints agree, verifies stale revisions fail and restores the original settings. On a signed-in simulator, use `GAIA_UI_REVIEW=1` and `GAIA_INSIGHTS_HORIZON_UI=1` for `GaiaPresentationReviewTests/testWorkingHoursEditor`. This checks cancellation. Also set `GAIA_INSIGHTS_HOURS_SAVE=1` to verify saving and restoring a changed workday. On a disposable UTC account with time zone editing enabled, add `GAIA_INSIGHTS_ZONE_SAVE=1` to check copying the device zone, canceling a draft, searching for Tokyo and restoring UTC after the save.
+
+Set `GAIA_INSIGHTS_HORIZON_SAVE=1` for `InsightsLocalBackendTests/testGoalReplanningAndBriefingConsentOnDisposableOwner` with a disposable owner, a scheduled goal, linked evidence, outcome learning and voice offers enabled. The test changes the target and effort, restores the schedule, checks spoken consent and rejects an unrelated call. On a signed-in test simulator, `GAIA_UI_REVIEW=1` and `GAIA_INSIGHTS_HORIZON_UI=1` enable `GaiaPresentationReviewTests/testInsightOutlookAndFeedback`. With an English voice installed, set `GAIA_INSIGHTS_PCM=1` for `InsightBriefingTests` to verify speech samples from a controlled offer. This simulator test does not verify a physical audio route.
+
+Additional integration tests require a separate disposable account. `GAIA_INSIGHTS_CONTINUITY_SAVE=1` enables `testContinuityOnDisposableOwner`, which checks goal changes, stale revisions and grouped updates. `GAIA_INSIGHTS_BUDGET_SAVE=1` allows `testDailyModelLimitOnDisposableOwner` to set the daily model limit to zero. `GAIA_INSIGHTS_DISCUSSION_MODEL` opts `testExplicitRegularDiscussionOnDisposableOwner` into one synthetic message in a new regular chat using that model. This can use provider credits.
+
+With an isolated owner that has an uncovered exact deadline, actions, scheduled tasks, personalized ranking and no active alert channels, set `GAIA_INSIGHTS_RELIABILITY_SAVE=1` and run `InsightsLocalBackendTests/testReliabilityOnDisposableOwner`. The test checks opt-ins, stale edits, protection, feedback and acknowledgment, restores the preferences and leaves the test insight acknowledged.
+
+Use a fresh fixture with two Personal commitments and no prior feedback for `InsightsLocalBackendTests/testSuggestionsOnDisposableOwner`. Set `GAIA_INSIGHTS_SUGGESTIONS_SAVE=1` to exercise two independent ratings, accepting a suggestion, restoring ranking, dismissing the suggestion and clearing learning. To review the settings without saving on a simulator, set `GAIA_UI_REVIEW=1` and `GAIA_INSIGHTS_RELIABILITY=1`, then run `GaiaPresentationReviewTests/testInsightReliabilityPreferencesRequireSave`.
+
+On a disposable simulator with Goals, situations & learning enabled, set `GAIA_UI_REVIEW=1` and `GAIA_INSIGHTS_CONTINUITY_UI=1`. Run `GaiaPresentationReviewTests/testGoalDraftRequiresExplicitRegistryConsent` to check milestone validation and cancel at the public registry warning without saving.
+
+For a disposable Personal inbox with a goal and an available or suggested update, set `GAIA_INSIGHTS_SITUATIONS_SAVE=1` and run `InsightsLocalBackendTests/testSituationsOnDisposableOwner`. The test confirms, excludes and restores the link, checks revision conflicts and changes and restores the investigation limit. To inspect the same situation in the simulator, enable `GAIA_UI_REVIEW=1` and `GAIA_INSIGHTS_SITUATIONS_UI=1`, then run `GaiaPresentationReviewTests/testSituationEvidenceReview`.
+
+To test clarification, use a fresh disposable Personal inbox with four active commitments, personalization off and no active delivery channels. Set `GAIA_INSIGHTS_CLARIFY_SAVE=1` and run `InsightsLocalBackendTests/testClarificationOnDisposableOwner`. It records two useful and two incorrect outcomes, checks the evidence on the resulting question, accepts and reverses the change, checks that dismissal survives refresh without another suggestion, resets the signals and restores personalization.
+
+To check reminder previews, set `GAIA_INSIGHTS_ALERTS_SAVE=1` for `InsightsLocalBackendTests/testAlertControlsOnDisposableOwner`. Seed a commitment learned from a regular conversation with an exact deadline tomorrow. The item needs a source message and the `create_reminder` action. Enable investigation, model access and scheduled tasks on the disposable server and account. A manually saved memory alone is ineligible for this action.
+
+To check first-time setup, sign into a disposable account with Insights off and no source grants. Set `GAIA_UI_REVIEW=1` and `GAIA_INSIGHTS_SETUP_UI=1` and run `GaiaPresentationReviewTests/testFirstInsightsSetupAsksForAccessBeforeSaving`. It captures the welcome screen and checks the Saved memory switch without saving the draft.
+
+For a simulator check, sign into a disposable account with an enabled inbox and one current Personal card. Set `GAIA_UI_REVIEW=1` and `GAIA_INSIGHTS_UI=1` in the test environment. Run `GaiaPresentationReviewTests/testPrivateInsightsInSignedInApp` on iPhone and iPad. It captures inbox, evidence and settings screenshots. When a draft is available it requests a preview and cancels without confirming. Repeat with `GAIA_UI_LARGE_TEXT=1` and `GAIA_UI_LANDSCAPE=1`. Verify push and audio separately on a signed physical device.
+
+Run `testInsightDeliveryAndPauseControls` to verify the settings shortcut, pause switch, canceling a disable request, source list and delivery controls on a disposable owner. For review support run `testInsightQuietPreview` and `testInsightCatchUp` from the same suite. The first compares limits without saving. The second opens the source evidence without acknowledging by default. Set `GAIA_INSIGHTS_HISTORY=1` with the fixture's three revisions to expand the history. To check real-time convergence, start `testInsightCatchUp` on a second simulator with `GAIA_INSIGHTS_WATCH_ACK=1`, then run it on the first with `GAIA_INSIGHTS_ACK=1`. The second simulator must reach the empty state before the periodic refresh.
+
 ## Adaptive Identity
 
 Open **Settings → GAIA Identity** for the signed-in user's built-in identity. Open an Assistant's detail page and choose **View identity** for its separate journal. Overview shows current tendencies. Changes shows when tendencies were added or withdrawn. Journal supports search and filters for destination, kind, author and the dates an experience occurred. Open an entry to see its source evidence, review revisions, or pin, correct, retire or forget it. Sharing a named Assistant's lesson with built-in GAIA requires confirmation and preserves its destination.

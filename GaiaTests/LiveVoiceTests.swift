@@ -116,6 +116,26 @@ private actor VoiceIdentityReceiver {
 #endif
 
 final class LiveVoiceTests: XCTestCase {
+    func testCompanionCaptionDelayTracksLateCorrectionsAndReply() {
+        func line(_ index: Int, _ speaker: String, partial: Bool = false) -> VoiceCaption {
+            VoiceCaption(id: String(index), messageId: "message", sessionId: "call", epoch: 1,
+                         speaker: speaker, index: index, revision: 1, text: "text",
+                         startMs: 10, endMs: 20, partial: partial)
+        }
+        var state = LiveVoiceState(sessionId: "call", epoch: 1)
+        let draft = line(1, "user", partial: true)
+        let final = line(1, "user")
+        state.captions = [draft]
+        XCTAssertNil(state.companionDelay(for: draft, after: nil))
+        XCTAssertEqual(state.companionDelay(for: final, after: nil), 350)
+        state.captions.append(line(2, "assistant"))
+        XCTAssertEqual(state.companionDelay(for: draft, after: nil), 250)
+        XCTAssertEqual(state.companionDelay(for: final, after: nil), 0)
+        XCTAssertNil(state.companionDelay(for: final, after: 1))
+        state.captions.append(line(3, "user"))
+        XCTAssertNil(state.companionDelay(for: final, after: nil))
+    }
+
     func testCompanionUsesOnlyNewCaptionsFromCurrentCallAndEpoch() {
         func caption(_ session: String, _ epoch: Int, _ index: Int) -> VoiceCaption {
             VoiceCaption(id: "\(session)-\(epoch)-\(index)", messageId: "message", sessionId: session,
@@ -518,8 +538,8 @@ final class LiveVoiceTests: XCTestCase {
         var state = LiveVoiceState()
         state.sessionId = "session"
         let first = try event("first", revision: 2, index: 0, text: "Copper lantern ready.")
-        try LiveVoiceProjection.apply(first, to: &state)
-        try LiveVoiceProjection.apply(first, to: &state)
+        XCTAssertEqual(try LiveVoiceProjection.apply(first, to: &state)?.id, "first")
+        XCTAssertNil(try LiveVoiceProjection.apply(first, to: &state), "Replays must not authorize speech twice")
         // Equal words from a distinct backend entry must not be silently discarded.
         try LiveVoiceProjection.apply(event("second", revision: 3, index: 1, text: "Copper lantern ready."), to: &state)
         let saved = state.captions
@@ -811,7 +831,7 @@ final class LiveVoiceTests: XCTestCase {
     }
 }
 
-private final class VoiceConversationFixture: VoiceConversationServing {
+final class VoiceConversationFixture: VoiceConversationServing {
     var existing = Chat(id: "existing", title: "Existing", model: "model")
     var fetched: [String] = []
     var created: [Chat] = []

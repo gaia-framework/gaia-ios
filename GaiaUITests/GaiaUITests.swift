@@ -718,6 +718,626 @@ final class GaiaPresentationReviewTests: XCTestCase {
         XCTFail("No reachable workflow control: " + title)
     }
 
+    func testFirstInsightsSetupAsksForAccessBeforeSaving() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_INSIGHTS_SETUP_UI"] == "1",
+                          "Requires a disposable owner with Insights off and no source grants")
+        tap("More")
+        tap("navigation.insights")
+        let setup = app.buttons["insights.controls"].firstMatch
+        XCTAssertTrue(setup.waitForExistence(timeout: 12))
+        snapshot("Insights-welcome")
+        for _ in 0..<5 where !setup.isHittable { app.swipeUp() }
+        setup.tap()
+        let enabled = app.switches["insights.enabled"].firstMatch
+        let save = app.buttons["insights.save"].firstMatch
+        XCTAssertTrue(enabled.waitForExistence(timeout: 12))
+        XCTAssertFalse(save.isEnabled)
+        let control = CGVector(dx: 0.91, dy: 0.5)
+        enabled.coordinate(withNormalizedOffset: control).tap()
+        let memory = app.switches.matching(NSPredicate(format: "label BEGINSWITH 'Saved memory'")).firstMatch
+        for _ in 0..<6 where !memory.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(memory.isHittable)
+        XCTAssertEqual(memory.value as? String, "0")
+        snapshot("Insights-source-consent")
+        memory.coordinate(withNormalizedOffset: control).tap()
+        XCTAssertEqual(memory.value as? String, "1")
+        XCTAssertTrue(save.isEnabled)
+        // Leave all changes in the draft so this test never grants access.
+    }
+
+    func testPrivateInsightsInSignedInApp() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_INSIGHTS_UI"] == "1",
+                          "Requires a disposable owner with an enabled personal inbox and a current card")
+        tap("More")
+        tap("navigation.insights")
+        let card = app.buttons["insights.card"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 15))
+        for _ in 0..<4 where !card.isHittable { app.swipeUp() }
+        snapshot("Insights-inbox")
+        card.tap()
+        let detail = app.staticTexts["insights.detail.title"].firstMatch
+        XCTAssertTrue(detail.waitForExistence(timeout: 15))
+        XCTAssertFalse(detail.label.isEmpty)
+        let evidence = app.staticTexts.matching(NSPredicate(format: "label ==[c] 'Evidence'")).firstMatch
+        for _ in 0..<5 where !evidence.isHittable { app.swipeUp() }
+        XCTAssertTrue(evidence.exists)
+        snapshot("Insights-detail")
+        let draft = app.buttons["Prepare a draft…"].firstMatch
+        if draft.exists {
+            for _ in 0..<3 where !draft.isHittable { app.swipeUp() }
+            draft.tap()
+            XCTAssertTrue(app.buttons["Confirm action"].waitForExistence(timeout: 12))
+            app.buttons["Cancel"].tap()
+            XCTAssertTrue(app.buttons["Confirm action"].waitForNonExistence(timeout: 4))
+        }
+        let options = app.buttons["insights.options"]
+        if !options.isHittable {
+            // iPad's first toolbar item can be Show/Hide Sidebar instead of Back.
+            let back = app.navigationBars["Insight"].buttons["BackButton"]
+            XCTAssertTrue(back.waitForExistence(timeout: 4))
+            back.tap()
+        }
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        options.tap()
+        app.buttons["Proactive Intelligence"].firstMatch.tap()
+        XCTAssertTrue(app.switches["insights.enabled"].firstMatch.waitForExistence(timeout: 12))
+        snapshot("Insights-settings")
+    }
+
+    func testDiscussInsightRequiresReviewAndCancelsWithoutSending() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_INSIGHTS_UI"] == "1",
+                          "Requires an active personal insight on the disposable owner")
+        tap("More")
+        tap("navigation.insights")
+        let card = app.buttons["insights.card"].firstMatch
+        for _ in 0..<5 where !card.waitForExistence(timeout: 2) || !card.isHittable { app.swipeUp() }
+        card.tap()
+        let discuss = app.buttons["insights.discuss"].firstMatch
+        XCTAssertTrue(discuss.waitForExistence(timeout: 10))
+        for _ in 0..<4 where !discuss.isHittable { app.swipeUp() }
+        snapshot("Insights-discuss-action")
+        discuss.tap()
+        let editor = app.textViews["insights.discussion.message"].firstMatch
+        let consent = app.switches["insights.discussion.consent"].firstMatch
+        let send = app.buttons["insights.discussion.send"].firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 12))
+        let original = try XCTUnwrap(editor.value as? String)
+        XCTAssertTrue(original.contains("What should I check next?"))
+        XCTAssertTrue(original.contains("observatory briefing"))
+        XCTAssertFalse(original.contains("Saved memory"))
+        XCTAssertTrue(send.waitForExistence(timeout: 4))
+        XCTAssertFalse(send.isEnabled)
+        snapshot("Insights-review-discussion")
+        for _ in 0..<5 where !consent.isHittable { app.swipeUp() }
+        consent.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
+        XCTAssertTrue(send.isEnabled)
+        for _ in 0..<4 where !editor.isHittable { app.swipeDown() }
+        editor.tap()
+        editor.typeText(" Please explain.")
+        XCTAssertNotEqual(editor.value as? String, original)
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(discuss.exists)
+    }
+
+    func testWorkingHoursEditor() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_INSIGHTS_HORIZON_UI"] == "1",
+                          "Requires a disposable account with default working hours")
+        tap("More")
+        tap("navigation.insights")
+        let continuity = app.buttons["insights.continuity"].firstMatch
+        XCTAssertTrue(continuity.waitForExistence(timeout: 15))
+        continuity.tap()
+        let hours = app.buttons["insights.hours"].firstMatch
+        for _ in 0..<8 where !hours.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(hours.waitForExistence(timeout: 8))
+        hours.tap()
+        let save = app.buttons["insights.hours.save"].firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 8))
+        XCTAssertFalse(save.isEnabled)
+        snapshot("Insights-horizon-hours")
+        let verifyZone = ProcessInfo.processInfo.environment["GAIA_INSIGHTS_ZONE_SAVE"] == "1"
+        if verifyZone {
+            app.buttons["insights.zone.choose"].firstMatch.tap()
+            let device = app.buttons["insights.zone.device"].firstMatch
+            XCTAssertTrue(device.waitForExistence(timeout: 6))
+            device.tap()
+            XCTAssertTrue(save.waitForExistence(timeout: 6))
+        }
+        let toggle = app.switches["insights.hours.day.1"].firstMatch
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
+        XCTAssertTrue(save.isEnabled)
+        snapshot("Insights-horizon-hours-draft")
+        app.buttons["Cancel"].firstMatch.tap()
+        hours.tap()
+        XCTAssertTrue(save.waitForExistence(timeout: 8))
+        XCTAssertFalse(save.isEnabled)
+        guard ProcessInfo.processInfo.environment["GAIA_INSIGHTS_HOURS_SAVE"] == "1" else { return }
+        for count in [4, 5] {
+            let identifier = count == 4 ? "Asia/Tokyo" : "UTC"
+            if verifyZone {
+                selectInsightsZone(identifier, capture: count == 4)
+            }
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
+            XCTAssertTrue(save.isEnabled)
+            save.tap()
+            let changed = app.buttons.matching(identifier: "insights.hours")
+                .matching(NSPredicate(format: "label CONTAINS %@", "\(count) days")).firstMatch
+            XCTAssertTrue(changed.waitForExistence(timeout: 10))
+            if verifyZone { XCTAssertTrue(changed.label.contains(identifier)) }
+            if count == 4 {
+                changed.tap()
+                XCTAssertTrue(save.waitForExistence(timeout: 8))
+                XCTAssertFalse(save.isEnabled)
+            }
+        }
+    }
+
+    private func selectInsightsZone(_ identifier: String, capture: Bool) {
+        app.buttons["insights.zone.choose"].firstMatch.tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 6))
+        search.tap()
+        search.typeText(identifier == "Asia/Tokyo" ? "Tokyo" : identifier)
+        let zone = app.buttons["insights.zone.\(identifier)"].firstMatch
+        XCTAssertTrue(zone.waitForExistence(timeout: 6))
+        if capture { snapshot("Insights-horizon-zone-search") }
+        zone.tap()
+        XCTAssertTrue(app.buttons["insights.hours.save"].firstMatch.waitForExistence(timeout: 6))
+        if capture { snapshot("Insights-horizon-zone-draft") }
+    }
+
+    func testInsightsSettingsTimeZone() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_INSIGHTS_ZONE_SAVE"] == "1",
+                          "Requires an enabled disposable Insights account")
+        tap("More")
+        tap("navigation.insights")
+        let controls = app.buttons["insights.controls"].firstMatch
+        XCTAssertTrue(controls.waitForExistence(timeout: 15))
+        controls.tap()
+        let zone = app.buttons["insights.zone.choose"].firstMatch
+        for _ in 0..<13 where !zone.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(zone.isHittable)
+        if zone.frame.midY > app.frame.height * 0.60 {
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.80))
+            let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.40))
+            from.press(forDuration: 0.15, thenDragTo: to)
+        }
+        snapshot("Insights-horizon-zone-settings")
+        zone.tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 8))
+        search.tap()
+        search.typeText("-04:00")
+        XCTAssertFalse(app.buttons["insights.zone.-04:00"].exists)
+        XCTAssertFalse(app.buttons["insights.zone.GMT-04:00"].exists)
+    }
+
+    func testInsightOutlookAndFeedback() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_INSIGHTS_HORIZON_UI"] == "1",
+                          "Requires an isolated Personal goal with a forecast, linked evidence, opt-in voice and outcome learning")
+        tap("More")
+        tap("navigation.insights")
+        let continuity = app.buttons["insights.continuity"].firstMatch
+        XCTAssertTrue(continuity.waitForExistence(timeout: 15))
+        continuity.tap()
+        let row = app.descendants(matching: .any).matching(identifier: "insights.situation").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        snapshot("Insights-horizon")
+        row.tap()
+        let schedule = app.descendants(matching: .any).matching(identifier: "insights.outlook.schedule").firstMatch
+        XCTAssertTrue(schedule.waitForExistence(timeout: 15))
+        schedule.tap()
+        snapshot("Insights-horizon-plan")
+        let link = app.buttons["insights.outlook.evidence"].firstMatch
+        for _ in 0..<6 where !link.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(link.isHittable)
+        snapshot("Insights-horizon-evidence")
+        link.tap()
+        XCTAssertTrue(app.staticTexts["insights.detail.title"].firstMatch.waitForExistence(timeout: 12))
+        app.navigationBars["Insight"].buttons.firstMatch.tap()
+        let back = app.navigationBars["Situation"].buttons.firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 8))
+        back.tap()
+        let add = app.buttons["insights.goal.add"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 8))
+        if !add.isHittable { app.swipeUp(velocity: .slow) }
+        add.tap()
+        let target = app.switches["insights.goal.target"].firstMatch
+        XCTAssertTrue(target.waitForExistence(timeout: 8))
+        target.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "insights.goal.finishBy").firstMatch.waitForExistence(timeout: 6))
+        snapshot("Insights-horizon-target-zone")
+        let input = app.textFields["insights.goal.minutes"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 6))
+        input.tap()
+        input.typeText("960")
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertFalse(app.buttons["insights.goal.save"].firstMatch.isEnabled)
+        snapshot("Insights-horizon-effort")
+        app.buttons["Cancel"].firstMatch.tap()
+        let spoken = app.switches["insights.learning.spoken"].firstMatch
+        for _ in 0..<8 where !spoken.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(spoken.isHittable)
+        snapshot("Insights-horizon-voice")
+        let ratings = app.descendants(matching: .any).matching(identifier: "insights.evaluation").firstMatch
+        for _ in 0..<6 where !ratings.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(ratings.isHittable)
+        ratings.tap()
+        app.swipeUp(velocity: .slow)
+        XCTAssertTrue(app.staticTexts["Rated updates"].firstMatch.exists)
+        snapshot("Insights-horizon-feedback")
+    }
+
+    func testSituationEvidenceReview() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_INSIGHTS_SITUATIONS_UI"] == "1",
+                          "Requires a disposable Personal goal with one suggested link and history")
+        tap("More")
+        tap("navigation.insights")
+        let continuity = app.buttons["insights.continuity"].firstMatch
+        XCTAssertTrue(continuity.waitForExistence(timeout: 15))
+        continuity.tap()
+        let situations = app.descendants(matching: .any).matching(identifier: "insights.situation")
+        let row = situations.firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 12))
+        snapshot("Insights-situations")
+        row.tap()
+        let link = app.buttons["insights.situation.evidence"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 8))
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        XCTAssertTrue(link.waitForExistence(timeout: 15), "Returning to a situation should reverify access and reload the evidence.")
+        let confirm = app.buttons["insights.situation.confirm"].firstMatch
+        XCTAssertTrue(confirm.exists)
+        snapshot("Insights-possible-link")
+        let exclude = app.buttons["insights.situation.exclude"].firstMatch
+        for _ in 0..<3 where !exclude.isHittable { app.swipeUp(velocity: .slow) }
+        exclude.tap()
+        let dialog = app.alerts["Exclude this update?"]
+        XCTAssertTrue(dialog.waitForExistence(timeout: 4))
+        dialog.buttons["Cancel"].tap()
+        XCTAssertTrue(dialog.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(confirm.exists)
+        let history = app.descendants(matching: .any).matching(identifier: "insights.situation.history").firstMatch
+        for _ in 0..<4 where !history.isHittable { app.swipeUp(velocity: .slow) }
+        history.tap()
+        snapshot("Insights-situation-history")
+        for _ in 0..<4 where !link.isHittable { app.swipeDown(velocity: .slow) }
+        link.tap()
+        XCTAssertTrue(app.staticTexts["insights.detail.title"].firstMatch.waitForExistence(timeout: 12))
+        snapshot("Insights-linked-evidence")
+    }
+
+    func testGoalDraftRequiresExplicitRegistryConsent() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_INSIGHTS_CONTINUITY_UI"] == "1",
+                          "Requires a disposable owner with Goals, situations & learning and an empty personal inbox")
+        tap("More")
+        tap("navigation.insights")
+        let continuity = app.buttons["insights.continuity"].firstMatch
+        XCTAssertTrue(continuity.waitForExistence(timeout: 15))
+        tap("insights.continuity")
+        let add = app.buttons["insights.goal.add"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 12))
+        snapshot("Insights-goals-learning")
+        tap("insights.goal.add")
+        let save = app.buttons["insights.goal.save"].firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertFalse(save.isEnabled)
+        let title = app.descendants(matching: .any).matching(identifier: "insights.goal.title").firstMatch
+        title.tap()
+        title.typeText("Track a release")
+        let step = app.descendants(matching: .any).matching(identifier: "insights.goal.step").firstMatch
+        step.tap()
+        step.typeText("npm example@1.")
+        XCTAssertFalse(save.isEnabled)
+        step.typeText("2.3")
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        let warning = app.alerts["Check the public npm registry?"].firstMatch
+        XCTAssertTrue(warning.waitForExistence(timeout: 5))
+        snapshot("Insights-npm-consent")
+        warning.buttons["Cancel"].tap()
+        XCTAssertTrue(warning.waitForNonExistence(timeout: 5))
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+    }
+
+    func testInsightReliabilityPreferencesRequireSave() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_INSIGHTS_RELIABILITY"] == "1",
+                          "Requires a disposable owner with reliability available and automatic reminders off")
+        tap("More")
+        tap("navigation.insights")
+        let settings = app.buttons["insights.controls"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 12))
+        settings.tap()
+        let save = app.buttons["insights.save"].firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 12))
+        let timing = app.descendants(matching: .any).matching(identifier: "insights.interruptions").firstMatch
+        for _ in 0..<10 where !timing.isHittable { app.swipeUp() }
+        XCTAssertTrue(timing.isHittable)
+        timing.tap()
+        let quiet = app.switches["insights.critical.quiet"].firstMatch
+        for _ in 0..<3 where !quiet.isHittable { app.swipeUp() }
+        XCTAssertTrue(quiet.isHittable)
+        let control = CGVector(dx: 0.91, dy: 0.5)
+        quiet.coordinate(withNormalizedOffset: control).tap()
+        XCTAssertTrue(save.isEnabled)
+        snapshot("Insights-critical-alerts")
+        quiet.coordinate(withNormalizedOffset: control).tap()
+        XCTAssertFalse(save.isEnabled)
+        let reminders = app.descendants(matching: .any).matching(identifier: "insights.personal.commitments").firstMatch
+        for _ in 0..<4 where !reminders.isHittable { app.swipeUp() }
+        XCTAssertTrue(reminders.isHittable)
+        reminders.tap()
+        let automatic = app.switches["insights.auto.reminders"].firstMatch
+        for _ in 0..<3 where !automatic.isHittable { app.swipeUp() }
+        XCTAssertTrue(automatic.isHittable)
+        automatic.coordinate(withNormalizedOffset: control).tap()
+        let consent = app.alerts["Allow automatic reminders?"].firstMatch
+        XCTAssertTrue(consent.waitForExistence(timeout: 5))
+        snapshot("Insights-automatic-reminder-consent")
+        consent.buttons["Cancel"].tap()
+        XCTAssertFalse(save.isEnabled)
+    }
+
+    func testInsightAlertPreferencesAreDrafts() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_INSIGHTS_ALERTS"] == "1",
+                          "Requires a disposable owner with preview mode and availability off")
+        tap("More")
+        tap("navigation.insights")
+        let controls = app.buttons["insights.controls"].firstMatch
+        XCTAssertTrue(controls.waitForExistence(timeout: 12))
+        controls.tap()
+        let save = app.buttons["insights.save"].firstMatch
+        let shadow = app.switches["insights.shadow"].firstMatch
+        XCTAssertTrue(shadow.waitForExistence(timeout: 12))
+        XCTAssertFalse(save.isEnabled)
+        snapshot("Insights-preview-and-pause")
+        let control = CGVector(dx: 0.91, dy: 0.5)
+        shadow.coordinate(withNormalizedOffset: control).tap()
+        XCTAssertTrue(save.isEnabled)
+        shadow.coordinate(withNormalizedOffset: control).tap()
+        XCTAssertFalse(save.isEnabled)
+        let wait = app.switches["insights.availability"].firstMatch
+        for _ in 0..<5 where !wait.isHittable { app.swipeUp() }
+        XCTAssertTrue(wait.isHittable)
+        wait.coordinate(withNormalizedOffset: control).tap()
+        XCTAssertTrue(save.isEnabled)
+        let pause = app.buttons["insights.focus"].firstMatch
+        XCTAssertTrue(pause.isHittable)
+        pause.tap()
+        app.buttons["For 4 hours"].firstMatch.tap()
+        snapshot("Insights-availability")
+        pause.tap()
+        app.buttons["Off"].firstMatch.tap()
+        wait.coordinate(withNormalizedOffset: control).tap()
+        XCTAssertFalse(save.isEnabled)
+        let limit = app.steppers["insights.alert.limit"].firstMatch
+        for _ in 0..<6 where !limit.isHittable { app.swipeUp() }
+        XCTAssertTrue(limit.isHittable)
+        snapshot("Insights-alert-limit")
+    }
+
+    func testInsightReminderRequiresSeparateApproval() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_INSIGHTS_ALERTS"] == "1",
+                          "Requires a disposable owner with a confirmed future deadline on the first insight")
+        tap("More")
+        tap("navigation.insights")
+        let card = app.buttons["insights.card"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 12))
+        for _ in 0..<4 where !card.isHittable { app.swipeUp() }
+        card.tap()
+        XCTAssertTrue(app.staticTexts["insights.detail.title"].firstMatch.waitForExistence(timeout: 12))
+        let reminder = app.buttons["Request a reminder"].firstMatch
+        for _ in 0..<5 where !reminder.isHittable { app.swipeUp() }
+        XCTAssertTrue(reminder.isHittable)
+        reminder.tap()
+        let timing = app.buttons["insights.reminder.before_15m"].firstMatch
+        let preview = app.buttons["insights.reminder.preview"].firstMatch
+        for _ in 0..<4 where !timing.isHittable { app.swipeUp() }
+        XCTAssertTrue(timing.isHittable)
+        XCTAssertFalse(preview.isEnabled)
+        timing.tap()
+        for _ in 0..<3 where !preview.isHittable { app.swipeUp() }
+        XCTAssertTrue(preview.isEnabled)
+        if preview.frame.midY < app.frame.height * 0.6 {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.31))
+                .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.68)),
+                       withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        snapshot("Insights-reminder-timing")
+        preview.tap()
+        let approval = app.buttons["Create approval chat"].firstMatch
+        XCTAssertTrue(app.navigationBars["Review action"].waitForExistence(timeout: 12))
+        snapshot("Insights-reminder-review")
+        for _ in 0..<3 where !approval.isHittable { app.swipeUp() }
+        XCTAssertTrue(approval.isHittable)
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(approval.waitForNonExistence(timeout: 5))
+    }
+
+    func testInsightDateQuestionsRequireSeparateConsent() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_INSIGHTS_DATES"] == "1",
+                          "Requires a disposable owner with Learned memory and Commitments selected")
+        tap("More")
+        tap("navigation.insights")
+        let controls = app.buttons["insights.controls"].firstMatch
+        XCTAssertTrue(controls.waitForExistence(timeout: 12))
+        controls.tap()
+        let save = app.buttons["insights.save"].firstMatch
+        let dates = app.switches["insights.clarifyDates"].firstMatch
+        XCTAssertTrue(dates.waitForExistence(timeout: 12))
+        for _ in 0..<3 where !dates.isHittable { app.swipeUp() }
+        if dates.frame.midY > app.frame.height * 0.64 {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.71))
+                .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.40)),
+                       withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        XCTAssertTrue(dates.isEnabled)
+        XCTAssertFalse(save.isEnabled)
+        snapshot("Insights-date-questions-off")
+        let control = CGVector(dx: 0.91, dy: 0.5)
+        dates.coordinate(withNormalizedOffset: control).tap()
+        XCTAssertTrue(save.isEnabled)
+        snapshot("Insights-date-questions-on")
+        dates.coordinate(withNormalizedOffset: control).tap()
+        XCTAssertFalse(save.isEnabled)
+        dates.coordinate(withNormalizedOffset: control).tap()
+        let sources = app.descendants(matching: .any).matching(identifier: "insights.sources").firstMatch
+        for _ in 0..<3 where !sources.isHittable { app.swipeDown() }
+        sources.tap()
+        let learned = app.switches.matching(NSPredicate(format: "label CONTAINS 'Learned memory'")).firstMatch
+        XCTAssertTrue(learned.waitForExistence(timeout: 6))
+        learned.coordinate(withNormalizedOffset: control).tap()
+        for _ in 0..<3 where !dates.isHittable { app.swipeUp() }
+        XCTAssertTrue(dates.exists)
+        XCTAssertFalse(dates.isEnabled)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'will turn off date questions'"))
+            .firstMatch.waitForExistence(timeout: 5))
+        snapshot("Insights-date-questions-withdrawn")
+        // Never save a source withdrawal in a UI review.
+    }
+
+    func testInsightDailyModelLimitDraft() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_INSIGHTS_BUDGET"] == "1",
+                          "Requires an optional, positive Insights budget in a disposable signed-in account")
+        tap("More")
+        tap("navigation.insights")
+        let controls = app.buttons["insights.controls"].firstMatch
+        XCTAssertTrue(controls.waitForExistence(timeout: 12))
+        controls.tap()
+        let save = app.buttons["insights.save"].firstMatch
+        XCTAssertTrue(app.switches["insights.pause"].firstMatch.waitForExistence(timeout: 12))
+        let preset = app.buttons["insights.model.preset"].firstMatch
+        for _ in 0..<7 where !preset.isHittable { app.swipeUp() }
+        XCTAssertTrue(preset.isHittable)
+        XCTAssertFalse(save.isEnabled)
+        snapshot("Insights-daily-budget")
+        preset.tap()
+        XCTAssertTrue(save.isEnabled)
+        XCTAssertTrue(preset.label.contains("Use server maximum"))
+        snapshot("Insights-model-requests-off")
+        // No Save. The owner's preferences must be unchanged after this review.
+    }
+
+    func testInsightDeliveryAndPauseControls() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_INSIGHTS_UI"] == "1",
+                          "Requires a disposable owner with Insights enabled")
+        tap("More")
+        tap("navigation.insights")
+        let controls = app.buttons["insights.controls"].firstMatch
+        XCTAssertTrue(controls.waitForExistence(timeout: 12))
+        let card = app.buttons["insights.card"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 12))
+        snapshot("Insights-private-inbox")
+        controls.tap()
+        let enabled = app.switches["insights.enabled"].firstMatch
+        let pause = app.switches["insights.pause"].firstMatch
+        let save = app.buttons["insights.save"].firstMatch
+        XCTAssertTrue(pause.waitForExistence(timeout: 12))
+        XCTAssertFalse(save.isEnabled)
+        snapshot("Insights-control-center")
+        let control = CGVector(dx: 0.91, dy: 0.5)
+        pause.coordinate(withNormalizedOffset: control).tap()
+        XCTAssertTrue(save.isEnabled)
+        pause.coordinate(withNormalizedOffset: control).tap()
+        XCTAssertFalse(save.isEnabled)
+        enabled.coordinate(withNormalizedOffset: control).tap()
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        let confirm = app.buttons["Turn off and remove insights"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        snapshot("Insights-disable-review")
+        let cancel = app.alerts.buttons["Cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 4))
+        cancel.tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertTrue(pause.waitForExistence(timeout: 5))
+        let sources = app.descendants(matching: .any).matching(identifier: "insights.sources").firstMatch
+        XCTAssertTrue(sources.waitForExistence(timeout: 5))
+        sources.tap()
+        let memory = app.switches.matching(NSPredicate(format: "label CONTAINS 'Saved memory'")).firstMatch
+        XCTAssertTrue(memory.waitForExistence(timeout: 5))
+        snapshot("Insights-source-access")
+        let voice = app.switches["Offer updates during voice calls"].firstMatch
+        for _ in 0..<5 where !voice.isHittable { app.swipeUp() }
+        XCTAssertTrue(voice.isHittable)
+        snapshot("Insights-delivery")
+    }
+
+    func testInsightQuietPreview() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_INSIGHTS_UI"] == "1",
+                          "Requires a disposable owner on a server that supports review")
+        tap("More")
+        tap("navigation.insights")
+        let quiet = app.buttons["insights.quiet"].firstMatch
+        XCTAssertTrue(quiet.waitForExistence(timeout: 12))
+        for _ in 0..<5 where !quiet.isHittable { app.swipeUp() }
+        quiet.tap()
+        let preset = app.buttons["insights.quiet.preset"].firstMatch
+        let compare = app.buttons["insights.quiet.compare"].firstMatch
+        let current = app.staticTexts["Current reasons"].firstMatch
+        for _ in 0..<6 where !current.isHittable { app.swipeUp() }
+        XCTAssertTrue(current.exists)
+        snapshot("Insights-quiet")
+        for _ in 0..<6 where !preset.isHittable { app.swipeUp() }
+        XCTAssertTrue(preset.waitForExistence(timeout: 8))
+        preset.tap()
+        for _ in 0..<6 where !compare.isHittable { app.swipeUp() }
+        XCTAssertTrue(compare.isEnabled)
+        compare.tap()
+        let explanation = app.staticTexts["insights.quiet.explanation"].firstMatch
+        for _ in 0..<4 where !explanation.waitForExistence(timeout: 2) { app.swipeUp() }
+        XCTAssertTrue(explanation.exists)
+        snapshot("Insights-quiet-preview")
+    }
+
+    func testInsightCatchUp() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["GAIA_INSIGHTS_UI"] == "1", "Requires an unreviewed disposable inbox")
+        tap("More")
+        tap("navigation.insights")
+        let updates = app.buttons["insights.catchUp"].firstMatch
+        XCTAssertTrue(updates.waitForExistence(timeout: 12))
+        for _ in 0..<5 where !updates.isHittable { app.swipeUp() }
+        updates.tap()
+        let card = app.buttons["insights.card"].firstMatch
+        // Accessibility-sized rows below the initial viewport are created lazily.
+        for _ in 0..<5 where !card.waitForExistence(timeout: 2) || !card.isHittable { app.swipeUp() }
+        XCTAssertTrue(card.isHittable)
+        snapshot("Insights-catch-up")
+        card.tap()
+        let detail = app.staticTexts["insights.detail.title"].firstMatch
+        XCTAssertTrue(detail.waitForExistence(timeout: 12))
+        let evidence = app.staticTexts.matching(NSPredicate(format: "label ==[c] 'Evidence'")).firstMatch
+        for _ in 0..<6 where !evidence.isHittable { app.swipeUp() }
+        XCTAssertTrue(evidence.exists)
+        snapshot("Insights-catch-up-evidence")
+        if env["GAIA_INSIGHTS_HISTORY"] == "1" {
+            let history = app.descendants(matching: .any).matching(identifier: "insights.detail.revisions").firstMatch
+            for _ in 0..<5 where !history.isHittable { app.swipeUp() }
+            XCTAssertTrue(history.isHittable)
+            history.tap()
+            let change = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Revision 3'")).firstMatch
+            XCTAssertTrue(change.waitForExistence(timeout: 5))
+            snapshot("Insights-change-history")
+        }
+        if env["GAIA_INSIGHTS_ACK"] == "1" || env["GAIA_INSIGHTS_WATCH_ACK"] == "1" {
+            let back = app.navigationBars["Insight"].buttons["BackButton"]
+            if back.exists { back.tap() }
+            let mark = app.buttons["insights.catchUp.review"].firstMatch
+            XCTAssertTrue(mark.waitForExistence(timeout: 8))
+            if env["GAIA_INSIGHTS_ACK"] == "1" { mark.tap() }
+            let empty = app.descendants(matching: .any).matching(identifier: "insights.catchUp.empty").firstMatch
+            XCTAssertTrue(empty.waitForExistence(timeout: 22))
+            XCTAssertTrue(app.staticTexts["Choose an insight"].waitForNonExistence(timeout: 3))
+            snapshot("Insights-catch-up-reviewed")
+        }
+    }
+
     func testWorkflowArchiveRequiresConfirmationAndPreservesReadOnlyHistory() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_UI_WORKFLOW_ARCHIVE"] == "1", "Creates a disposable workflow on the signed-in test account")
         let name = "Archive test " + String(UUID().uuidString.prefix(8))

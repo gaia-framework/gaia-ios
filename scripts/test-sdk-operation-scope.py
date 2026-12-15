@@ -12,6 +12,26 @@ def item(name, tags, security, status="200"):
 
 
 class ScopeTests(unittest.TestCase):
+    def test_insights_only_expose_owner_operations(self):
+        paths = {f"/api/v1/{name}": item(name, ["Authentication"], [])
+                 for name in generator["PUBLIC"]}
+        owner = {"bearerAuth": []}
+        key = {"apiKeyAuth": []}
+        browser = {"browserSession": [], "csrfToken": []}
+        paths.update({
+            "/api/v1/me/insights": item("listInsights", ["Insights"], [owner, browser]),
+            "/api/v1/me/public": item("publicInsight", ["Insights"], []),
+            "/api/v1/me/optional": item("optionalInsight", ["Insights"], [owner, {}]),
+            "/api/v1/me/api": item("apiInsight", ["Insights"], [owner, key]),
+            "/api/v1/me/worker": item("workerInsight", ["Insights"], [{"workerAuth": []}]),
+            "/api/v1/me/browser": item("browserInsight", ["Insights"], [browser]),
+            "/api/v1/me/operator": item("operatorInsight", ["Insights", "Administration"], [owner]),
+        })
+        output = generator["generate"]({"paths": paths})
+        self.assertIn('static var listInsights: Self { Self(.GET, "/me/insights", access: .bearer) }', output)
+        for name in ("publicInsight", "optionalInsight", "apiInsight", "workerInsight", "browserInsight", "operatorInsight"):
+            self.assertNotIn(name, output)
+
     def test_only_standalone_user_credentials_are_eligible(self):
         paths = {f"/api/v1/{name}": item(name, ["Authentication"], [])
                  for name in generator["PUBLIC"]}

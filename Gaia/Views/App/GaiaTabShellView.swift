@@ -81,6 +81,7 @@ struct GaiaTabShellView: View {
         case watcherCheck(id: String, checkId: String)
         case watchers(id: String? = nil, notificationRequest: UUID? = nil)
         case workflows(AppRouter.WorkflowDestination?)
+        case insights(AppRouter.InsightDestination?)
         case notifications
         case integrations
         case computers
@@ -181,6 +182,9 @@ struct GaiaTabShellView: View {
                     createPath = [.libraryNotification(destination)]
                     appRouter.libraryRequest = nil
                 }
+            }
+            .task(id: editingLayers ? nil : appRouter.insightRequest) {
+                await openPendingInsight()
             }
             .onChange(of: appRouter.workflowRequest, initial: true) { _, destination in
                 if let destination {
@@ -423,6 +427,9 @@ struct GaiaTabShellView: View {
                         .id(OAuthCredentialState.shared.currentAuthority)
                 case .watchers(let id, _):
                     WatchersView(service: services.watchersService, tools: services.toolService, devices: services.connectedDeviceService, initialID: id)
+                case .insights(let destination):
+                    InsightsView(services: services, destination: destination)
+                        .id(destination?.request)
                 case .workflows(let destination):
                     WorkflowsView(service: services.workflowsService, destination: destination) {
                         guard selectedTab == .more, morePath.last == route else { return }
@@ -460,6 +467,41 @@ struct GaiaTabShellView: View {
 
     private var isSessionConnected: Bool {
         appSession.isSessionConnected
+    }
+
+    private func openPendingInsight() async {
+        guard !editingLayers, let destination = appRouter.insightRequest else { return }
+        defer {
+            if !Task.isCancelled, appRouter.insightRequest == destination { appRouter.insightRequest = nil }
+        }
+        guard destination.isCurrent else { return }
+        if let pushID = destination.pushNotificationID {
+            // A relative APNs link alone cannot identify the original owner or deployment.
+            let page = try? await services.notificationService.listNotifications(limit: 100)
+            guard !Task.isCancelled, destination.isCurrent, appRouter.insightRequest == destination,
+                  let notification = page?.notifications.first(where: { $0.id == pushID && !$0.archived }),
+                  notification.type == "insight.available", let action = notification.action, action.type == "open_insight",
+                  let verified = AppRouter.insightTarget(id: action.targetId, href: action.href,
+                                                         frontend: ServerProfile.current?.frontend),
+                  verified.id == destination.id else { return }
+            if !notification.read {
+                _ = try? await services.notificationService.markNotificationRead(pushID)
+            }
+        }
+        guard !Task.isCancelled, destination.isCurrent, appRouter.insightRequest == destination else { return }
+        var resolved = destination
+        if let id = destination.id, let item = try? await services.insights.detail(id),
+           item.id == id, item.assistantId == nil {
+            guard !Task.isCancelled, destination.isCurrent, appRouter.insightRequest == destination else { return }
+            resolved.projectID = item.projectId
+            if let notificationID = destination.pushNotificationID ?? destination.inboxNotificationID {
+                appSession.recordInsightReceipt(notificationID, item: item, target: destination)
+            }
+        }
+        guard !Task.isCancelled, destination.isCurrent, appRouter.insightRequest == destination else { return }
+        selectedTab = .more
+        preferredCompactColumn = .detail
+        morePath = [.insights(resolved)]
     }
 
     private func handlePendingConversationNavigation() {
@@ -657,6 +699,10 @@ private struct GaiaMoreView: View {
                     onOpenRoute(.tasks)
                 }
 
+                MoreRow(title: "Insights", subtitle: "Your private inbox and briefing", systemImage: "lightbulb", tint: Color.gaiaAccentBlue) {
+                    onOpenRoute(.insights(nil))
+                }
+                .accessibilityIdentifier("navigation.insights")
                 MoreRow(title: "Watchers", subtitle: "Conditions, alerts and check history", systemImage: "eye", tint: Color.gaiaAccentBlue) {
                     onOpenRoute(.watchers())
                 }

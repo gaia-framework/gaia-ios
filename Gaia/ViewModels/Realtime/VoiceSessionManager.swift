@@ -58,6 +58,7 @@ import Foundation
     var isDisconnecting: Bool { usesLive ? liveState.connection == .closing : legacy.isDisconnecting }
     var isReconnecting: Bool { usesLive ? liveState.connection == .recovering : legacy.isReconnecting }
     var isAssistantSpeaking: Bool { usesLive ? liveState.outputLevel > 0.03 : legacy.isAssistantSpeaking }
+    var offersInsights: Bool { usesLive && liveState.connection == .active && liveState.offeredInsight }
     var assistantAudioLevel: CGFloat { usesLive ? CGFloat(liveState.outputLevel) : legacy.assistantAudioLevel }
     var audioLevel: CGFloat { usesLive ? CGFloat(liveState.inputLevel) : legacy.audioLevel }
     var smoothedAudioLevel: CGFloat { usesLive ? CGFloat(liveState.inputLevel) : legacy.smoothedAudioLevel }

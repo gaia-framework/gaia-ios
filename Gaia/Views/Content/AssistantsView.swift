@@ -379,6 +379,9 @@ struct AssistantsView: View {
                 NavigationLink("View identity") {
                     AdaptiveIdentityView(owner: .assistant(assistant.id), name: assistant.name, services: services)
                 }
+                NavigationLink("Insights") {
+                    InsightsView(services: services, scope: InsightScope(assistantId: assistant.id))
+                }
             }
             Section("Configuration") {
                 Toggle("Allow subagents", isOn: Binding(

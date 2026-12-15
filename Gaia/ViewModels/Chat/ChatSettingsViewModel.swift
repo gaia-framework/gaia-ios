@@ -85,6 +85,7 @@ import SwiftUI
     func saveFresh(_ value: Bool) async {
         guard !savingFresh, !isLoading, !isSavingDelegation, fresh != nil, let id = chatId else { return }
         savingFresh = true
+        if value { NotificationCenter.default.post(name: .gaiaInsightPolicyChanged, object: nil) }
         defer { savingFresh = false }
         var uncertain = false
         do { try await conversations.updateFresh(chatId: id, fresh: value) }

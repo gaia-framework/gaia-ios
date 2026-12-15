@@ -78,6 +78,13 @@ final class RefuseRedirects: NSObject, URLSessionTaskDelegate {}
 protocol ObservableObject {}
 final class AnyCancellable {}
 @MainActor final class VoiceRecordingPlayer { static func stopCurrent() {} }
+// Apple speech and route checks run in the iOS target. The portable session gets no audio route.
+@MainActor final class InsightVoiceOffer {
+ func prepare(for chat: Chat) {}
+ func interrupt() {}
+ func stop() {}
+ func tick(_ state: LiveVoiceState, services: ServiceBundle, onOffer: @escaping (Bool) -> Void) {}
+}
 final class AudioService { static let shared = AudioService(); func stopAudio() {} }
 // Mirror @Published's initial state replay and synchronous updates for one observer.
 final class PortablePublisher<T> {
@@ -227,6 +234,7 @@ extension CompanionPolicyTests {
             manager.start(conversationId: "chat", reasoningModel: "test", instructions: nil,
                           toolNames: [], handlers: RealtimeChatEventHandlers())
             XCTAssertEqual(manager.liveState.connection, .connecting)
+            XCTAssertFalse(manager.offersInsights)
             XCTAssertTrue(center.voicePresented)
             let session = try XCTUnwrap(manager.liveSession)
             if attempt == 3 {
@@ -236,6 +244,11 @@ extension CompanionPolicyTests {
                 continue
             }
             session.$state.send(LiveVoiceState(connection: .active, sessionId: "live", conversationId: "chat"))
+            XCTAssertFalse(manager.offersInsights)
+            var offered = manager.liveState
+            offered.offeredInsight = true
+            session.$state.send(offered)
+            XCTAssertTrue(manager.offersInsights)
             center.minimize(manager)
             XCTAssertTrue(center.call === manager)
             XCTAssertFalse(center.claimRunCue("other:working"))
@@ -246,16 +259,19 @@ extension CompanionPolicyTests {
                 XCTAssertTrue(manager.isConnected)
                 center.conversationDeleted("chat")
                 XCTAssertNil(center.call)
+                XCTAssertFalse(manager.offersInsights)
                 XCTAssertFalse(center.voicePresented)
                 XCTAssertFalse(manager.isConnected)
                 continue
             }
             XCTAssertTrue(center.resumeInline(manager))
+            XCTAssertTrue(manager.offersInsights)
             XCTAssertTrue(center.voicePresented)
             center.prefs.enabled = false
             XCTAssertFalse(manager.showsCompanion)
             XCTAssertTrue(manager.isConnected)
             session.end()
+            XCTAssertFalse(manager.offersInsights)
             XCTAssertFalse(center.voicePresented)
             XCTAssertFalse(manager.isConnected)
         }
@@ -307,6 +323,7 @@ for (const file of ['Gaia/Services/Voice/LiveKitVoiceAudio.swift', 'Gaia/Service
   'Gaia/Companion/CompanionWorkViews.swift', 'Gaia/Companion/CompanionSettings.swift',
   'Gaia/Components/Realtime/VoiceModelPicker.swift', 'Gaia/Components/Realtime/LiveCallDetails.swift', 'Gaia/Components/Realtime/VoiceActivityView.swift',
   'Gaia/Services/Voice/VoiceRecordingPlayer.swift', 'Gaia/ViewModels/Realtime/VoiceTaskReview.swift',
+  'Gaia/Services/Voice/InsightVoiceOffer.swift',
   'Gaia/Services/Voice/VoiceApprovalDecisionStore.swift',
   'Gaia/Components/Realtime/SavedVoiceAudio.swift',
   'Gaia/Utilities/Media/VoiceImageInput.swift', 'Gaia/Components/Chat/MessageInput.swift',

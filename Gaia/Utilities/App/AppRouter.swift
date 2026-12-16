@@ -20,7 +20,9 @@ class AppRouter: ObservableObject {
     @Published var voiceCallRequestId: UUID?
     @Published var newChatRequest: NewChatRequest?
     @Published var watcherRequest: String?
-    struct InsightDestination: Hashable {
+    typealias InsightDestination = PrivateDestination
+    struct PrivateDestination: Hashable {
+        var activity = false
         let id: String?
         let request = UUID()
         let authority = OAuthCredentialState.shared.currentAuthority
@@ -43,6 +45,7 @@ class AppRouter: ObservableObject {
             self.id = id
         }
     }
+    @Published var activityRequest: PrivateDestination?
     @Published var insightRequest: InsightDestination?
     struct LibraryDestination: Hashable {
         let mediaId: String?
@@ -84,7 +87,7 @@ class AppRouter: ObservableObject {
         // The tap may have reached the launch delegate before SwiftUI created
         // the router. The authenticated shell still verifies the notification.
         if let tap = InsightPushHandoff.shared.take(), tap.isCurrent {
-            insightRequest = tap
+            if tap.activity { activityRequest = tap } else { insightRequest = tap }
         }
     }
 
@@ -96,6 +99,10 @@ class AppRouter: ObservableObject {
 
     /// Handles deep links from native shortcuts, notifications, and account linking.
     func handleDeepLink(url: URL) {
+        if Self.isActivityLink(url.absoluteString) {
+            activityRequest = Self.activityDestination(url.absoluteString, frontend: ServerProfile.current?.frontend)
+            return
+        }
         if let destination = Self.insightDestination(url.absoluteString, frontend: ServerProfile.current?.frontend) {
             insightRequest = destination
             return
@@ -154,6 +161,7 @@ class AppRouter: ObservableObject {
     }
 
     func navigateToLogin() {
+        activityRequest = nil
         insightRequest = nil
         if currentScreen == .home {
             // Deferred editor navigation belongs only to the session that received it.
@@ -196,11 +204,19 @@ class AppRouter: ObservableObject {
     private func handlePushNotificationOpen(_ userInfo: [AnyHashable: Any]?) {
         if let request = userInfo?[InsightPushHandoff.key] as? UUID {
             if let tap = InsightPushHandoff.shared.take(request), tap.isCurrent {
-                insightRequest = tap
+                if tap.activity { activityRequest = tap } else { insightRequest = tap }
             }
             return
         }
         guard let rawURL = userInfo?[PushNotificationManager.notificationURLUserInfoKey] as? String else { return }
+        if Self.isActivityLink(rawURL) {
+            guard var target = Self.activityDestination(rawURL, frontend: ServerProfile.current?.frontend),
+                  let id = userInfo?[PushNotificationManager.notificationIdUserInfoKey] as? String,
+                  !id.isEmpty, id.utf8.count <= 128 else { return }
+            target.pushNotificationID = id
+            activityRequest = target
+            return
+        }
         if var destination = Self.insightDestination(rawURL, frontend: ServerProfile.current?.frontend) {
             guard let id = userInfo?[PushNotificationManager.notificationIdUserInfoKey] as? String,
                   !id.isEmpty else { return }
@@ -226,15 +242,40 @@ class AppRouter: ObservableObject {
         }
     }
 
+    nonisolated static func isActivityLink(_ link: String) -> Bool {
+        URLComponents(string: link)?.path.split(separator: "/").first == "activity"
+    }
+
+    nonisolated static func activityDestination(_ link: String, frontend: URL?) -> PrivateDestination? {
+        var destination = privateDestination(link, prefix: "/activity", frontend: frontend)
+        destination?.activity = true
+        return destination
+    }
+
+    nonisolated static func activityTarget(id: String?, href: String?, frontend: URL?) -> PrivateDestination? {
+        guard frontend != nil else { return nil }
+        if let href {
+            guard let link = activityDestination(href, frontend: frontend), id == nil || link.id == id else { return nil }
+            return link
+        }
+        guard let id, var target = PrivateDestination(id) else { return nil }
+        target.activity = true
+        return target
+    }
+
     nonisolated static func insightDestination(_ link: String, frontend: URL?) -> InsightDestination? {
+        privateDestination(link, prefix: "/insights", frontend: frontend)
+    }
+
+    private nonisolated static func privateDestination(_ link: String, prefix: String, frontend: URL?) -> PrivateDestination? {
         guard let frontend, let parts = URLComponents(string: link),
               parts.scheme == "https" || (parts.host == nil && link.hasPrefix("/") && !link.hasPrefix("//")),
               let url = URL(string: link, relativeTo: frontend)?.absoluteURL,
               ServerProfile.sharesHTTPSOrigin(url, frontend),
               parts.query == nil, parts.fragment == nil, parts.user == nil, parts.password == nil else { return nil }
-        if parts.percentEncodedPath == "/insights" { return InsightDestination() }
-        guard parts.percentEncodedPath.hasPrefix("/insights/") else { return nil }
-        return InsightDestination(String(parts.percentEncodedPath.dropFirst("/insights/".count)))
+        if parts.percentEncodedPath == prefix { return PrivateDestination() }
+        guard parts.percentEncodedPath.hasPrefix(prefix + "/") else { return nil }
+        return PrivateDestination(String(parts.percentEncodedPath.dropFirst(prefix.count + 1)))
     }
 
     nonisolated static func isInsightLink(_ link: String) -> Bool {

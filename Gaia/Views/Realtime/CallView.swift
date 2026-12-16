@@ -18,6 +18,7 @@ struct CallView: View {
     @State private var showActivity = false
     @State private var taskModel: Model?
     @State private var allowSubagents = false
+    @State private var activityAvailable = false
     @State private var realtimeApprovalItem: MessageContentItem?
     @State private var realtimeApprovalDecisionInFlight: RunApprovalDecisionInFlight?
     @State private var realtimeApprovalErrorMessage: String?
@@ -192,6 +193,10 @@ struct CallView: View {
                connection == .closing || connection == .closed { endCall() }
         }
         .task { if !hasStartedConnection { await loadModels() } }
+        .task {
+            guard !hasStartedConnection else { return }
+            activityAvailable = (try? await services.activity.capabilities().enabled) == true
+        }
         .onChange(of: webSocketManager.offersInsights) {
             if !webSocketManager.offersInsights { showingInsights = false }
         }
@@ -231,6 +236,19 @@ struct CallView: View {
                     Text("Voice with GAIA").font(.title2.weight(.semibold))
                     Text("Choose a voice model, then start talking.").font(.subheadline).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
+                }
+                if activityAvailable && (!settingsManager.realtimeUseSelectedTools ||
+                    settingsManager.selectedToolNames.contains("list_activity") ||
+                    settingsManager.selectedToolNames.contains("control_tracking")) {
+                    let canControl = !settingsManager.realtimeUseSelectedTools ||
+                        settingsManager.selectedToolNames.contains("control_tracking")
+                    let help = canControl
+                        ? "In eligible calls, ask to start, pause, resume or stop read-only tracking. Approve changes in Activity. Fresh calls are excluded."
+                        : "In regular calls, ask what’s running or what needs you. Approve changes in Activity. Fresh calls are excluded."
+                    Label(help,
+                          systemImage: "list.bullet.rectangle")
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 VoiceModelPicker(manager: webSocketManager).padding(20)
                     .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24))

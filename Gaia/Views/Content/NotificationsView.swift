@@ -359,6 +359,8 @@ struct NotificationsView: View {
                     selectedWatcherID = id
                 case .workflow(let destination, _):
                     appRouter.workflowRequest = destination
+                case .activity(let destination, _):
+                    appRouter.activityRequest = destination
                 case .insight(let destination, _):
                     var target = destination
                     if notification.type == "insight.available", !notification.archived {
@@ -464,6 +466,13 @@ struct NotificationsView: View {
 
     private func resolvedAction(for notification: AppNotification) -> NotificationListAction? {
         if let action = notification.action {
+            if action.type == "open_activity" {
+                guard notification.type == "activity.updated", !notification.archived else { return nil }
+                let id = action.targetId ?? action.data?["assignmentId"]?.stringValue
+                let target = AppRouter.activityTarget(id: id, href: action.href, frontend: ServerProfile.current?.frontend)
+                return target.map { .activity($0, label: "Open activity") }
+            }
+            if notification.type.hasPrefix("activity.") || action.href.map(AppRouter.isActivityLink) == true { return nil }
             if action.type == "open_insight" {
                 let destination = AppRouter.insightTarget(id: action.targetId, href: action.href,
                                                            frontend: ServerProfile.current?.frontend)
@@ -509,7 +518,7 @@ struct NotificationsView: View {
             }
         }
 
-        if notification.type.hasPrefix("insight.") { return nil }
+        if notification.type.hasPrefix("insight.") || notification.type.hasPrefix("activity.") { return nil }
         if notification.sourceType == "conversation", let sourceId = notification.sourceId, !sourceId.isEmpty {
             return .conversation(
                 destination: ConversationDestination(id: sourceId, runId: nil, approvalRequestId: nil),
@@ -600,13 +609,14 @@ private enum NotificationListAction {
     case conversation(destination: NotificationsView.ConversationDestination, label: String)
     case watcher(id: String, label: String)
     case workflow(AppRouter.WorkflowDestination, label: String)
+    case activity(AppRouter.PrivateDestination, label: String)
     case insight(AppRouter.InsightDestination, label: String)
     case connectedDevices(label: String)
     case web(url: URL, label: String)
 
     var label: String {
         switch self {
-        case .insight(_, let label), .library(_, let label), .conversation(_, let label), .connectedDevices(let label), .watcher(_, let label), .workflow(_, let label), .web(_, let label):
+        case .activity(_, let label), .insight(_, let label), .library(_, let label), .conversation(_, let label), .connectedDevices(let label), .watcher(_, let label), .workflow(_, let label), .web(_, let label):
             return label
         }
     }

@@ -6,6 +6,8 @@ struct HomeView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     let services: ServiceBundle
+    let activity: ActivitySummary?
+    let onOpenActivity: () -> Void
     let onOpenNewChat: () -> Void
     let onContinueConversation: (Chat) -> Void
     let onOpenChats: () -> Void
@@ -58,6 +60,20 @@ struct HomeView: View {
             ScrollView {
                 VStack(spacing: 20) {
                     heroHeader
+                    if let activity, activity.active > 0 || activity.needsYou > 0 {
+                        Button(action: onOpenActivity) {
+                            HomeFeatureRow(
+                                title: "Activity",
+                                subtitle: activity.needsYou > 0 ? "\(activity.needsYou) awaiting your decision"
+                                    : "\(activity.active) in progress",
+                                icon: "list.bullet.rectangle",
+                                tint: activity.needsYou > 0 ? Color.gaiaAccentAmber : Color.gaiaAccentBlue
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .background(Color.gaiaSurfacePrimary, in: RoundedRectangle(cornerRadius: 20))
+                        .accessibilityIdentifier("activity.home")
+                    }
                     let layout = wide
                         ? AnyLayout(HStackLayout(alignment: .top, spacing: 20))
                         : AnyLayout(VStackLayout(spacing: 20))

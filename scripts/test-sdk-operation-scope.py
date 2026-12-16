@@ -19,6 +19,8 @@ class ScopeTests(unittest.TestCase):
         key = {"apiKeyAuth": []}
         browser = {"browserSession": [], "csrfToken": []}
         paths.update({
+            "/api/v1/me/activity": item("listActivity", ["Activity"], [owner, browser]),
+            "/api/v1/me/shared": item("unsafeActivity", ["Activity"], [owner, key]),
             "/api/v1/me/insights": item("listInsights", ["Insights"], [owner, browser]),
             "/api/v1/me/public": item("publicInsight", ["Insights"], []),
             "/api/v1/me/optional": item("optionalInsight", ["Insights"], [owner, {}]),
@@ -29,6 +31,8 @@ class ScopeTests(unittest.TestCase):
         })
         output = generator["generate"]({"paths": paths})
         self.assertIn('static var listInsights: Self { Self(.GET, "/me/insights", access: .bearer) }', output)
+        self.assertIn('static var listActivity: Self { Self(.GET, "/me/activity", access: .bearer) }', output)
+        self.assertNotIn("unsafeActivity", output)
         for name in ("publicInsight", "optionalInsight", "apiInsight", "workerInsight", "browserInsight", "operatorInsight"):
             self.assertNotIn(name, output)
 

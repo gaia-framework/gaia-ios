@@ -31,6 +31,594 @@ final class GaiaUITests: XCTestCase {
         // Use XCTAssert and related functions to verify your tests produce the correct results.
     }
 
+    func testActivityShareExtension() throws {
+        let environment = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(environment["GAIA_ACTIVITY_SHARE_TEST"] == "1",
+                          "Requires a disposable simulator and local Activity account")
+        let app = XCUIApplication()
+        app.launchArguments = ["--activity-acceptance", "--share-activity-link"]
+        app.launchEnvironment["GAIA_ACTIVITY_UI_PORT"] = environment["GAIA_ACTIVITY_UI_PORT"]
+        app.launchEnvironment["GAIA_ACTIVITY_FIXTURE_TOKEN"] = environment["GAIA_ACTIVITY_FIXTURE_TOKEN"]
+        app.launch()
+        continueAfterFailure = false
+        let share = app.buttons["activity.shareFixture"].firstMatch
+        XCTAssertTrue(share.waitForExistence(timeout: 10))
+        share.tap()
+        let names = NSPredicate(format: "label IN %@", ["GAIA", "GAIA Activity"])
+        let target = app.descendants(matching: .any).matching(names).firstMatch
+        if !target.waitForExistence(timeout: 4) {
+            let more = app.buttons["More"].firstMatch
+            if more.exists { more.tap() }
+        }
+        XCTAssertTrue(target.waitForExistence(timeout: 5))
+        target.tap()
+        let copy = app.buttons["Copy for one minute"].firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["https://github.com/example/app/pull/7"].exists)
+        let preview = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        preview.name = "Review sanitized link"
+        preview.lifetime = .keepAlways
+        add(preview)
+        copy.tap()
+        let create = app.buttons["activity.delegate"].firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout: 5))
+        create.tap()
+        let chooser = app.buttons["Add a GitHub link"].firstMatch
+        XCTAssertTrue(chooser.waitForExistence(timeout: 10))
+        chooser.tap()
+        let paste = app.buttons["activity.paste"].firstMatch
+        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        paste.tap()
+        let field = app.textFields["activity.link"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, "https://github.com/example/app/pull/7")
+        app.terminate()
+    }
+
+    func testReviewedAssignmentLifecycle() throws {
+        try exerciseActivity(selected: false)
+    }
+
+    func testActivityPreauthorizationCanBeRevoked() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_ACTIVITY_SELECTED"] == "1")
+        try exerciseActivity(selected: true)
+    }
+
+    private func coordinationApp() throws -> XCUIApplication {
+        guard let port = ProcessInfo.processInfo.environment["GAIA_COORDINATION_PORT"], UInt16(port) != nil else {
+            throw XCTSkip("Requires an isolated Activity test relay on the simulator loopback.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--activity-acceptance"]
+        app.launchEnvironment["GAIA_ACTIVITY_UI_PORT"] = port
+        app.launch()
+        return app
+    }
+
+    private func coordinationTap(_ app: XCUIApplication, _ name: String) {
+        let button = app.buttons["activity." + name].firstMatch
+        if !button.waitForExistence(timeout: 2) { app.swipeUp() }
+        for _ in 0..<5 where !button.exists || !button.isHittable { app.swipeUp() }
+        XCTAssertTrue(button.waitForExistence(timeout: 4), name)
+        button.tap()
+    }
+
+    private func captureActivity(_ name: String) {
+        let photo = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        photo.name = name
+        photo.lifetime = .keepAlways
+        add(photo)
+    }
+
+    /// The relay accepts only a disposable, Personal, read-only assignment with the configured title.
+    func testActivityHandoffAcrossClients() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let claim = env["GAIA_COORDINATION_CLAIM"], !claim.isEmpty,
+              let title = env["GAIA_COORDINATION_TITLE"], !title.isEmpty else {
+            throw XCTSkip("Requires one fresh handoff from the preceding client.")
+        }
+        let app = try coordinationApp()
+        defer { app.terminate() }
+        coordinationTap(app, "claim")
+        let code = app.textFields["activity.code"].firstMatch
+        XCTAssertTrue(code.waitForExistence(timeout: 5))
+        code.tap()
+        code.typeText(claim)
+        coordinationTap(app, "continue")
+        XCTAssertTrue(app.staticTexts[title].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "Personal")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts["Monitoring"].firstMatch.exists || app.staticTexts["Waiting"].firstMatch.exists)
+        captureActivity("Coordination incoming")
+        coordinationTap(app, "pause")
+        let confirm = app.alerts.buttons["Pause"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 4))
+        confirm.tap()
+        XCTAssertTrue(app.buttons["activity.resume"].firstMatch.waitForExistence(timeout: 8))
+        app.swipeDown()
+        XCTAssertTrue(app.staticTexts["Paused"].firstMatch.waitForExistence(timeout: 5))
+        captureActivity("Coordination paused")
+        coordinationTap(app, "share")
+        coordinationTap(app, "generate")
+        XCTAssertTrue(app.staticTexts["activity.handoff.code"].firstMatch.waitForExistence(timeout: 5))
+        // The receiving test client claims the code while this sheet is still open.
+        XCTAssertTrue(app.staticTexts["Code expired."].firstMatch.waitForExistence(timeout: 68))
+    }
+
+    func testActivityHealthAndPagedHistory() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_COORDINATION_FIXTURE"] == "1")
+        let app = try coordinationApp()
+        defer { app.terminate() }
+        coordinationTap(app, "controls")
+        let pending = app.staticTexts["Pending notifications"].firstMatch
+        if !pending.waitForExistence(timeout: 3) || !pending.isHittable { app.swipeUp() }
+        XCTAssertTrue(pending.waitForExistence(timeout: 3))
+        captureActivity("Coordination outcomes")
+        app.buttons["Cancel"].firstMatch.tap()
+        app.segmentedControls.buttons["History"].firstMatch.tap()
+        coordinationTap(app, "loadMore")
+        XCTAssertTrue(app.buttons["Retry this page"].firstMatch.waitForExistence(timeout: 5))
+        coordinationTap(app, "loadMore")
+        let older = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Earlier release")).firstMatch
+        XCTAssertTrue(older.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["activity.loadMore"].firstMatch.exists)
+        captureActivity("Coordination history")
+    }
+
+    func testActivityCoordinatedRelease() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_COORDINATION_FIXTURE"] == "1")
+        let app = try coordinationApp()
+        defer { app.terminate() }
+        coordinationTap(app, "assignment")
+        coordinationTap(app, "authorize")
+        XCTAssertTrue(app.navigationBars["Review release"].waitForExistence(timeout: 5))
+        captureActivity("Coordination budget")
+        for _ in 0..<10 {
+            let item = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Verify npm provenance")).firstMatch
+            if item.exists && item.isHittable { break }
+            app.swipeUp()
+        }
+        let grant = app.buttons["activity.commitDecision"].firstMatch
+        if !grant.exists || !grant.isHittable { app.swipeUp() }
+        XCTAssertTrue(grant.waitForExistence(timeout: 5))
+        XCTAssertFalse(grant.isEnabled)
+        captureActivity("Coordination provenance")
+        app.buttons["Cancel"].firstMatch.tap()
+    }
+
+    /// The GET-only fixture isolates one known test plan and cannot submit decisions.
+    func testActivityInspectCoordinatedRelease() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let title = env["GAIA_COORDINATION_READ_ONLY_TITLE"], !title.isEmpty else {
+            throw XCTSkip("Requires a read-only relay with a two-repository release.")
+        }
+        let app = try coordinationApp()
+        defer { app.terminate() }
+        if let section = env["GAIA_COORDINATION_SECTION"], section != "Now" {
+            app.segmentedControls.buttons[section].firstMatch.tap()
+        }
+        coordinationTap(app, "assignment")
+        XCTAssertTrue(app.staticTexts[title].firstMatch.waitForExistence(timeout: 8))
+        captureActivity("Coordination live assignment")
+        for number in [1, 8, 13] {
+            let prefix = "\(number). " + (number == 13 ? "Publish GitHub release" : "Merge pull request")
+            let row = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
+            for _ in 0..<16 where !row.exists || !row.isHittable {
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.76))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.25))
+                start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.18)
+            }
+            XCTAssertTrue(row.waitForExistence(timeout: 4), prefix)
+            if row.frame.midY > app.frame.height * 0.68 {
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.69))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.34))
+                start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.18)
+            }
+            captureActivity("Coordination live step \(number)")
+        }
+    }
+
+    func testActivityLinkOutputAndSetAssignmentLimit() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_COORDINATION_FIXTURE"] == "1")
+        let app = try coordinationApp()
+        defer { app.terminate() }
+        coordinationTap(app, "delegate")
+        coordinationTap(app, "permission")
+        app.buttons["Authorize this release plan"].firstMatch.tap()
+        let input = app.descendants(matching: .any).matching(identifier: "activity.steps").firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        let head = String(repeating: "a", count: 40)
+        let base = String(repeating: "b", count: 40)
+        let line = "merge mobile/demo#42 \(head) main \(base)"
+        input.typeText(line)
+        app.buttons["activity.dismissKeyboard"].firstMatch.tap()
+        let picker = app.buttons["Add a repository step"].firstMatch
+        if !picker.exists || !picker.isHittable { app.swipeUp() }
+        picker.tap()
+        coordinationTap(app, "operation.tag")
+        coordinationTap(app, "linkOutput")
+        let link = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "mobile/demo#42")).firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 4))
+        link.tap()
+        let tag = app.descendants(matching: .any).matching(identifier: "activity.repository.Tag").firstMatch
+        XCTAssertTrue(tag.waitForExistence(timeout: 4))
+        tag.tap()
+        tag.typeText("v2.0.0")
+        coordinationTap(app, "repository.dismissKeyboard")
+        captureActivity("Coordination link")
+        coordinationTap(app, "repository.add")
+        if !input.exists { app.swipeDown() }
+        XCTAssertEqual(input.value as? String, line + "\ntag mobile/demo v2.0.0 @1")
+        let limit = app.switches["activity.limitAssignment"].firstMatch
+        for _ in 0..<5 where !limit.exists || !limit.isHittable { app.swipeUp() }
+        XCTAssertTrue(limit.waitForExistence(timeout: 5))
+        limit.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        let cap = app.steppers["activity.changeLimit"].firstMatch
+        if !cap.exists || !cap.isHittable { app.swipeUp() }
+        XCTAssertTrue(cap.waitForExistence(timeout: 4))
+        cap.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+            .withOffset(CGVector(dx: -72, dy: 0)).tap()
+        let updated = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Maximum changes · 1", "Maximum changes · 1")
+        XCTAssertTrue(app.descendants(matching: .any).matching(updated).firstMatch.waitForExistence(timeout: 3))
+        captureActivity("Coordination assignment limit")
+    }
+
+    /// Loopback only. The fixture must use a synthetic proposal and a simulated connector.
+    func testActivityReleaseReview() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let port = env["GAIA_RELEASE_FIXTURE_PORT"], UInt16(port) != nil else {
+            throw XCTSkip("Requires a disposable release review fixture.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--activity-acceptance"]
+        app.launchEnvironment["GAIA_ACTIVITY_UI_PORT"] = port
+        app.launch()
+        defer { app.terminate() }
+
+        func reveal(_ element: XCUIElement) {
+            if !element.waitForExistence(timeout: 2) { app.swipeUp() }
+            for _ in 0..<5 {
+                if element.exists && element.isHittable { return }
+                app.swipeUp()
+            }
+            XCTAssertTrue(element.exists && element.isHittable)
+        }
+        func capture(_ name: String) {
+            let photo = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            photo.name = name
+            photo.lifetime = .keepAlways
+            add(photo)
+        }
+
+        let assignment = app.buttons["activity.assignment"].firstMatch
+        reveal(assignment)
+        assignment.tap()
+        XCTAssertTrue(app.navigationBars["Assignment"].waitForExistence(timeout: 5))
+        capture("Release assignment")
+        let authorize = app.buttons["activity.authorize"].firstMatch
+        reveal(authorize)
+        if env["GAIA_RELEASE_FIXTURE_DISABLED"] == "1" {
+            XCTAssertFalse(authorize.isEnabled)
+            capture("Release authorization disabled")
+            return
+        }
+        authorize.tap()
+        XCTAssertTrue(app.navigationBars["Review release"].waitForExistence(timeout: 5))
+        capture("Release targets")
+        let patch = app.buttons["Review proposed patch"].firstMatch
+        reveal(patch)
+        patch.tap()
+        let export = app.buttons["Export patch"].firstMatch
+        reveal(export)
+        if export.frame.midY > app.frame.height * 0.55 {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.8))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.37))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        capture("Release patch")
+        let choice = app.switches["activity.reviewedTargets"].firstMatch
+        reveal(choice)
+        let grant = app.buttons["activity.commitDecision"].firstMatch
+        reveal(grant)
+        XCTAssertFalse(grant.isEnabled)
+        choice.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        XCTAssertTrue(grant.wait(for: \.isEnabled, toEqual: true, timeout: 4))
+        capture("Release confirmation")
+        grant.tap()
+        let paused = app.buttons["activity.pause"].firstMatch
+        // The owner may still be at the end of a long proposal when the running controls move above the steps.
+        if !paused.waitForExistence(timeout: 8) || !paused.isHittable {
+            app.swipeDown()
+            app.swipeDown()
+        }
+        reveal(paused)
+        XCTAssertFalse(authorize.exists)
+        capture("Release controls")
+    }
+
+    func testActivityDependencyEditor() throws {
+        guard let port = ProcessInfo.processInfo.environment["GAIA_RELEASE_FIXTURE_PORT"], UInt16(port) != nil else {
+            throw XCTSkip("Requires a disposable release review fixture.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--activity-acceptance"]
+        app.launchEnvironment["GAIA_ACTIVITY_UI_PORT"] = port
+        app.launch()
+        defer { app.terminate() }
+
+        func reveal(_ element: XCUIElement) {
+            if !element.waitForExistence(timeout: 2) { app.swipeUp() }
+            for _ in 0..<5 {
+                if element.exists && element.isHittable { return }
+                app.swipeUp()
+            }
+            XCTAssertTrue(element.exists && element.isHittable)
+        }
+        func button(_ name: String) {
+            let element = app.buttons[name].firstMatch
+            reveal(element)
+            element.tap()
+        }
+        func enter(_ name: String, _ value: String) {
+            let id = "activity.repository." + name
+            let input = app.descendants(matching: .any).matching(identifier: id).firstMatch
+            reveal(input)
+            input.tap()
+            input.typeText(value)
+        }
+
+        button("activity.delegate")
+        button("activity.permission")
+        button("Prepare privately")
+        button("Add a repository step")
+        button("activity.preparePatch")
+        XCTAssertTrue(app.navigationBars["Prepare dependencies"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["activity.repository.add"].firstMatch.isEnabled)
+        let sha = String(repeating: "abcde12345", count: 4)
+        enter("Repository", "mobile/demo")
+        enter("Commit SHA", sha)
+        enter("Workspace path", "packages/app")
+        enter("Packages", "ui-kit@2.1.0 tools@1.2.0")
+        let addStep = app.buttons["activity.repository.add"].firstMatch
+        reveal(addStep)
+        XCTAssertTrue(addStep.isEnabled)
+        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        image.name = "Dependency editor"
+        image.lifetime = .keepAlways
+        add(image)
+        addStep.tap()
+        let field = app.descendants(matching: .any).matching(identifier: "activity.steps").firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 4))
+        XCTAssertEqual(field.value as? String, "patch mobile/demo \(sha) packages/app ui-kit@2.1.0 tools@1.2.0")
+    }
+
+    func testActivityPrepareBranchFromVerifiedPatch() throws {
+        guard let port = ProcessInfo.processInfo.environment["GAIA_RELEASE_PATCH_FIXTURE_PORT"],
+              UInt16(port) != nil else {
+            throw XCTSkip("Requires an isolated synthetic patch fixture with no GitHub connection.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--activity-acceptance"]
+        app.launchEnvironment["GAIA_ACTIVITY_UI_PORT"] = port
+        app.launch()
+        defer { app.terminate() }
+        func tap(_ id: String) {
+            let element = app.buttons["activity." + id].firstMatch
+            if !element.waitForExistence(timeout: 3) { app.swipeUp() }
+            for _ in 0..<5 {
+                if element.exists && element.isHittable { element.tap(); return }
+                app.swipeUp()
+            }
+            XCTFail(id + " unavailable")
+        }
+        func capture(_ name: String) {
+            let photo = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            photo.name = name
+            photo.lifetime = .keepAlways
+            add(photo)
+        }
+        app.segmentedControls.buttons["History"].firstMatch.tap()
+        tap("assignment")
+        tap("applyPatch")
+        let field = app.descendants(matching: .any).matching(identifier: "activity.patchBranch").firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        let env = ProcessInfo.processInfo.environment
+        let source = env["GAIA_RELEASE_PATCH_ID"] ?? "6d0f800d-9220-44f9-8065-76448b219ee0"
+        let number = env["GAIA_RELEASE_PATCH_NUMBER"] ?? "2"
+        let branch = "deps-\(source.prefix(8))-\(number)"
+        XCTAssertEqual(field.value as? String, branch)
+        let permission = NSPredicate(format: "label CONTAINS %@ OR value == %@", "Ask before changes", "Ask before changes")
+        XCTAssertTrue(app.descendants(matching: .any).matching(permission).firstMatch.exists)
+        capture("Dependency branch plan")
+        tap("clearBranch")
+        XCTAssertNotEqual(field.value as? String, branch)
+        field.tap()
+        field.typeText(branch + "-review\n")
+        XCTAssertEqual(field.value as? String, branch + "-review")
+        if env["GAIA_RELEASE_DRAFT"] == "1" {
+            let include = app.switches["activity.linkDraft"].firstMatch
+            if !include.exists || !include.isHittable { app.swipeUp() }
+            XCTAssertTrue(include.waitForExistence(timeout: 5))
+            XCTAssertEqual(include.value as? String, "0")
+            include.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+            let target = app.textFields["activity.targetBranch"].firstMatch
+            if !target.exists || !target.isHittable { app.swipeUp() }
+            XCTAssertTrue(target.waitForExistence(timeout: 5))
+            target.tap()
+            target.typeText((env["GAIA_RELEASE_TARGET"] ?? "develop") + "\n")
+            capture("Dependency linked draft")
+        }
+        tap("propose")
+        tap("start")
+        app.alerts.buttons["Start assignment"].firstMatch.tap()
+        tap("approve")
+        XCTAssertTrue(app.navigationBars["Review release"].waitForExistence(timeout: 5))
+        capture("Dependency write approval")
+        let commit = app.buttons["activity.commitDecision"].firstMatch
+        for _ in 0..<5 where !commit.exists || !commit.isHittable { app.swipeUp() }
+        XCTAssertTrue(commit.waitForExistence(timeout: 4))
+        XCTAssertFalse(commit.isEnabled)
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["activity.approve"].firstMatch.waitForExistence(timeout: 4))
+    }
+
+    func testActivityPrivatePreparation() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["GAIA_ACTIVITY_PRIVATE_REVIEW"] == "1",
+              let port = env["GAIA_ACTIVITY_UI_PORT"], UInt16(port) != nil else {
+            throw XCTSkip("Requires an isolated synthetic account with a single completed patch in History.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--activity-acceptance"]
+        app.launchEnvironment["GAIA_ACTIVITY_UI_PORT"] = port
+        app.launchEnvironment["GAIA_ACTIVITY_FIXTURE_TOKEN"] = env["GAIA_ACTIVITY_FIXTURE_TOKEN"]
+        app.launch()
+        defer { app.terminate() }
+
+        func tap(_ id: String) {
+            let element = app.descendants(matching: .any).matching(identifier: "activity." + id).firstMatch
+            if !element.waitForExistence(timeout: 5) { app.swipeUp() }
+            for _ in 0..<4 where !element.exists || !element.isHittable { app.swipeUp() }
+            XCTAssertTrue(element.waitForExistence(timeout: 5), id)
+            XCTAssertTrue(element.isHittable, id)
+            element.tap()
+        }
+
+        tap("controls")
+        XCTAssertTrue(app.navigationBars["Activity controls"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.switches["activity.contextAllowed"].firstMatch.waitForExistence(timeout: 3))
+        app.buttons["Cancel"].firstMatch.tap()
+        tap("delegate")
+        let calendar = app.buttons["Check a personal appointment"].firstMatch
+        if !calendar.waitForExistence(timeout: 4) || !calendar.isHittable { app.swipeUp() }
+        calendar.tap()
+        app.swipeUp()
+        if env["GAIA_ACTIVITY_PICK_APPOINTMENT"] == "1" {
+            tap("appointment")
+            app.swipeDown()
+            let field = app.descendants(matching: .any).matching(identifier: "activity.steps").firstMatch
+            XCTAssertTrue((field.value as? String)?.contains("appointment ") == true)
+        } else {
+            XCTAssertTrue(app.buttons["Refresh events"].firstMatch.waitForExistence(timeout: 15))
+        }
+        app.buttons["Cancel"].firstMatch.tap()
+        app.segmentedControls.buttons["History"].firstMatch.tap()
+        tap("assignment")
+        let patch = app.buttons["Review private changes"].firstMatch
+        for _ in 0..<4 where !patch.waitForExistence(timeout: 2) || !patch.isHittable { app.swipeUp() }
+        patch.tap()
+        let export = app.buttons["Export patch"].firstMatch
+        if !export.waitForExistence(timeout: 2) { app.swipeUp() }
+        XCTAssertTrue(export.waitForExistence(timeout: 8))
+        if export.frame.midY > app.frame.height * 0.55 {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.8))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.28))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        XCTAssertTrue(export.isHittable)
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "Private patch review"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
+    private func exerciseActivity(selected: Bool) throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let port = environment["GAIA_ACTIVITY_UI_PORT"], UInt16(port) != nil else {
+            throw XCTSkip("Requires a disposable, local Activity fixture")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--activity-acceptance"]
+        app.launchEnvironment["GAIA_ACTIVITY_UI_PORT"] = port
+        app.launchEnvironment["GAIA_ACTIVITY_FIXTURE_TOKEN"] = environment["GAIA_ACTIVITY_FIXTURE_TOKEN"]
+        app.launch()
+
+        func capture(_ name: String) {
+            let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            image.name = name
+            image.lifetime = .keepAlways
+            add(image)
+        }
+
+        func tap(_ id: String) {
+            let element = app.descendants(matching: .any).matching(identifier: "activity." + id).firstMatch
+            if !element.waitForExistence(timeout: 2) { app.swipeUp() }
+            for _ in 0..<5 where !element.exists || !element.isHittable { app.swipeUp() }
+            if !element.exists { app.swipeDown() }
+            XCTAssertTrue(element.waitForExistence(timeout: 5), id)
+            XCTAssertTrue(element.isHittable, id)
+            element.tap()
+        }
+
+        func decide(_ id: String, title: String) {
+            tap(id)
+            let choice = app.alerts.buttons[title].firstMatch
+            XCTAssertTrue(choice.waitForExistence(timeout: 5), title)
+            choice.tap()
+        }
+
+        func dismissKeyboard() {
+            let dismiss = app.buttons["activity.dismissKeyboard"].firstMatch
+            if dismiss.waitForExistence(timeout: 2), dismiss.isHittable { dismiss.tap() }
+        }
+
+        tap("delegate")
+        let objective = app.descendants(matching: .any).matching(identifier: "activity.objective").firstMatch
+        XCTAssertTrue(objective.waitForExistence(timeout: 5))
+        objective.tap()
+        objective.typeText("Review the mobile release notes")
+        dismissKeyboard()
+        capture("Activity editor")
+        if selected {
+            tap("permission")
+            let option = app.buttons["Allow one reminder"].firstMatch
+            XCTAssertTrue(option.waitForExistence(timeout: 5))
+            option.tap()
+            tap("steps")
+            let steps = app.descendants(matching: .any).matching(identifier: "activity.steps").firstMatch
+            steps.typeText("Confirm the mobile release")
+            dismissKeyboard()
+            let add = app.buttons["Add a personal reminder"].firstMatch
+            if !add.isHittable { app.swipeUp() }
+            XCTAssertTrue(add.waitForExistence(timeout: 5))
+            add.tap()
+            tap("reminder")
+            app.textFields["activity.reminder"].firstMatch.typeText("Review release notes")
+            dismissKeyboard()
+            tap("addReminder")
+        }
+        tap("propose")
+        XCTAssertTrue(app.navigationBars["Assignment"].waitForExistence(timeout: 12))
+        capture("Review before starting")
+        if selected {
+            decide("authorize", title: "Start and authorize reminder")
+            decide("pause", title: "Pause")
+            decide("resume", title: "Resume")
+            decide("confirm", title: "Confirm step complete")
+            XCTAssertTrue(app.buttons["activity.approve"].firstMatch.waitForExistence(timeout: 8))
+            capture("Reapproval required after pause")
+            decide("reject", title: "Reject and stop")
+            app.terminate()
+            return
+        }
+        decide("start", title: "Start assignment")
+        decide("pause", title: "Pause")
+        decide("resume", title: "Resume")
+        tap("share")
+        tap("generate")
+        XCTAssertTrue(app.staticTexts["activity.handoff.code"].waitForExistence(timeout: 5))
+        tap("revoke")
+        XCTAssertTrue(app.staticTexts["Code revoked."].waitForExistence(timeout: 5))
+        app.buttons["Close"].firstMatch.tap()
+        decide("confirm", title: "Confirm step complete")
+        app.swipeDown()
+        let result = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "All planned checks")).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["activity.confirm"].exists)
+        capture("Verified outcome")
+        app.terminate()
+    }
+
     func testWithdrawAdaptiveIdentityConsentWhileUnavailable() throws {
         guard let port = ProcessInfo.processInfo.environment["GAIA_IDENTITY_DISABLED_UI_PORT"], UInt16(port) != nil else {
             throw XCTSkip("Requires a disabled, disposable deployment with previously active identity consent")
@@ -2538,7 +3126,7 @@ final class GaiaPresentationReviewTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: delivered, object: nil)], timeout: 30), .completed, "Typed input must be acknowledged before waiting for a delegated task")
         snapshot("Subagent-live-text-delivered")
         if app.buttons["voice.keyboard.hide"].exists { tap("voice.keyboard.hide") }
-        let activityPane = app.segmentedControls["voice.details.pages"].buttons["Activity"]
+        let activityPane = app.segmentedControls["voice.details.pages"].buttons["Run activity"]
         activityPane.press(forDuration: 0.15)
         if !activityPane.isSelected { activityPane.press(forDuration: 0.15) }
         XCTAssertTrue(activityPane.isSelected)
@@ -4080,6 +4668,37 @@ final class GaiaPresentationReviewTests: XCTestCase {
 }
 
 final class SelfHostedSignInTests: XCTestCase {
+    func testSignedInActivityNavigation() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["GAIA_ACTIVITY_NAVIGATION"] == "1" && env["GAIA_QA_APPROVED_ORIGIN"] != nil,
+                          "Requires a disposable signed-in Activity account")
+        let app = XCUIApplication()
+        app.launch()
+        continueAfterFailure = false
+        let more = app.buttons["More"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 15))
+        more.tap()
+        let link = app.descendants(matching: .any).matching(identifier: "navigation.activity").firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 15))
+        link.tap()
+        XCTAssertTrue(app.navigationBars["Activity"].waitForExistence(timeout: 10))
+        for title in ["Monitoring", "History", "Now"] {
+            let filter = app.segmentedControls.buttons[title].firstMatch
+            XCTAssertTrue(filter.waitForExistence(timeout: 10))
+            filter.tap()
+            let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            image.name = "Activity " + title
+            image.lifetime = .keepAlways
+            add(image)
+        }
+        let delegate = app.buttons["activity.delegate"]
+        XCTAssertTrue(delegate.waitForExistence(timeout: 10))
+        delegate.tap()
+        XCTAssertTrue(app.navigationBars["Delegate work"].waitForExistence(timeout: 10))
+        app.buttons["Cancel"].firstMatch.tap()
+        app.buttons["Home"].firstMatch.tap()
+    }
+
     func testAccountAccessOnSignedInLocalServer() throws {
         let server = ProcessInfo.processInfo.environment["GAIA_QA_SERVER"].flatMap(URL.init(string:))
         try XCTSkipUnless(server?.scheme == "https" && server?.host == "localhost")
@@ -4391,10 +5010,12 @@ final class SelfHostedSignInTests: XCTestCase {
                     email.typeText(account)
                 }
                 XCTAssertTrue((email.value as? String) == account, "Expected the complete QA email in the hosted form")
+                // Return to the original form layout before tapping the password field.
+                let heading = host.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "Sign in with email")).firstMatch
+                if heading.exists && heading.isHittable { heading.tap() }
                 secure.tap()
                 secure.typeText(password)
                 // Move focus off the form so the keyboard does not cover the submit control.
-                let heading = host.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "Sign in with email")).firstMatch
                 if heading.exists && heading.isHittable { heading.tap() }
                 host.buttons["Sign in"].firstMatch.tap()
                 break
@@ -4410,8 +5031,9 @@ final class SelfHostedSignInTests: XCTestCase {
         let chats = app.buttons["Chats"].firstMatch
         let returnDeadline = Date().addingTimeInterval(25)
         while !chats.exists && Date() < returnDeadline {
-            if let host = ([system] + choices).first(where: { $0.buttons["Not Now"].firstMatch.isHittable }) {
-                host.buttons["Not Now"].firstMatch.tap()
+            if let host = ([system] + choices).first(where: { $0.alerts.buttons["Not Now"].firstMatch.exists }) {
+                let later = host.alerts.buttons["Not Now"].firstMatch
+                if later.exists && later.isHittable { later.tap() }
             } else {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.3))
             }

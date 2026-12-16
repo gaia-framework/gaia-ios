@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		5C9200122F80000100000012 /* ActivityLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C9200112F80000100000011 /* ActivityLink.swift */; };
 		A254E376461F5A0EC732B716 /* CompanionIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A254E376461F5A0EC732B706 /* CompanionIntegrationTests.swift */; };
 		A254E376461F5A0EC732B710 /* CompanionCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A254E376461F5A0EC732B700 /* CompanionCenter.swift */; };
 		A254E376461F5A0EC732B711 /* CompanionScene.swift in Sources */ = {isa = PBXBuildFile; fileRef = A254E376461F5A0EC732B701 /* CompanionScene.swift */; };
@@ -239,7 +240,9 @@
 		5BE000012F70000100000001 /* RealtimeTranslationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BE000022F70000100000002 /* RealtimeTranslationManager.swift */; };
 		5BE000032F70000100000003 /* TranslationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BE000042F70000100000004 /* TranslationView.swift */; };
 		5C9000022F80000100000002 /* GaiaWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C9000012F80000100000001 /* GaiaWidgets.swift */; };
+		5C9200022F80000100000002 /* GaiaActivityShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C9200012F80000100000001 /* GaiaActivityShare.swift */; };
 		5C9000052F80000100000005 /* GaiaWidgets.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 5C9000042F80000100000004 /* GaiaWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		5C9200052F80000100000005 /* GaiaActivityShare.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 5C9200042F80000100000004 /* GaiaActivityShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		FA7090700000000000000002 /* SpeechToolsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA7090700000000000000001 /* SpeechToolsView.swift */; };
 		FA7090700000000000000012 /* TranscriptionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA7090700000000000000011 /* TranscriptionView.swift */; };
 		FA7090700000000000000022 /* TranscriptionViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA7090700000000000000021 /* TranscriptionViewModel.swift */; };
@@ -289,6 +292,13 @@
 			remoteGlobalIDString = 5C90000B2F8000010000000B;
 			remoteInfo = GaiaWidgets;
 		};
+		5C92000F2F8000010000000F /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5A56298A2BF950720008B12C /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5C92000B2F8000010000000B;
+			remoteInfo = GaiaActivityShare;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -299,6 +309,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				5C9000052F80000100000005 /* GaiaWidgets.appex in Embed App Extensions */,
+				5C9200052F80000100000005 /* GaiaActivityShare.appex in Embed App Extensions */,
 			);
 			name = "Embed App Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -306,6 +317,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		5C9200112F80000100000011 /* ActivityLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/GaiaSDK/Models/ActivityLink.swift; sourceTree = SOURCE_ROOT; };
 		A254E376461F5A0EC732B706 /* CompanionIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GaiaTests/CompanionIntegrationTests.swift"; sourceTree = SOURCE_ROOT; };
 		A254E376461F5A0EC732B700 /* CompanionCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Gaia/Companion/CompanionCenter.swift"; sourceTree = SOURCE_ROOT; };
 		A254E376461F5A0EC732B701 /* CompanionScene.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Gaia/Companion/CompanionScene.swift"; sourceTree = SOURCE_ROOT; };
@@ -546,8 +558,11 @@
 		AD0123091200000000000002 /* AdaptiveIdentityView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveIdentityView.swift; sourceTree = "<group>"; };
 		5D1000192F81000100000019 /* ImageSaver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageSaver.swift; sourceTree = "<group>"; };
 		5C9000012F80000100000001 /* GaiaWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GaiaWidgets.swift; sourceTree = "<group>"; };
+		5C9200012F80000100000001 /* GaiaActivityShare.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GaiaActivityShare.swift; sourceTree = "<group>"; };
 		5C9000032F80000100000003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		5C9200032F80000100000003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		5C9000042F80000100000004 /* GaiaWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = GaiaWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		5C9200042F80000100000004 /* GaiaActivityShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = GaiaActivityShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		FA7090700000000000000001 /* SpeechToolsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechToolsView.swift; sourceTree = "<group>"; };
 		FA7090700000000000000011 /* TranscriptionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptionView.swift; sourceTree = "<group>"; };
 		FA7090700000000000000021 /* TranscriptionViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptionViewModel.swift; sourceTree = "<group>"; };
@@ -576,6 +591,7 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
+		ADEC12151156CE00000000A0 /* Activity */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Activity; sourceTree = "<group>"; };
 		5A49DB702CB37C9200E820D4 /* Intents */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Intents; sourceTree = "<group>"; };
 		5A8D7BD82D495C580081D36C /* Styles */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Styles; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -614,6 +630,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		5C9200082F80000100000008 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -632,6 +655,7 @@
 				5A68BAD72BFA5D4000740E22 /* README.md */,
 				5A5629942BF950720008B12C /* Gaia */,
 				5C9000062F80000100000006 /* GaiaWidgets */,
+				5C9200062F80000100000006 /* GaiaActivityShare */,
 				5A5629A52BF950740008B12C /* GaiaTests */,
 				5A5629AF2BF950740008B12C /* GaiaUITests */,
 				5A4791582D206CEF008040B4 /* Frameworks */,
@@ -644,6 +668,7 @@
 			children = (
 				5A5629922BF950720008B12C /* Gaia.app */,
 				5C9000042F80000100000004 /* GaiaWidgets.appex */,
+				5C9200042F80000100000004 /* GaiaActivityShare.appex */,
 				5A5629A22BF950740008B12C /* GaiaTests.xctest */,
 				5A5629AC2BF950740008B12C /* GaiaUITests.xctest */,
 			);
@@ -657,6 +682,16 @@
 				5C9000032F80000100000003 /* Info.plist */,
 			);
 			path = GaiaWidgets;
+			sourceTree = "<group>";
+		};
+		5C9200062F80000100000006 /* GaiaActivityShare */ = {
+			isa = PBXGroup;
+			children = (
+				5C9200012F80000100000001 /* GaiaActivityShare.swift */,
+				5C9200112F80000100000011 /* ActivityLink.swift */,
+				5C9200032F80000100000003 /* Info.plist */,
+			);
+			path = GaiaActivityShare;
 			sourceTree = "<group>";
 		};
 		5A5629942BF950720008B12C /* Gaia */ = {
@@ -695,6 +730,7 @@
 				E979F2E6EFD5D567930E8993 /* VoiceAudioFrame.swift */,
 				094631061D133202A6A630EE /* VoiceService.swift */,
 				90D694AF6DDB041A5E39A6D5 /* VoiceModels.swift */,
+				ADEC12151156CE00000000A0 /* Activity */,
 				5A8D7BD82D495C580081D36C /* Styles */,
 				5AC842642D3CE9B900821E07 /* Gaia.entitlements */,
 				5A49DB702CB37C9200E820D4 /* Intents */,
@@ -1324,9 +1360,11 @@
 			);
 			dependencies = (
 				5C9000102F80000100000010 /* PBXTargetDependency */,
+				5C9200102F80000100000010 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				5A49DB702CB37C9200E820D4 /* Intents */,
+				ADEC12151156CE00000000A0 /* Activity */,
 				5A8D7BD82D495C580081D36C /* Styles */,
 			);
 			name = Gaia;
@@ -1393,6 +1431,23 @@
 			productReference = 5C9000042F80000100000004 /* GaiaWidgets.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		5C92000B2F8000010000000B /* GaiaActivityShare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5C92000E2F8000010000000E /* Build configuration list for PBXNativeTarget "GaiaActivityShare" */;
+			buildPhases = (
+				5C92000A2F8000010000000A /* Sources */,
+				5C9200082F80000100000008 /* Frameworks */,
+				5C9200092F80000100000009 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = GaiaActivityShare;
+			productName = GaiaActivityShare;
+			productReference = 5C9200042F80000100000004 /* GaiaActivityShare.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -1415,6 +1470,9 @@
 						TestTargetID = 5A5629912BF950720008B12C;
 					};
 					5C90000B2F8000010000000B = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					5C92000B2F8000010000000B = {
 						CreatedOnToolsVersion = 16.0;
 					};
 				};
@@ -1440,6 +1498,7 @@
 			targets = (
 				5A5629912BF950720008B12C /* Gaia */,
 				5C90000B2F8000010000000B /* GaiaWidgets */,
+				5C92000B2F8000010000000B /* GaiaActivityShare */,
 				5A5629A12BF950740008B12C /* GaiaTests */,
 				5A5629AB2BF950740008B12C /* GaiaUITests */,
 			);
@@ -1475,6 +1534,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		5C9000092F80000100000009 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5C9200092F80000100000009 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -1758,6 +1824,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		5C92000A2F8000010000000A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5C9200022F80000100000002 /* GaiaActivityShare.swift in Sources */,
+				5C9200122F80000100000012 /* ActivityLink.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -1775,6 +1850,11 @@
 			isa = PBXTargetDependency;
 			target = 5C90000B2F8000010000000B /* GaiaWidgets */;
 			targetProxy = 5C90000F2F8000010000000F /* PBXContainerItemProxy */;
+		};
+		5C9200102F80000100000010 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5C92000B2F8000010000000B /* GaiaActivityShare */;
+			targetProxy = 5C92000F2F8000010000000F /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -2051,6 +2131,29 @@
 			};
 			name = Debug;
 		};
+		5C92000C2F8000010000000C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 5A68BAD42BFA58C700740E22 /* Debug.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = GaiaActivityShare/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				CODE_SIGN_ENTITLEMENTS = "";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(GAIA_APP_BUNDLE_ID).activityshare";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
 		5C90000D2F8000010000000D /* Release */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 5A68BAD52BFA58D900740E22 /* Release.xcconfig */;
@@ -2066,6 +2169,29 @@
 				);
 				CODE_SIGN_ENTITLEMENTS = "";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(GAIA_APP_BUNDLE_ID).widgets";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		5C92000D2F8000010000000D /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 5A68BAD52BFA58D900740E22 /* Release.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = GaiaActivityShare/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				CODE_SIGN_ENTITLEMENTS = "";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(GAIA_APP_BUNDLE_ID).activityshare";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -2118,6 +2244,15 @@
 			buildConfigurations = (
 				5C90000C2F8000010000000C /* Debug */,
 				5C90000D2F8000010000000D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5C92000E2F8000010000000E /* Build configuration list for PBXNativeTarget "GaiaActivityShare" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5C92000C2F8000010000000C /* Debug */,
+				5C92000D2F8000010000000D /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

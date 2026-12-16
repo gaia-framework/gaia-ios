@@ -103,11 +103,9 @@ struct DelegationEditor: View {
         return nil
     }
     private var releaseProblem: String? {
-        if let issue = ReleasePlan(steps).problem { return issue }
-        let kinds = steps.map { line -> String in
-            let command = line.hasPrefix("after ") ? line.components(separatedBy: ": ").last ?? line : line
-            return command.split(separator: " ").first.map(String.init) ?? ""
-        }
+        let plan = ReleasePlan(steps)
+        if let issue = plan.problem { return issue }
+        let kinds = plan.kinds
         let writes = kinds.filter(Delegation.repositoryOperations.contains)
         if permission == .release {
             if writes.isEmpty { return "Add a release action or choose another permission." }
@@ -212,7 +210,8 @@ struct DelegationEditor: View {
                     }
                     stepsSection
                 }
-                if capabilities.metrics != nil && [.review, .selected, .release].contains(permission) {
+                if (capabilities.metrics != nil || replacing?.changeLimit != nil) &&
+                    [.review, .selected, .release].contains(permission) {
                     changeBudget
                 }
                 Section {
@@ -491,9 +490,8 @@ struct DelegationEditor: View {
         var draft = DelegationDraft(objective: title, permission: permission, steps: steps,
                                     expiresAt: expires.ISO8601Format(), goalId: goal?.id ?? replacing?.goalId, scope: scope)
         draft.replaces = replacing.map(DelegationRevision.init)
-        if capabilities.metrics != nil && [.review, .selected, .release].contains(permission) {
-            draft.changeLimit = changeLimit
-        }
+        // A limit belongs to the reviewed plan, independently of the optional delivery metrics.
+        draft.changeLimit = changeLimit
         do {
             let preview = try await services.activity.propose(draft)
             guard current else { return }

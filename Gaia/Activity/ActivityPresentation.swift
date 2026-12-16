@@ -93,19 +93,19 @@ extension Delegation.Step {
 
     var readableLabel: String {
         if let check = ReleaseCheck(rawValue: kind) {
-            let command = label.components(separatedBy: ": ").last ?? label
+            let command = ReleasePlan.split(label).command
             if let repository = command.split(separator: " ").dropFirst().first {
                 return check.title + " · " + repository
             }
         }
         if let operation = ReleaseOperation(rawValue: kind) {
-            let command = label.components(separatedBy: ": ").last ?? label
+            let command = ReleasePlan.split(label).command
             if let repository = command.split(separator: " ").dropFirst().first {
                 return operation.title + " · " + repository
             }
         }
         if kind == "patch" {
-            let check = label.components(separatedBy: ": ").last ?? label
+            let check = ReleasePlan.split(label).command
             let fields = check.split(separator: " ")
             if fields.count >= 4, fields[0] == "patch" {
                 let gate = dependsOn.map { $0.isEmpty ? "Independent · " : "After " + $0.map(String.init).joined(separator: ", ") + " · " }

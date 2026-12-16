@@ -433,12 +433,12 @@ final class ActivityNavigationTests: XCTestCase {
     func testReleaseReferencesAreScopedToTheEarlierRepositoryTagAndDraft() {
         let steps = [
             "merge team/sdk#3 HEAD main BASE",
-            "after none: merge team/app#7 OTHER develop BEFORE",
+            "merge team/app#7 OTHER develop BEFORE",
             "tag team/sdk v1.2.3 @1",
             "draft-release team/sdk v1.2.3 @1",
             "dispatch team/sdk 123 v1.2.3 @1",
             "publish team/sdk @4 v1.2.3 @1",
-            "after 6: published team/sdk v1.2.3 @1",
+            "after 1,6: published team/sdk v1.2.3 @1",
             "provenance team/sdk @team/sdk@1.2.3 latest @1",
             "build team/app @2 Integration tests",
             "sync team/app @2 develop"
@@ -454,6 +454,21 @@ final class ActivityNavigationTests: XCTestCase {
             XCTAssertNotNil(ReleasePlan(steps + [line]).problem, line)
         }
         XCTAssertNil(ReleasePlan(["npm @scope/name@1.2.3", "Check with @team"]).problem)
+    }
+
+    func testExplicitDependenciesRequireEarlierStepsAndTheReferencedMerge() {
+        let steps = ["merge team/sdk#3 HEAD main BASE", "after 1: build team/sdk @1 CI: Run tests"]
+        let plan = ReleasePlan(steps)
+        XCTAssertNil(plan.problem)
+        XCTAssertEqual(plan.kinds, ["merge", "build"])
+        XCTAssertEqual(ReleasePlan.split(steps[1]).command, "build team/sdk @1 CI: Run tests")
+        XCTAssertNil(ReleasePlan(steps + ["after none: npm @team/sdk@1.2.3"]).problem)
+        XCTAssertNil(ReleasePlan(["After lunch: Call the team"]).problem)
+        for invalid in ["after none: merge team/app#7 OTHER develop BEFORE", "after 2: published team/sdk v1.2.3 @1",
+                        "after none: build team/sdk @1 Tests", "after 1: wait 2027-01-01T00:00:00Z",
+                        "after 1,1: build team/sdk @1 Tests", "after 3: npm @team/sdk@1.2.3"] {
+            XCTAssertNotNil(ReleasePlan(steps + [invalid]).problem, invalid)
+        }
     }
 
     @MainActor

@@ -254,7 +254,7 @@ struct DelegationEditor: View {
         let writes = ReleasePlan(steps).writes
         return Section {
             LabeledContent("Planned changes", value: "\(writes)")
-            Toggle("Set a change limit", isOn: Binding(
+            Toggle(replacing == nil ? "Set a change limit" : "Choose a change limit", isOn: Binding(
                 get: { changeLimit != nil },
                 set: { changeLimit = $0 ? min(16, writes) : nil }
             ))
@@ -268,7 +268,9 @@ struct DelegationEditor: View {
         } header: {
             Text("This assignment")
         } footer: {
-            if let cap = changeLimit, cap < writes {
+            if changeLimit == nil, let previous = replacing?.changeLimit {
+                Text("The previous change limit (\(previous)) still applies. Turn on the setting to choose a different limit.")
+            } else if let cap = changeLimit, cap < writes {
                 Text(cap == 0
                      ? "Only checks can run. The plan pauses before making a change."
                      : "The plan pauses before exceeding this limit. Completed changes stay in place.")

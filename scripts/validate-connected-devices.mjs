@@ -3,8 +3,10 @@ import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { validationTool } from './validation-tool.mjs';
 import assert from 'node:assert/strict';
 
+const docker = validationTool('docker');
 const root = resolve(import.meta.dirname, '..');
 const affinity = process.env.GAIA_PORTABLE_CPUSET ? ['--cpuset-cpus', process.env.GAIA_PORTABLE_CPUSET] : [];
 const read = path => readFileSync(join(root, path), 'utf8').replaceAll('\r\n', '\n').replaceAll('import GaiaSDK\n', '');
@@ -47,7 +49,7 @@ try {
   writeFileSync(join(temporary, 'RealtimeMediaViewerPolicy.swift'), viewer.split('@MainActor\nfinal class RealtimeMediaViewerModel')[0].replace('import SwiftUI', '').replace('import LiveKit', ''));
   writeFileSync(join(temporary, 'ObservationShim.swift'), 'protocol ObservableObject: AnyObject {}\n@propertyWrapper struct Published<Value> { var wrappedValue: Value; init(wrappedValue: Value) { self.wrappedValue = wrappedValue } }\n');
   writeFileSync(join(temporary, 'main.swift'), `import Foundation\nimport XCTest\n${contracts}\n${stateTests}\n${fake}\n${fixtures}\nprivate func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T { try JSONDecoder().decode(type, from: Data(json.utf8)) }\nXCTMain([testCase([${methods.map(name => `("${name}", ConnectedDeviceContractTests.${name})`).join(',')}]), testCase([${stateMethods.map(name => `("${name}", asyncTest(RealtimeMediaStateTests.${name}))`).join(',')}])])\n`);
-  const result = spawnSync('docker', ['run', '--rm', '--network', 'none', ...affinity, '--mount', `type=bind,source=${temporary},target=/checks,readonly`, 'swift:6.1.3-noble', 'bash', '-lc', 'swiftc /checks/*.swift -o /tmp/contracts && /tmp/contracts'], { stdio: 'inherit' });
+  const result = spawnSync(docker, ['run', '--rm', '--network', 'none', ...affinity, '--mount', `type=bind,source=${temporary},target=/checks,readonly`, 'swift:6.1.3-noble', 'bash', '-lc', 'swiftc /checks/*.swift -o /tmp/contracts && /tmp/contracts'], { stdio: 'inherit' });
   assert.equal(result.status, 0, 'Portable Swift contract tests failed');
   writeFileSync(join(temporary, 'ConnectedDevicesViewModel.swift'), read('Gaia/ViewModels/Settings/ConnectedDevicesViewModel.swift').replace('import Combine', ''));
   writeFileSync(join(temporary, 'ConnectedDeviceService.swift'), sdk('Clients/ConnectedDeviceService'));
@@ -61,7 +63,7 @@ final class GaiaClient {
  func request(_ path: String, method: HTTPMethod) async throws -> Data { fatalError("Typecheck only") }
 }
 `);
-  const checked = spawnSync('docker', ['run', '--rm', '--network', 'none', ...affinity, '--mount', `type=bind,source=${temporary},target=/checks,readonly`, 'swift:6.1.3-noble', 'bash', '-lc', 'swiftc -typecheck /checks/*.swift'], { stdio: 'inherit' });
+  const checked = spawnSync(docker, ['run', '--rm', '--network', 'none', ...affinity, '--mount', `type=bind,source=${temporary},target=/checks,readonly`, 'swift:6.1.3-noble', 'bash', '-lc', 'swiftc -typecheck /checks/*.swift'], { stdio: 'inherit' });
   assert.equal(checked.status, 0, 'Fleet view-model and device service typecheck failed');
   console.log(`PASS: ${methods.length} Swift contract and ${stateMethods.length} Live state tests; app registrations, SDK sources and pinned LiveKit version checked. State tests substitute only Combine observation storage, not orchestration logic. Native SwiftUI/Combine/LiveKit compilation is still required on macOS.`);
 } finally {

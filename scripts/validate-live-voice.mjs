@@ -3,8 +3,10 @@ import { readFileSync, writeFileSync, mkdtempSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { validationTool } from './validation-tool.mjs';
 import assert from 'node:assert/strict';
 
+const docker = validationTool('docker');
 const root = resolve(import.meta.dirname, '..');
 const affinity = process.env.GAIA_PORTABLE_CPUSET ? ['--cpuset-cpus', process.env.GAIA_PORTABLE_CPUSET] : [];
 const read = path => readFileSync(join(root, path), 'utf8').replaceAll('\r\n', '\n').replaceAll('import GaiaSDK\n', '');
@@ -34,7 +36,7 @@ writeFileSync(join(directory, 'VoiceConversation.swift'), 'import Foundation\n' 
 const tests = read('GaiaTests/LiveVoiceTests.swift').replace('@testable import Gaia', '');
 const methods = [...tests.matchAll(/    func (test\w+)\(/g)].map(match => match[1]);
 writeFileSync(join(directory, 'main.swift'), tests + `\nXCTMain([testCase([${methods.map(name => tests.includes(`func ${name}() async`) ? `("${name}", asyncTest(LiveVoiceTests.${name}))` : `("${name}", LiveVoiceTests.${name})`).join(',')}])])\n`);
-const result = spawnSync('docker', ['run', '--rm', '--network', 'none', ...affinity, '--mount',
+const result = spawnSync(docker, ['run', '--rm', '--network', 'none', ...affinity, '--mount',
   `type=bind,source=${directory},target=/checks,readonly`, 'swift:6.1.3-noble', 'bash', '-lc',
   'swiftc -swift-version 5 /checks/*.swift -o /tmp/live-tests && /tmp/live-tests'], { stdio: 'inherit' });
 assert.equal(result.status, 0, 'Swift Live contract tests');
@@ -313,7 +315,7 @@ import XCTest
 ${policyTests}
 XCTMain([testCase([${cases.map(name => `("${name}", asyncTest(CompanionPolicyTests.${name}))`).join(',')}])])
 `);
-const checked = spawnSync('docker', ['run', '--rm', '--network', 'none', ...affinity, '--mount',
+const checked = spawnSync(docker, ['run', '--rm', '--network', 'none', ...affinity, '--mount',
   `type=bind,source=${coordination},target=/checks,readonly`, 'swift:6.1.3-noble', 'bash', '-lc',
   'swiftc -swift-version 5 /checks/*.swift -o /tmp/policy-tests && /tmp/policy-tests'], { stdio: 'inherit' });
 assert.equal(checked.status, 0, 'Swift coordination and companion policy tests with explicit platform shims');
@@ -341,7 +343,7 @@ for (const file of ['Gaia/Services/Voice/LiveKitVoiceAudio.swift', 'Gaia/Service
 for (const test of ['CompanionIntegrationTests', 'LiveRunExecutionAcceptanceTests', 'InsightBriefingTests']) {
   writeFileSync(join(native, test + '.swift'), read('GaiaTests/' + test + '.swift'));
 }
-const parsed = spawnSync('docker', ['run', '--rm', '--network', 'none', ...affinity, '--mount',
+const parsed = spawnSync(docker, ['run', '--rm', '--network', 'none', ...affinity, '--mount',
   `type=bind,source=${native},target=/checks,readonly`, 'swift:6.1.3-noble', 'bash', '-lc',
   'swiftc -frontend -parse /checks/*.swift'], { stdio: 'inherit' });
 assert.equal(parsed.status, 0, 'Apple source parse checks; native type checking remains a Mac gate');

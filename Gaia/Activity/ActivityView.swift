@@ -92,6 +92,7 @@ struct ActivityView: View {
         .onChange(of: section) {
             selected = nil
             filter = nil
+            continuity.clear()
             model.clear()
         }
         .onChange(of: filter) {
@@ -197,7 +198,8 @@ struct ActivityView: View {
                         Button("Refresh") { Task { await model.load(section) } }
                     }
                 }
-                if section == .now, model.capabilities != nil, model.issue == nil {
+                if section == .now, model.capabilities != nil, model.issue == nil,
+                   continuity.scope == (filter ?? .personal) {
                     ActivityBriefingSection(model: continuity, services: services, sources: model.sources,
                                             presentation: .activity(select: { filter = $0 }), onOpen: open)
                 }

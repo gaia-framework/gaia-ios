@@ -31,14 +31,20 @@ final class ActivityContinuityUITests: XCTestCase {
         app.descendants(matching: .any).matching(identifier: "activity." + name).firstMatch
     }
 
+    /// SwiftUI creates the next rows lazily, especially at accessibility text sizes.
+    private func reveal(_ target: XCUIElement, scrollDown: Bool = false, hittable: Bool = true) {
+        _ = target.waitForExistence(timeout: 2)
+        for _ in 0..<12 {
+            if target.exists && (!hittable || target.isHittable) { return }
+            if scrollDown { app.swipeDown() } else { app.swipeUp() }
+        }
+        XCTFail("Unable to reach " + target.description)
+    }
+
     private func tap(_ name: String) {
         let target = element(name)
-        _ = target.waitForExistence(timeout: 3)
-        for _ in 0..<7 {
-            if target.exists && target.isHittable { target.tap(); return }
-            app.swipeUp()
-        }
-        XCTFail("Unable to tap " + name)
+        reveal(target)
+        target.tap()
     }
 
     private func enter(_ text: String, in field: String) {
@@ -65,28 +71,27 @@ final class ActivityContinuityUITests: XCTestCase {
     }
 
     func testBriefingAndAssignmentPreferences() {
-        XCTAssertTrue(element("briefing.assignment").waitForExistence(timeout: 5) || element("plan").exists)
+        reveal(app.staticTexts["Since your last check"].firstMatch)
         capture("Activity briefing")
         tap("alerts")
         verifySheet("Assignment alerts")
-        let guidance = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "eligible personal calls")).firstMatch
-        XCTAssertTrue(guidance.waitForExistence(timeout: 4))
         capture("Activity alerts")
         let decisionAlerts = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label == %@", "Decisions and problems")).firstMatch
-        XCTAssertTrue(decisionAlerts.waitForExistence(timeout: 4))
+        reveal(decisionAlerts)
         decisionAlerts.tap()
+        let guidance = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "eligible personal calls")).firstMatch
+        reveal(guidance)
+        capture("Activity delivery guidance")
         let switchControl = app.switches["activity.learning"].firstMatch
-        if !switchControl.exists || !switchControl.isHittable { app.swipeUp() }
-        XCTAssertTrue(switchControl.waitForExistence(timeout: 3))
+        reveal(switchControl)
         if switchControl.value as? String == "0" {
             switchControl.switches.firstMatch.exists ? switchControl.switches.firstMatch.tap() : switchControl.tap()
         }
-        if !element("settings.save").exists { app.swipeUp() }
-        XCTAssertTrue(element("settings.save").waitForExistence(timeout: 5))
+        reveal(element("settings.save"), hittable: false)
         if element("settings.save").isEnabled {
             tap("settings.save")
-            XCTAssertTrue(element("saved").waitForExistence(timeout: 8))
+            reveal(element("saved"), scrollDown: true)
             capture("Activity preferences saved")
         }
     }
@@ -96,7 +101,7 @@ final class ActivityContinuityUITests: XCTestCase {
         verifySheet("Assignment alerts")
         tap("insights.delivery")
         verifySheet("Proactive Intelligence")
-        XCTAssertTrue(app.switches["insights.enabled"].firstMatch.waitForExistence(timeout: 8))
+        reveal(app.switches["insights.enabled"].firstMatch)
         capture("Activity Insights settings")
     }
 

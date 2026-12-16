@@ -227,6 +227,21 @@ struct CallView: View {
         }
     }
 
+    private var activityHelp: String? {
+        let custom = settingsManager.realtimeUseSelectedTools
+        let selected = settingsManager.selectedToolNames
+        func available(_ name: String) -> Bool { !custom || selected.contains(name) }
+        var options: [String] = []
+        if available("get_briefing") { options.append("what changed since your last check") }
+        else if available("list_activity") { options.append("what’s running") }
+        if available("plan_next_steps") { options.append("a plan for the next steps") }
+        if available("use_routine") { options.append("a draft from a saved routine") }
+        if available("control_tracking") { options.append("starting or stopping read-only tracking") }
+        guard !options.isEmpty else { return nil }
+        return "Ask about " + options.formatted(.list(type: .or)) +
+            ". Review plans and approve changes in Activity. Fresh calls are excluded."
+    }
+
     private var selectionContent: some View {
         ScrollView {
             VStack(spacing: 24) {
@@ -237,14 +252,7 @@ struct CallView: View {
                     Text("Choose a voice model, then start talking.").font(.subheadline).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
-                if activityAvailable && (!settingsManager.realtimeUseSelectedTools ||
-                    settingsManager.selectedToolNames.contains("list_activity") ||
-                    settingsManager.selectedToolNames.contains("control_tracking")) {
-                    let canControl = !settingsManager.realtimeUseSelectedTools ||
-                        settingsManager.selectedToolNames.contains("control_tracking")
-                    let help = canControl
-                        ? "In eligible calls, ask to start, pause, resume or stop read-only tracking. Approve changes in Activity. Fresh calls are excluded."
-                        : "In regular calls, ask what’s running or what needs you. Approve changes in Activity. Fresh calls are excluded."
+                if activityAvailable, let help = activityHelp {
                     Label(help,
                           systemImage: "list.bullet.rectangle")
                         .font(.footnote).foregroundStyle(.secondary)

@@ -12,8 +12,15 @@ struct InsightPreferencesView: View {
     @State private var choosingSources = false
     @State private var showDiagnostics = false
     private let deliveryFirst: Bool
+    private let services: any ActivityServices
+    private let includeAssignments: Bool
+    @StateObject private var continuity: ActivityContinuityModel
 
-    init(services: ServiceBundle, deliveryFirst: Bool = false) {
+    init(services: any ActivityServices, deliveryFirst: Bool = false, scope: InsightScope = .personal,
+         includeAssignments: Bool = true) {
+        self.includeAssignments = includeAssignments
+        self.services = services
+        _continuity = StateObject(wrappedValue: ActivityContinuityModel(api: services.activity, scope: scope))
         self.deliveryFirst = deliveryFirst
         _model = StateObject(wrappedValue: .init(api: services.insights))
     }
@@ -50,6 +57,10 @@ struct InsightPreferencesView: View {
                         let draft = Binding(get: { model.draft ?? current }, set: { model.draft = $0 })
                         if deliveryFirst && current.enabled { channels(draft, status) }
                         options(draft)
+                        if includeAssignments {
+                            ActivityBriefingSection(model: continuity, services: services, sources: model.sources,
+                                                    presentation: .preferences, onOpen: { _ in })
+                        }
                         if current.enabled {
                             if current.shadow != nil { previewOnly(draft, status) }
                             sourceControls(draft)
@@ -89,6 +100,7 @@ struct InsightPreferencesView: View {
                 if model.busy { ProgressView("Updating settings…") }
             }
         }
+        .activityPlanning(continuity, sources: model.sources)
         .privacySensitive()
         .gaiaReadableListContent()
         .disabled(model.busy)
@@ -119,6 +131,10 @@ struct InsightPreferencesView: View {
             }
         } message: {
             Text("This deletes saved insights and goals, revokes access and stops alerts. Chats, memories, tasks and automations stay in place. To keep your goals and choices, cancel and use Pause checks and alerts.")
+        }
+        .task(id: phase) {
+            if phase == .background { continuity.clear() }
+            if includeAssignments && phase == .active { await continuity.load() }
         }
         .task(id: phase) {
             if phase == .background { model.clear() }

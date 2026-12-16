@@ -19,7 +19,7 @@ extension ConversationService: VoiceConversationServing {}
 enum ActivityCallPolicy {
     private static let privateTools: Set<String> = [
         "list_activity", "get_delegation", "propose_delegation", "control_tracking",
-        "request_delegation_change", "explain_outcome"
+        "request_delegation_change", "explain_outcome", "get_briefing", "plan_next_steps", "use_routine"
     ]
 
     static func selected(_ names: [String]?, fresh: Bool?) -> [String]? {

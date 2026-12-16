@@ -16,12 +16,13 @@ final class ActivityViewModel: ObservableObject {
     private var generation = UUID()
     private let services: any ActivityServices
     private let authority = OAuthCredentialState.shared.currentAuthority
+    private let profile = ServerProfile.current
 
     init(services: any ActivityServices) {
         self.services = services
     }
 
-    var current: Bool { authority == OAuthCredentialState.shared.currentAuthority }
+    var current: Bool { authority == OAuthCredentialState.shared.currentAuthority && profile == ServerProfile.current }
 
     func clear(keepingPolicy: Bool = false) {
         generation = UUID()
@@ -134,9 +135,10 @@ final class ActivityViewModel: ObservableObject {
     }
 
     func destinations() async {
-        guard current else { return }
-        let list = try? await services.insights.sources()
-        guard current, !Task.isCancelled else { return }
-        sources = (list ?? []).filter { $0.kind == "project" || $0.kind == "assistant" }
+        guard current, capabilities != nil, !Task.isCancelled else { return }
+        let token = generation
+        let list = try? await services.activity.destinations()
+        guard current, token == generation, !Task.isCancelled else { return }
+        sources = list ?? []
     }
 }

@@ -1379,7 +1379,7 @@ class ChatViewModel: ObservableObject {
                         model: runModel,
                         images: (selection == nil ? attached + saved : saved + attached) + media,
                         instructions: instructions,
-                        tools: runTools,
+                        tools: ActivityCallPolicy.selected(runTools, fresh: observedModel?.id == chatId ? observedModel?.fresh : nil) ?? [],
                         providerStreamingEnabled: settings.providerStreamingEnabled,
                         computerId: runComputerId,
                         workspaceIds: runWorkspaceId.map { [$0] },
@@ -3017,12 +3017,14 @@ class ChatViewModel: ObservableObject {
         let model: String
         let assistantId: String?
         let version: Int?
+        let fresh: Bool?
 
         init(_ chat: Chat) {
             id = chat.id
             model = chat.model
             assistantId = chat.assistantId
             version = chat.summaryVersion
+            fresh = chat.fresh
         }
     }
 

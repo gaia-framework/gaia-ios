@@ -533,7 +533,7 @@ final class ActivityNavigationTests: XCTestCase {
 
     func testFreshAndUnverifiedVoiceCallsExcludeSelectedPrivateTools() {
         let tools = ["get_delegation", "list_activity", "propose_delegation", "control_tracking",
-                     "request_delegation_change", "explain_outcome", "search"]
+                     "request_delegation_change", "explain_outcome", "get_briefing", "plan_next_steps", "use_routine", "search"]
         XCTAssertEqual(ActivityCallPolicy.selected(tools, fresh: true), ["search"])
         XCTAssertEqual(ActivityCallPolicy.selected(tools, fresh: nil), ["search"])
         XCTAssertEqual(ActivityCallPolicy.selected(tools, fresh: false), tools)
@@ -553,6 +553,170 @@ final class ActivityNavigationTests: XCTestCase {
                           "/activity/id#extra", "https://name@owner.example/activity/id"] {
             XCTAssertNil(AppRouter.activityDestination(malformed, frontend: front))
         }
+    }
+
+    func testAssignmentAlertKeepsOnlyItsOwnRoutingFields() throws {
+        let id = UUID().uuidString
+        let assignment = UUID().uuidString
+        let path = "/activity/" + assignment
+        let data = ["notificationId": id, "notificationType": "activity.updated", "url": path]
+        let info = AppNotificationDelegate.normalizedUserInfo(from: [
+            "aps": ["alert": ["title": "GAIA Activity"]], "data": data
+        ])
+        XCTAssertEqual(info.count, 2)
+        for key in ["notificationType", "notificationId", "url"] {
+            let conflict: [AnyHashable: Any] = ["data": data, key: "other"]
+            XCTAssertTrue(AppNotificationDelegate.normalizedUserInfo(from: conflict).isEmpty)
+        }
+        let handoff = InsightPushHandoff()
+        let site = URL(string: "https://owner.example")
+        let request = try XCTUnwrap(handoff.capture(info, frontend: site))
+        let tapped = try XCTUnwrap(handoff.take(request))
+        XCTAssertEqual(tapped.id, assignment)
+        XCTAssertEqual(tapped.pushNotificationID, id)
+        for key in ["notificationId", "url"] {
+            var incomplete = data
+            incomplete.removeValue(forKey: key)
+            let info = AppNotificationDelegate.normalizedUserInfo(from: [
+                "data": incomplete, "notificationId": id, "url": path
+            ])
+            XCTAssertTrue(info.isEmpty)
+        }
+        var mismatched = data
+        mismatched["url"] = "/conversations/other"
+        XCTAssertTrue(AppNotificationDelegate.normalizedUserInfo(from: mismatched).isEmpty)
+    }
+
+    func testMalformedActivityNotificationsCannotUseAnUnrelatedPushRoute() {
+        let id = UUID().uuidString
+        let path = "/activity/" + UUID().uuidString
+        for link in ["/activity", "/activity/abc", path + "?open=1", path + "#other",
+                     path + "/conversations/other", "/conversations/other"] {
+            let info = ["notificationId": id, "notificationType": "activity.updated", "url": link]
+            XCTAssertTrue(AppNotificationDelegate.normalizedUserInfo(from: info).isEmpty, link)
+        }
+        let payload = ["notificationId": id, "notificationType": "task.completed", "url": path]
+        for outer: [AnyHashable: Any] in [
+            ["data": payload], ["data": payload, "notificationType": "activity.updated"],
+            ["notificationId": id, "url": path, "data": ["url": "/conversations/other"]],
+            ["data": ["notificationId": id, "url": path]]
+        ] {
+            XCTAssertTrue(AppNotificationDelegate.normalizedUserInfo(from: outer).isEmpty)
+        }
+    }
+
+    func testAssignmentInboxRequiresConsistentActionAndTarget() {
+        let site = URL(string: "https://owner.example")
+        let assignment = UUID().uuidString
+        func notice(_ type: String = "activity.updated", _ action: String = "open_activity",
+                    archived: Bool = false, detail: String? = nil, invalidID: Bool = false,
+                    missingTarget: Bool = false) -> AppNotification {
+            AppNotification(id: invalidID ? "../" : UUID().uuidString, userId: "owner", type: type, title: "", preview: "", body: nil,
+                read: false, archived: archived, priority: "normal",
+                action: .init(type: action, targetId: missingTarget ? nil : assignment, href: "/activity/" + assignment, label: nil,
+                              data: ["assignmentId": .string(detail ?? assignment)]),
+                sourceType: nil, sourceId: nil, metadata: nil, createdAt: "", updatedAt: "", readAt: nil, archivedAt: nil)
+        }
+        XCTAssertEqual(AppRouter.activityTarget(notice(), frontend: site)?.id, assignment)
+        XCTAssertNil(AppRouter.activityTarget(notice("insight.available"), frontend: site))
+        XCTAssertNil(AppRouter.activityTarget(notice("activity.updated", "open_conversation"), frontend: site))
+        XCTAssertNil(AppRouter.activityTarget(notice(archived: true), frontend: site))
+        XCTAssertNil(AppRouter.activityTarget(notice(invalidID: true), frontend: site))
+        XCTAssertNil(AppRouter.activityTarget(notice(missingTarget: true), frontend: site))
+        XCTAssertNil(AppRouter.activityTarget(notice(detail: UUID().uuidString), frontend: site))
+    }
+
+    @MainActor private func activityAPI() -> ActivityClient {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubDeviceURLProtocol.self]
+        return GaiaClient(endpoint: URL(string: "https://review.example.test/api/v1")!,
+                          session: URLSession(configuration: config)) { _ in "fixture" }.activity
+    }
+
+    private static func snapshot(_ revision: Int, completed: Int = 0) -> Data {
+        Data(#"""
+        {"revision":\#(revision),"asOf":"2026-12-31T23:59:59Z","partial":[],"total":0,"items":[],
+         "alerts":"inbox","learning":false,"routines":[],"lessons":[],"suggestions":[],
+         "goals":[{"id":"70d95451-26d8-4f1a-a0b4-3c9011803041","title":"Meeting",
+                   "milestones":["Check notes","Send agenda"],"completed":\#(completed),
+                   "status":"active","assignmentIds":[]}]}
+        """#.utf8)
+    }
+
+    @MainActor func testActivityPollInvalidatesEarlierConfirmationWithoutWriting() async throws {
+        let reads = RequestCounter()
+        let writes = RequestCounter()
+        defer { StubDeviceURLProtocol.handler = nil }
+        StubDeviceURLProtocol.handler = { request in
+            if request.httpMethod == "POST" { writes.increment() }
+            reads.increment()
+            return (200, Self.snapshot(reads.value, completed: reads.value == 1 ? 0 : 1))
+        }
+        let model = ActivityContinuityModel(api: activityAPI())
+        await model.load()
+        let before = try XCTUnwrap(model.state)
+        let goal = try XCTUnwrap(before.briefing.goals.first)
+        await model.load()
+        XCTAssertEqual(model.state?.briefing.goals.first?.completed, 1)
+        let result = await model.save(.goal(.advance, id: goal.id), on: before)
+        XCTAssertNil(result)
+        XCTAssertNotNil(model.issue)
+        XCTAssertEqual(writes.value, 0)
+    }
+
+    @MainActor func testScopeChangeDuringConflictCannotRestoreOldStateOrRepeatTheWrite() async throws {
+        let blocked = expectation(description: "Conflict reload started")
+        let resume = DispatchSemaphore(value: 0)
+        let writes = RequestCounter()
+        let project = InsightScope(projectId: UUID().uuidString)
+        defer { StubDeviceURLProtocol.handler = nil }
+        StubDeviceURLProtocol.handler = { request in
+            if request.httpMethod == "POST" {
+                writes.increment()
+                return (409, Data())
+            }
+            if request.url?.query != nil { return (200, Self.snapshot(1)) }
+            if writes.value > 0 {
+                blocked.fulfill()
+                XCTAssertEqual(resume.wait(timeout: .now() + 8), .success)
+                return (200, Self.snapshot(2, completed: 1))
+            }
+            return (200, Self.snapshot(1))
+        }
+        let model = ActivityContinuityModel(api: activityAPI())
+        await model.load()
+        let personal = try XCTUnwrap(model.state)
+        let write = Task { await model.save(.seen, on: personal) }
+        await fulfillment(of: [blocked], timeout: 4)
+        model.page = .objectives
+        await model.load(project)
+        XCTAssertNil(model.state)
+        XCTAssertNil(model.page)
+        resume.signal()
+        let result = await write.value
+        XCTAssertNil(result)
+        for _ in 0..<100 where model.state == nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(model.state?.scope, project)
+        XCTAssertNil(model.issue)
+        XCTAssertTrue(model.canEdit)
+        let stale = await model.save(.seen, on: personal)
+        XCTAssertNil(stale)
+        XCTAssertEqual(writes.value, 1)
+    }
+
+    @MainActor func testActivityAndNotificationTapsExpireWhenOnlyTheAPIChanges() throws {
+        let previous = UserDefaults.standard.data(forKey: ServerProfile.storageKey)
+        defer { UserDefaults.standard.set(previous, forKey: ServerProfile.storageKey) }
+        let root = try XCTUnwrap(URL(string: "https://review.example.test"))
+        try ServerProfile(issuer: root, frontend: root, api: root.appending(path: "api/v1")).save()
+        let route = try XCTUnwrap(AppRouter.activityDestination("/activity/" + UUID().uuidString, frontend: root))
+        let model = ActivityContinuityModel(api: activityAPI())
+        let detail = DelegationReviewModel(UUID().uuidString, api: activityAPI())
+        XCTAssertTrue(model.current && detail.current && route.isCurrent)
+        try ServerProfile(issuer: root, frontend: root, api: root.appending(path: "api/v2")).save()
+        XCTAssertFalse(model.current)
+        XCTAssertFalse(detail.current)
+        XCTAssertFalse(route.isCurrent)
     }
 
     func testColdActivityTapCanOnlyBeConsumedOnce() throws {

@@ -78,6 +78,7 @@ final class DelegationReviewModel: ObservableObject {
     let id: String
     private let api: ActivityClient
     private let authority = OAuthCredentialState.shared.currentAuthority
+    private let profile = ServerProfile.current
     private var generation = UUID()
     private(set) var stale = true
     @Published private(set) var loading = false
@@ -93,7 +94,7 @@ final class DelegationReviewModel: ObservableObject {
         self.api = api
     }
 
-    var current: Bool { authority == OAuthCredentialState.shared.currentAuthority }
+    var current: Bool { authority == OAuthCredentialState.shared.currentAuthority && profile == ServerProfile.current }
     var canAct: Bool { current && !stale && !loading && !saving && assignment != nil }
 
     func clear() {

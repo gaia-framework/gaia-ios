@@ -7,6 +7,7 @@ struct DelegationDetail: View {
     let sources: [InsightSource]
     let onOpen: (String) -> Void
     @StateObject private var model: DelegationReviewModel
+    @StateObject private var continuity: ActivityContinuityModel
     @EnvironmentObject private var session: AppSessionStore
     @Environment(\.scenePhase) private var phase
     @State private var sharing = false
@@ -26,6 +27,7 @@ struct DelegationDetail: View {
         self.sources = sources
         self.onOpen = onOpen
         _model = StateObject(wrappedValue: DelegationReviewModel(id, api: services.activity))
+        _continuity = StateObject(wrappedValue: ActivityContinuityModel(api: services.activity))
     }
 
     var body: some View {
@@ -47,17 +49,25 @@ struct DelegationDetail: View {
                     if active { actions(value) }
                     milestones(value)
                     if !active { actions(value) }
+                    if value.canPlanNextSteps, model.access != nil, continuity.scope == value.item.scope {
+                        ActivityBriefingSection(model: continuity, services: services, sources: sources,
+                                                presentation: .assignment(value), onOpen: onOpen)
+                            .disabled(!model.canAct)
+                    }
                     controls(value)
                     audit(value)
                 }
             }
         }
+        .activityPlanning(continuity, sources: sources, access: model.access,
+                          source: model.assignment, delivery: services, onOpen: onOpen)
         .privacySensitive()
         .gaiaReadableListContent()
         .refreshable { await model.load() }
         .onChange(of: phase) {
             if phase != .active {
                 model.clear()
+                if phase == .background { continuity.clear() }
                 sharing = false
                 discussion = nil
                 if draft?.patch != nil { draft = nil }
@@ -67,6 +77,10 @@ struct DelegationDetail: View {
             guard phase == .active else { return }
             await model.load()
             await model.followRepositoryChange()
+        }
+        .task(id: model.assignment?.item.revision) {
+            guard let value = model.assignment, value.canPlanNextSteps else { return }
+            await continuity.load(value.item.scope)
         }
         .sheet(item: $draft) { draft in
             if model.current, let access = model.access {

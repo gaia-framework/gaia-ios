@@ -8,6 +8,7 @@ struct ActivityView: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var typeSize
     @StateObject private var model: ActivityViewModel
+    @StateObject private var continuity: ActivityContinuityModel
     @State private var section: ActivitySection = .now
     @State private var filter: InsightScope?
     @State private var selected: String?
@@ -35,6 +36,7 @@ struct ActivityView: View {
         self.services = services
         _model = StateObject(wrappedValue: ActivityViewModel(services: services))
         _pending = State(initialValue: destination?.id)
+        _continuity = StateObject(wrappedValue: ActivityContinuityModel(api: services.activity))
     }
 
     var body: some View {
@@ -60,6 +62,8 @@ struct ActivityView: View {
                 detail(id).navigationTitle("Assignment").navigationBarTitleDisplayMode(.inline)
             }
         }
+        .activityPlanning(continuity, sources: model.sources, access: model.capabilities,
+                          delivery: services, onOpen: open)
         .privacySensitive()
         .navigationTitle("Activity")
         .gaiaLibraryTitleDisplayMode()
@@ -88,14 +92,21 @@ struct ActivityView: View {
         .onChange(of: section) {
             selected = nil
             filter = nil
+            continuity.clear()
             model.clear()
         }
-        .onChange(of: filter) { selected = nil }
+        .onChange(of: filter) {
+            selected = nil
+            if section == .now {
+                continuity.clear()
+            }
+        }
         .onChange(of: phase) {
             if phase != .active { reviewing = nil }
             if phase == .background {
                 limits = nil
                 model.clear(keepingPolicy: presenting != nil)
+                continuity.clear()
             }
         }
         .sheet(item: $limits) { draft in
@@ -117,6 +128,10 @@ struct ActivityView: View {
         } message: { _ in
             Text("You can approve changes again on every device. Unfreezing won’t restore earlier permissions. Review pending plans before you decide.")
         }
+        .task(id: filter) {
+            guard section == .now, phase == .active, model.capabilities != nil else { return }
+            await continuity.load(filter ?? .personal)
+        }
         .task(id: Refresh(section: section, signal: ActivityInvalidation(phase, session))) {
             guard phase == .active else { return }
             do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
@@ -124,6 +139,7 @@ struct ActivityView: View {
             guard !Task.isCancelled, model.capabilities != nil else { return }
             if let pending { selected = pending; self.pending = nil }
             await model.destinations()
+            if section == .now && !Task.isCancelled { await continuity.load(filter ?? .personal) }
         }
     }
 
@@ -185,6 +201,11 @@ struct ActivityView: View {
                         Button("Refresh") { Task { await model.load(section) } }
                     }
                 }
+                if section == .now, model.capabilities != nil, model.issue == nil,
+                   continuity.scope == (filter ?? .personal) {
+                    ActivityBriefingSection(model: continuity, services: services, sources: model.sources,
+                                            presentation: .activity(select: { filter = $0 }), onOpen: open)
+                }
                 if let page = model.page {
                     if !page.partial.isEmpty {
                         Label("Incomplete activity · " + page.partial.joined(separator: ", "),
@@ -231,7 +252,12 @@ struct ActivityView: View {
             }
         }
         .gaiaReadableListContent()
-        .refreshable { await model.load(section) }
+        .refreshable {
+            await model.load(section)
+            guard !Task.isCancelled, model.capabilities != nil else { return }
+            await model.destinations()
+            if section == .now { await continuity.load(filter ?? .personal) }
+        }
     }
 
     private func freezeControl(_ policy: DelegationCapabilities) -> some View {
@@ -264,6 +290,9 @@ struct ActivityView: View {
             Text("Personal").tag(InsightScope?.some(.personal))
             ForEach(distinctScopes, id: \.scope) { item in
                 Text(verbatim: item.destination(model.sources)).tag(Optional(item.scope))
+            }
+            if let filter, filter != .personal, !distinctScopes.contains(where: { $0.scope == filter }) {
+                Text(verbatim: filter.activityName(model.sources)).tag(Optional(filter))
             }
         }
     }

@@ -10,7 +10,7 @@ struct NotificationPreferencesView: View {
 
     private let categories: [(id: String, title: String, subtitle: String)] = [
         ("watchers", "Watchers", "Alerts when your watcher conditions match."),
-        ("insights", "Insights", "Optional push alerts for your personal inbox. Read updates in More → Insights."),
+        ("insights", "Insights", "Optional alerts for Insights and assignments. Choose which assignment updates to receive in More → Activity."),
         ("workflows", "Workflows", "Notifications sent by workflow steps."),
         ("scheduled_tasks", "Scheduled Tasks", "Completions, failures, and cancellations for reminders and scheduled runs."),
         ("security", "Security", "Password changes, passkeys, and other security-sensitive account events."),

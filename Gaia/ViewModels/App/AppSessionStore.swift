@@ -958,6 +958,15 @@ final class AppSessionStore: ObservableObject {
 
     private func handlePushNotificationEvent(_ notification: Notification, markReadOnOpen: Bool) async {
         if let url = notification.userInfo?[PushNotificationManager.notificationURLUserInfoKey] as? String,
+           AppRouter.isActivityLink(url) {
+            // The shell verifies the signed-in inbox and exact target before marking an Activity tap read.
+            guard !markReadOnOpen,
+                  AppRouter.activityDestination(url, frontend: ServerProfile.current?.frontend) != nil else { return }
+            invalidateActivity()
+            await refreshNotifications()
+            return
+        }
+        if let url = notification.userInfo?[PushNotificationManager.notificationURLUserInfoKey] as? String,
            AppRouter.isInsightLink(url) {
             guard let target = AppRouter.insightDestination(url, frontend: ServerProfile.current?.frontend) else { return }
             // Only the shell can mark a push read, after matching it against this owner's private list.

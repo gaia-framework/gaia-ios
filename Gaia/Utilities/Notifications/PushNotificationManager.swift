@@ -220,6 +220,19 @@ extension Notification.Name {
     static let gaiaPushNotificationOpened = Notification.Name("gaia.push.notification.opened")
 }
 
+extension AppRouter {
+    /// Validate the authenticated inbox action independently of the lock-screen hint.
+    nonisolated static func activityTarget(_ notice: AppNotification, frontend: URL?) -> PrivateDestination? {
+        guard notice.type == "activity.updated", !notice.archived,
+              let action = notice.action, action.type == "open_activity" else { return nil }
+        let data = action.data?["assignmentId"]
+        guard data == nil || data?.stringValue != nil,
+              let target = activityTarget(id: action.targetId ?? data?.stringValue, href: action.href, frontend: frontend),
+              data == nil || data?.stringValue == target.id else { return nil }
+        return target
+    }
+}
+
 /// An APNs tap can precede the first scene. Retain only one short-lived,
 /// validated destination in memory, bound to the server and account at receipt.
 final class InsightPushHandoff: @unchecked Sendable {
@@ -286,9 +299,19 @@ final class AppNotificationDelegate: NSObject, UNUserNotificationCenterDelegate 
     }
 
     nonisolated static func normalizedUserInfo(from userInfo: [AnyHashable: Any]) -> [AnyHashable: Any] {
+        let payload = userInfo["data"] as? [AnyHashable: Any]
+        if (payload?["notificationType"] as? String) == "activity.updated" ||
+            (userInfo["notificationType"] as? String) == "activity.updated" {
+            // Never mix a nested Activity alert with routing data from a different envelope.
+            let fields = payload ?? userInfo
+            guard let id = fields["notificationId"] as? String, UUID(uuidString: id) != nil,
+                  let link = fields["url"] as? String, AppRouter.isActivityLink(link) else { return [:] }
+            return [PushNotificationManager.notificationIdUserInfoKey: id,
+                    PushNotificationManager.notificationURLUserInfoKey: link]
+        }
         var normalizedUserInfo: [AnyHashable: Any] = userInfo
 
-        if let payload = userInfo["data"] as? [AnyHashable: Any] {
+        if let payload {
             if let notificationId = payload[PushNotificationManager.notificationIdUserInfoKey] {
                 normalizedUserInfo[PushNotificationManager.notificationIdUserInfoKey] = notificationId
             }

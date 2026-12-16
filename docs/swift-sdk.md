@@ -162,6 +162,39 @@ For independent verification steps, prefix a line with `after none: ` or specify
 
 Under **Prepare privately**, use **Add a repository step** to request an exact version in a signed-in repository. When `access.resolverAvailable == true`, use `patch org/repo SHA packages/app @scope/sdk@1.2.3 lib@2.1.0` for workspace updates or omit the workspace for the root. Replace `SHA` with the full lowercase commit ID. The resolver supports up to six distinct packages in a supported npm, Yarn or pnpm project. Without that capability, request one root npm dependency. Preparation pins direct ranges to exact versions. Dependency lookups can disclose names and versions to the public npm registry. A prepared diff is private and never authorizes writing a branch.
 
+### Briefings and planning across assignments
+
+**More → Activity → Now** shows up to three updates for Personal or the selected project and assistant. Opening the briefing leaves the shared checkpoint alone. **Mark reviewed** advances it through the time shown by the server. A decision can stay visible until you handle it. If any source was unavailable, refresh before marking the briefing reviewed.
+
+**Assignment alerts & learning** is also available in Insights under **Proactive Intelligence**. Each destination has its own settings. Choose the inbox alone, add decisions and problems, or include completed assignments. Push delivery depends on Insights notification settings and quiet hours. For a project, select its source in Insights and enable it under **Project alerts**. Named assistants use their own inbox only. To hear updates in eligible personal calls, enable **Offer updates during voice calls** and **Spoken briefings** under **Goals, situations & learning**. GAIA asks before reading details. Outcome learning uses future work after you opt in. Forget individual outcomes in **Routines & outcomes**. Turning learning off clears the learned outcomes and suggestions while keeping saved routines.
+
+Assignment pushes carry generic lock-screen text. An Activity tap is checked against a non-archived notification in the current signed-in inbox before the app marks it read or opens an assignment. Conflicting identifiers, links to another server and expired handoffs are ignored. If the notification has dropped out of the most recent 100, open Activity directly. Opening an alert neither approves work nor marks the briefing reviewed.
+
+**Plan next steps** accepts an objective and optional steps. Review any dependencies, edit the draft and select **Create proposal for review**. The proposal opens in the same assignment detail screen as a manually entered plan. **Replan** on eligible past or paused work shows historical evidence and removed steps. Check unresolved effects before continuing. A draft from a saved routine also needs fresh review and permission.
+
+Use **Ongoing objectives** to track up to 50 milestones. An objective may span several assignments with separate expiry times. Confirm each milestone after reviewing the outcome. Pausing or deleting the objective does not stop its assignments.
+
+~~~swift
+let activity = gaia.activity
+let state = try await activity.continuity(in: .personal)
+let briefing = state.briefing
+// After the user chooses to plan, keep this destination and revision together.
+let preview = try await activity.updateContinuity(
+    .plan(.objective("Check release readiness", milestones: ["Check the build", "Review the notes"])),
+    on: state
+)
+if let draft = preview.briefing.plan {
+    // Present the draft, permission, explanation, preserved evidence and removed steps.
+    print(draft.permission)
+}
+~~~
+
+Ask before replacing an existing draft. After edits, send `activity.updateContinuity(.propose(planId: draft.id, title: title, steps: lines), on: preview)` and fetch `activity.detail(id)` using the returned `briefing.proposalId`. Start and approval remain separate. Re-read after a conflict or uncertain response. Do not retry the write automatically. Older servers can return 404 for this feature.
+
+Run `swift test --filter ActivityContinuityTests` for scope, checkpoint and proposal checks. With a fresh disposable loopback owner, supply `GAIA_INSIGHTS_FIXTURE_API`, `GAIA_INSIGHTS_FIXTURE_TOKEN` and `GAIA_CONTINUITY_SAVE=1` for the mutating lifecycle test. It starts two manual assignments, confirms steps and exercises opt-in learning and settings recovery. For the simulator, use `GAIA_CONTINUITY_UI=1`, `GAIA_ACTIVITY_UI_PORT` and `GAIA_ACTIVITY_FIXTURE_TOKEN` with `ActivityContinuityUITests`. The tests save preferences, an objective and a routine and include screenshots. Use an isolated owner without outstanding drafts.
+
+The simulator test `LiveVoiceTests/testActivityBriefingVoiceInRegularAndFreshChats` is opt-in. Supply `GAIA_CONTINUITY_VOICE_PORT` for an isolated loopback relay. Its `/fixture` endpoint should follow the existing identity voice fixture format and add `expectedActivity`, a unique phrase found only in the private assignment title. Use a synthetic 24 kHz mono PCM16 question with no title in the question. Supply distinct fresh and regular conversations and forward `/live` using only the disposable owner session. The test requires an audible reply and checks for the phrase only in the regular conversation. This test uses provider capacity and does not verify a physical microphone or speaker.
+
 ### Review a release
 
 For a coordinated release, reference the result of an earlier step by its one-based position. Each reference must point to the same repository. For example, after a pinned merge in step 1, add these steps in order.

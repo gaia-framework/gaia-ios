@@ -6,6 +6,7 @@ import XCTest
 #if targetEnvironment(simulator)
 struct IdentityVoiceFixture: Decodable {
     let assistant: String
+    let expectedActivity: String?
     let regular: String
     let fresh: String
     let pcm: Data
@@ -50,6 +51,7 @@ private actor VoiceIdentityReceiver {
     private var ready = false
     private var closed = false
     private var caller = false
+    private var replies = [String: String]()
     private var receivedSamples = 0
     private var lastAudio: Date?
     private var failure: Error?
@@ -59,9 +61,17 @@ private actor VoiceIdentityReceiver {
         wire = LiveVoiceProtocol(conversationId: conversation)
     }
 
-    func configure(_ model: VoiceModel) throws -> Data {
-        try wire.configure(model: model, conversationId: conversation, voice: "marin", recoverSessionId: nil,
-                           toolNames: [], voiceInstructions: "Acknowledge the caller briefly.")
+    func configure(_ model: VoiceModel, briefing: Bool = false, fresh: Bool = false) throws -> Data {
+        let tools = briefing ? ActivityCallPolicy.selected(["get_briefing"], fresh: fresh) : []
+        let instructions = briefing
+            ? "Answer briefly. For assignment questions, use get_briefing if available. Read exact titles without adding any words. Never make changes."
+            : "Acknowledge the caller briefly."
+        return try wire.configure(model: model, conversationId: conversation, voice: "marin", recoverSessionId: nil,
+                                  toolNames: tools, voiceInstructions: instructions)
+    }
+
+    func heard(_ text: String) -> Bool {
+        replies.values.contains { $0.localizedCaseInsensitiveContains(text) }
     }
 
     func unmute() throws -> Data { try wire.command("voice.microphone.mute", payload: ["muted": .bool(false)]) }
@@ -84,8 +94,11 @@ private actor VoiceIdentityReceiver {
                 }
                 if audible { lastAudio = Date() }
             case "conversation.entry.added", "conversation.entry.updated":
-                if let entry = event.payload["entry"]?.objectValue, entry["role"]?.stringValue == "user",
-                   entry["text"]?.stringValue?.isEmpty == false { caller = true }
+                if let entry = event.payload["entry"]?.objectValue, let text = entry["text"]?.stringValue, !text.isEmpty {
+                    let role = entry["speaker"]?.stringValue ?? entry["role"]?.stringValue
+                    if role == "user" { caller = true }
+                    if role == "assistant", let id = entry["id"]?.stringValue { replies[id] = text }
+                }
             case "voice.error":
                 failure = NSError(domain: "ManagedVoiceFixture", code: 1, userInfo: [
                     NSLocalizedDescriptionKey: event.payload["code"]?.stringValue ?? "Unknown voice error"
@@ -174,13 +187,34 @@ final class LiveVoiceTests: XCTestCase {
     /// The opt-in fixture supplies a synthetic microphone clip and authorizes two disposable chats.
     func testAdaptiveIdentityVoiceInRegularAndFreshChats() async throws {
         #if targetEnvironment(simulator)
+        try await exerciseVoice(briefing: false)
+        #else
+        throw XCTSkip("Requires an isolated iOS Simulator")
+        #endif
+    }
+
+    func testActivityBriefingVoiceInRegularAndFreshChats() async throws {
+        #if targetEnvironment(simulator)
+        try await exerciseVoice(briefing: true)
+        #else
+        throw XCTSkip("Requires an isolated iOS Simulator")
+        #endif
+    }
+
+    #if targetEnvironment(simulator)
+    private func exerciseVoice(briefing: Bool) async throws {
         let env = ProcessInfo.processInfo.environment
-        guard let rawPort = env["GAIA_IDENTITY_VOICE_PORT"], let port = UInt16(rawPort) else {
+        let key = briefing ? "GAIA_CONTINUITY_VOICE_PORT" : "GAIA_IDENTITY_VOICE_PORT"
+        guard let rawPort = env[key], let port = UInt16(rawPort) else {
             throw XCTSkip("Requires a disposable managed voice backend on loopback")
         }
         let startedAt = Date()
         let fixture = try await IdentityVoiceFixture.load(port: port)
+        let marker = briefing ? try XCTUnwrap(fixture.expectedActivity) : nil
+        if let marker { XCTAssertFalse(marker.isEmpty) }
+        XCTAssertNotEqual(fixture.fresh, fixture.regular)
         for conversation in [fixture.fresh, fixture.regular] {
+            let fresh = conversation == fixture.fresh
             let socket = LiveVoiceSocket()
             let receiver = VoiceIdentityReceiver(conversation: conversation)
             var request = URLRequest(url: try XCTUnwrap(URL(string: "ws://127.0.0.1:\(port)/live")))
@@ -188,7 +222,7 @@ final class LiveVoiceTests: XCTestCase {
             try await socket.open(request: request, onEvent: { await receiver.receive($0) },
                                   onFailure: { await receiver.fail($0) })
             do {
-                try await socket.send(receiver.configure(fixture.model))
+                try await socket.send(receiver.configure(fixture.model, briefing: briefing, fresh: fresh))
                 try await receiver.waitForReady()
                 try await socket.send(receiver.unmute())
                 var complete = false
@@ -199,22 +233,33 @@ final class LiveVoiceTests: XCTestCase {
                         ? fixture.pcm.subdata(in: offset..<min(offset + 960, fixture.pcm.count)) : silence
                     try await socket.send(receiver.frame(input, offset: offset), binary: true)
                     try await Task.sleep(for: .milliseconds(20))
-                    if offset >= fixture.pcm.count, try await receiver.receivedReply() { complete = true; break }
+                    if offset >= fixture.pcm.count, try await receiver.receivedReply() {
+                        if let marker {
+                            // A greeting can arrive before the delegated result. Allow a full turn
+                            // to settle in the Fresh session before checking for leaked content.
+                            if fresh && offset < fixture.pcm.count + 48_000 * 10 { continue }
+                            if !fresh, await !receiver.heard(marker) { continue }
+                        }
+                        complete = true
+                        break
+                    }
                 }
                 XCTAssertTrue(complete, "Expected a spoken reply and a caller transcript")
                 try await socket.send(receiver.end())
                 try await receiver.waitForClose()
+                if let marker {
+                    let heard = await receiver.heard(marker)
+                    XCTAssertEqual(heard, !fresh, "Only the regular chat may include the private assignment.")
+                }
             } catch {
                 await socket.close()
                 throw error
             }
             await socket.close()
         }
-        try await fixture.verifyJournal(port: port, startedAt: startedAt)
-        #else
-        throw XCTSkip("Requires an isolated iOS Simulator")
-        #endif
+        if !briefing { try await fixture.verifyJournal(port: port, startedAt: startedAt) }
     }
+    #endif
 
     func testPlaybackRetriesOnlyUntilSpaceIsAvailable() async throws {
         var attempts = 0

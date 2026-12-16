@@ -516,6 +516,9 @@ public extension GaiaOperation {
     /// Generate a video
     static var generateVideo: Self { Self(.POST, "/videos", access: .bearerOrKey) }
 
+    /// Read the destination briefing, objectives and routines
+    static var getActivityContinuity: Self { Self(.GET, "/me/activity/continuity", access: .bearer) }
+
     /// Count active work and review requests
     static var getActivitySummary: Self { Self(.GET, "/me/activity/summary", access: .bearer) }
 
@@ -1494,6 +1497,9 @@ public extension GaiaOperation {
 
     /// Synthesize speech audio
     static var synthesizeSpeechAudioAlias: Self { Self(.POST, "/audio/speech/tts/synthesize", access: .bearerOrKey) }
+
+    /// Update a briefing or prepare a plan for separate approval
+    static var updateActivityContinuity: Self { Self(.POST, "/me/activity/continuity", access: .bearer) }
 
     /// Update an owned assistant
     static func updateAssistant(assistantId: String) throws -> Self {

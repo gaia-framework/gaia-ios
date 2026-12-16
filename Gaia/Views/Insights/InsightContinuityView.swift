@@ -112,7 +112,7 @@ struct InsightContinuityView: View {
         .navigationTitle("Goals, situations & learning")
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(isPresented: $reviewingChannels) {
-            InsightPreferencesView(services: services, deliveryFirst: true)
+            InsightPreferencesView(services: services, deliveryFirst: true, scope: model.scope)
         }
         .navigationDestination(item: $situationID) { id in
             InsightSituationView(services: services, model: model, id: id)
@@ -458,7 +458,7 @@ struct InsightContinuityView: View {
                    requirement: reflect ? nil : "Requires Learn from feedback, Reflect on feedback, Adaptive Identity and Learned memory.",
                    revision: page.revision) { .settings(reviewBehavior: $0) }
             NavigationLink {
-                InsightPreferencesView(services: services)
+                InsightPreferencesView(services: services, scope: model.scope)
             } label: {
                 Label("Sources and delivery", systemImage: "slider.horizontal.3")
             }

@@ -467,9 +467,7 @@ struct NotificationsView: View {
     private func resolvedAction(for notification: AppNotification) -> NotificationListAction? {
         if let action = notification.action {
             if action.type == "open_activity" {
-                guard notification.type == "activity.updated", !notification.archived else { return nil }
-                let id = action.targetId ?? action.data?["assignmentId"]?.stringValue
-                let target = AppRouter.activityTarget(id: id, href: action.href, frontend: ServerProfile.current?.frontend)
+                let target = AppRouter.activityTarget(notification, frontend: ServerProfile.current?.frontend)
                 return target.map { .activity($0, label: "Open activity") }
             }
             if notification.type.hasPrefix("activity.") || action.href.map(AppRouter.isActivityLink) == true { return nil }

@@ -1,0 +1,154 @@
+import Foundation
+
+public extension ActivityClient {
+    /// Fetch one destination only, including when both project and assistant are specified.
+    func continuity(in scope: InsightScope = .personal) async throws -> ActivityContinuity {
+        var query: [URLQueryItem] = []
+        if let id = scope.projectId { query.append(.init(name: "projectId", value: id)) }
+        if let id = scope.assistantId { query.append(.init(name: "assistantId", value: id)) }
+        guard query.allSatisfy({ UUID(uuidString: $0.value ?? "") != nil }) else {
+            throw NetworkError.invalidResponse
+        }
+        let briefing: ActivityBriefing = try await request(.getActivityContinuity, query: query)
+        return try briefing.checked(in: scope)
+    }
+
+    /// Supply the exact snapshot reviewed by the owner. Never replay an interrupted decision.
+    func updateContinuity(_ action: ActivityContinuityAction, on state: ActivityContinuity) async throws -> ActivityContinuity {
+        let change = try ContinuityChange(action, on: state)
+        let result: ActivityBriefing = try await request(.updateActivityContinuity, body: api.encode(change))
+        guard result.revision >= state.briefing.revision else { throw NetworkError.invalidResponse }
+        switch action {
+        case .plan:
+            guard result.plan != nil else { throw NetworkError.invalidResponse }
+        case .propose:
+            guard let id = result.proposalId, UUID(uuidString: id) != nil else { throw NetworkError.invalidResponse }
+        case .settings(let alerts, let learning):
+            guard result.alerts == alerts, result.learning == learning else { throw NetworkError.invalidResponse }
+        default: break
+        }
+        return try result.checked(in: state.scope)
+    }
+}
+
+private extension ActivityBriefing {
+    func checked(in scope: InsightScope) throws -> ActivityContinuity {
+        guard revision >= 0, total >= items.count, items.count <= 3, !asOf.isEmpty,
+              Set(items.map(\.id)).count == items.count,
+              goals.allSatisfy({ (0...$0.milestones.count).contains($0.completed) }),
+              learning || (lessons.isEmpty && suggestions.isEmpty) else { throw NetworkError.invalidResponse }
+        if let plan {
+            guard [.track, .prepare, .review].contains(plan.permission),
+                  UUID(uuidString: plan.id) != nil else { throw NetworkError.invalidResponse }
+        }
+        return ActivityContinuity(scope: scope, briefing: self)
+    }
+}
+
+private struct ContinuityChange: Encodable {
+    let action: String
+    let revision: Int
+    let projectId: String?
+    let assistantId: String?
+    var asOf: String?
+    var alerts: AssignmentAlerts?
+    var learning: Bool?
+    var title: String?
+    var objective: String?
+    var milestones: [String]?
+    var targetAt: String?
+    var goalId: String?
+    var assignmentId: String?
+    var assignmentRevision: Int?
+    var routineId: String?
+    var lessonId: String?
+    var planId: String?
+    var steps: [String]?
+
+    init(_ intent: ActivityContinuityAction, on state: ActivityContinuity) throws {
+        let value = state.briefing
+        revision = value.revision
+        projectId = state.scope.projectId
+        assistantId = state.scope.assistantId
+
+        switch intent {
+        case .seen:
+            guard value.partial.isEmpty else { throw NetworkError.invalidResponse }
+            action = "seen"
+            asOf = value.asOf
+        case .settings(let preference, let optIn):
+            action = "settings"
+            alerts = preference
+            learning = optIn
+        case .objective(let name, let lines, let target):
+            action = "objective"
+            title = try Self.text(name, maximum: 200)
+            milestones = try Self.lines(lines, maximum: 50, length: 300)
+            targetAt = target?.ISO8601Format()
+        case .goal(let change, let id):
+            guard value.goals.contains(where: { $0.id == id }) else { throw NetworkError.invalidResponse }
+            action = change.rawValue
+            goalId = id
+        case .saveRoutine(let assignment, let name):
+            guard assignment.item.scope == state.scope, assignment.canSaveRoutine else {
+                throw NetworkError.invalidResponse
+            }
+            action = "routine"
+            assignmentId = assignment.id
+            assignmentRevision = assignment.item.revision
+            title = try Self.text(name, maximum: 200)
+        case .deleteRoutine(let id):
+            guard value.routines.contains(where: { $0.id == id }) else { throw NetworkError.invalidResponse }
+            action = "deleteRoutine"
+            routineId = id
+        case .forget(let id):
+            guard value.lessons.contains(where: { $0.id == id }) else { throw NetworkError.invalidResponse }
+            action = "forget"
+            lessonId = id
+        case .plan(let source):
+            action = "plan"
+            switch source {
+            case .objective(let name, let lines):
+                objective = try Self.text(name, maximum: 500)
+                if !lines.isEmpty { milestones = try Self.lines(lines, maximum: 16, length: 300) }
+            case .goal(let id):
+                guard value.goals.contains(where: { $0.id == id && $0.status == "active" }) else {
+                    throw NetworkError.invalidResponse
+                }
+                goalId = id
+            case .routine(let id):
+                guard value.routines.contains(where: { $0.id == id }) else { throw NetworkError.invalidResponse }
+                routineId = id
+            case .replan(let assignment):
+                guard assignment.item.scope == state.scope, assignment.canPlanNextSteps else {
+                    throw NetworkError.invalidResponse
+                }
+                assignmentId = assignment.id
+                assignmentRevision = assignment.item.revision
+            }
+        case .propose(let id, let name, let lines):
+            guard value.plan?.id == id else { throw NetworkError.invalidResponse }
+            action = "propose"
+            planId = id
+            title = try Self.text(name, maximum: 200)
+            steps = try Self.lines(lines, maximum: 16, length: 300)
+        case .discard(let id):
+            guard value.plan?.id == id else { throw NetworkError.invalidResponse }
+            action = "discard"
+            planId = id
+        }
+    }
+
+    private static func text(_ input: String, maximum: Int) throws -> String {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.utf16.count <= maximum else { throw NetworkError.invalidResponse }
+        return text
+    }
+
+    private static func lines(_ values: [String], maximum: Int, length: Int) throws -> [String] {
+        guard (1...maximum).contains(values.count), !values.contains(where: { $0.contains(where: \.isNewline) }) else {
+            throw NetworkError.invalidResponse
+        }
+        return try values.map { try text($0, maximum: length) }
+    }
+}

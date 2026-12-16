@@ -533,7 +533,7 @@ final class ActivityNavigationTests: XCTestCase {
 
     func testFreshAndUnverifiedVoiceCallsExcludeSelectedPrivateTools() {
         let tools = ["get_delegation", "list_activity", "propose_delegation", "control_tracking",
-                     "request_delegation_change", "explain_outcome", "search"]
+                     "request_delegation_change", "explain_outcome", "get_briefing", "plan_next_steps", "use_routine", "search"]
         XCTAssertEqual(ActivityCallPolicy.selected(tools, fresh: true), ["search"])
         XCTAssertEqual(ActivityCallPolicy.selected(tools, fresh: nil), ["search"])
         XCTAssertEqual(ActivityCallPolicy.selected(tools, fresh: false), tools)
@@ -553,6 +553,53 @@ final class ActivityNavigationTests: XCTestCase {
                           "/activity/id#extra", "https://name@owner.example/activity/id"] {
             XCTAssertNil(AppRouter.activityDestination(malformed, frontend: front))
         }
+    }
+
+    func testAssignmentAlertKeepsOnlyItsOwnRoutingFields() throws {
+        let id = UUID().uuidString
+        let assignment = UUID().uuidString
+        let path = "/activity/" + assignment
+        let data = ["notificationId": id, "notificationType": "activity.updated", "url": path]
+        let info = AppNotificationDelegate.normalizedUserInfo(from: [
+            "aps": ["alert": ["title": "GAIA Activity"]], "data": data,
+            "notificationId": "other", "url": "/conversations/other"
+        ])
+        XCTAssertEqual(info.count, 2)
+        let handoff = InsightPushHandoff()
+        let site = URL(string: "https://owner.example")
+        let request = try XCTUnwrap(handoff.capture(info, frontend: site))
+        let tapped = try XCTUnwrap(handoff.take(request))
+        XCTAssertEqual(tapped.id, assignment)
+        XCTAssertEqual(tapped.pushNotificationID, id)
+        for key in ["notificationId", "url"] {
+            var incomplete = data
+            incomplete.removeValue(forKey: key)
+            let info = AppNotificationDelegate.normalizedUserInfo(from: [
+                "data": incomplete, "notificationId": id, "url": path
+            ])
+            XCTAssertTrue(info.isEmpty)
+        }
+        var mismatched = data
+        mismatched["url"] = "/conversations/other"
+        XCTAssertTrue(AppNotificationDelegate.normalizedUserInfo(from: mismatched).isEmpty)
+    }
+
+    func testAssignmentInboxRequiresConsistentActionAndTarget() {
+        let site = URL(string: "https://owner.example")
+        let assignment = UUID().uuidString
+        func notice(_ type: String = "activity.updated", _ action: String = "open_activity",
+                    archived: Bool = false, detail: String? = nil) -> AppNotification {
+            AppNotification(id: UUID().uuidString, userId: "owner", type: type, title: "", preview: "", body: nil,
+                read: false, archived: archived, priority: "normal",
+                action: .init(type: action, targetId: assignment, href: "/activity/" + assignment, label: nil,
+                              data: ["assignmentId": .string(detail ?? assignment)]),
+                sourceType: nil, sourceId: nil, metadata: nil, createdAt: "", updatedAt: "", readAt: nil, archivedAt: nil)
+        }
+        XCTAssertEqual(AppRouter.activityTarget(notice(), frontend: site)?.id, assignment)
+        XCTAssertNil(AppRouter.activityTarget(notice("insight.available"), frontend: site))
+        XCTAssertNil(AppRouter.activityTarget(notice("activity.updated", "open_conversation"), frontend: site))
+        XCTAssertNil(AppRouter.activityTarget(notice(archived: true), frontend: site))
+        XCTAssertNil(AppRouter.activityTarget(notice(detail: UUID().uuidString), frontend: site))
     }
 
     func testColdActivityTapCanOnlyBeConsumedOnce() throws {

@@ -73,14 +73,7 @@ extension ActivityItem {
     }
 
     func destination(_ sources: [InsightSource]) -> String {
-        var labels = [String]()
-        if let projectId {
-            labels.append(sources.first { $0.id == "project:" + projectId }?.label ?? "Project")
-        }
-        if let assistantId {
-            labels.append(sources.first { $0.id == "assistant:" + assistantId }?.label ?? "Assistant")
-        }
-        return labels.isEmpty ? "Personal" : labels.joined(separator: " · ")
+        scope.activityName(sources)
     }
 }
 

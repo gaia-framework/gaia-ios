@@ -89,8 +89,12 @@ struct ActivityBriefingSection: View {
                     scopePicker("project", options: available.filter { $0.kind == "project" })
                     scopePicker("assistant", options: available.filter { $0.kind == "assistant" })
                 } label: {
-                    Label(name, systemImage: "person.crop.circle")
-                    Image(systemName: "chevron.up.chevron.down")
+                    HStack {
+                        Label(name, systemImage: "person.crop.circle")
+                        Spacer()
+                        Image(systemName: "chevron.up.chevron.down")
+                    }
+                    .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Briefing for " + name)
                 .accessibilityIdentifier("activity.briefing.destination")

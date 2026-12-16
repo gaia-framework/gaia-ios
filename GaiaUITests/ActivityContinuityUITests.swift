@@ -70,6 +70,31 @@ final class ActivityContinuityUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Review draft"].waitForNonExistence(timeout: 8))
     }
 
+    func testCombinedDestinationKeepsAssistantDeliveryInTheInbox() throws {
+        guard ProcessInfo.processInfo.environment["GAIA_CONTINUITY_SCOPES_UI"] == "1" else {
+            throw XCTSkip("Requires the Atlas launch project and Coordinator assistant.")
+        }
+        func choose(_ name: String) {
+            tap("briefing.destination")
+            let option = app.buttons[name].firstMatch
+            XCTAssertTrue(option.waitForExistence(timeout: 5), name)
+            option.tap()
+        }
+        choose("Atlas launch")
+        XCTAssertTrue(app.buttons["Briefing for Atlas launch"].firstMatch.waitForExistence(timeout: 8))
+        choose("Coordinator")
+        let combined = "Atlas launch · Coordinator"
+        XCTAssertTrue(app.buttons["Briefing for " + combined].firstMatch.waitForExistence(timeout: 8))
+        capture("Activity combined briefing")
+        tap("alerts")
+        verifySheet("Assignment alerts")
+        XCTAssertTrue(app.staticTexts[combined].firstMatch.waitForExistence(timeout: 5))
+        let guidance = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Named assistants keep")).firstMatch
+        reveal(guidance)
+        XCTAssertFalse(element("insights.delivery").exists)
+        capture("Activity assistant delivery")
+    }
+
     func testBriefingAndAssignmentPreferences() {
         reveal(app.staticTexts["Since your last check"].firstMatch)
         capture("Activity briefing")

@@ -135,9 +135,10 @@ final class ActivityViewModel: ObservableObject {
     }
 
     func destinations() async {
-        guard current else { return }
-        let list = try? await services.insights.sources()
-        guard current, !Task.isCancelled else { return }
-        sources = (list ?? []).filter { $0.kind == "project" || $0.kind == "assistant" }
+        guard current, capabilities != nil, !Task.isCancelled else { return }
+        let token = generation
+        let list = try? await services.activity.destinations()
+        guard current, token == generation, !Task.isCancelled else { return }
+        sources = list ?? []
     }
 }

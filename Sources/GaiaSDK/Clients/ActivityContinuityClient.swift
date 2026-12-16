@@ -1,6 +1,32 @@
 import Foundation
 
 public extension ActivityClient {
+    /// Activity is independent of Insights grants. A missing catalog need not hide the other one.
+    func destinations() async throws -> [InsightSource] {
+        struct Entry: Decodable, Sendable {
+            let id: String
+            let name: String
+        }
+        struct Assistants: Decodable, Sendable { let assistants: [Entry] }
+        try verify?()
+        async let projects: [Entry]? = try? request(.init(.GET, GaiaOperation.listProjects.path, access: .bearer))
+        async let assistants: Assistants? = try? request(.init(.GET, GaiaOperation.listAssistants.path, access: .bearer))
+        let (groups, people) = await (projects, assistants)
+        try verify?()
+        try Task.checkCancellation()
+        guard groups != nil || people != nil else { throw NetworkError.invalidResponse }
+
+        func options(_ values: [Entry]?, kind: String) -> [InsightSource] {
+            var seen = Set<UUID>()
+            return (values ?? []).compactMap { entry in
+                let label = entry.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !label.isEmpty, let uuid = UUID(uuidString: entry.id), seen.insert(uuid).inserted else { return nil }
+                return InsightSource(id: kind + ":" + entry.id, label: label, kind: kind, description: "")
+            }
+        }
+        return options(groups, kind: "project") + options(people?.assistants, kind: "assistant")
+    }
+
     /// Fetch one destination only, including when both project and assistant are specified.
     func continuity(in scope: InsightScope = .personal) async throws -> ActivityContinuity {
         var query: [URLQueryItem] = []

@@ -254,6 +254,8 @@ struct ActivityView: View {
         .gaiaReadableListContent()
         .refreshable {
             await model.load(section)
+            guard !Task.isCancelled, model.capabilities != nil else { return }
+            await model.destinations()
             if section == .now { await continuity.load(filter ?? .personal) }
         }
     }

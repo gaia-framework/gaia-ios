@@ -12,6 +12,12 @@ final class ActivityContinuityTests: XCTestCase {
         }.activity
     }
 
+    func testActivityDestinationsDoNotDependOnInsightsGrants() async throws {
+        let options = try await client().destinations()
+        XCTAssertEqual(options.map(\.id), ["project:" + ContinuityTransport.project, "assistant:" + ContinuityTransport.assistant])
+        XCTAssertEqual(options.map(\.label), ["Launch", "Coordinator"])
+    }
+
     func testCheckpointPinnedToReviewedTimeAndExactDestination() async throws {
         XCTAssertEqual(GaiaOperation.getActivityContinuity.access, .bearer)
         XCTAssertEqual(GaiaOperation.updateActivityContinuity.access, .bearer)
@@ -204,9 +210,16 @@ private final class ContinuityTransport: URLProtocol {
 
     override func startLoading() {
         guard let url = request.url else { return }
-        XCTAssertEqual(url.path, "/api/v1/me/activity/continuity")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
         XCTAssertNil(request.value(forHTTPHeaderField: "x-api-key"))
+        if url.path == "/api/v1/projects" {
+            return respond(url, [["id": Self.project, "name": "Launch"], ["id": Self.project, "name": "Duplicate"],
+                                 ["id": "../", "name": "Unavailable"]])
+        }
+        if url.path == "/api/v1/assistants" {
+            return respond(url, ["assistants": [["id": Self.assistant, "name": "Coordinator"]]])
+        }
+        XCTAssertEqual(url.path, "/api/v1/me/activity/continuity")
         let time = "2026-12-31T23:59:59.900Z"
         let later = "2027-01-01T00:00:02.000Z"
         let items: [[String: Any]] = (1...3).map { n in
@@ -262,6 +275,10 @@ private final class ContinuityTransport: URLProtocol {
                 XCTFail("Unexpected request")
             }
         }
+        respond(url, response, status: status)
+    }
+
+    private func respond(_ url: URL, _ response: Any, status: Int = 200) {
         let http = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
         let data = (try? JSONSerialization.data(withJSONObject: response)) ?? Data()
         client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)

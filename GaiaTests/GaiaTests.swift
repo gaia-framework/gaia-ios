@@ -77,6 +77,8 @@ final class LibraryLayerCanvasTests: XCTestCase {
         XCTAssertEqual(ChatContentVisibility.generationProgress(item), "Generating image…")
         item.functionName = "generate_video"
         XCTAssertEqual(ChatContentVisibility.generationProgress(item), "Generating video…")
+        item.functionName = "generate_music"
+        XCTAssertEqual(ChatContentVisibility.generationProgress(item), "Generating music…")
         item.status = "completed"
         XCTAssertNil(ChatContentVisibility.generationProgress(item))
         item.status = "executing"
@@ -380,9 +382,12 @@ final class LibraryLayerCanvasTests: XCTestCase {
         XCTAssertEqual(reused as? Bool, true)
     }
 
-    func testLibraryVideoNotificationResolvesOnlyOnSelectedServer() throws {
+    func testLibraryMediaNotificationResolvesOnlyOnSelectedServer() throws {
         let server = URL(string: "https://preview.example")!
         XCTAssertEqual(AppRouter.libraryDestination("/library?video=clip-1&notificationId=saved", frontend: server)?.mediaId, "clip-1")
+        XCTAssertEqual(AppRouter.libraryDestination("/library?music=song-1", frontend: server)?.mediaId, "song-1")
+        XCTAssertNil(AppRouter.libraryDestination("https://other.example/library?music=song-1", frontend: server))
+        XCTAssertNil(AppRouter.libraryDestination("/library?video=a&music=b", frontend: server))
         XCTAssertNotNil(AppRouter.libraryDestination("/library", frontend: server))
         XCTAssertNil(AppRouter.libraryDestination("https://other.example/library?video=clip-1", frontend: server))
         XCTAssertNil(AppRouter.libraryDestination("/library?video=a&video=b", frontend: server))
@@ -416,6 +421,318 @@ final class VoiceConversationPresenceTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: key), "other-chat")
         session.setActiveConversation(nil)
         XCTAssertNil(defaults.string(forKey: key))
+    }
+}
+
+final class ActivityNavigationTests: XCTestCase {
+    func testWaitDetailKeepsAdditionalEvidenceAndAvoidsRepeatingTheSameTime() throws {
+        let instant = "2027-01-04T19:00:00.000Z"
+        func wait(_ detail: String) throws -> Delegation.Step {
+            let input = ["kind": "wait", "status": "pending", "label": "wait " + instant, "detail": detail]
+            return try JSONDecoder().decode(Delegation.Step.self, from: JSONSerialization.data(withJSONObject: input))
+        }
+        XCTAssertTrue(try wait("Wait until " + instant).repeatsWaitTime)
+        XCTAssertFalse(try wait("Wait until " + instant + " for the next release").repeatsWaitTime)
+    }
+
+    func testReleaseReferencesAreScopedToTheEarlierRepositoryTagAndDraft() {
+        let steps = [
+            "merge team/sdk#3 HEAD main BASE",
+            "merge team/app#7 OTHER develop BEFORE",
+            "tag team/sdk v1.2.3 @1",
+            "draft-release team/sdk v1.2.3 @1",
+            "dispatch team/sdk 123 v1.2.3 @1",
+            "publish team/sdk @4 v1.2.3 @1",
+            "after 1,6: published team/sdk v1.2.3 @1",
+            "provenance team/sdk @team/sdk@1.2.3 latest @1",
+            "build team/app @2 Integration tests",
+            "sync team/app @2 develop"
+        ]
+        let plan = ReleasePlan(steps)
+        XCTAssertEqual(plan.writes, 6)
+        XCTAssertNil(plan.problem)
+        XCTAssertEqual(plan.outputs.map(\.token), ["@1", "@2", "@3", "@4"])
+        for line in ["publish team/sdk @3 v1.2.3 @1", "published team/sdk v1.2.3 @2",
+                     "draft-release team/sdk v1.2.4 @1", "dispatch team/sdk 123 v1.2.3 @2",
+                     "publish team/sdk @4 v1.2.4 @1", "tag team/app v1.2.3 @12",
+                     "provenance team/app @team/sdk@1.2.3 latest @1", "build team/sdk @0 Tests"] {
+            XCTAssertNotNil(ReleasePlan(steps + [line]).problem, line)
+        }
+        XCTAssertNil(ReleasePlan(["npm @scope/name@1.2.3", "Check with @team"]).problem)
+    }
+
+    func testExplicitDependenciesRequireEarlierStepsAndTheReferencedMerge() {
+        let steps = ["merge team/sdk#3 HEAD main BASE", "after 1: build team/sdk @1 CI: Run tests"]
+        let plan = ReleasePlan(steps)
+        XCTAssertNil(plan.problem)
+        XCTAssertEqual(plan.kinds, ["merge", "build"])
+        XCTAssertEqual(ReleasePlan.split(steps[1]).command, "build team/sdk @1 CI: Run tests")
+        XCTAssertNil(ReleasePlan(steps + ["after none: npm @team/sdk@1.2.3"]).problem)
+        XCTAssertNil(ReleasePlan(["After lunch: Call the team"]).problem)
+        for invalid in ["after none: merge team/app#7 OTHER develop BEFORE", "after 2: published team/sdk v1.2.3 @1",
+                        "after none: build team/sdk @1 Tests", "after 1: wait 2027-01-01T00:00:00Z",
+                        "after 1,1: build team/sdk @1 Tests", "after 3: npm @team/sdk@1.2.3"] {
+            XCTAssertNotNil(ReleasePlan(steps + [invalid]).problem, invalid)
+        }
+    }
+
+    @MainActor
+    func testOverlappingActivityPagesUseNewestRevisionInOriginalPosition() throws {
+        func item(_ id: String, _ revision: Int) throws -> ActivityItem {
+            let payload: [String: Any] = ["id": id, "sourceId": id, "title": "Task", "source": "task",
+                                          "detail": "Ready", "needsYou": false, "status": "completed",
+                                          "updatedAt": "2027-01-01T00:00:00Z", "revision": revision, "actions": []]
+            return try JSONDecoder().decode(ActivityItem.self, from: JSONSerialization.data(withJSONObject: payload))
+        }
+        let first = try [item("a", 2), item("b", 2)]
+        let second = try [item("b", 4), item("c", 1), item("a", 1)]
+        let visible = ActivityViewModel.combine(first, second)
+        XCTAssertEqual(visible.map(\.id), ["a", "b", "c"])
+        XCTAssertEqual(visible.map(\.revision), [2, 4, 1])
+    }
+
+    func testDependencyPinsAreExactAndBoundedByResolverSupport() {
+        let pins = "@demo/core@1.2.3  tools@2.0.0-rc.1"
+        XCTAssertEqual(DependencyPins.parse(pins, fullResolver: true), "@demo/core@1.2.3 tools@2.0.0-rc.1")
+        XCTAssertNil(DependencyPins.parse(pins, fullResolver: false))
+        XCTAssertEqual(DependencyPins.parse("abc@1.2.3", fullResolver: false), "abc@1.2.3")
+        for invalid in ["", "a@^1.0.0", "a@latest", "a@1.0.0 a@2.0.0", "a@1.2.3\nb@2.3.4",
+                        (0...6).map({ "dep\($0)@1.2.3" }).joined(separator: " ")] {
+            XCTAssertNil(DependencyPins.parse(invalid, fullResolver: true))
+        }
+    }
+
+    func testPreparedPatchRequiresABoundedNewBranch() {
+        let source = "gaia/review-1.0"
+        XCTAssertTrue(PatchProposal.valid(branch: source))
+        XCTAssertTrue(PatchProposal.valid(target: "develop", from: source))
+        for invalid in ["", source, "branch/../dev", "main\nmerge", "other//test", "not a branch"] {
+            XCTAssertFalse(PatchProposal.valid(target: invalid, from: source))
+        }
+        for bad in ["main", "gaia/", "gaia/.foo", "gaia/bar/", "gaia/../secret", "gaia/b.lock",
+                    "gaia/one two", "gaia/x\npublish repo", "gaia/a/b/c/d/e"] {
+            XCTAssertFalse(PatchProposal.valid(branch: bad), bad)
+        }
+    }
+
+    func testReleaseOperationLabelsCoverEverySDKAction() {
+        XCTAssertEqual(Set(ReleaseOperation.allCases.map(\.rawValue)), Set(Delegation.releaseOperations))
+        for action in ReleaseOperation.allCases {
+            XCTAssertTrue(action.example.hasPrefix(action.rawValue + " "))
+            XCTAssertFalse(action.risk.isEmpty)
+        }
+    }
+
+    func testReminderReviewUsesThePinnedInstantAndPreservesMessage() throws {
+        let raw = #"{"kind":"remind","status":"pending","detail":"","label":"remind 2027-11-07T01:30:00-05:00 Check the meeting time"}"#
+        let step = try JSONDecoder().decode(Delegation.Step.self, from: Data(raw.utf8))
+        let date = try XCTUnwrap(InsightClock.date("2027-11-07T06:30:00Z"))
+        XCTAssertTrue(step.readableLabel.contains(date.formatted(date: .abbreviated, time: .standard)))
+        XCTAssertTrue(step.readableLabel.hasSuffix("Check the meeting time"))
+    }
+
+    func testFreshAndUnverifiedVoiceCallsExcludeSelectedPrivateTools() {
+        let tools = ["get_delegation", "list_activity", "propose_delegation", "control_tracking",
+                     "request_delegation_change", "explain_outcome", "get_briefing", "plan_next_steps", "use_routine", "search"]
+        XCTAssertEqual(ActivityCallPolicy.selected(tools, fresh: true), ["search"])
+        XCTAssertEqual(ActivityCallPolicy.selected(tools, fresh: nil), ["search"])
+        XCTAssertEqual(ActivityCallPolicy.selected(tools, fresh: false), tools)
+        XCTAssertNil(ActivityCallPolicy.selected(nil, fresh: true))
+    }
+
+    func testPushRequiresStrictSameOriginAndMatchingTarget() throws {
+        let front = try XCTUnwrap(URL(string: "https://owner.example"))
+        let link = "https://owner.example/activity/plan-12"
+        let valid = try XCTUnwrap(AppRouter.activityTarget(id: "plan-12", href: link, frontend: front))
+        XCTAssertTrue(valid.activity)
+        XCTAssertEqual(valid.id, "plan-12")
+        XCTAssertNil(AppRouter.activityTarget(id: "plan-13", href: link, frontend: front))
+        XCTAssertNil(AppRouter.insightDestination(link, frontend: front))
+        for malformed in ["//other.example/activity/id", "https://other.example/activity/id",
+                          "/activity/id?approve=1", "/activity/../admin", "/activity/a%2Fb",
+                          "/activity/id#extra", "https://name@owner.example/activity/id"] {
+            XCTAssertNil(AppRouter.activityDestination(malformed, frontend: front))
+        }
+    }
+
+    func testAssignmentAlertKeepsOnlyItsOwnRoutingFields() throws {
+        let id = UUID().uuidString
+        let assignment = UUID().uuidString
+        let path = "/activity/" + assignment
+        let data = ["notificationId": id, "notificationType": "activity.updated", "url": path]
+        let info = AppNotificationDelegate.normalizedUserInfo(from: [
+            "aps": ["alert": ["title": "GAIA Activity"]], "data": data
+        ])
+        XCTAssertEqual(info.count, 2)
+        for key in ["notificationType", "notificationId", "url"] {
+            let conflict: [AnyHashable: Any] = ["data": data, key: "other"]
+            XCTAssertTrue(AppNotificationDelegate.normalizedUserInfo(from: conflict).isEmpty)
+        }
+        let handoff = InsightPushHandoff()
+        let site = URL(string: "https://owner.example")
+        let request = try XCTUnwrap(handoff.capture(info, frontend: site))
+        let tapped = try XCTUnwrap(handoff.take(request))
+        XCTAssertEqual(tapped.id, assignment)
+        XCTAssertEqual(tapped.pushNotificationID, id)
+        for key in ["notificationId", "url"] {
+            var incomplete = data
+            incomplete.removeValue(forKey: key)
+            let info = AppNotificationDelegate.normalizedUserInfo(from: [
+                "data": incomplete, "notificationId": id, "url": path
+            ])
+            XCTAssertTrue(info.isEmpty)
+        }
+        var mismatched = data
+        mismatched["url"] = "/conversations/other"
+        XCTAssertTrue(AppNotificationDelegate.normalizedUserInfo(from: mismatched).isEmpty)
+    }
+
+    func testMalformedActivityNotificationsCannotUseAnUnrelatedPushRoute() {
+        let id = UUID().uuidString
+        let path = "/activity/" + UUID().uuidString
+        for link in ["/activity", "/activity/abc", path + "?open=1", path + "#other",
+                     path + "/conversations/other", "/conversations/other"] {
+            let info = ["notificationId": id, "notificationType": "activity.updated", "url": link]
+            XCTAssertTrue(AppNotificationDelegate.normalizedUserInfo(from: info).isEmpty, link)
+        }
+        let payload = ["notificationId": id, "notificationType": "task.completed", "url": path]
+        for outer: [AnyHashable: Any] in [
+            ["data": payload], ["data": payload, "notificationType": "activity.updated"],
+            ["notificationId": id, "url": path, "data": ["url": "/conversations/other"]],
+            ["data": ["notificationId": id, "url": path]]
+        ] {
+            XCTAssertTrue(AppNotificationDelegate.normalizedUserInfo(from: outer).isEmpty)
+        }
+    }
+
+    func testAssignmentInboxRequiresConsistentActionAndTarget() {
+        let site = URL(string: "https://owner.example")
+        let assignment = UUID().uuidString
+        func notice(_ type: String = "activity.updated", _ action: String = "open_activity",
+                    archived: Bool = false, detail: String? = nil, invalidID: Bool = false,
+                    missingTarget: Bool = false) -> AppNotification {
+            AppNotification(id: invalidID ? "../" : UUID().uuidString, userId: "owner", type: type, title: "", preview: "", body: nil,
+                read: false, archived: archived, priority: "normal",
+                action: .init(type: action, targetId: missingTarget ? nil : assignment, href: "/activity/" + assignment, label: nil,
+                              data: ["assignmentId": .string(detail ?? assignment)]),
+                sourceType: nil, sourceId: nil, metadata: nil, createdAt: "", updatedAt: "", readAt: nil, archivedAt: nil)
+        }
+        XCTAssertEqual(AppRouter.activityTarget(notice(), frontend: site)?.id, assignment)
+        XCTAssertNil(AppRouter.activityTarget(notice("insight.available"), frontend: site))
+        XCTAssertNil(AppRouter.activityTarget(notice("activity.updated", "open_conversation"), frontend: site))
+        XCTAssertNil(AppRouter.activityTarget(notice(archived: true), frontend: site))
+        XCTAssertNil(AppRouter.activityTarget(notice(invalidID: true), frontend: site))
+        XCTAssertNil(AppRouter.activityTarget(notice(missingTarget: true), frontend: site))
+        XCTAssertNil(AppRouter.activityTarget(notice(detail: UUID().uuidString), frontend: site))
+    }
+
+    @MainActor private func activityAPI() -> ActivityClient {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubDeviceURLProtocol.self]
+        return GaiaClient(endpoint: URL(string: "https://review.example.test/api/v1")!,
+                          session: URLSession(configuration: config)) { _ in "fixture" }.activity
+    }
+
+    private static func snapshot(_ revision: Int, completed: Int = 0) -> Data {
+        Data(#"""
+        {"revision":\#(revision),"asOf":"2026-12-31T23:59:59Z","partial":[],"total":0,"items":[],
+         "alerts":"inbox","learning":false,"routines":[],"lessons":[],"suggestions":[],
+         "goals":[{"id":"70d95451-26d8-4f1a-a0b4-3c9011803041","title":"Meeting",
+                   "milestones":["Check notes","Send agenda"],"completed":\#(completed),
+                   "status":"active","assignmentIds":[]}]}
+        """#.utf8)
+    }
+
+    @MainActor func testActivityPollInvalidatesEarlierConfirmationWithoutWriting() async throws {
+        let reads = RequestCounter()
+        let writes = RequestCounter()
+        defer { StubDeviceURLProtocol.handler = nil }
+        StubDeviceURLProtocol.handler = { request in
+            if request.httpMethod == "POST" { writes.increment() }
+            reads.increment()
+            return (200, Self.snapshot(reads.value, completed: reads.value == 1 ? 0 : 1))
+        }
+        let model = ActivityContinuityModel(api: activityAPI())
+        await model.load()
+        let before = try XCTUnwrap(model.state)
+        let goal = try XCTUnwrap(before.briefing.goals.first)
+        await model.load()
+        XCTAssertEqual(model.state?.briefing.goals.first?.completed, 1)
+        let result = await model.save(.goal(.advance, id: goal.id), on: before)
+        XCTAssertNil(result)
+        XCTAssertNotNil(model.issue)
+        XCTAssertEqual(writes.value, 0)
+    }
+
+    @MainActor func testScopeChangeDuringConflictCannotRestoreOldStateOrRepeatTheWrite() async throws {
+        let blocked = expectation(description: "Conflict reload started")
+        let resume = DispatchSemaphore(value: 0)
+        let writes = RequestCounter()
+        let project = InsightScope(projectId: UUID().uuidString)
+        defer { StubDeviceURLProtocol.handler = nil }
+        StubDeviceURLProtocol.handler = { request in
+            if request.httpMethod == "POST" {
+                writes.increment()
+                return (409, Data())
+            }
+            if request.url?.query != nil { return (200, Self.snapshot(1)) }
+            if writes.value > 0 {
+                blocked.fulfill()
+                XCTAssertEqual(resume.wait(timeout: .now() + 8), .success)
+                return (200, Self.snapshot(2, completed: 1))
+            }
+            return (200, Self.snapshot(1))
+        }
+        let model = ActivityContinuityModel(api: activityAPI())
+        await model.load()
+        let personal = try XCTUnwrap(model.state)
+        let write = Task { await model.save(.seen, on: personal) }
+        await fulfillment(of: [blocked], timeout: 4)
+        model.page = .objectives
+        await model.load(project)
+        XCTAssertNil(model.state)
+        XCTAssertNil(model.page)
+        resume.signal()
+        let result = await write.value
+        XCTAssertNil(result)
+        for _ in 0..<100 where model.state == nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(model.state?.scope, project)
+        XCTAssertNil(model.issue)
+        XCTAssertTrue(model.canEdit)
+        let stale = await model.save(.seen, on: personal)
+        XCTAssertNil(stale)
+        XCTAssertEqual(writes.value, 1)
+    }
+
+    @MainActor func testActivityAndNotificationTapsExpireWhenOnlyTheAPIChanges() throws {
+        let previous = UserDefaults.standard.data(forKey: ServerProfile.storageKey)
+        defer { UserDefaults.standard.set(previous, forKey: ServerProfile.storageKey) }
+        let root = try XCTUnwrap(URL(string: "https://review.example.test"))
+        try ServerProfile(issuer: root, frontend: root, api: root.appending(path: "api/v1")).save()
+        let route = try XCTUnwrap(AppRouter.activityDestination("/activity/" + UUID().uuidString, frontend: root))
+        let model = ActivityContinuityModel(api: activityAPI())
+        let detail = DelegationReviewModel(UUID().uuidString, api: activityAPI())
+        XCTAssertTrue(model.current && detail.current && route.isCurrent)
+        try ServerProfile(issuer: root, frontend: root, api: root.appending(path: "api/v2")).save()
+        XCTAssertFalse(model.current)
+        XCTAssertFalse(detail.current)
+        XCTAssertFalse(route.isCurrent)
+    }
+
+    func testColdActivityTapCanOnlyBeConsumedOnce() throws {
+        let relay = InsightPushHandoff()
+        let data = [PushNotificationManager.notificationURLUserInfoKey: "/activity/plan-3",
+                    PushNotificationManager.notificationIdUserInfoKey: "notice-2"]
+        let start = ContinuousClock.now
+        let front = URL(string: "https://owner.example")
+        let key = try XCTUnwrap(relay.capture(data, frontend: front, now: start))
+        let tap = try XCTUnwrap(relay.take(key, now: start.advanced(by: .seconds(1))))
+        XCTAssertTrue(tap.activity)
+        XCTAssertEqual(tap.id, "plan-3")
+        XCTAssertEqual(tap.pushNotificationID, "notice-2")
+        XCTAssertNil(relay.take(key))
+        XCTAssertNotNil(relay.capture(data, frontend: front, now: start))
+        XCTAssertNil(relay.take(now: start.advanced(by: .seconds(121))))
     }
 }
 
@@ -2070,6 +2387,109 @@ final class ConnectedDeviceHTTPTests: ConfiguredServerTestCase {
                 XCTAssertTrue(store.notice?.contains("before generating again") == true)
             }
             if status == 400 { XCTAssertFalse(store.notice?.contains("before generating again") == true) }
+        }
+    }
+
+    @MainActor
+    func testMusicInstrumentalImportAndUploadPreserveTheSavedAudioID() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        do {
+            let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: false))
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 64_000))
+            buffer.frameLength = buffer.frameCapacity
+            let samples = try XCTUnwrap(buffer.int16ChannelData?[0])
+            samples.initialize(repeating: 0, count: Int(buffer.frameLength))
+            let file = try AVAudioFile(forWriting: url, settings: format.settings, commonFormat: .pcmFormatInt16, interleaved: false)
+            try file.write(from: buffer)
+        }
+
+        let clip = try await ChatMediaAttachment.read(url, kind: .audio, uploadLimit: 1_000_000)
+        XCTAssertEqual(clip.mimeType, "audio/wav")
+        XCTAssertEqual(try XCTUnwrap(clip.durationSeconds), 4, accuracy: 0.05)
+        XCTAssertTrue(clip.data.isEmpty)
+        let prepared = try await clip.preparedUpload(maximumBytes: 1_000_000)
+        let requests = RequestCounter()
+        StubDeviceURLProtocol.handler = { request in
+            requests.increment()
+            switch request.url?.path {
+            case "/api/v1/media/uploads":
+                XCTAssertEqual(request.httpMethod, "POST")
+                return (200, Data(#"{"uploadId":"instrumental","missingParts":[0]}"#.utf8))
+            case "/api/v1/media/uploads/instrumental/parts/0":
+                XCTAssertEqual(request.httpMethod, "PUT")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/octet-stream")
+                return (204, Data())
+            case "/api/v1/media/uploads/instrumental/complete":
+                return (200, Data(#"{"id":"clip","type":"audio","mimeType":"audio/wav","origin":"uploaded","createdAt":"2026-12-14T12:00:00Z","duration":4}"#.utf8))
+            default:
+                XCTFail("Unexpected media upload route")
+                throw URLError(.unsupportedURL)
+            }
+        }
+        let service = MediaLibraryService(apiClient: client())
+        let saved = try await service.uploadMedia(prepared, partBytes: 1_000_000)
+        XCTAssertEqual(requests.value, 3)
+        XCTAssertEqual(saved.id, "clip")
+        XCTAssertFalse(saved.isGeneratedMusic)
+    }
+
+    @MainActor
+    func testAbsentMusicCatalogIsOptionalButOutagesAreRetryable() async throws {
+        let service = MediaLibraryService(apiClient: client())
+        for status in [200, 404, 405, 403, 503] {
+            StubDeviceURLProtocol.handler = { request in
+                XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertEqual(request.url?.path, "/api/v1/music/models")
+                XCTAssertNil(request.url?.query)
+                if status == 200 { return (status, Data(#"{"models":[],"defaultModel":""}"#.utf8)) }
+                return (status, Data(#"{"error":"Music models unavailable"}"#.utf8))
+            }
+            do {
+                let models = try await service.availableMusicModels()
+                XCTAssertTrue([200, 404, 405].contains(status))
+                XCTAssertTrue(models.isEmpty)
+            } catch {
+                XCTAssertTrue([403, 503].contains(status))
+            }
+        }
+    }
+
+    @MainActor
+    func testMusicDeliveryReportsSaveAndUncertaintyWithoutRetriesOrVideoNotifications() async {
+        let service = MediaLibraryService(apiClient: client())
+        let store = service.renders
+        let replies = [
+            (200, #"{"media":[{"id":"song","type":"audio","createdAt":"2026-12-14T12:00:00Z","origin":"generated"}],"completionNotified":false}"#),
+            (200, #"{"media":[{"id":"movie","type":"video","createdAt":"2026-12-14T12:00:00Z","origin":"generated"}]}"#),
+            (502, #"{"error":"Unable to generate music","code":"music_generation_failed"}"#),
+            (504, #"{"error":"Gateway timed out"}"#),
+            (0, "")
+        ]
+        for (status, body) in replies {
+            let requests = RequestCounter()
+            StubDeviceURLProtocol.handler = { request in
+                requests.increment()
+                XCTAssertEqual(request.url?.path, "/api/v1/music")
+                XCTAssertEqual(request.url?.query, "delivery=library")
+                if status == 0 { throw URLError(.networkConnectionLost) }
+                return (status, Data(body.utf8))
+            }
+            let id = store.startMusic(.init(model: "fixture/song", prompt: "Test track", format: "wav"))
+            XCTAssertEqual(store.pending.first?.isMusic, true)
+            await store.waitForCompletion(id)
+            XCTAssertEqual(requests.value, 1)
+            XCTAssertTrue(store.pending.isEmpty)
+            if body.contains("song") {
+                XCTAssertEqual(store.lastSaved?.id, "song")
+                XCTAssertTrue(store.notice?.contains("notification could not be delivered") == true)
+            } else {
+                XCTAssertNil(store.lastSaved)
+                XCTAssertEqual(store.notice?.contains("before generating again"), status != 502)
+            }
+            store.clearNotice()
+            XCTAssertNil(store.notice)
+            XCTAssertNil(store.lastSaved)
         }
     }
 

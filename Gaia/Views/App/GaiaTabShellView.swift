@@ -1,6 +1,10 @@
 import GaiaSDK
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var libraryRouter: AppRouter?
+}
+
 enum GaiaAppTab: String, CaseIterable, Identifiable {
     case home
     case chats
@@ -78,6 +82,9 @@ struct GaiaTabShellView: View {
         case projectFolder(String)
         case projectChat(String, authority: UUID)
         case tasks
+        case task(String)
+        case activity(AppRouter.PrivateDestination?)
+        case activityGoals(InsightScope, String)
         case watcherCheck(id: String, checkId: String)
         case watchers(id: String? = nil, notificationRequest: UUID? = nil)
         case workflows(AppRouter.WorkflowDestination?)
@@ -99,6 +106,9 @@ struct GaiaTabShellView: View {
     @EnvironmentObject private var appRouter: AppRouter
     @ObservedObject private var layerEditors = LayerEditorRegistry.shared
     @State private var windowID = UUID()
+    @Environment(\.scenePhase) private var phase
+    @State private var activitySummary: ActivitySummary?
+    @State private var activityAvailable = false
     @State private var selectedTab: GaiaAppTab = .home
     @State private var homePath: [HomeRoute] = []
     @State private var chatsPath: [ChatsRoute] = []
@@ -151,6 +161,7 @@ struct GaiaTabShellView: View {
                 }
             }
             .environment(\.layerEditorWindow, windowID)
+            .environment(\.libraryRouter, appRouter)
             .onAppear {
                 handlePendingConversationNavigation()
                 handlePendingVoiceCallNavigation()
@@ -182,6 +193,12 @@ struct GaiaTabShellView: View {
                     createPath = [.libraryNotification(destination)]
                     appRouter.libraryRequest = nil
                 }
+            }
+            .task(id: editingLayers ? nil : appRouter.activityRequest) {
+                await openPendingActivity()
+            }
+            .task(id: ActivityInvalidation(phase, appSession)) {
+                await refreshActivitySummary()
             }
             .task(id: editingLayers ? nil : appRouter.insightRequest) {
                 await openPendingInsight()
@@ -276,6 +293,12 @@ struct GaiaTabShellView: View {
         NavigationStack(path: $homePath) {
             HomeView(
                 services: services,
+                activity: activitySummary,
+                onOpenActivity: {
+                    selectedTab = .more
+                    preferredCompactColumn = .detail
+                    morePath = [.activity(nil)]
+                },
                 onOpenNewChat: {
                     homePath = [.newChat(opensCamera: false)]
                 },
@@ -407,6 +430,8 @@ struct GaiaTabShellView: View {
     private var moreNavigation: some View {
         NavigationStack(path: $morePath) {
             GaiaMoreView(
+                activityAvailable: activityAvailable,
+                needsYou: activitySummary?.needsYou ?? 0,
                 unreadNotificationCount: unreadNotificationCount,
                 isSessionConnected: isSessionConnected,
                 onOpenRoute: { route in
@@ -427,6 +452,13 @@ struct GaiaTabShellView: View {
                         .id(OAuthCredentialState.shared.currentAuthority)
                 case .watchers(let id, _):
                     WatchersView(service: services.watchersService, tools: services.toolService, devices: services.connectedDeviceService, initialID: id)
+                case .task(let id):
+                    ScheduledTasksView(services: services, taskID: id)
+                case .activityGoals(let scope, let label):
+                    InsightContinuityView(services: services, scope: scope, destination: label)
+                case .activity(let destination):
+                    ActivityView(services: services, destination: destination)
+                        .id(destination?.request)
                 case .insights(let destination):
                     InsightsView(services: services, destination: destination)
                         .id(destination?.request)
@@ -467,6 +499,52 @@ struct GaiaTabShellView: View {
 
     private var isSessionConnected: Bool {
         appSession.isSessionConnected
+    }
+
+    private func refreshActivitySummary() async {
+        guard phase == .active else { activitySummary = nil; return }
+        do {
+            try await Task.sleep(for: .milliseconds(200))
+            if !activityAvailable {
+                let capabilities = try await services.activity.capabilities()
+                try Task.checkCancellation()
+                guard capabilities.enabled else { activitySummary = nil; return }
+                activityAvailable = true
+            }
+            let value = try await services.activity.summary()
+            try Task.checkCancellation()
+            activitySummary = value
+        } catch {
+            guard !Task.isCancelled else { return }
+            activitySummary = nil
+            if ActivityProblem.denied(error) { activityAvailable = false }
+        }
+    }
+
+    private func openPendingActivity() async {
+        guard !editingLayers, let destination = appRouter.activityRequest else { return }
+        defer {
+            if !Task.isCancelled, appRouter.activityRequest == destination { appRouter.activityRequest = nil }
+        }
+        guard destination.isCurrent else { return }
+        if let noticeID = destination.pushNotificationID ?? destination.inboxNotificationID {
+            let records: [AppNotification]
+            if destination.pushNotificationID != nil {
+                guard let page = try? await services.notificationService.listNotifications(limit: 100) else { return }
+                records = page.notifications
+            } else {
+                records = appSession.notifications
+            }
+            guard !Task.isCancelled, destination.isCurrent, appRouter.activityRequest == destination,
+                  let notification = records.first(where: { $0.id == noticeID }),
+                  let verified = AppRouter.activityTarget(notification, frontend: ServerProfile.current?.frontend),
+                  verified.id == destination.id else { return }
+            if !notification.read { await appSession.markNotificationRead(noticeID) }
+        }
+        guard !Task.isCancelled, destination.isCurrent, appRouter.activityRequest == destination else { return }
+        selectedTab = .more
+        preferredCompactColumn = .detail
+        morePath = [.activity(destination)]
     }
 
     private func openPendingInsight() async {
@@ -678,6 +756,8 @@ private struct CreateHubView: View {
 }
 
 private struct GaiaMoreView: View {
+    let activityAvailable: Bool
+    let needsYou: Int
     let unreadNotificationCount: Int
     let isSessionConnected: Bool
     let onOpenRoute: (GaiaTabShellView.MoreRoute) -> Void
@@ -697,6 +777,15 @@ private struct GaiaMoreView: View {
                     tint: Color.gaiaAccentBlue
                 ) {
                     onOpenRoute(.tasks)
+                }
+
+                if activityAvailable {
+                    MoreRow(title: "Activity", subtitle: "Work GAIA is doing for you",
+                            systemImage: "list.bullet.rectangle", tint: Color.gaiaAccentBlue) {
+                        onOpenRoute(.activity(nil))
+                    }
+                    .badge(needsYou)
+                    .accessibilityIdentifier("navigation.activity")
                 }
 
                 MoreRow(title: "Insights", subtitle: "Your private inbox and briefing", systemImage: "lightbulb", tint: Color.gaiaAccentBlue) {

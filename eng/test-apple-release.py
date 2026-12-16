@@ -44,6 +44,12 @@ class ReleaseRehearsal(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
         return result.stdout + result.stderr
 
+    def test_push_does_not_recreate_unreviewed_branches(self):
+        self.git("switch", "-qc", "develop")
+        self.git("commit", "--allow-empty", "-qm", "Development build")
+        self.assertEqual(self.plan("develop", "--source", "", "--head", ""),
+                         self.plan("develop", "--source=--invalid-option", "--head", "HEAD"))
+
     def test_first_release_without_develop_or_platform_tags(self):
         self.git("tag", "-d", "apple-v1.0.0")
         self.git("switch", "-qc", "release/1.0.0")
@@ -51,6 +57,10 @@ class ReleaseRehearsal(unittest.TestCase):
         head = self.git("rev-parse", "HEAD")
         self.git("switch", "-q", "main")
         self.git("merge", "--no-ff", "-qm", "Merge pull request #2 from fixture/release/1.0.0", head)
+        self.assertIn("Expected a merge commit", self.plan(
+            "main", "--source=--invalid-option", "--head", head, succeeds=False))
+        self.assertIn("Expected a merge commit", self.plan(
+            "main", "--source", "release/1.0.0", "--head=--invalid-option", succeeds=False))
         arguments = ("--source", "release/1.0.0", "--head", head)
         self.assertIn("platform_version=1.0.0", self.plan("main", *arguments))
         sdk = (self.repo / "SDK_VERSION").read_text().strip()

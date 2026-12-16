@@ -28,7 +28,7 @@ struct InsightsView: View {
         }
         .privacySensitive()
         .navigationTitle("Insights")
-        .navigationDestination(isPresented: $configuring) { InsightPreferencesView(services: services) }
+        .navigationDestination(isPresented: $configuring) { InsightPreferencesView(services: services, scope: model.query.scope) }
         .navigationDestination(isPresented: $continuity) {
             InsightContinuityView(services: services, scope: model.query.scope, destination: model.destinationName)
         }

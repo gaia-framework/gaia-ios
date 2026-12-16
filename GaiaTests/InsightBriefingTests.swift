@@ -181,12 +181,22 @@ private final class BriefingAudioProbe: @unchecked Sendable {
     private let lock = NSLock()
     private let complete: XCTestExpectation
     private var audible = false
+    private var ended = false
     init(_ complete: XCTestExpectation) { self.complete = complete }
     var hasSpeech: Bool { lock.withLock { audible } }
 
     func collect(_ buffer: AVAudioBuffer) {
         guard let pcm = buffer as? AVAudioPCMBuffer else { return }
-        guard pcm.frameLength > 0 else { complete.fulfill(); return }
+        guard pcm.frameLength > 0 else {
+            // Some voices deliver more than one terminal buffer per utterance.
+            let first = lock.withLock {
+                guard !ended else { return false }
+                ended = true
+                return true
+            }
+            if first { complete.fulfill() }
+            return
+        }
         if let data = pcm.floatChannelData?[0] {
             let samples = UnsafeBufferPointer(start: data, count: Int(pcm.frameLength))
             if samples.contains(where: { abs($0) > 0.001 }) { lock.withLock { audible = true } }

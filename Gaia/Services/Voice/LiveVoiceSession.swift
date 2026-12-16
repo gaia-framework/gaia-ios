@@ -14,6 +14,20 @@ protocol VoiceConversationServing {
 
 extension ConversationService: VoiceConversationServing {}
 
+/// The backend enforces destination and Fresh policies for default tool catalogs.
+/// Never include personal Activity tools explicitly in an unverified or Fresh call.
+enum ActivityCallPolicy {
+    private static let privateTools: Set<String> = [
+        "list_activity", "get_delegation", "propose_delegation", "control_tracking",
+        "request_delegation_change", "explain_outcome", "get_briefing", "plan_next_steps", "use_routine"
+    ]
+
+    static func selected(_ names: [String]?, fresh: Bool?) -> [String]? {
+        guard fresh != false else { return names }
+        return names?.filter { !privateTools.contains($0) }
+    }
+}
+
 struct VoiceCallConfiguration {
     let model: VoiceModel
     let voice: String
@@ -119,6 +133,7 @@ struct VoiceCallConfiguration {
                 guard permitted else { fail("Microphone permission is required. Enable it in Settings."); return }
                 let conversation = try await requested.resolveConversation(using: services.conversationService)
                 guard current(expected) else { return }
+                configuration?.toolNames = ActivityCallPolicy.selected(requested.toolNames, fresh: conversation.fresh)
                 state.conversationId = conversation.id
                 insightOffer.prepare(for: conversation)
                 try await connect(expected)

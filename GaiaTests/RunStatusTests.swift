@@ -233,14 +233,21 @@ final class RunStatusPresentationTests: XCTestCase {
         }
     }
 
-    func testHiddenToolKeepsRequiredApprovalAndGeneratedImagesVisible() throws {
+    func testHiddenToolKeepsRequiredApprovalAndGeneratedMediaVisible() throws {
         let approval = try JSONDecoder().decode(PendingRunApproval.self, from: Data(#"{"approvalRequestId":"approval","checkpointId":"checkpoint","summary":"Approve","status":"pending","createdAt":"2026-10-21T12:00:00Z","gatedToolCalls":[]}"#.utf8))
         let pending = MessageContentItem(type: "tool_invocation", text: nil, url: nil, functionName: "weather",
                                          status: "requires_approval", pendingApproval: approval)
         let images = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"images":[{"mediaId":"saved-image","mimeType":"image/png"}]}"#.utf8))
         let generated = MessageContentItem(type: "tool_invocation", text: nil, url: nil, functionName: "generate_image",
                                            status: "completed", displayResult: images)
-        for item in [pending, generated] {
+        let music = MessageContentItem(type: "tool_invocation", text: nil, url: nil, functionName: "generate_music",
+                                       status: "completed", displayResult: .object(["audio": .array([
+                                        .object(["type": .string("audio"), "mediaId": .string("song")])
+                                       ])]))
+        let noPlayer = ChatMessage(message: "", isUser: false, content: [music], runId: "run")
+        XCTAssertTrue(ChatContentVisibility.items(in: noPlayer, intermediate: false, reasoning: false,
+                                                  tools: false, audio: false).isEmpty)
+        for item in [pending, generated, music] {
             let message = ChatMessage(message: "", isUser: false, content: [item], runId: "run")
             XCTAssertTrue(ChatContentVisibility.isVisible(message, intermediate: false, reasoning: false, tools: false))
             XCTAssertEqual(ChatContentVisibility.items(in: message, intermediate: false, reasoning: false, tools: false), [item])

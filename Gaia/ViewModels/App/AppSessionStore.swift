@@ -13,6 +13,12 @@ final class AppSessionStore: ObservableObject {
     @Published private(set) var notifications: [AppNotification] = []
     @Published private(set) var unreadNotificationCount: Int = 0
     @Published private(set) var notificationPreferences: NotificationPreferences?
+    @Published private(set) var activityRefreshID = UUID()
+
+    func invalidateActivity() {
+        activityRefreshID = UUID()
+    }
+
     @Published private(set) var insightsRefreshID = UUID()
     @Published private(set) var insightReviewRefreshID = UUID()
     @Published private(set) var insightPolicyRefreshID = UUID()
@@ -771,6 +777,9 @@ final class AppSessionStore: ObservableObject {
         case "conversation.deleted":
             removeConversation(event.aggregateId)
             invalidateInsights()
+        case "activity.changed":
+            // The first rollout reuses the authenticated Insights cursor.
+            if event.family == "activity" || event.family == "insight" { invalidateActivity() }
         case "insight.changed":
             applyInsightChange(event, replayed: delivery.replayed)
         case "insight.available", "insight.updated", "insight.withdrawn":
@@ -781,6 +790,7 @@ final class AppSessionStore: ObservableObject {
             invalidateInsights()
         case "notification.created", "notification.updated":
             if let notification = UserEventPayloadMapper.notification(from: event) {
+                if notification.action?.type == "open_activity" { invalidateActivity() }
                 if notification.type.hasPrefix("insight.") { invalidateInsights() }
                 upsertNotification(notification)
             } else {
@@ -947,6 +957,15 @@ final class AppSessionStore: ObservableObject {
     }
 
     private func handlePushNotificationEvent(_ notification: Notification, markReadOnOpen: Bool) async {
+        if let url = notification.userInfo?[PushNotificationManager.notificationURLUserInfoKey] as? String,
+           AppRouter.isActivityLink(url) {
+            // The shell verifies the signed-in inbox and exact target before marking an Activity tap read.
+            guard !markReadOnOpen,
+                  AppRouter.activityDestination(url, frontend: ServerProfile.current?.frontend) != nil else { return }
+            invalidateActivity()
+            await refreshNotifications()
+            return
+        }
         if let url = notification.userInfo?[PushNotificationManager.notificationURLUserInfoKey] as? String,
            AppRouter.isInsightLink(url) {
             guard let target = AppRouter.insightDestination(url, frontend: ServerProfile.current?.frontend) else { return }
@@ -1231,6 +1250,8 @@ final class AppSessionStore: ObservableObject {
     }
 
     private func notification(_ notification: AppNotification, targetsConversationId targetConversationId: String) -> Bool {
+        guard !notification.type.hasPrefix("activity."), notification.action?.type != "open_activity",
+              notification.action?.href.map(AppRouter.isActivityLink) != true else { return false }
         if let action = notification.action {
             if action.type == "open_conversation", action.targetId == targetConversationId {
                 return true

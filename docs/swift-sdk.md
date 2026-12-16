@@ -12,6 +12,37 @@ On servers with Watchers enabled, use `gaia.watchers.list()` to load the current
 
 In the app, open a completed watcher and choose **Watch again** to review its settings. **Create watcher** starts a separate watcher with a quiet first check. The completed watcher retains its history.
 
+## Creating music
+
+Open **Media Library → Create music** (under **Add media** when space is limited). The option appears when the signed-in server lists a music model through `GET /api/v1/music/models`. An empty catalog or an older server without that route leaves music creation hidden. The existing `GET /api/v1/models` catalog stays unchanged. Choose an output format, describe the style and instrumentation, and add lyrics, time marks or a target length in the prompt. Tap **Generate** and follow progress in the library. **Stop waiting** stops local progress tracking. Generation may still complete.
+
+For Lyria 4, choose one instrumental MP3 or WAV from the library or tap **Upload instrumental** to save one. The app checks the catalog's file size and known duration limits. Tell the model whether to borrow the style or rearrange the clip. Vocals, humming and speech are unsuitable as references. To revise a generated song, open its details and tap **Edit music** when available. Edits can include vocals and save a new track. A song's saved audio can outlast its editing session.
+
+In chat, enable `generate_music` and ask a tool-capable model to create a track. Completed tool results play inline. Tap **View in Media Library** to open the song, edit it when supported or download the audio. To use a track as a style reference, attach one full instrumental MP3 or WAV without a listening range. **Attach audio file** appears only for models with audio input. A separate music generator does not give a chat model the ability to listen to attachments.
+
+```swift
+let models = try await gaia.media.musicModels()
+if let model = models.first, let format = model.capabilities.formats.first {
+    let request = MusicGenerationRequest(
+        model: model.id,
+        prompt: "A 60-second instrumental jazz waltz with piano and brushed drums.",
+        format: format
+    )
+    let result = try await gaia.media.generateLibraryMusic(request)
+    if let song = result.media.first, model.canEdit(song) {
+        let edit = MusicGenerationRequest(
+            model: model.id,
+            prompt: "Replace the piano with guitar from 0:10 through 0:25.",
+            format: format,
+            source: .edit(mediaId: song.id)
+        )
+        // Submit the edit only after the user confirms the new generation.
+    }
+}
+```
+
+For a reference, check `model.acceptsReference(item)` and pass `source: .reference(mediaId: item.id)`. The SDK sends a single GAIA media ID. Provider session details stay on the server. Library delivery can finish after a disconnect. Check the library and notifications before repeating any request with an uncertain outcome. Use `gaia.media.getMedia(id:)` for fresh playback access.
+
 ## Sending audio and video
 
 In either composer, use **+ → Attach audio file**, **Attach MP4**, or **Record audio**. Recording starts when microphone access is available. Tap **Stop recording** to listen before choosing **Attach recording**. Cancel discards the recording. Attachments upload when you send. An interrupted upload can be resumed by sending the draft again.
@@ -96,6 +127,123 @@ python3 scripts/generate-sdk-operations.py --check /path/to/gaia-framework/packa
 swift test
 bash scripts/test-swift-sdk-consumer.sh
 ```
+
+## Activity and delegated work
+
+Open **More → Activity** on a server with delegation enabled. **Now** groups decisions and work in progress. **Monitoring** shows standing checks and **History** shows previous outcomes. Pull to refresh after reconnecting. A partial response identifies unavailable sources. Empty results from an unavailable source cannot establish completion.
+
+Use the same signed-in client that owns the destination. API keys alone cannot read Activity. This example prepares a proposal for the owner to review.
+
+```swift
+let activity = gaia.activity
+let access = try await activity.capabilities()
+if access.permissions.contains(.track) {
+    let preview = try await activity.propose(.init(
+        objective: "Check the release notes",
+        permission: .track,
+        steps: ["Read the release notes", "Confirm the version"]
+    ))
+    // Present the objective, destination, permissions, expiry and steps before starting.
+    print(preview.item.status)
+}
+```
+
+Only send `activity.decide(.start, on: preview, requestID: UUID())` after an explicit start decision. Start and approval are separate. Check `assignment.commands` before each decision and `access.permitsApproval(step.kind)` before an approval. Refresh capabilities and assignment details after a conflict. After an interrupted save, check the latest record before continuing. Keep the request ID for that exact decision only. A verified reminder means the scheduler accepted the task. Check **Tasks** for delivery status.
+
+When execution is enabled, **Freeze changes** stops new approvals account-wide. Prior dispatches can finish. Monitoring, evidence checks and stop controls remain available. The SDK sends the reviewed policy revision with `activity.setFrozen(true, policy: access)`. Show a separate confirmation before unfreezing.
+
+On servers that permit **Allow one reminder**, a new Personal plan may end with exactly one private reminder. This mode uses `.selected` and requires `.authorize` instead of `.start`. Show the exact reminder, conditions and expiry before requesting authorization. After verification, the scheduler can accept this one reminder automatically. Pausing the plan or freezing changes revokes that grant. A resumed plan will need explicit review again.
+
+**Activity controls** shows changes used in the current UTC day. Use `activity.setLimits(ownerDailyLimit:contextAllowed:policy:)` with a fresh capability snapshot. An explicit nil restores the server limit. Zero suspends new changes. Turning off selected context also turns off one-time handoffs for your account.
+
+In Personal, `activity.appointments()` loads the next seven days from selected calendars on demand. Present the title and local time privately. Add only the returned label to the plan. The picker reports incomplete results if a calendar is unavailable. A moved appointment requires review.
+
+For independent verification steps, prefix a line with `after none: ` or specify prerequisites with `after 1,2: `. Only read checks and private preparations support these prefixes. List each earlier prerequisite just once. A check that uses a merge result must include that merge in its explicit dependencies. For example, `after 1,6: published org/repo v1.2.3 @1` waits for both the merge in step 1 and the publication in step 6.
+
+Under **Prepare privately**, use **Add a repository step** to request an exact version in a signed-in repository. When `access.resolverAvailable == true`, use `patch org/repo SHA packages/app @scope/sdk@1.2.3 lib@2.1.0` for workspace updates or omit the workspace for the root. Replace `SHA` with the full lowercase commit ID. The resolver supports up to six distinct packages in a supported npm, Yarn or pnpm project. Without that capability, request one root npm dependency. Preparation pins direct ranges to exact versions. Dependency lookups can disclose names and versions to the public npm registry. A prepared diff is private and never authorizes writing a branch.
+
+### Briefings and planning across assignments
+
+**More → Activity → Now** shows up to three updates for Personal or the selected project and assistant. The Activity picker uses `activity.destinations()` to load projects and assistants directly, even on servers without Insights. Choosing a destination grants no access to Insights. Opening the briefing leaves the shared checkpoint alone. **Mark reviewed** advances it through the time shown by the server. A decision can stay visible until you handle it. If any source was unavailable, refresh before marking the briefing reviewed.
+
+**Assignment alerts & learning** is also available in Insights under **Proactive Intelligence**. Each destination has its own settings. Choose the inbox alone, add decisions and problems, or include completed assignments. Push delivery depends on Insights notification settings and quiet hours. For a project, select its source in Insights and enable it under **Project alerts**. Named assistants use their own inbox only. To hear updates in eligible personal calls, enable **Offer updates during voice calls** and **Spoken briefings** under **Goals, situations & learning**. GAIA asks before reading details. Outcome learning uses future work after you opt in. Forget individual outcomes in **Routines & outcomes**. Turning learning off clears the learned outcomes and suggestions while keeping saved routines.
+
+Assignment pushes carry generic lock-screen text. An Activity tap is checked against a non-archived notification in the current signed-in inbox before the app marks it read or opens an assignment. GAIA ignores malformed Activity envelopes, conflicting notice or assignment identifiers, links to another server and expired handoffs. Switching deployment or account invalidates any pending tap. If the notification has dropped out of the most recent 100, open Activity directly. Opening an alert neither approves work nor marks the briefing reviewed.
+
+**Plan next steps** accepts an objective and optional steps. Review any dependencies, edit the draft and select **Create proposal for review**. The proposal opens in the same assignment detail screen as a manually entered plan. **Replan** on eligible past or paused work shows historical evidence and removed steps. Check unresolved effects before continuing. A draft from a saved routine also needs fresh review and permission.
+
+A refresh that changes the revision cancels an outstanding confirmation. If the server has already accepted a change from another device, the app reloads the latest state and asks you to review it. A stale confirmation never advances the next milestone. Before loading a replacement draft, copy any edits you want to keep. The app asks before discarding local edits.
+
+Use **Ongoing objectives** to track up to 50 milestones. An objective may span several assignments with separate expiry times. Confirm each milestone after reviewing the outcome. Pausing or deleting the objective does not stop its assignments.
+
+~~~swift
+let activity = gaia.activity
+let state = try await activity.continuity(in: .personal)
+let briefing = state.briefing
+// After the user chooses to plan, keep this destination and revision together.
+let preview = try await activity.updateContinuity(
+    .plan(.objective("Check release readiness", milestones: ["Check the build", "Review the notes"])),
+    on: state
+)
+if let draft = preview.briefing.plan {
+    // Present the draft, permission, explanation, preserved evidence and removed steps.
+    print(draft.permission)
+}
+~~~
+
+Ask before replacing an existing draft. After edits, send `activity.updateContinuity(.propose(planId: draft.id, title: title, steps: lines), on: preview)` and fetch `activity.detail(id)` using the returned `briefing.proposalId`. Start and approval remain separate. Re-read after a conflict or uncertain response. Do not retry the write automatically. Older servers can return 404 for this feature.
+
+Run `swift test --filter ActivityContinuityTests` for scope, checkpoint and proposal checks. With a fresh disposable loopback owner, supply `GAIA_INSIGHTS_FIXTURE_API`, `GAIA_INSIGHTS_FIXTURE_TOKEN` and `GAIA_CONTINUITY_SAVE=1` for the mutating lifecycle test. It starts two manual assignments, confirms steps and exercises opt-in learning and settings recovery. For the simulator, use `GAIA_CONTINUITY_UI=1`, `GAIA_ACTIVITY_UI_PORT` and `GAIA_ACTIVITY_FIXTURE_TOKEN` with `ActivityContinuityUITests`. The tests save preferences, an objective and a routine and include screenshots. Use an isolated owner without outstanding drafts. With a disposable loopback relay accepting the simulator placeholder credential, omit the token and add `GAIA_CONTINUITY_CONFLICT_UI=1` to exercise a competing milestone update from a second session. The conflict test creates its own objective and checks that a stale confirmation leaves the next milestone pending. For the combined picker check, set `GAIA_CONTINUITY_SCOPES_UI=1` with a project named Atlas launch and a named assistant called Coordinator. This check can run with Insights unavailable.
+
+The simulator test `LiveVoiceTests/testActivityBriefingVoiceInRegularAndFreshChats` is opt-in. Supply `GAIA_CONTINUITY_VOICE_PORT` for an isolated loopback relay. Its `/fixture` endpoint should follow the existing identity voice fixture format and add `expectedActivity`, a unique phrase found only in the private assignment title. Use a synthetic 24 kHz mono PCM16 question with no title in the question. Supply distinct fresh and regular conversations and forward `/live` using only the disposable owner session. The test requires an audible reply and checks for the phrase only in the regular conversation. This test uses provider capacity and does not verify a physical microphone or speaker.
+
+### Review a release
+
+For a coordinated release, reference the result of an earlier step by its one-based position. Each reference must point to the same repository. For example, after a pinned merge in step 1, add these steps in order.
+
+~~~text
+tag org/repo v1.2.3 @1
+draft-release org/repo v1.2.3 @1
+dispatch org/repo 123 v1.2.3 @1
+publish org/repo @3 v1.2.3 @1
+published org/repo v1.2.3 @1
+provenance org/repo @scope/sdk@1.2.3 latest @1
+~~~
+
+The tag, draft and workflow use the verified merge commit. Publication also requires the matching draft from step 3. To coordinate multiple repositories, add each repository’s own pinned merge and reference its step number. The **Use an earlier result** picker helps keep those references aligned. A publication workflow can deploy or publish packages. Review the selected workflow before authorizing it.
+
+The provenance check sends the package coordinates to public npm and compares its distribution tag and provenance with the repository and commit. An explicit full lowercase commit SHA can replace a merge reference in a provenance, published release, build or branch check.
+
+Set `DelegationDraft.changeLimit` to an integer from 0 through 16 to limit changes on a single assignment. Omit it to default to the planned action count. Zero allows checks only. A smaller cap pauses the plan before a change would exceed it. Review `assignment.changesUsed` alongside `assignment.changeLimit`. Owner daily limits still apply. The optional `capabilities.metrics` snapshot includes notification backlog, oldest wait, retries, duplicate changes prevented and assignment outcomes. Counts describe the signed-in account.
+
+With **Ask before changes**, present the next repository action and its exact parameters. Call `access.permitsApproval(step.kind)` and require `assignment.commands.contains(.approve)` before the user approves that action. `releaseActions` lists supported repository writes. Draft pull requests use the separate `drafts` capability.
+
+With **Authorize this release plan**, use `DelegationPermission.release` for a new explicit plan. Require `access.permitsRelease(proposal)` and `proposal.commands.contains(.authorize)`. Present every check and action in order, including repository, full IDs, versions, expiry, effects and complete proposed changes. After a distinct confirmation send `activity.decide(.authorize, on: proposal, requestID: UUID())`. This permits those exact changes once, as checks pass. A pause or freeze can require separate approval of remaining actions. A changed revision requires a new review.
+
+The app supports release branches, applying a prior prepared diff on a new branch, draft PRs, pinned merges, publishing GitHub drafts, dispatch at a tag, and bounded workflow reruns when enabled. Tap **Plan a new branch** on a completed private patch to prefill a new plan in the same destination. Edit the proposed `gaia/` branch and review the pinned assignment ID, one-based step number and diff. This shortcut always asks before making changes. If draft PRs are available, opt in and enter the existing target branch. The second step requires its own approval after verification of the new branch. A missing or oversized proposed diff blocks authorization. Keep `step.verifiedPatch` for verified preparation and `step.proposedPatch` for the exact write under review. Copy or export only on request. The clipboard stays on this device and expires after two minutes.
+
+While a repository change is running, the iOS detail screen briefly refreshes the server state using read-only requests. It shows any returned GitHub reference separately from the verification status. A returned reference alone does not prove that a change succeeded. If confirmation is lost, refresh the assignment before taking another action. Do not automatically send another approval.
+
+Show daily read-only follow-up checks and feedback only when advertised by `assignment.commands`. The daily check expires with the assignment. Stopping follow-up checks leaves previous effects in place. Feedback records the owner’s assessment without triggering further actions. Offer **Acknowledge reminder** only when the server has verified delivery and included the acknowledgment command.
+
+When context is enabled, open a plan to discuss its status in a new regular chat or create a one-use handoff code. Enter the code in Activity on another device signed in to the same account. Keep the first screen open until the handoff completes. Fresh chats and calls exclude persistent delegation.
+
+In an eligible regular chat or voice call, `control_tracking` supports explicit requests to start, pause, resume or stop a read-only tracking assignment. The server checks the assignment ID, revision, scope and permission. It cannot approve changes. On the History tab, request older work with `activity.list(.history, after: page.nextCursor)` only when a cursor is present. Retain the opaque cursor for retries and prefer the latest revision when pages overlap.
+
+On iOS, choose **GAIA** in the Share Sheet for a GitHub pull request or release link. Review the sanitized path in **GAIA Activity** and tap **Copy for one minute**. This replaces the device clipboard and disables cross-device clipboard transfer for the item. Open **Activity → +**, choose the destination, and use **Add a GitHub link → Paste → Preview check**. Only this preview sends the reference to the server. The extension has no account credentials. If the link expires, share it again.
+
+For device builds, sign the `GaiaActivityShare` extension with your team and the app bundle ID plus `.activityshare`. The extension needs no shared Keychain access or App Group.
+
+Run `swift test --filter ActivityTests` for contract checks. The live paths require an isolated test account and a disposable local service. The tests create and stop plans. Reminder cases create synthetic scheduled tasks and cancel them after verification. The optional discussion case sends a synthetic chat to the configured model. Supply inputs through a local test environment and keep credentials out of project files and logs.
+
+| Test input | Purpose |
+| --- | --- |
+| `GAIA_ACTIVITY_FIXTURE_API`, `GAIA_ACTIVITY_FIXTURE_TOKEN` | An HTTP loopback API at `127.0.0.1` with an explicit port and `/api/v1` path, and the test owner's short-lived bearer token. |
+| `GAIA_ACTIVITY_CONTEXT=1` | Include one-use selection, revocation and plan replacement. |
+| `GAIA_ACTIVITY_REMINDER=1`, `GAIA_ACTIVITY_SELECTED=1` | Exercise individual reminder approval and conditional authorization respectively. |
+| `GAIA_ACTIVITY_DISCUSSION_MODEL` | Run the single-reference discussion test with a supported model ID. |
+| `GAIA_ACTIVITY_UI_PORT` | Debug simulator test target for the owner lifecycle. Supply the fixture token above. |
+| `GAIA_ACTIVITY_SHARE_TEST=1` | Include the system Share Sheet test on a disposable simulator. This overwrites the simulator clipboard. |
 
 ## Proactive Intelligence
 

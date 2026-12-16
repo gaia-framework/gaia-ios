@@ -155,7 +155,8 @@ import Foundation
                 let request = try services.voiceService.makeWebSocketRequest(model: model, conversationId: conversation.id)
                 realtimeConversationId = conversation.id
                 legacy.connect(with: request, configuration: RealtimeSessionClientConfiguration(instructions: instructions,
-                    toolNames: toolNames, voice: voice, model: model.providerModel), chatEventHandlers: handlers)
+                    toolNames: ActivityCallPolicy.selected(toolNames, fresh: conversation.fresh),
+                    voice: voice, model: model.providerModel), chatEventHandlers: handlers)
             } catch { if generation == expected && !Task.isCancelled { preparationError = true } }
         }
     }

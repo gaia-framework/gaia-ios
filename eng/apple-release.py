@@ -115,7 +115,7 @@ def platform_version(branch, sha, source=None, head=None):
                  "+refs/remotes/origin/*:refs/remotes/origin/*")
         isolated("switch", "-q", "-C", branch, sha)
         if source and head:
-            isolated("branch", source, head)
+            isolated("branch", "--", source, head)
         for name in ("main", "develop"):
             ref = f"refs/remotes/origin/{name}"
             if name != branch and isolated("for-each-ref", "--format=%(objectname)", ref):
@@ -140,7 +140,10 @@ def plan(args):
         parents = git("show", "-s", "--format=%P", sha).split()
         if len(parents) != 2 or parents[1] != args.head or not re.fullmatch(r"(release|hotfix)/" + VERSION, args.source):
             raise ValueError("Expected a merge commit with the reviewed release or hotfix head as second parent.")
-    version = platform_version(branch, sha, args.source, args.head)
+        version = platform_version(branch, sha, args.source, parents[1])
+    else:
+        # Push builds have no reviewed PR. Only recreate a validated merge parent.
+        version = platform_version(branch, sha)
     if branch == "develop":
         if not re.fullmatch(VERSION + r"-alpha\.[0-9]+", version):
             raise ValueError(f"Unexpected develop version {version}.")

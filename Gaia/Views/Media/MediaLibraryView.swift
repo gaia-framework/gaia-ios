@@ -5,6 +5,7 @@ import AVKit
 
 extension MediaItem {
     var libraryTitle: String {
+        if let songTitle { return songTitle }
         let candidates = origin == .generated ? [prompt, fileName] : [fileName, prompt]
         for candidate in candidates {
             if let title = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
@@ -27,6 +28,7 @@ private struct MediaSharePreviewItem: Identifiable {
 }
 
 struct MediaLibraryView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @ScaledMetric(relativeTo: .body) private var compactTileWidth: CGFloat = 148
@@ -56,19 +58,21 @@ struct MediaLibraryView: View {
     @ObservedObject private var renders: MediaRenderStore
     @State private var imageModels: [GenerationModel] = []
     @State private var videoModels: [GenerationModel] = []
+    @State private var musicModels: [MusicGenerationModel] = []
     @State private var composer: LibraryAction?
-    @State private var pendingVideo: MediaItem?
+    @State private var pendingComposer: LibraryAction?
     @State private var savedMediaChanged = false
     @State private var modelRequest = UUID()
     @State private var catalogError: String?
     private enum LibraryAction: Identifiable {
-        case upload, image, video(MediaItem?)
+        case upload, image, video(MediaItem?), music(MediaItem?)
 
         var id: String {
             switch self {
             case .upload: "upload"
             case .image: "image"
             case .video(let seed): "video-" + (seed?.id ?? "")
+            case .music(let seed): "music-" + (seed?.id ?? "")
             }
         }
     }
@@ -163,6 +167,10 @@ struct MediaLibraryView: View {
                 LibraryImageUpload(service: services.mediaLibraryService) { _ in savedMediaChanged = true }
             case .image:
                 MediaGenerationComposer(kind: .image, models: imageModels, services: services) { _ in savedMediaChanged = true }
+            case .music(let seed):
+                MusicGenerationComposer(models: musicModels, services: services, initialItem: seed) {
+                    savedMediaChanged = true
+                }
             case .video(let seed):
                 MediaGenerationComposer(kind: .video, models: videoModels, services: services, initialImage: seed) { _ in
                     savedMediaChanged = true
@@ -170,9 +178,9 @@ struct MediaLibraryView: View {
             }
         }
         .sheet(item: $selectedItem, onDismiss: {
-            if let pendingVideo {
-                self.pendingVideo = nil
-                composer = .video(pendingVideo)
+            if let pendingComposer {
+                self.pendingComposer = nil
+                composer = pendingComposer
                 return
             }
             imageEditDraft = pendingImageEdit
@@ -197,9 +205,10 @@ struct MediaLibraryView: View {
                 imageService: services.mediaLibraryService,
                 supportsLayerEditor: item.type == .image && !item.isGIF && imageModels.contains { $0.id == item.generationModel && $0.capabilities?.supportsLayerEditor == true },
                 onUseInVideo: VideoReferencePlan.canUseInVideo(item, models: videoModels) ? {
-                    pendingVideo = item
+                    pendingComposer = .video(item)
                     selectedItem = nil
                 } : nil,
+                musicAction: musicAction(for: item),
                 onUseForEdit: {
                     guard item.type == .image else { return }
                     pendingImageEdit = SavedImageReference(mediaId: item.id, url: item.temporaryUrl, fileName: item.fileName,
@@ -217,6 +226,17 @@ struct MediaLibraryView: View {
             }
         } message: {
             Text(viewModel.errorMessage ?? "An unknown media error occurred.")
+        }
+    }
+
+    private func musicAction(for item: MediaItem) -> MediaActionItem? {
+        let editable = musicModels.contains { $0.canEdit(item) }
+        guard editable || musicModels.contains(where: { $0.acceptsReference(item) }) else { return nil }
+
+        return MediaActionItem(title: editable ? "Edit music" : "Use in music", systemImage: "music.note",
+                               role: nil, isLoading: false) {
+            pendingComposer = .music(item)
+            selectedItem = nil
         }
     }
 
@@ -240,6 +260,13 @@ struct MediaLibraryView: View {
                             .controlSize(.large)
                         HStack { creationButtons(compact: true) }
                             .font(.subheadline.weight(.medium))
+                        if !typeSize.isAccessibilitySize && !imageModels.isEmpty && !videoModels.isEmpty && !musicModels.isEmpty {
+                            LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 8) {
+                                creationButtons(compact: false)
+                                    .labelStyle(CreationLabelStyle())
+                                    .font(.subheadline.weight(.medium))
+                            }
+                        }
                         Menu("Add media", systemImage: "plus") {
                             creationButtons(compact: false)
                         }
@@ -256,19 +283,66 @@ struct MediaLibraryView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 10) {
                         ProgressView().accessibilityHidden(true)
-                        Text("Generating video").font(.subheadline.weight(.semibold))
+                        Text(render.isMusic ? "Generating music" : "Generating video").font(.subheadline.weight(.semibold))
                         Spacer(minLength: 0)
                     }
                     Text(render.prompt).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                     Button("Stop waiting") { renders.cancel(render.id) }
-                        .accessibilityHint("The video may still finish and appear in your library.")
+                        .accessibilityHint("The result may still appear in your library.")
                 }
                 .accessibilityElement(children: .contain)
             }
-            if let notice = renders.notice { Text(notice).font(.subheadline).accessibilityAddTraits(.updatesFrequently) }
-            if let saved = renders.lastSaved {
-                Button("View generated video", systemImage: "play.rectangle") { selectedItem = saved }
+            if let notice = renders.notice {
+                renderNotice(notice)
             }
+        }
+    }
+
+    private func renderNotice(_ notice: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: renders.lastSaved == nil ? "info.circle" : "checkmark.circle.fill")
+                .foregroundStyle(.tint)
+                .padding(.top, 10)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 0) {
+                Text(notice)
+                    .font(.subheadline)
+                    .accessibilityAddTraits(.updatesFrequently)
+                    .padding(.top, 10)
+
+                if let saved = renders.lastSaved {
+                    let title = saved.type == .audio ? "View generated music" : "View generated video"
+                    Button { selectedItem = saved } label: {
+                        Text(title)
+                            .font(.subheadline.weight(.medium))
+                            .frame(minHeight: 44)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button { renders.clearNotice() } label: {
+                Image(systemName: "xmark")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Dismiss message")
+        }
+        .padding(.leading, 14)
+        .padding(.vertical, 4)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private struct CreationLabelStyle: LabelStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            HStack(spacing: 6) {
+                configuration.icon
+                configuration.title
+            }
+            .frame(maxWidth: .infinity, minHeight: 32)
         }
     }
 
@@ -284,6 +358,11 @@ struct MediaLibraryView: View {
             Button(compact ? "Video" : "Create video", systemImage: "video") { composer = .video(nil) }
                 .accessibilityLabel("Create video")
         }
+        if !musicModels.isEmpty {
+            Button(compact ? "Music" : "Create music", systemImage: "music.note") { composer = .music(nil) }
+                .accessibilityLabel("Create music")
+                .accessibilityIdentifier("library.createMusic")
+        }
     }
 
     private func fetchModels() async {
@@ -291,15 +370,18 @@ struct MediaLibraryView: View {
         modelRequest = id
         async let images = try? services.mediaLibraryService.generationModels(.image)
         async let videos = try? services.mediaLibraryService.generationModels(.video)
-        let (imageList, videoList) = await (images, videos)
+        async let music = try? services.mediaLibraryService.availableMusicModels()
+        let (imageList, videoList, musicList) = await (images, videos, music)
         guard modelRequest == id, !Task.isCancelled else { return }
         imageModels = imageList ?? []
         videoModels = videoList ?? []
-        switch (imageList, videoList) {
-        case (nil, nil): catalogError = "Generation models unavailable."
-        case (nil, _): catalogError = "Image models unavailable."
-        case (_, nil): catalogError = "Video models unavailable."
-        default: catalogError = nil
+        musicModels = musicList ?? []
+        switch (imageList, videoList, musicList) {
+        case (nil, .some, .some): catalogError = "Image models unavailable."
+        case (.some, nil, .some): catalogError = "Video models unavailable."
+        case (.some, .some, nil): catalogError = "Music models unavailable."
+        case (.some, .some, .some): catalogError = nil
+        default: catalogError = "Generation models unavailable."
         }
     }
 
@@ -398,7 +480,7 @@ private struct MediaGridTile: View {
                 } else { tilePreview }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(item.libraryTitle).font(.caption.weight(.semibold)).lineLimit(2)
+                    Text(item.libraryTitle).font(.caption.weight(.semibold)).lineLimit(2, reservesSpace: true)
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 6) {
                             tileBadge(item.uppercaseFormat)
@@ -443,11 +525,11 @@ private struct MediaGridTile: View {
             .aspectRatio(1, contentMode: .fit)
             .overlay {
                 VStack(spacing: 6) {
-                    Image(systemName: item.type.systemImage)
+                    Image(systemName: item.isGeneratedMusic ? "music.note" : item.type.systemImage)
                         .font(.largeTitle)
                         .foregroundStyle(.tint)
                         .accessibilityHidden(true)
-                    Text(item.type.title).font(.subheadline.weight(.medium))
+                    Text(item.isGeneratedMusic ? "Music" : item.type.title).font(.subheadline.weight(.medium))
                     if !metadataText.isEmpty {
                         Text(metadataText).font(.caption).foregroundStyle(.secondary)
                     }
@@ -512,6 +594,7 @@ private struct MediaDetailSheet: View {
     let imageService: MediaLibraryService
     var supportsLayerEditor = false
     var onUseInVideo: (() -> Void)? = nil
+    var musicAction: MediaActionItem? = nil
     var onUseForEdit: (() -> Void)? = nil
 
     @State private var imageViewerContext: MediaImageViewerContext?
@@ -535,7 +618,7 @@ private struct MediaDetailSheet: View {
                 .scrollBounceBehavior(.basedOnSize)
             }
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
-            .navigationTitle(item.type == .image ? "Media Details" : item.type.title)
+            .navigationTitle(item.isGeneratedMusic ? "Music" : item.type == .image ? "Media Details" : item.type.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -620,7 +703,8 @@ private struct MediaDetailSheet: View {
             onDelete: { isShowingDeleteConfirmation = true },
             imageService: imageService,
             onEditLayers: supportsLayerEditor || hasLayerDraft ? { editingLayers = true } : nil,
-            onUseInVideo: onUseInVideo
+            onUseInVideo: onUseInVideo,
+            musicAction: musicAction
         )
         .padding(16)
     }
@@ -714,6 +798,7 @@ private struct MediaCard: View {
 
     var onEditLayers: (() -> Void)? = nil
     var onUseInVideo: (() -> Void)? = nil
+    var musicAction: MediaActionItem? = nil
     @State private var isPromptExpanded = false
 
     private var shouldShowPromptToggle: Bool {
@@ -769,6 +854,8 @@ private struct MediaCard: View {
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }.buttonStyle(.plain).accessibilityLabel("View image")
+            } else if item.type == .audio, let imageService {
+                MusicPlaybackControls(id: item.id, name: item.songTitle ?? item.fileName ?? "Audio track", service: imageService)
             } else { mediaPreview }
 
             HStack(alignment: .top) {
@@ -785,7 +872,7 @@ private struct MediaCard: View {
 
                 Spacer(minLength: 0)
 
-                if item.type != .image || imageService == nil { Button(action: onOpen) {
+                if (item.type != .image && item.type != .audio) || imageService == nil { Button(action: onOpen) {
                     Image(systemName: item.type == .image ? "arrow.up.right" : item.type == .video ? "play.fill" : "square.and.arrow.down")
                         .font(.footnote.weight(.bold))
                         .foregroundStyle(.secondary)
@@ -832,6 +919,7 @@ private struct MediaCard: View {
                         .font(.subheadline)
                         .foregroundStyle(.primary)
                         .lineLimit(isPromptExpanded || !shouldShowPromptToggle ? nil : 3)
+                        .textSelection(.enabled)
 
                     if shouldShowPromptToggle {
                         Button(isPromptExpanded ? "Show less" : "Show more") {
@@ -840,6 +928,16 @@ private struct MediaCard: View {
                         .font(.caption.weight(.semibold))
                         .buttonStyle(.plain)
                     }
+                }
+            }
+
+            if let songText = item.songText, !songText.isEmpty {
+                DisclosureGroup("Song details") {
+                    Text(songText)
+                        .font(.subheadline)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 8)
                 }
             }
 
@@ -852,7 +950,11 @@ private struct MediaCard: View {
     private var actionSection: some View {
         let actionItems = mediaActionItems
 
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: actionWidth), spacing: 10)], spacing: 8) {
+        let columns = item.type == .audio && actionItems.count == 4 && !typeSize.isAccessibilitySize
+            ? Array(repeating: GridItem(.flexible(), spacing: 10), count: 2)
+            : [GridItem(.adaptive(minimum: actionWidth), spacing: 10)]
+
+        LazyVGrid(columns: columns, spacing: 8) {
             ForEach(actionItems) { item in
                 actionButton(
                     title: item.title,
@@ -865,11 +967,13 @@ private struct MediaCard: View {
         }
     }
 
+    @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .body) private var actionWidth: CGFloat = 132
 
     private var mediaActionItems: [MediaActionItem] {
         var items: [MediaActionItem] = []
 
+        if let musicAction { items.append(musicAction) }
         if let onUseInVideo {
             items.append(MediaActionItem(title: "Use in video", systemImage: "video.badge.plus", role: nil,
                                          isLoading: false, action: onUseInVideo))
@@ -1011,7 +1115,7 @@ private struct MediaCard: View {
         let button = Button(role: role, action: action) {
             actionButtonLabel(title: title, systemImage: systemImage, isLoading: isLoading)
         }
-        .controlSize(.large)
+        .controlSize(item.type == .audio ? .regular : .large)
         .disabled(isLoading)
         .foregroundStyle(role == .destructive ? Color.red : Color.primary)
         if #available(iOS 26.0, *) {
@@ -1033,7 +1137,8 @@ private struct MediaCard: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity)
+        .font(item.type == .audio ? .subheadline.weight(.medium) : nil)
+        .frame(maxWidth: .infinity, minHeight: item.type == .audio ? 32 : nil)
     }
 
     private func formatFileSize(_ fileSize: Int?) -> String? {

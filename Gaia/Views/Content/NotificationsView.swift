@@ -346,7 +346,8 @@ struct NotificationsView: View {
             .buttonStyle(.plain)
         } else if let action = resolvedAction(for: notification) {
             Button(action: {
-                if !notification.read {
+                // The shell rechecks Activity rows before marking them read.
+                if !notification.read, notification.type != "activity.updated" {
                     Task {
                         await appSession.markNotificationRead(notification.id)
                     }
@@ -359,6 +360,10 @@ struct NotificationsView: View {
                     selectedWatcherID = id
                 case .workflow(let destination, _):
                     appRouter.workflowRequest = destination
+                case .activity(let destination, _):
+                    var target = destination
+                    target.inboxNotificationID = notification.id
+                    appRouter.activityRequest = target
                 case .insight(let destination, _):
                     var target = destination
                     if notification.type == "insight.available", !notification.archived {
@@ -464,6 +469,11 @@ struct NotificationsView: View {
 
     private func resolvedAction(for notification: AppNotification) -> NotificationListAction? {
         if let action = notification.action {
+            if action.type == "open_activity" {
+                let target = AppRouter.activityTarget(notification, frontend: ServerProfile.current?.frontend)
+                return target.map { .activity($0, label: "Open activity") }
+            }
+            if notification.type.hasPrefix("activity.") || action.href.map(AppRouter.isActivityLink) == true { return nil }
             if action.type == "open_insight" {
                 let destination = AppRouter.insightTarget(id: action.targetId, href: action.href,
                                                            frontend: ServerProfile.current?.frontend)
@@ -509,7 +519,7 @@ struct NotificationsView: View {
             }
         }
 
-        if notification.type.hasPrefix("insight.") { return nil }
+        if notification.type.hasPrefix("insight.") || notification.type.hasPrefix("activity.") { return nil }
         if notification.sourceType == "conversation", let sourceId = notification.sourceId, !sourceId.isEmpty {
             return .conversation(
                 destination: ConversationDestination(id: sourceId, runId: nil, approvalRequestId: nil),
@@ -600,13 +610,14 @@ private enum NotificationListAction {
     case conversation(destination: NotificationsView.ConversationDestination, label: String)
     case watcher(id: String, label: String)
     case workflow(AppRouter.WorkflowDestination, label: String)
+    case activity(AppRouter.PrivateDestination, label: String)
     case insight(AppRouter.InsightDestination, label: String)
     case connectedDevices(label: String)
     case web(url: URL, label: String)
 
     var label: String {
         switch self {
-        case .insight(_, let label), .library(_, let label), .conversation(_, let label), .connectedDevices(let label), .watcher(_, let label), .workflow(_, let label), .web(_, let label):
+        case .activity(_, let label), .insight(_, let label), .library(_, let label), .conversation(_, let label), .connectedDevices(let label), .watcher(_, let label), .workflow(_, let label), .web(_, let label):
             return label
         }
     }

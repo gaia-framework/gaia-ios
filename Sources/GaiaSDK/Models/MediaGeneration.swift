@@ -71,12 +71,15 @@ public struct MediaGenerationRequest: Encodable, Sendable {
     }
 }
 
-public struct LibraryVideoResult: Decodable, Sendable {
+public typealias LibraryVideoResult = LibraryGenerationResult
+public typealias LibraryVideoFailure = LibraryGenerationFailure
+
+public struct LibraryGenerationResult: Decodable, Sendable {
     public let media: [MediaItem]
     public let completionNotified: Bool?
 }
 
-public struct LibraryVideoFailure: LocalizedError {
+public struct LibraryGenerationFailure: LocalizedError {
     public let reason: NetworkError
     public let completionNotified: Bool
     public let uncertain: Bool

@@ -18,6 +18,7 @@ struct CallView: View {
     @State private var showActivity = false
     @State private var taskModel: Model?
     @State private var allowSubagents = false
+    @State private var activityAvailable = false
     @State private var realtimeApprovalItem: MessageContentItem?
     @State private var realtimeApprovalDecisionInFlight: RunApprovalDecisionInFlight?
     @State private var realtimeApprovalErrorMessage: String?
@@ -192,6 +193,10 @@ struct CallView: View {
                connection == .closing || connection == .closed { endCall() }
         }
         .task { if !hasStartedConnection { await loadModels() } }
+        .task {
+            guard !hasStartedConnection else { return }
+            activityAvailable = (try? await services.activity.capabilities().enabled) == true
+        }
         .onChange(of: webSocketManager.offersInsights) {
             if !webSocketManager.offersInsights { showingInsights = false }
         }
@@ -222,6 +227,21 @@ struct CallView: View {
         }
     }
 
+    private var activityHelp: String? {
+        let custom = settingsManager.realtimeUseSelectedTools
+        let selected = settingsManager.selectedToolNames
+        func available(_ name: String) -> Bool { !custom || selected.contains(name) }
+        var options: [String] = []
+        if available("get_briefing") { options.append("what changed since your last check") }
+        else if available("list_activity") { options.append("what’s running") }
+        if available("plan_next_steps") { options.append("a plan for the next steps") }
+        if available("use_routine") { options.append("a draft from a saved routine") }
+        if available("control_tracking") { options.append("starting or stopping read-only tracking") }
+        guard !options.isEmpty else { return nil }
+        return "Ask about " + options.formatted(.list(type: .or)) +
+            ". Review plans and approve changes in Activity. Fresh calls are excluded."
+    }
+
     private var selectionContent: some View {
         ScrollView {
             VStack(spacing: 24) {
@@ -231,6 +251,12 @@ struct CallView: View {
                     Text("Voice with GAIA").font(.title2.weight(.semibold))
                     Text("Choose a voice model, then start talking.").font(.subheadline).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
+                }
+                if activityAvailable, let help = activityHelp {
+                    Label(help,
+                          systemImage: "list.bullet.rectangle")
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 VoiceModelPicker(manager: webSocketManager).padding(20)
                     .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24))

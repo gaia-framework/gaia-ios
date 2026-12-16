@@ -233,7 +233,8 @@ final class InsightPushHandoff: @unchecked Sendable {
         guard let link = info[PushNotificationManager.notificationURLUserInfoKey] as? String,
               let id = info[PushNotificationManager.notificationIdUserInfoKey] as? String,
               !id.isEmpty, id.utf8.count <= 128,
-              var target = AppRouter.insightDestination(link, frontend: frontend) else { return nil }
+              var target = AppRouter.insightDestination(link, frontend: frontend)
+                  ?? AppRouter.activityDestination(link, frontend: frontend) else { return nil }
         target.pushNotificationID = id
         lock.withLock { pending = (target, now.advanced(by: .seconds(120))) }
         return target.request
@@ -276,7 +277,7 @@ final class AppNotificationDelegate: NSObject, UNUserNotificationCenterDelegate 
         var info = Self.normalizedUserInfo(from: response.notification.request.content.userInfo)
         info.removeValue(forKey: InsightPushHandoff.key)
         if let link = info[PushNotificationManager.notificationURLUserInfoKey] as? String,
-           AppRouter.isInsightLink(link) {
+           AppRouter.isInsightLink(link) || AppRouter.isActivityLink(link) {
             guard let request = InsightPushHandoff.shared.capture(info, frontend: ServerProfile.current?.frontend)
             else { return }
             info[InsightPushHandoff.key] = request
@@ -306,7 +307,8 @@ final class AppNotificationDelegate: NSObject, UNUserNotificationCenterDelegate 
         }
         // The presence marker doesn't prove the active chat or call is eligible for interruption.
         if let link = userInfo[PushNotificationManager.notificationURLUserInfoKey] as? String,
-           AppRouter.insightDestination(link, frontend: ServerProfile.current?.frontend) != nil { return true }
+           AppRouter.insightDestination(link, frontend: ServerProfile.current?.frontend) != nil ||
+           AppRouter.activityDestination(link, frontend: ServerProfile.current?.frontend) != nil { return true }
         return activeConversationId == conversationId(from: userInfo)
     }
 

@@ -6,6 +6,9 @@ struct InsightDetailView: View {
     @EnvironmentObject private var settings: SettingsManager
     @Environment(\.scenePhase) private var phase
     @StateObject private var model: InsightDetailModel
+    @EnvironmentObject private var router: AppRouter
+    @State private var appointment: Insight?
+    @State private var access: DelegationCapabilities?
     @State private var snooze = Date()
     @State private var muting = false
     @State private var refreshQueued = false
@@ -87,6 +90,20 @@ struct InsightDetailView: View {
         .navigationDestination(item: $submittedChat) { chat in
             ProjectChatDestination(services: services, chatID: chat.id, authority: model.authority,
                                    pendingRunID: chat.runId)
+        }
+        .task(id: model.item?.kind) {
+            if model.item?.kind == "meeting" { access = try? await services.activity.capabilities() }
+        }
+        .sheet(item: $appointment) { value in
+            if model.isCurrent, let access {
+                NavigationStack {
+                    DelegationEditor(services: services, capabilities: access, scope: .personal, sources: [],
+                                     destination: "Personal", appointment: value) { id in
+                        appointment = nil
+                        router.activityRequest = AppRouter.activityTarget(id: id, href: nil, frontend: ServerProfile.current?.frontend)
+                    }
+                }
+            }
         }
         .sheet(item: $model.discussion, onDismiss: {
             if model.isCurrent { submittedChat = pendingChat }
@@ -190,6 +207,12 @@ struct InsightDetailView: View {
                 .accessibilityHint("Review an editable message. A new chat is created only if you send.")
                 .disabled(model.busy)
             }
+            if item.kind == "meeting", item.classification == "verified", item.state == "active",
+               item.assistantId == nil, item.projectId == nil, access?.permissions.isEmpty == false {
+                Button("Plan around this appointment", systemImage: "calendar.badge.clock") { appointment = item }
+                    .accessibilityIdentifier("activity.appointment")
+                    .disabled(model.busy)
+            }
             LabeledContent("Confidence", value: item.confidence)
             LabeledContent("Status", value: item.state.capitalized)
             if let until = item.snoozedUntil {
@@ -236,7 +259,7 @@ struct InsightDetailView: View {
 
     @ViewBuilder private func activity(_ item: Insight) -> some View {
         if let rows = item.activity, !rows.isEmpty {
-            Section("Activity") {
+            Section("Insights checks") {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, entry in
                     VStack(alignment: .leading, spacing: 6) {
                         Text(actionLabel(entry.action)).font(.headline)

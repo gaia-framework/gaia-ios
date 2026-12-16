@@ -424,6 +424,154 @@ final class VoiceConversationPresenceTests: XCTestCase {
     }
 }
 
+final class ActivityNavigationTests: XCTestCase {
+    func testWaitDetailKeepsAdditionalEvidenceAndAvoidsRepeatingTheSameTime() throws {
+        let instant = "2027-01-04T19:00:00.000Z"
+        func wait(_ detail: String) throws -> Delegation.Step {
+            let input = ["kind": "wait", "status": "pending", "label": "wait " + instant, "detail": detail]
+            return try JSONDecoder().decode(Delegation.Step.self, from: JSONSerialization.data(withJSONObject: input))
+        }
+        XCTAssertTrue(try wait("Wait until " + instant).repeatsWaitTime)
+        XCTAssertFalse(try wait("Wait until " + instant + " for the next release").repeatsWaitTime)
+    }
+
+    func testReleaseReferencesAreScopedToTheEarlierRepositoryTagAndDraft() {
+        let steps = [
+            "merge team/sdk#3 HEAD main BASE",
+            "merge team/app#7 OTHER develop BEFORE",
+            "tag team/sdk v1.2.3 @1",
+            "draft-release team/sdk v1.2.3 @1",
+            "dispatch team/sdk 123 v1.2.3 @1",
+            "publish team/sdk @4 v1.2.3 @1",
+            "after 1,6: published team/sdk v1.2.3 @1",
+            "provenance team/sdk @team/sdk@1.2.3 latest @1",
+            "build team/app @2 Integration tests",
+            "sync team/app @2 develop"
+        ]
+        let plan = ReleasePlan(steps)
+        XCTAssertEqual(plan.writes, 6)
+        XCTAssertNil(plan.problem)
+        XCTAssertEqual(plan.outputs.map(\.token), ["@1", "@2", "@3", "@4"])
+        for line in ["publish team/sdk @3 v1.2.3 @1", "published team/sdk v1.2.3 @2",
+                     "draft-release team/sdk v1.2.4 @1", "dispatch team/sdk 123 v1.2.3 @2",
+                     "publish team/sdk @4 v1.2.4 @1", "tag team/app v1.2.3 @12",
+                     "provenance team/app @team/sdk@1.2.3 latest @1", "build team/sdk @0 Tests"] {
+            XCTAssertNotNil(ReleasePlan(steps + [line]).problem, line)
+        }
+        XCTAssertNil(ReleasePlan(["npm @scope/name@1.2.3", "Check with @team"]).problem)
+    }
+
+    func testExplicitDependenciesRequireEarlierStepsAndTheReferencedMerge() {
+        let steps = ["merge team/sdk#3 HEAD main BASE", "after 1: build team/sdk @1 CI: Run tests"]
+        let plan = ReleasePlan(steps)
+        XCTAssertNil(plan.problem)
+        XCTAssertEqual(plan.kinds, ["merge", "build"])
+        XCTAssertEqual(ReleasePlan.split(steps[1]).command, "build team/sdk @1 CI: Run tests")
+        XCTAssertNil(ReleasePlan(steps + ["after none: npm @team/sdk@1.2.3"]).problem)
+        XCTAssertNil(ReleasePlan(["After lunch: Call the team"]).problem)
+        for invalid in ["after none: merge team/app#7 OTHER develop BEFORE", "after 2: published team/sdk v1.2.3 @1",
+                        "after none: build team/sdk @1 Tests", "after 1: wait 2027-01-01T00:00:00Z",
+                        "after 1,1: build team/sdk @1 Tests", "after 3: npm @team/sdk@1.2.3"] {
+            XCTAssertNotNil(ReleasePlan(steps + [invalid]).problem, invalid)
+        }
+    }
+
+    @MainActor
+    func testOverlappingActivityPagesUseNewestRevisionInOriginalPosition() throws {
+        func item(_ id: String, _ revision: Int) throws -> ActivityItem {
+            let payload: [String: Any] = ["id": id, "sourceId": id, "title": "Task", "source": "task",
+                                          "detail": "Ready", "needsYou": false, "status": "completed",
+                                          "updatedAt": "2027-01-01T00:00:00Z", "revision": revision, "actions": []]
+            return try JSONDecoder().decode(ActivityItem.self, from: JSONSerialization.data(withJSONObject: payload))
+        }
+        let first = try [item("a", 2), item("b", 2)]
+        let second = try [item("b", 4), item("c", 1), item("a", 1)]
+        let visible = ActivityViewModel.combine(first, second)
+        XCTAssertEqual(visible.map(\.id), ["a", "b", "c"])
+        XCTAssertEqual(visible.map(\.revision), [2, 4, 1])
+    }
+
+    func testDependencyPinsAreExactAndBoundedByResolverSupport() {
+        let pins = "@demo/core@1.2.3  tools@2.0.0-rc.1"
+        XCTAssertEqual(DependencyPins.parse(pins, fullResolver: true), "@demo/core@1.2.3 tools@2.0.0-rc.1")
+        XCTAssertNil(DependencyPins.parse(pins, fullResolver: false))
+        XCTAssertEqual(DependencyPins.parse("abc@1.2.3", fullResolver: false), "abc@1.2.3")
+        for invalid in ["", "a@^1.0.0", "a@latest", "a@1.0.0 a@2.0.0", "a@1.2.3\nb@2.3.4",
+                        (0...6).map({ "dep\($0)@1.2.3" }).joined(separator: " ")] {
+            XCTAssertNil(DependencyPins.parse(invalid, fullResolver: true))
+        }
+    }
+
+    func testPreparedPatchRequiresABoundedNewBranch() {
+        let source = "gaia/review-1.0"
+        XCTAssertTrue(PatchProposal.valid(branch: source))
+        XCTAssertTrue(PatchProposal.valid(target: "develop", from: source))
+        for invalid in ["", source, "branch/../dev", "main\nmerge", "other//test", "not a branch"] {
+            XCTAssertFalse(PatchProposal.valid(target: invalid, from: source))
+        }
+        for bad in ["main", "gaia/", "gaia/.foo", "gaia/bar/", "gaia/../secret", "gaia/b.lock",
+                    "gaia/one two", "gaia/x\npublish repo", "gaia/a/b/c/d/e"] {
+            XCTAssertFalse(PatchProposal.valid(branch: bad), bad)
+        }
+    }
+
+    func testReleaseOperationLabelsCoverEverySDKAction() {
+        XCTAssertEqual(Set(ReleaseOperation.allCases.map(\.rawValue)), Set(Delegation.releaseOperations))
+        for action in ReleaseOperation.allCases {
+            XCTAssertTrue(action.example.hasPrefix(action.rawValue + " "))
+            XCTAssertFalse(action.risk.isEmpty)
+        }
+    }
+
+    func testReminderReviewUsesThePinnedInstantAndPreservesMessage() throws {
+        let raw = #"{"kind":"remind","status":"pending","detail":"","label":"remind 2027-11-07T01:30:00-05:00 Check the meeting time"}"#
+        let step = try JSONDecoder().decode(Delegation.Step.self, from: Data(raw.utf8))
+        let date = try XCTUnwrap(InsightClock.date("2027-11-07T06:30:00Z"))
+        XCTAssertTrue(step.readableLabel.contains(date.formatted(date: .abbreviated, time: .standard)))
+        XCTAssertTrue(step.readableLabel.hasSuffix("Check the meeting time"))
+    }
+
+    func testFreshAndUnverifiedVoiceCallsExcludeSelectedPrivateTools() {
+        let tools = ["get_delegation", "list_activity", "propose_delegation", "control_tracking",
+                     "request_delegation_change", "explain_outcome", "search"]
+        XCTAssertEqual(ActivityCallPolicy.selected(tools, fresh: true), ["search"])
+        XCTAssertEqual(ActivityCallPolicy.selected(tools, fresh: nil), ["search"])
+        XCTAssertEqual(ActivityCallPolicy.selected(tools, fresh: false), tools)
+        XCTAssertNil(ActivityCallPolicy.selected(nil, fresh: true))
+    }
+
+    func testPushRequiresStrictSameOriginAndMatchingTarget() throws {
+        let front = try XCTUnwrap(URL(string: "https://owner.example"))
+        let link = "https://owner.example/activity/plan-12"
+        let valid = try XCTUnwrap(AppRouter.activityTarget(id: "plan-12", href: link, frontend: front))
+        XCTAssertTrue(valid.activity)
+        XCTAssertEqual(valid.id, "plan-12")
+        XCTAssertNil(AppRouter.activityTarget(id: "plan-13", href: link, frontend: front))
+        XCTAssertNil(AppRouter.insightDestination(link, frontend: front))
+        for malformed in ["//other.example/activity/id", "https://other.example/activity/id",
+                          "/activity/id?approve=1", "/activity/../admin", "/activity/a%2Fb",
+                          "/activity/id#extra", "https://name@owner.example/activity/id"] {
+            XCTAssertNil(AppRouter.activityDestination(malformed, frontend: front))
+        }
+    }
+
+    func testColdActivityTapCanOnlyBeConsumedOnce() throws {
+        let relay = InsightPushHandoff()
+        let data = [PushNotificationManager.notificationURLUserInfoKey: "/activity/plan-3",
+                    PushNotificationManager.notificationIdUserInfoKey: "notice-2"]
+        let start = ContinuousClock.now
+        let front = URL(string: "https://owner.example")
+        let key = try XCTUnwrap(relay.capture(data, frontend: front, now: start))
+        let tap = try XCTUnwrap(relay.take(key, now: start.advanced(by: .seconds(1))))
+        XCTAssertTrue(tap.activity)
+        XCTAssertEqual(tap.id, "plan-3")
+        XCTAssertEqual(tap.pushNotificationID, "notice-2")
+        XCTAssertNil(relay.take(key))
+        XCTAssertNotNil(relay.capture(data, frontend: front, now: start))
+        XCTAssertNil(relay.take(now: start.advanced(by: .seconds(121))))
+    }
+}
+
 final class InsightNavigationTests: XCTestCase {
     @MainActor
     func testSpokenBriefingsRequireBothVoicePermissions() {

@@ -23,7 +23,10 @@ struct ScheduledTasksView: View {
     @State private var selected: ScheduledTask?
     @State private var confirmation: Confirmation?
 
-    init(services: ServiceBundle) {
+    @State private var pendingTaskID: String?
+
+    init(services: ServiceBundle, taskID: String? = nil) {
+        _pendingTaskID = State(initialValue: taskID)
         _model = StateObject(wrappedValue: ScheduledTasksViewModel(
             service: services.scheduledTasksService, conversations: services.conversationService))
     }
@@ -77,6 +80,11 @@ struct ScheduledTasksView: View {
             guard scenePhase == .active else { return }
             while !Task.isCancelled {
                 await model.refresh()
+                if !Task.isCancelled, let pendingTaskID, model.loadError == nil {
+                    selected = model.tasks.first { $0.id == pendingTaskID }
+                    if selected == nil { model.error = "This task is no longer available." }
+                    self.pendingTaskID = nil
+                }
                 try? await Task.sleep(nanoseconds: 15_000_000_000)
             }
         }

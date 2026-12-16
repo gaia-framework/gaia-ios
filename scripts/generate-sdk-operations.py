@@ -8,7 +8,7 @@ OUTPUT = Path(__file__).resolve().parents[1] / "Sources/GaiaSDK/Contract/Operati
 METHODS = {"get", "post", "put", "patch", "delete", "head"}
 # New service roles require review before their routes become public Swift API.
 USER_TAGS = {
-    "Adaptive Identity", "Assistants", "Authentication", "Computers", "Connected devices", "Conversations",
+    "Activity", "Adaptive Identity", "Assistants", "Authentication", "Computers", "Connected devices", "Conversations",
     "Embeddings", "Executions", "Images", "Insights", "Integrations", "Local agent sessions", "Media",
     "Memories", "Models", "Music", "Notifications", "Projects", "Prompts", "Realtime", "Realtime media",
     "Runs", "Speech", "Subagents", "Tasks", "Tools", "Users", "Videos", "Voice sessions",
@@ -74,8 +74,8 @@ def generate(document):
                 access = "anonymous"
             else:
                 continue
-            # Private Insights operations require the signed-in owner's session.
-            if "Insights" in tags and access != "bearer":
+            # Private operations require the signed-in owner's session.
+            if tags.intersection({"Insights", "Activity"}) and access != "bearer":
                 continue
             if name in declarations:
                 raise ValueError(f"Duplicate operation {name}")

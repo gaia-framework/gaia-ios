@@ -36,6 +36,9 @@ struct InsightContinuityView: View {
     @Environment(\.scenePhase) private var phase
     @StateObject private var model: InsightContinuityModel
     @State private var selected: String?
+    @EnvironmentObject private var router: AppRouter
+    @State private var delegation: InsightGoal?
+    @State private var capabilities: DelegationCapabilities?
     @State private var situationID: String?
     @State private var editor: Editor?
     @State private var hours: InsightWorkScheduleEditor.Snapshot?
@@ -117,6 +120,21 @@ struct InsightContinuityView: View {
         .toolbar {
             if model.busy && model.page != nil {
                 ToolbarItem(placement: .primaryAction) { ProgressView() }
+            }
+        }
+        .task(id: phase) {
+            if phase == .active { capabilities = try? await services.activity.capabilities() }
+        }
+        .sheet(item: $delegation) { goal in
+            if let capabilities, model.isCurrent {
+                NavigationStack {
+                    DelegationEditor(services: services, capabilities: capabilities, scope: model.scope,
+                                     sources: [], goal: goal, destination: destination) { id in
+                        delegation = nil
+                        router.activityRequest = AppRouter.activityTarget(id: id, href: nil,
+                                                                         frontend: ServerProfile.current?.frontend)
+                    }
+                }
             }
         }
         .sheet(item: $hours) { snapshot in
@@ -328,6 +346,10 @@ struct InsightContinuityView: View {
     @ViewBuilder private func actions(_ goal: InsightGoal, _ page: InsightContinuity) -> some View {
         let exceedsLimit = goal.state != .active &&
             goal.steps.filter(\.automatic).count > page.availableChecks(excluding: goal.id)
+        if goal.state == .active, capabilities?.permissions.isEmpty == false {
+            Button("Delegate goal", systemImage: "list.bullet.rectangle") { delegation = goal }
+                .accessibilityIdentifier("activity.delegateGoal")
+        }
         Button("Edit goal", systemImage: "pencil") {
             editorInvalidated = false
             editor = .init(initial: .init(goal: goal), revision: page.revision)

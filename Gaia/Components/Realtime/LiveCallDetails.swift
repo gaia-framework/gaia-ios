@@ -10,7 +10,7 @@ struct LiveCallDetails: View {
     @ObservedObject private var subagents: SubagentActivityModel
     @State private var selectedSubagentParent: SubagentInspectionSelection?
     @StateObject private var player = VoiceRecordingPlayer()
-    enum Page: String, CaseIterable { case conversation = "Conversation", activity = "Activity" }
+    enum Page: String, CaseIterable { case conversation = "Conversation", activity = "Run activity" }
     @State private var page: Page
     @State private var composerExpanded = false
     @State private var showingSavedAudio = false
@@ -211,7 +211,7 @@ struct LiveCallDetails: View {
                         if let inputError { Text(inputError).font(.footnote).foregroundStyle(.red) }
                     }
                 } footer: {
-                    Text("Send a message or images. Task results appear in Activity.").font(.footnote).foregroundStyle(VoiceDetailStyle.secondaryText)
+                    Text("Send a message or images. Task results appear in Run activity.").font(.footnote).foregroundStyle(VoiceDetailStyle.secondaryText)
                 }
             }
             Section {

@@ -180,6 +180,12 @@ public extension GaiaOperation {
         Self(.POST, "/realtime-media/sessions/\(try segment(id))/snapshots", access: .bearerOrKey)
     }
 
+    /// Claim on another signed-in device
+    static var claimDelegation: Self { Self(.POST, "/me/context/handoffs/claim", access: .bearer) }
+
+    /// Discard a selection
+    static var clearActivityContext: Self { Self(.POST, "/me/context/selections/clear", access: .bearer) }
+
     /// Clear the conversation context
     static func clearConversationContext(conversationId: String) throws -> Self {
         Self(.POST, "/conversations/\(try segment(conversationId))/clear", access: .bearerOrKey)
@@ -200,6 +206,11 @@ public extension GaiaOperation {
     /// Close a worker and request cancellation of its active assignment
     static func closeSubagent(subagentId: String) throws -> Self {
         Self(.POST, "/subagents/\(try segment(subagentId))/close", access: .bearerOrKey)
+    }
+
+    /// Act on the reviewed revision
+    static func commandDelegation(id: String) throws -> Self {
+        Self(.POST, "/me/delegations/\(try segment(id))/commands", access: .bearer)
     }
 
     /// Validate and save a recording to the Media Library
@@ -505,6 +516,9 @@ public extension GaiaOperation {
     /// Generate a video
     static var generateVideo: Self { Self(.POST, "/videos", access: .bearerOrKey) }
 
+    /// Count active work and review requests
+    static var getActivitySummary: Self { Self(.GET, "/me/activity/summary", access: .bearer) }
+
     /// Get an owned assistant
     static func getAssistant(assistantId: String) throws -> Self {
         Self(.GET, "/assistants/\(try segment(assistantId))", access: .bearerOrKey)
@@ -537,6 +551,14 @@ public extension GaiaOperation {
 
     /// Get conversation recall preferences
     static var getConversationRecallPreferences: Self { Self(.GET, "/conversations/recall/preferences", access: .bearerOrKey) }
+
+    /// Read a plan and its evidence
+    static func getDelegation(id: String) throws -> Self {
+        Self(.GET, "/me/delegations/\(try segment(id))", access: .bearer)
+    }
+
+    /// Check deployment limits
+    static var getDelegationCapabilities: Self { Self(.GET, "/me/delegations/capabilities", access: .bearer) }
 
     /// Read default for new chats
     static var getFreshChatDefault: Self { Self(.GET, "/memories/chat-default", access: .bearerOrKey) }
@@ -873,6 +895,9 @@ public extension GaiaOperation {
         Self(.POST, "/integrations/mcp/servers/\(try segment(serverId))/connect", access: .bearer)
     }
 
+    /// List recent activity for this account
+    static var listActivity: Self { Self(.GET, "/me/activity", access: .bearer) }
+
     /// Review changes to supported tendencies
     static func listAssistantIdentityChanges(assistantId: String) throws -> Self {
         Self(.GET, "/assistants/\(try segment(assistantId))/identity/changes", access: .bearerOrKey)
@@ -896,6 +921,9 @@ public extension GaiaOperation {
 
     /// Hydrate the user’s conversation list
     static var listConversations: Self { Self(.GET, "/conversations", access: .bearerOrKey) }
+
+    /// Choose a personal appointment from selected calendars in the next seven days
+    static var listDelegationAppointments: Self { Self(.GET, "/me/delegations/appointments", access: .bearer) }
 
     /// List action audit records
     static func listDeviceAudit(deviceId: String) throws -> Self {
@@ -1255,6 +1283,9 @@ public extension GaiaOperation {
     /// Review eligible past commitments for this destination
     static var previewInsightHistory: Self { Self(.POST, "/me/insights/history/preview", access: .bearer) }
 
+    /// Preview an assignment without starting it
+    static var proposeDelegation: Self { Self(.POST, "/me/delegations/proposals", access: .bearer) }
+
     /// Publish a draft revision
     static func publishWorkflow(id: String) throws -> Self {
         Self(.POST, "/workflows/\(try segment(id))/versions", access: .bearerOrKey)
@@ -1318,6 +1349,9 @@ public extension GaiaOperation {
     /// Clear the identity journal
     static var resetGaiaIdentityJournal: Self { Self(.DELETE, "/me/identity/journal", access: .bearerOrKey) }
 
+    /// Use a selected source once
+    static var resolveActivityContext: Self { Self(.POST, "/me/context/selections/resolve", access: .bearer) }
+
     /// Record evidence for an uncertain outcome
     static func resolveWorkflowStep(id: String) throws -> Self {
         Self(.POST, "/workflow-executions/\(try segment(id))/resolutions", access: .bearerOrKey)
@@ -1368,6 +1402,9 @@ public extension GaiaOperation {
         Self(.POST, "/connected-devices/\(try segment(deviceId))/revoke", access: .bearerOrKey)
     }
 
+    /// Revoke a handoff
+    static var revokeDelegation: Self { Self(.POST, "/me/context/handoffs/revoke", access: .bearer) }
+
     /// Revoke an enrollment
     static func revokeDeviceEnrollment(enrollmentId: String) throws -> Self {
         Self(.POST, "/connected-devices/enrollments/\(try segment(enrollmentId))/revoke", access: .bearerOrKey)
@@ -1381,10 +1418,16 @@ public extension GaiaOperation {
     /// Find similar owned embedding chunks
     static var searchEmbeddings: Self { Self(.POST, "/embeddings/search", access: .bearerOrKey) }
 
+    /// Select one source for a plan
+    static var selectActivityContext: Self { Self(.POST, "/me/context/selections", access: .bearer) }
+
     /// Update the identity mode
     static func setAssistantIdentity(assistantId: String) throws -> Self {
         Self(.PUT, "/assistants/\(try segment(assistantId))/identity", access: .bearerOrKey)
     }
+
+    /// Freeze or resume approvals for this account
+    static var setDelegationPolicy: Self { Self(.POST, "/me/delegations/policy", access: .bearer) }
 
     /// Choose whether future chats start Fresh
     static var setFreshChatDefault: Self { Self(.PUT, "/memories/chat-default", access: .bearerOrKey) }
@@ -1405,6 +1448,9 @@ public extension GaiaOperation {
         Self(.POST, "/assistants/\(try segment(assistantId))/identity/journal/\(try segment(id))/share", access: .bearerOrKey)
     }
 
+    /// Generate a one-minute, single-use handoff
+    static var shareDelegation: Self { Self(.POST, "/me/context/handoffs", access: .bearer) }
+
     /// Record a decision for the active wait
     static func signalWorkflowExecution(id: String) throws -> Self {
         Self(.POST, "/workflow-executions/\(try segment(id))/signals", access: .bearerOrKey)
@@ -1414,6 +1460,9 @@ public extension GaiaOperation {
     static func spawnSubagent(runId: String) throws -> Self {
         Self(.POST, "/runs/\(try segment(runId))/subagents", access: .bearerOrKey)
     }
+
+    /// Accept a reviewed proposal
+    static var startDelegation: Self { Self(.POST, "/me/delegations", access: .bearer) }
 
     /// Start recording a media session
     static func startRealtimeMediaRecording(id: String) throws -> Self {

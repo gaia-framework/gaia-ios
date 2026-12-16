@@ -265,7 +265,7 @@ class AppRouter: ObservableObject {
         guard let frontend, let url = URL(string: link, relativeTo: frontend)?.absoluteURL,
               var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
               parts.path == "/library", parts.fragment == nil else { return nil }
-        let ids = parts.queryItems?.filter { $0.name == "video" || $0.name == "image" } ?? []
+        let ids = parts.queryItems?.filter { $0.name == "video" || $0.name == "image" || $0.name == "music" } ?? []
         parts.query = nil
         guard let origin = parts.url, ServerProfile.sharesHTTPSOrigin(origin, frontend) else { return nil }
         if ids.isEmpty { return LibraryDestination(mediaId: nil) }

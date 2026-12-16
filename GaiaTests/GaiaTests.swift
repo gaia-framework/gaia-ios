@@ -77,6 +77,8 @@ final class LibraryLayerCanvasTests: XCTestCase {
         XCTAssertEqual(ChatContentVisibility.generationProgress(item), "Generating image…")
         item.functionName = "generate_video"
         XCTAssertEqual(ChatContentVisibility.generationProgress(item), "Generating video…")
+        item.functionName = "generate_music"
+        XCTAssertEqual(ChatContentVisibility.generationProgress(item), "Generating music…")
         item.status = "completed"
         XCTAssertNil(ChatContentVisibility.generationProgress(item))
         item.status = "executing"
@@ -380,9 +382,12 @@ final class LibraryLayerCanvasTests: XCTestCase {
         XCTAssertEqual(reused as? Bool, true)
     }
 
-    func testLibraryVideoNotificationResolvesOnlyOnSelectedServer() throws {
+    func testLibraryMediaNotificationResolvesOnlyOnSelectedServer() throws {
         let server = URL(string: "https://preview.example")!
         XCTAssertEqual(AppRouter.libraryDestination("/library?video=clip-1&notificationId=saved", frontend: server)?.mediaId, "clip-1")
+        XCTAssertEqual(AppRouter.libraryDestination("/library?music=song-1", frontend: server)?.mediaId, "song-1")
+        XCTAssertNil(AppRouter.libraryDestination("https://other.example/library?music=song-1", frontend: server))
+        XCTAssertNil(AppRouter.libraryDestination("/library?video=a&music=b", frontend: server))
         XCTAssertNotNil(AppRouter.libraryDestination("/library", frontend: server))
         XCTAssertNil(AppRouter.libraryDestination("https://other.example/library?video=clip-1", frontend: server))
         XCTAssertNil(AppRouter.libraryDestination("/library?video=a&video=b", frontend: server))
@@ -2070,6 +2075,107 @@ final class ConnectedDeviceHTTPTests: ConfiguredServerTestCase {
                 XCTAssertTrue(store.notice?.contains("before generating again") == true)
             }
             if status == 400 { XCTAssertFalse(store.notice?.contains("before generating again") == true) }
+        }
+    }
+
+    @MainActor
+    func testMusicInstrumentalImportAndUploadPreserveTheSavedAudioID() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        do {
+            let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: false))
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 64_000))
+            buffer.frameLength = buffer.frameCapacity
+            let samples = try XCTUnwrap(buffer.int16ChannelData?[0])
+            samples.initialize(repeating: 0, count: Int(buffer.frameLength))
+            let file = try AVAudioFile(forWriting: url, settings: format.settings, commonFormat: .pcmFormatInt16, interleaved: false)
+            try file.write(from: buffer)
+        }
+
+        let clip = try await ChatMediaAttachment.read(url, kind: .audio, uploadLimit: 1_000_000)
+        XCTAssertEqual(clip.mimeType, "audio/wav")
+        XCTAssertEqual(try XCTUnwrap(clip.durationSeconds), 4, accuracy: 0.05)
+        XCTAssertTrue(clip.data.isEmpty)
+        let prepared = try await clip.preparedUpload(maximumBytes: 1_000_000)
+        let requests = RequestCounter()
+        StubDeviceURLProtocol.handler = { request in
+            requests.increment()
+            switch request.url?.path {
+            case "/api/v1/media/uploads":
+                XCTAssertEqual(request.httpMethod, "POST")
+                return (200, Data(#"{"uploadId":"instrumental","missingParts":[0]}"#.utf8))
+            case "/api/v1/media/uploads/instrumental/parts/0":
+                XCTAssertEqual(request.httpMethod, "PUT")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/octet-stream")
+                return (204, Data())
+            case "/api/v1/media/uploads/instrumental/complete":
+                return (200, Data(#"{"id":"clip","type":"audio","mimeType":"audio/wav","origin":"uploaded","createdAt":"2026-12-14T12:00:00Z","duration":4}"#.utf8))
+            default:
+                XCTFail("Unexpected media upload route")
+                throw URLError(.unsupportedURL)
+            }
+        }
+        let service = MediaLibraryService(apiClient: client())
+        let saved = try await service.uploadMedia(prepared, partBytes: 1_000_000)
+        XCTAssertEqual(requests.value, 3)
+        XCTAssertEqual(saved.id, "clip")
+        XCTAssertFalse(saved.isGeneratedMusic)
+    }
+
+    @MainActor
+    func testAbsentMusicCatalogIsOptionalButOutagesAreRetryable() async throws {
+        let service = MediaLibraryService(apiClient: client())
+        for status in [400, 404, 422, 503] {
+            StubDeviceURLProtocol.handler = { request in
+                XCTAssertEqual(request.url?.path, "/api/v1/models")
+                XCTAssertEqual(request.url?.query, "type=music")
+                return (status, Data(#"{"error":"Music models unavailable"}"#.utf8))
+            }
+            do {
+                let models = try await service.availableMusicModels()
+                XCTAssertNotEqual(status, 503)
+                XCTAssertTrue(models.isEmpty)
+            } catch {
+                XCTAssertEqual(status, 503)
+            }
+        }
+    }
+
+    @MainActor
+    func testMusicDeliveryReportsSaveAndUncertaintyWithoutRetriesOrVideoNotifications() async {
+        let service = MediaLibraryService(apiClient: client())
+        let store = service.renders
+        let replies = [
+            (200, #"{"media":[{"id":"song","type":"audio","createdAt":"2026-12-14T12:00:00Z","origin":"generated"}],"completionNotified":false}"#),
+            (200, #"{"media":[{"id":"movie","type":"video","createdAt":"2026-12-14T12:00:00Z","origin":"generated"}]}"#),
+            (502, #"{"error":"Unable to generate music","code":"music_generation_failed"}"#),
+            (504, #"{"error":"Gateway timed out"}"#),
+            (0, "")
+        ]
+        for (status, body) in replies {
+            let requests = RequestCounter()
+            StubDeviceURLProtocol.handler = { request in
+                requests.increment()
+                XCTAssertEqual(request.url?.path, "/api/v1/music")
+                XCTAssertEqual(request.url?.query, "delivery=library")
+                if status == 0 { throw URLError(.networkConnectionLost) }
+                return (status, Data(body.utf8))
+            }
+            let id = store.startMusic(.init(model: "fixture/song", prompt: "Test track", format: "wav"))
+            XCTAssertEqual(store.pending.first?.isMusic, true)
+            await store.waitForCompletion(id)
+            XCTAssertEqual(requests.value, 1)
+            XCTAssertTrue(store.pending.isEmpty)
+            if body.contains("song") {
+                XCTAssertEqual(store.lastSaved?.id, "song")
+                XCTAssertTrue(store.notice?.contains("notification could not be delivered") == true)
+            } else {
+                XCTAssertNil(store.lastSaved)
+                XCTAssertEqual(store.notice?.contains("before generating again"), status != 502)
+            }
+            store.clearNotice()
+            XCTAssertNil(store.notice)
+            XCTAssertNil(store.lastSaved)
         }
     }
 

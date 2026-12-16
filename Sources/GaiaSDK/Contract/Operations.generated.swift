@@ -499,6 +499,9 @@ public extension GaiaOperation {
     /// Generate images from a prompt
     static var generateImages: Self { Self(.POST, "/images", access: .bearerOrKey) }
 
+    /// Generate music
+    static var generateMusic: Self { Self(.POST, "/music", access: .bearerOrKey) }
+
     /// Generate a video
     static var generateVideo: Self { Self(.POST, "/videos", access: .bearerOrKey) }
 
@@ -1296,7 +1299,7 @@ public extension GaiaOperation {
         Self(.PUT, "/workflows/\(try segment(id))/draft", access: .bearerOrKey)
     }
 
-    /// Request one private spoken offer
+    /// Request a private voice offer or answer it in the same active call within one minute
     static var requestInsightOffer: Self { Self(.POST, "/me/insights/voice", access: .bearer) }
 
     /// Start a linked execution of the same version and input
@@ -1468,7 +1471,7 @@ public extension GaiaOperation {
         Self(.PATCH, "/connected-devices/event-rules/\(try segment(ruleId))", access: .bearerOrKey)
     }
 
-    /// Change goals and learning choices
+    /// Change goals, working hours, account time zone and learning choices
     static var updateInsightContinuity: Self { Self(.POST, "/me/insights/continuity", access: .bearer) }
 
     /// Change preferences or source permissions

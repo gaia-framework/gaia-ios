@@ -74,6 +74,7 @@ enum ChatContentVisibility {
         case "generate_image": return "Generating image…"
         case "edit_image": return "Editing image…"
         case "generate_video": return "Generating video…"
+        case "generate_music": return "Generating music…"
         default: return nil
         }
     }
@@ -95,7 +96,8 @@ enum ChatContentVisibility {
             case "tool_invocation":
                 return item.functionName != "submit_tool_approval_decision"
                     && (tools || (message.isPending && generationProgress(item) != nil) || !ImageResultProjection.images(item).isEmpty
-                        || !VideoResultProjection.videos(item).isEmpty || item.hasPendingToolApproval)
+                        || !VideoResultProjection.videos(item).isEmpty || (audio && !MusicResultProjection.tracks(item).isEmpty)
+                        || item.hasPendingToolApproval)
             case "image": return SavedImageReference(item) != nil
             case "video": return item.mediaId != nil || item.fileName != nil
             case "audio": return (audio && item.mediaId?.isEmpty == false) || (message.isUser && item.fileName != nil)

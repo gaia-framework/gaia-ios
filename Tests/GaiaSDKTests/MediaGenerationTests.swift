@@ -25,6 +25,24 @@ private final class LibraryTransport: URLProtocol {
             let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
             var reply: String
             switch url.path {
+            case "/api/models" where url.query == "type=music":
+                XCTAssertEqual(request.httpMethod, "GET")
+                reply = #"""
+                {"models":[{"id":"fixture/song","provider":"fixture","displayName":"Song","type":"music",
+                "capabilities":{"formats":["mp3","wav"],"audioReference":true,"editing":true,
+                "minReferenceSeconds":3,"maxReferenceSeconds":307,"maxReferenceBytes":1024,"uploadPartBytes":512}}]}
+                """#
+            case "/api/music":
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertEqual(url.query, "delivery=library")
+                XCTAssertGreaterThanOrEqual(request.timeoutInterval, 360)
+                XCTAssertEqual(json as? [String: String], ["model":"fixture/song", "prompt":"Waltz",
+                                                          "format":"wav", "referenceMediaId":"riff"])
+                reply = #"""
+                {"media":[{"id":"saved-song","type":"audio","mimeType":"audio/wav","origin":"generated",
+                "createdAt":"2026-12-14T12:00:00Z","generationModel":"fixture/song","duration":60,
+                "metadata":{"music":true,"editable":true,"songTitle":"  Late summer  ","songText":"  Verse  "}}],"completionNotified":true}
+                """#
             case "/api/models":
                 XCTAssertEqual(url.query, "type=video")
                 reply = #"{"models":[{"id":"video-one","provider":"fixture","displayName":"Video One","capabilities":{"durationControl":true,"automaticDuration":true,"imageToVideo":true,"durationSeconds":{"imageToVideo":{"min":3,"max":6,"default":3,"allowedValues":[3,6]}}}}]}"#
@@ -90,6 +108,89 @@ final class MediaGenerationTests: XCTestCase {
         let saved = try await client.media.generate(.image, request: image)
         let svg = try await client.media.createLayerDocument(sourceMediaId: try XCTUnwrap(saved.first?.id))
         XCTAssertEqual(svg, "<svg/>")
+    }
+
+    func testMusicCatalogReferenceAndDelivery() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [LibraryTransport.self]
+        let client = GaiaClient(endpoint: URL(string: "https://example.test/api")!,
+                                session: URLSession(configuration: configuration)) { _ in "fixture" }
+        let catalog = try await client.media.musicModels()
+        let model = try XCTUnwrap(catalog.first)
+        XCTAssertEqual(model.capabilities.formats, ["mp3", "wav"])
+        XCTAssertEqual(model.capabilities.uploadPartBytes, 512)
+        XCTAssertTrue(model.capabilities.accepts(duration: 3, byteCount: 1024))
+        XCTAssertTrue(model.capabilities.accepts(duration: 307, byteCount: nil))
+        XCTAssertFalse(model.capabilities.accepts(duration: 2.99, byteCount: nil))
+        XCTAssertFalse(model.capabilities.accepts(duration: 307.1, byteCount: nil))
+        XCTAssertFalse(model.capabilities.accepts(duration: nil, byteCount: 1025))
+        let request = MusicGenerationRequest(model: model.id, prompt: "Waltz", format: "wav",
+                                             source: .reference(mediaId: "riff"))
+        let delivery = try await client.media.generateLibraryMusic(request)
+        let song = try XCTUnwrap(delivery.media.first)
+        XCTAssertTrue(song.isGeneratedMusic)
+        XCTAssertTrue(model.canEdit(song))
+        XCTAssertTrue(model.acceptsReference(song))
+        XCTAssertEqual(song.songTitle, "Late summer")
+        XCTAssertEqual(song.songText, "Verse")
+        XCTAssertEqual(delivery.completionNotified, true)
+
+        let other = #"{"id":"another","provider":"fixture","displayName":"Other","capabilities":{"formats":["mp3"],"audioReference":false,"editing":true}}"#
+        let otherModel = try JSONDecoder().decode(MusicGenerationModel.self, from: Data(other.utf8))
+        XCTAssertFalse(otherModel.canEdit(song))
+        XCTAssertFalse(otherModel.acceptsReference(song))
+    }
+
+    func testMusicMetadataAndSourcesRespectGenerationOwnershipAndFormats() throws {
+        func item(_ origin: String, music: Bool, mime: String = "audio/wav") throws -> MediaItem {
+            let json = #"""
+            {"id":"song","type":"audio","mimeType":"\#(mime)","origin":"\#(origin)",
+             "createdAt":"2026-12-14T12:00:00Z","generationModel":"fixture/song",
+             "metadata":{"music":\#(music),"editable":true,"songTitle":"Synthetic title","songText":"Instrumental"}}
+            """#
+            return try JSONDecoder().decode(MediaItem.self, from: Data(json.utf8))
+        }
+        let catalog = #"{"id":"fixture/song","provider":"fixture","displayName":"Song","capabilities":{"formats":["mp3"],"audioReference":true,"editing":true}}"#
+        let model = try JSONDecoder().decode(MusicGenerationModel.self, from: Data(catalog.utf8))
+
+        for media in [try item("uploaded", music: true), try item("generated", music: false)] {
+            XCTAssertNil(media.songTitle)
+            XCTAssertNil(media.songText)
+            XCTAssertFalse(model.canEdit(media))
+            XCTAssertTrue(model.acceptsReference(media))
+        }
+        for mime in ["audio/x-wav", "audio/mp3", "audio/webm"] {
+            XCTAssertFalse(model.acceptsReference(try item("uploaded", music: false, mime: mime)))
+        }
+    }
+
+    func testMusicRequestUsesOnlyOneSavedID() throws {
+        var base = ["model": "fixture/song", "prompt": "Original", "format": "mp3"]
+        func wire(_ source: MusicGenerationRequest.Source?) throws -> [String: String] {
+            let request = MusicGenerationRequest(model: "fixture/song", prompt: "Original", format: "mp3", source: source)
+            return try JSONDecoder().decode([String: String].self, from: JSONEncoder().encode(request))
+        }
+        XCTAssertEqual(try wire(nil), base)
+        base["editMediaId"] = "song"
+        XCTAssertEqual(try wire(.edit(mediaId: "song")), base)
+    }
+
+    func testMusicToolPlaysOnlyDistinctCompletedAudioIDs() {
+        let audio: JSONValue = .object(["type": .string("audio"), "mediaId": .string("song")])
+        let other: JSONValue = .object(["type": .string("video"), "mediaId": .string("clip")])
+        let url: JSONValue = .object(["type": .string("audio"), "url": .string("https://example.test/file")])
+        let badID: JSONValue = .object(["type": .string("audio"), "mediaId": .string("../profile")])
+        let result: JSONValue = .object(["audio": .array([audio, audio, other, url, badID])])
+        var item = MessageContentItem(type: "tool_invocation", text: nil, url: nil, functionName: "generate_music",
+                                      status: "completed", displayResult: result)
+        XCTAssertEqual(MusicResultProjection.tracks(item), ["song"])
+        item.displayResult = .object(["value": result])
+        XCTAssertEqual(MusicResultProjection.tracks(item), ["song"])
+        item.status = "running"
+        XCTAssertTrue(MusicResultProjection.tracks(item).isEmpty)
+        item.status = "completed"
+        item.functionName = "other"
+        XCTAssertTrue(MusicResultProjection.tracks(item).isEmpty)
     }
 
     func testVideoProjectionIgnoresUnfinishedDuplicateAndUnexpectedMedia() {

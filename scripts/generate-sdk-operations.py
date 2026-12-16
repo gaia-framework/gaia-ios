@@ -10,7 +10,7 @@ METHODS = {"get", "post", "put", "patch", "delete", "head"}
 USER_TAGS = {
     "Adaptive Identity", "Assistants", "Authentication", "Computers", "Connected devices", "Conversations",
     "Embeddings", "Executions", "Images", "Insights", "Integrations", "Local agent sessions", "Media",
-    "Memories", "Models", "Notifications", "Projects", "Prompts", "Realtime", "Realtime media",
+    "Memories", "Models", "Music", "Notifications", "Projects", "Prompts", "Realtime", "Realtime media",
     "Runs", "Speech", "Subagents", "Tasks", "Tools", "Users", "Videos", "Voice sessions",
     "Voices", "Watchers", "Workflows", "Workspaces",
 }

@@ -6,6 +6,8 @@ This repository contains the Apple app and **GaiaSDK**, the Swift package the ap
 
 Open **Settings → AI Companion** to preview GAIA's optional character and choose where it appears. The [companion guide](docs/ai-companion.md) describes voice, chat, background work, privacy and local Apple testing.
 
+When your server offers music generation, open **Media Library → Create music**. You can start with a prompt, upload an instrumental, or edit a saved song. See [Creating music](docs/swift-sdk.md#creating-music) for the chat and Swift SDK workflows.
+
 ## iPhone demo
 
 <a href="docs/iphone-demo.md">

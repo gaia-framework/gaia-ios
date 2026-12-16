@@ -20,6 +20,21 @@ final class MediaLibraryService: MediaClient, @unchecked Sendable {
     @MainActor private var layerCatalog: (authority: UUID, expires: Date, task: Task<Set<String>, Error>)?
     @MainActor private var draftAccount: (authority: UUID, task: Task<String, Error>)?
 
+    func availableMusicModels() async throws -> [MusicGenerationModel] {
+        do {
+            return try await musicModels()
+        } catch let error as NetworkError {
+            // Earlier servers reject the optional music catalog at the shared models endpoint.
+            switch error {
+            case .apiError(let status, _, _), .httpError(let status, _):
+                if [400, 404, 422].contains(status) { return [] }
+            default:
+                break
+            }
+            throw error
+        }
+    }
+
     @MainActor func supportsLayers(_ model: String?) async -> Bool {
         guard let model, !model.isEmpty else { return false }
         let authority = authorizationGeneration

@@ -1,6 +1,10 @@
 import GaiaSDK
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var libraryRouter: AppRouter?
+}
+
 enum GaiaAppTab: String, CaseIterable, Identifiable {
     case home
     case chats
@@ -151,6 +155,7 @@ struct GaiaTabShellView: View {
                 }
             }
             .environment(\.layerEditorWindow, windowID)
+            .environment(\.libraryRouter, appRouter)
             .onAppear {
                 handlePendingConversationNavigation()
                 handlePendingVoiceCallNavigation()

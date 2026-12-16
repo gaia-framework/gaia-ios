@@ -208,6 +208,7 @@ private struct MessageSourceLink: View {
 
 struct ChatRow: View {
     @Environment(\.companionShowsProgress) private var companionShowsProgress
+    @Environment(\.libraryRouter) private var libraryRouter
     @EnvironmentObject private var settingsManager: SettingsManager
     @Environment(\.openURL) private var openURL
 
@@ -538,6 +539,11 @@ struct ChatRow: View {
                         }
                     }
                 }
+                if let imageService {
+                    ForEach(MusicResultProjection.tracks(item), id: \.self) { id in
+                        generatedMusic(id: id, service: imageService)
+                    }
+                }
                 ForEach(VideoResultProjection.videos(item), id: \.mediaId) { video in
                     if let id = video.mediaId, let imageService {
                         GeneratedVideoView(id: id, service: imageService)
@@ -671,6 +677,25 @@ struct ChatRow: View {
             }
             .fullScreenCover(item: $source) { NativeLayerEditor(item: $0, service: service, canPrepare: canPrepare) }
         }
+    }
+
+    private func generatedMusic(id: String, service: MediaLibraryService) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            MusicPlaybackControls(id: id, name: "Generated music", service: service,
+                                  enabled: audioPlaybackAllowed, stopReadAloud: stopReadAloud)
+            if let libraryRouter {
+                Button {
+                    libraryRouter.libraryRequest = .init(mediaId: id)
+                } label: {
+                    Label("View in Media Library", systemImage: "square.stack")
+                        .font(.subheadline.weight(.medium))
+                        .frame(minHeight: 44)
+                }
+                .accessibilityHint("Opens song details, editing and download options.")
+            }
+        }
+        .padding(12)
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
     }
 
     private struct GeneratedVideoView: View {

@@ -12,6 +12,19 @@ def item(name, tags, security, status="200"):
 
 
 class ScopeTests(unittest.TestCase):
+    def test_music_requires_standalone_user_access(self):
+        paths = {f"/api/v1/{name}": item(name, ["Authentication"], [])
+                 for name in generator["PUBLIC"]}
+        operation = item("generateMusic", ["Music"], [{"bearerAuth": []}, {"apiKeyAuth": []}])
+        paths["/api/v1/music"] = {"post": operation["get"]}
+        paths["/api/v1/music/models"] = item("listMusicModels", ["Music"], [{"bearerAuth": []}, {"apiKeyAuth": []}])
+        paths["/api/v1/music/internal"] = item("manageMusic", ["Music"], [{"workerAuth": []}])
+
+        output = generator["generate"]({"paths": paths})
+        self.assertIn('static var generateMusic: Self { Self(.POST, "/music", access: .bearerOrKey) }', output)
+        self.assertIn('static var listMusicModels: Self { Self(.GET, "/music/models", access: .bearerOrKey) }', output)
+        self.assertNotIn("manageMusic", output)
+
     def test_insights_only_expose_owner_operations(self):
         paths = {f"/api/v1/{name}": item(name, ["Authentication"], [])
                  for name in generator["PUBLIC"]}

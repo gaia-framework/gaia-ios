@@ -3,10 +3,29 @@ import SwiftUI
 
 @MainActor
 final class MediaRenderStore: ObservableObject {
+    private enum Render {
+        case video(MediaGenerationRequest)
+        case music(MusicGenerationRequest)
+
+        var prompt: String {
+            switch self {
+            case .video(let request): request.prompt
+            case .music(let request): request.prompt
+            }
+        }
+
+        var isMusic: Bool {
+            if case .music = self { return true }
+            return false
+        }
+    }
+
     struct Pending: Identifiable {
         let id: UUID
         let prompt: String
+        let isMusic: Bool
     }
+
     @Published private(set) var pending: [Pending] = []
     @Published private(set) var revision = 0
     @Published private(set) var lastSaved: MediaItem?
@@ -18,10 +37,18 @@ final class MediaRenderStore: ObservableObject {
     init(service: MediaLibraryService) { self.service = service }
 
     func start(_ request: MediaGenerationRequest, notifications: NotificationService) -> UUID {
+        enqueue(.video(request), notifications: notifications)
+    }
+
+    func startMusic(_ request: MusicGenerationRequest) -> UUID {
+        enqueue(.music(request), notifications: nil)
+    }
+
+    private func enqueue(_ request: Render, notifications: NotificationService?) -> UUID {
         let id = UUID()
         guard let service else { return id }
         let authority = service.authorizationGeneration
-        pending.append(Pending(id: id, prompt: request.prompt))
+        pending.append(Pending(id: id, prompt: request.prompt, isMusic: request.isMusic))
         noticeOwner = nil
         notice = nil
         lastSaved = nil
@@ -38,7 +65,7 @@ final class MediaRenderStore: ObservableObject {
             notice = outcome.notice
             pending.removeAll { $0.id == id }
             noticeOwner = id
-            guard let preview = outcome.notificationPreview else { return }
+            guard let notifications, let preview = outcome.notificationPreview else { return }
             do { try await notifications.notifyVideoResult(mediaId: outcome.item?.id, preview: preview) }
             catch {
                 guard !Task.isCancelled, authority == service.authorizationGeneration, noticeOwner == id else { return }
@@ -54,19 +81,28 @@ final class MediaRenderStore: ObservableObject {
         let notificationPreview: String?
     }
 
-    private static func render(_ request: MediaGenerationRequest, using service: MediaLibraryService) async -> Outcome {
+    private static func render(_ request: Render, using service: MediaLibraryService) async -> Outcome {
         let guidance = "Check your library and notifications before generating again."
+        let subject = request.isMusic ? "music" : "video"
         do {
-            let result = try await service.generateLibraryVideo(request)
-            return Outcome(item: result.media.first, notice: "Video saved to your library.",
-                           notificationPreview: result.completionNotified == true ? nil : request.prompt)
-        } catch let failure as LibraryVideoFailure {
-            let message = failure.uncertain ? "The video may still finish. " + guidance : failure.localizedDescription
+            switch request {
+            case .video(let video):
+                let result = try await service.generateLibraryVideo(video)
+                return Outcome(item: result.media.first, notice: "Video saved to your library.",
+                               notificationPreview: result.completionNotified == true ? nil : request.prompt)
+            case .music(let music):
+                let result = try await service.generateLibraryMusic(music)
+                let extra = result.completionNotified == false ? " The notification could not be delivered." : ""
+                return Outcome(item: result.media.first, notice: "Music saved to your library." + extra,
+                               notificationPreview: nil)
+            }
+        } catch let failure as LibraryGenerationFailure {
+            let message = failure.uncertain ? "The \(subject) may still finish. " + guidance : failure.localizedDescription
             return Outcome(item: nil, notice: message,
                            notificationPreview: failure.completionNotified || failure.uncertain ? nil : message)
         } catch {
             // A transport or decoding failure does not establish that the provider failed.
-            return Outcome(item: nil, notice: "Couldn’t confirm the video result. " + guidance, notificationPreview: nil)
+            return Outcome(item: nil, notice: "Couldn’t confirm the \(subject) result. " + guidance, notificationPreview: nil)
         }
     }
 
@@ -76,18 +112,23 @@ final class MediaRenderStore: ObservableObject {
 
     func forgetSavedItem(_ id: String) {
         guard lastSaved?.id == id else { return }
+        clearNotice()
+    }
+
+    func clearNotice() {
         lastSaved = nil
         noticeOwner = nil
         notice = nil
     }
 
     func cancel(_ id: UUID) {
-        guard pending.contains(where: { $0.id == id }) else { return }
+        guard let render = pending.first(where: { $0.id == id }) else { return }
         tasks[id]?.cancel()
         pending.removeAll { $0.id == id }
         noticeOwner = nil
         lastSaved = nil
-        notice = "Stopped waiting. The video may still finish. Check your library and notifications before generating again."
+        let subject = render.isMusic ? "music" : "video"
+        notice = "Stopped waiting. The \(subject) may still finish. Check your library and notifications before generating again."
     }
 
     func reset() {
@@ -489,7 +530,7 @@ struct MediaGenerationComposer: View {
 
 /// Form pickers truncate the selected value in the middle at accessibility sizes.
 /// Keep a native checked menu and let the selection wrap to its full height.
-private struct GenerationChoice<Value: Hashable, Options: View>: View {
+struct GenerationChoice<Value: Hashable, Options: View>: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let title: String
     let value: String
@@ -535,6 +576,16 @@ private struct ReferenceLabel: View {
     let item: MediaItem
     let service: MediaLibraryService
 
+    private var caption: String {
+        guard item.type == .audio else { return item.uppercaseFormat }
+        var details = [item.uppercaseFormat]
+        if let duration = item.duration, duration > 0, duration < Double(Int32.max) {
+            details.append(Duration.seconds(duration).formatted(.time(pattern: .minuteSecond)))
+        }
+        if item.isGeneratedMusic { details.append("Generated music") }
+        return details.joined(separator: " · ")
+    }
+
     var body: some View {
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
                                                  : AnyLayout(HStackLayout(spacing: 12))
@@ -544,7 +595,9 @@ private struct ReferenceLabel: View {
                     SavedImageView(reference: SavedImageReference(mediaId: item.id), service: service,
                                    showActions: false, maximumHeight: 50, squarePreview: true)
                 } else {
-                    Image(systemName: item.type.systemImage).font(.title2).foregroundStyle(.secondary)
+                    Image(systemName: item.isGeneratedMusic ? "music.note" : item.type.systemImage)
+                        .font(.title2)
+                        .foregroundStyle(.tint)
                 }
             }
             .frame(width: 50, height: 50)
@@ -552,22 +605,25 @@ private struct ReferenceLabel: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.libraryTitle).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(item.uppercaseFormat).font(.caption).foregroundStyle(.secondary)
+                Text(caption).font(.caption).foregroundStyle(.secondary)
             }
         }
         .accessibilityElement(children: .combine)
     }
 }
 
-private struct ReferencePicker: View {
+struct ReferencePicker: View {
     let service: MediaLibraryService
     let plan: VideoReferencePlan?
+    let audioFilter: ((MediaItem) -> Bool)?
     let onChoose: (MediaItem) -> Void
     @Environment(\.dismiss) private var dismiss
     @StateObject private var library: MediaLibraryViewModel
     @State private var search = ""
 
-    init(service: MediaLibraryService, plan: VideoReferencePlan?, onChoose: @escaping (MediaItem) -> Void) {
+    init(service: MediaLibraryService, plan: VideoReferencePlan?, audioFilter: ((MediaItem) -> Bool)? = nil,
+         onChoose: @escaping (MediaItem) -> Void) {
+        self.audioFilter = audioFilter
         self.service = service
         self.plan = plan
         self.onChoose = onChoose
@@ -575,13 +631,14 @@ private struct ReferencePicker: View {
     }
 
     private var query: MediaLibraryViewModel.Query {
-        let types = plan?.types ?? [.image]
+        let types = plan?.types ?? [audioFilter == nil ? .image : .audio]
         return .init(type: types.count == 1 ? types.first : nil,
                      search: search.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     private var candidates: [MediaItem] {
-        library.items.filter { plan?.accepts($0) ?? VideoReferencePlan.isSupportedImage($0) }
+        if let audioFilter { return library.items.filter(audioFilter) }
+        return library.items.filter { plan?.accepts($0) ?? VideoReferencePlan.isSupportedImage($0) }
     }
 
     var body: some View {
@@ -607,12 +664,17 @@ private struct ReferencePicker: View {
                 } else if library.errorMessage != nil {
                     Button("Retry loading media") { Task { await library.fetchMedia(query) } }
                 } else if candidates.isEmpty {
-                    ContentUnavailableView("No compatible media", systemImage: "photo.stack",
-                                           description: Text("Try a different search or add media to your library."))
+                    if audioFilter != nil {
+                        ContentUnavailableView("No matching audio", systemImage: "music.note",
+                                               description: Text("Try another search or upload an instrumental from the music composer."))
+                    } else {
+                        ContentUnavailableView("No compatible media", systemImage: "photo.stack",
+                                               description: Text("Try a different search or add media to your library."))
+                    }
                 }
             }
             .gaiaReadableListContent()
-            .navigationTitle(plan == nil ? "Choose source image" : "Choose reference")
+            .navigationTitle(audioFilter != nil ? "Choose audio" : plan == nil ? "Choose source image" : "Choose reference")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

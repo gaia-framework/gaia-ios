@@ -12,6 +12,37 @@ On servers with Watchers enabled, use `gaia.watchers.list()` to load the current
 
 In the app, open a completed watcher and choose **Watch again** to review its settings. **Create watcher** starts a separate watcher with a quiet first check. The completed watcher retains its history.
 
+## Creating music
+
+Open **Media Library → Create music** (under **Add media** when space is limited). The option appears when the signed-in server lists a music model through `GET /api/v1/music/models`. An empty catalog or an older server without that route leaves music creation hidden. The existing `GET /api/v1/models` catalog stays unchanged. Choose an output format, describe the style and instrumentation, and add lyrics, time marks or a target length in the prompt. Tap **Generate** and follow progress in the library. **Stop waiting** stops local progress tracking. Generation may still complete.
+
+For Lyria 4, choose one instrumental MP3 or WAV from the library or tap **Upload instrumental** to save one. The app checks the catalog's file size and known duration limits. Tell the model whether to borrow the style or rearrange the clip. Vocals, humming and speech are unsuitable as references. To revise a generated song, open its details and tap **Edit music** when available. Edits can include vocals and save a new track. A song's saved audio can outlast its editing session.
+
+In chat, enable `generate_music` and ask a tool-capable model to create a track. Completed tool results play inline. Tap **View in Media Library** to open the song, edit it when supported or download the audio. To use a track as a style reference, attach one full instrumental MP3 or WAV without a listening range. **Attach audio file** appears only for models with audio input. A separate music generator does not give a chat model the ability to listen to attachments.
+
+```swift
+let models = try await gaia.media.musicModels()
+if let model = models.first, let format = model.capabilities.formats.first {
+    let request = MusicGenerationRequest(
+        model: model.id,
+        prompt: "A 60-second instrumental jazz waltz with piano and brushed drums.",
+        format: format
+    )
+    let result = try await gaia.media.generateLibraryMusic(request)
+    if let song = result.media.first, model.canEdit(song) {
+        let edit = MusicGenerationRequest(
+            model: model.id,
+            prompt: "Replace the piano with guitar from 0:10 through 0:25.",
+            format: format,
+            source: .edit(mediaId: song.id)
+        )
+        // Submit the edit only after the user confirms the new generation.
+    }
+}
+```
+
+For a reference, check `model.acceptsReference(item)` and pass `source: .reference(mediaId: item.id)`. The SDK sends a single GAIA media ID. Provider session details stay on the server. Library delivery can finish after a disconnect. Check the library and notifications before repeating any request with an uncertain outcome. Use `gaia.media.getMedia(id:)` for fresh playback access.
+
 ## Sending audio and video
 
 In either composer, use **+ → Attach audio file**, **Attach MP4**, or **Record audio**. Recording starts when microphone access is available. Tap **Stop recording** to listen before choosing **Attach recording**. Cancel discards the recording. Attachments upload when you send. An interrupted upload can be resumed by sending the draft again.

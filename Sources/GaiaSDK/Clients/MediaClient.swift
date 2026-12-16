@@ -53,10 +53,26 @@ open class MediaClient: @unchecked Sendable {
         return result.media
     }
 
+    public func musicModels() async throws -> [MusicGenerationModel] {
+        struct Catalog: Decodable { let models: [MusicGenerationModel] }
+        let result: Catalog = try await apiClient.requestJSON(GaiaOperation.listMusicModels.path)
+        return result.models.filter { !$0.capabilities.formats.isEmpty }
+    }
+
+    public func generateLibraryMusic(_ request: MusicGenerationRequest) async throws -> LibraryGenerationResult {
+        try await libraryGeneration(GaiaOperation.generateMusic.path, request, expected: .audio, failureCode: "music_generation_failed")
+    }
+
     /// Ask the server to keep saving a library render if the client disconnects.
     /// Only an explicit server outcome permits a fallback notification.
     public func generateLibraryVideo(_ request: MediaGenerationRequest) async throws -> LibraryVideoResult {
-        let (data, response) = try await providerResponse("/videos", request, query: [.init(name: "delivery", value: "library")])
+        try await libraryGeneration("/videos", request, expected: .video, failureCode: "video_generation_failed")
+    }
+
+    private func libraryGeneration<Input: Encodable>(
+        _ path: String, _ request: Input, expected: MediaType, failureCode: String
+    ) async throws -> LibraryGenerationResult {
+        let (data, response) = try await providerResponse(path, request, query: [.init(name: "delivery", value: "library")])
         do {
             _ = try apiClient.validate(response: response, data: data)
         } catch let error as NetworkError {
@@ -65,12 +81,12 @@ open class MediaClient: @unchecked Sendable {
             // A proxy can time out after the provider accepts the request. Treat a
             // gateway response without GAIA's failure contract like a lost connection.
             let mayBeGateway = status == 408 || status >= 500
-            let unconfirmed = flags.uncertain ?? (mayBeGateway && code != "video_generation_failed")
-            throw LibraryVideoFailure(reason: error, completionNotified: flags.completionNotified == true,
-                                      uncertain: unconfirmed)
+            let unconfirmed = flags.uncertain ?? (mayBeGateway && code != failureCode)
+            throw LibraryGenerationFailure(reason: error, completionNotified: flags.completionNotified == true,
+                                           uncertain: unconfirmed)
         }
-        let result = try JSONDecoder().decode(LibraryVideoResult.self, from: data)
-        guard let first = result.media.first, first.type == .video, !first.id.isEmpty else {
+        let result = try JSONDecoder().decode(LibraryGenerationResult.self, from: data)
+        guard let first = result.media.first, first.type == expected, !first.id.isEmpty else {
             throw NetworkError.invalidResponse
         }
         return result

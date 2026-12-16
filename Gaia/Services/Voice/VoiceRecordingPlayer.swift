@@ -24,6 +24,10 @@ enum VoiceRecordingPlaybackFailure { case expiredAccess, unavailable }
     private var clipWait: Task<Void, Never>?
     private var clipObserver: NSObjectProtocol?
     private var player: VoiceRecordingPlayback?
+
+    // Music controls share the signed-URL refresh and single-player lifecycle with saved voice clips.
+    var streamingPlayer: AVPlayer? { (player as? NativeVoiceRecordingPlayback)?.player }
+
     private var segmentGeneration = UUID()
     typealias PlaybackFactory = @MainActor (URL, @escaping () -> Void, @escaping (VoiceRecordingPlaybackFailure) -> Void) -> VoiceRecordingPlayback
     private let makePlayback: PlaybackFactory
@@ -186,7 +190,7 @@ enum VoiceRecordingPlaybackFailure { case expiredAccess, unavailable }
 }
 
 @MainActor final class NativeVoiceRecordingPlayback: VoiceRecordingPlayback {
-    private let player: AVPlayer
+    fileprivate let player: AVPlayer
     private var status: NSKeyValueObservation?
     private var ended: NSObjectProtocol?
     private var failedToFinish: NSObjectProtocol?

@@ -527,13 +527,19 @@ struct GaiaTabShellView: View {
             if !Task.isCancelled, appRouter.activityRequest == destination { appRouter.activityRequest = nil }
         }
         guard destination.isCurrent else { return }
-        if let pushID = destination.pushNotificationID {
-            let page = try? await services.notificationService.listNotifications(limit: 100)
+        if let noticeID = destination.pushNotificationID ?? destination.inboxNotificationID {
+            let records: [AppNotification]
+            if destination.pushNotificationID != nil {
+                guard let page = try? await services.notificationService.listNotifications(limit: 100) else { return }
+                records = page.notifications
+            } else {
+                records = appSession.notifications
+            }
             guard !Task.isCancelled, destination.isCurrent, appRouter.activityRequest == destination,
-                  let notification = page?.notifications.first(where: { $0.id == pushID }),
+                  let notification = records.first(where: { $0.id == noticeID }),
                   let verified = AppRouter.activityTarget(notification, frontend: ServerProfile.current?.frontend),
                   verified.id == destination.id else { return }
-            if !notification.read { await appSession.markNotificationRead(pushID) }
+            if !notification.read { await appSession.markNotificationRead(noticeID) }
         }
         guard !Task.isCancelled, destination.isCurrent, appRouter.activityRequest == destination else { return }
         selectedTab = .more

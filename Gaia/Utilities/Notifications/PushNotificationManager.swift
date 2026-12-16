@@ -223,12 +223,11 @@ extension Notification.Name {
 extension AppRouter {
     /// Validate the authenticated inbox action independently of the lock-screen hint.
     nonisolated static func activityTarget(_ notice: AppNotification, frontend: URL?) -> PrivateDestination? {
-        guard notice.type == "activity.updated", !notice.archived,
-              let action = notice.action, action.type == "open_activity" else { return nil }
-        let data = action.data?["assignmentId"]
-        guard data == nil || data?.stringValue != nil,
-              let target = activityTarget(id: action.targetId ?? data?.stringValue, href: action.href, frontend: frontend),
-              data == nil || data?.stringValue == target.id else { return nil }
+        guard notice.type == "activity.updated", !notice.archived, UUID(uuidString: notice.id) != nil,
+              let action = notice.action, action.type == "open_activity",
+              let id = action.targetId, UUID(uuidString: id) != nil,
+              let target = activityTarget(id: id, href: action.href, frontend: frontend) else { return nil }
+        if let detail = action.data?["assignmentId"], detail.stringValue != id { return nil }
         return target
     }
 }
@@ -271,6 +270,7 @@ final class AppNotificationDelegate: NSObject, UNUserNotificationCenterDelegate 
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
         let normalizedUserInfo = Self.normalizedUserInfo(from: notification.request.content.userInfo)
+        guard !normalizedUserInfo.isEmpty else { completionHandler([]); return }
         NotificationCenter.default.post(name: .gaiaPushNotificationReceived, object: nil, userInfo: normalizedUserInfo)
 
         if shouldSuppressForegroundPresentation(for: normalizedUserInfo) {
@@ -288,6 +288,7 @@ final class AppNotificationDelegate: NSObject, UNUserNotificationCenterDelegate 
         defer { completionHandler() }
         guard response.actionIdentifier != UNNotificationDismissActionIdentifier else { return }
         var info = Self.normalizedUserInfo(from: response.notification.request.content.userInfo)
+        guard !info.isEmpty else { return }
         info.removeValue(forKey: InsightPushHandoff.key)
         if let link = info[PushNotificationManager.notificationURLUserInfoKey] as? String,
            AppRouter.isInsightLink(link) || AppRouter.isActivityLink(link) {
@@ -300,12 +301,18 @@ final class AppNotificationDelegate: NSObject, UNUserNotificationCenterDelegate 
 
     nonisolated static func normalizedUserInfo(from userInfo: [AnyHashable: Any]) -> [AnyHashable: Any] {
         let payload = userInfo["data"] as? [AnyHashable: Any]
-        if (payload?["notificationType"] as? String) == "activity.updated" ||
-            (userInfo["notificationType"] as? String) == "activity.updated" {
-            // Never mix a nested Activity alert with routing data from a different envelope.
-            let fields = payload ?? userInfo
-            guard let id = fields["notificationId"] as? String, UUID(uuidString: id) != nil,
-                  let link = fields["url"] as? String, AppRouter.isActivityLink(link) else { return [:] }
+        let fields = payload ?? userInfo
+        let kind = fields["notificationType"] as? String
+        let outerKind = userInfo["notificationType"] as? String
+        if kind?.hasPrefix("activity.") == true || outerKind?.hasPrefix("activity.") == true ||
+            isActivityURL(fields) || isActivityURL(userInfo) {
+            // An incomplete or conflicting envelope must never fall through to generic chat routing.
+            guard userInfo["data"] == nil || payload != nil, kind == "activity.updated",
+                  let id = fields["notificationId"] as? String, UUID(uuidString: id) != nil,
+                  let link = fields["url"] as? String, validAssignmentLink(link) else { return [:] }
+            for key in ["notificationType", "notificationId", "url"] where userInfo[key] != nil {
+                guard let outer = userInfo[key] as? String, outer == fields[key] as? String else { return [:] }
+            }
             return [PushNotificationManager.notificationIdUserInfoKey: id,
                     PushNotificationManager.notificationURLUserInfoKey: link]
         }
@@ -322,6 +329,20 @@ final class AppNotificationDelegate: NSObject, UNUserNotificationCenterDelegate 
         }
 
         return normalizedUserInfo
+    }
+
+    private nonisolated static func validAssignmentLink(_ link: String) -> Bool {
+        // The provider sends a relative path. An absolute link also needs to match the active deployment.
+        let prefix = "/activity/"
+        if link.hasPrefix(prefix) { return UUID(uuidString: String(link.dropFirst(prefix.count))) != nil }
+        guard let destination = AppRouter.activityDestination(link, frontend: ServerProfile.current?.frontend),
+              let id = destination.id else { return false }
+        return UUID(uuidString: id) != nil
+    }
+
+    private nonisolated static func isActivityURL(_ fields: [AnyHashable: Any]) -> Bool {
+        guard let link = fields[PushNotificationManager.notificationURLUserInfoKey] as? String else { return false }
+        return AppRouter.isActivityLink(link)
     }
 
     private func shouldSuppressForegroundPresentation(for userInfo: [AnyHashable: Any]) -> Bool {

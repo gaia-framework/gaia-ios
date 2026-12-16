@@ -27,6 +27,8 @@ struct ActivityPlanningSheet: View {
     @State private var source: Delegation?
     @State private var decision: Decision?
     @State private var confirmDismissal = false
+    @State private var discardIntent = DiscardIntent.dismiss
+    private enum DiscardIntent { case dismiss, closeObjective, reloadDraft, reloadSettings }
     @State private var notice: String?
     @State private var title = ""
     @State private var lines = ""
@@ -34,10 +36,22 @@ struct ActivityPlanningSheet: View {
     @State private var target: Date
     private let clock: InsightClock?
     @State private var adding = false
-    @State private var reviewedPlan: String?
+    @State private var reviewedPlan: ActivityBriefing.Plan?
+    @State private var initialRoutineName = ""
     @State private var alerts: AssignmentAlerts
     @State private var learning: Bool
-    @State private var settingsRevision: Int
+    @State private var savedPreferences: Preferences
+    private struct Preferences {
+        let revision: Int
+        let alerts: AssignmentAlerts
+        let learning: Bool
+
+        init(_ value: ActivityBriefing) {
+            revision = value.revision
+            alerts = value.alerts
+            learning = value.learning
+        }
+    }
     @FocusState private var editing: Field?
     private enum Field { case title, lines }
 
@@ -67,12 +81,13 @@ struct ActivityPlanningSheet: View {
         _target = State(initialValue: (clock?.now ?? Date()).addingTimeInterval(30 * 86_400))
         _alerts = State(initialValue: briefing.alerts)
         _learning = State(initialValue: briefing.learning)
-        _settingsRevision = State(initialValue: briefing.revision)
+        _savedPreferences = State(initialValue: Preferences(briefing))
         if start == .preview, let plan = briefing.plan {
-            _reviewedPlan = State(initialValue: plan.id)
+            _reviewedPlan = State(initialValue: plan)
             _title = State(initialValue: plan.title)
             _lines = State(initialValue: plan.steps.joined(separator: "\n"))
         } else if start == .saveRoutine {
+            _initialRoutineName = State(initialValue: assignment?.objective ?? "")
             _title = State(initialValue: assignment?.objective ?? "")
         }
     }
@@ -126,16 +141,14 @@ struct ActivityPlanningSheet: View {
                     }
                 }
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") {
-                        if hasUnsavedChanges { confirmDismissal = true } else { dismiss() }
-                    }
+                    Button("Done") { request(.dismiss) }
                     .disabled(model.busy)
                     .accessibilityIdentifier("activity.planning.done")
                     .confirmationDialog("Discard unsaved changes?", isPresented: $confirmDismissal, titleVisibility: .visible) {
-                        Button("Discard edits", role: .destructive) { dismiss() }
+                        Button("Discard edits", role: .destructive) { proceed(discardIntent) }
                         Button("Keep editing", role: .cancel) {}
                     } message: {
-                        Text("Your last saved version will stay in Activity.")
+                        Text("Only your unsaved edits will be lost.")
                     }
                 }
             }
@@ -153,19 +166,52 @@ struct ActivityPlanningSheet: View {
                     confirmDismissal = false
                 }
             }
+            .onChange(of: model.state?.briefing.revision) {
+                if let choice = decision, choice.state.briefing.revision != model.state?.briefing.revision {
+                    decision = nil
+                    notice = "This work changed. Review it before deciding again."
+                }
+            }
             .onChange(of: alerts) { notice = nil }
             .onChange(of: learning) { notice = nil }
         }
         .interactiveDismissDisabled(model.busy || hasUnsavedChanges)
     }
 
+    private func request(_ intent: DiscardIntent) {
+        if hasUnsavedChanges {
+            discardIntent = intent
+            confirmDismissal = true
+        } else {
+            proceed(intent)
+        }
+    }
+
+    private func proceed(_ intent: DiscardIntent) {
+        guard phase == .active, model.current else { return }
+        switch intent {
+        case .dismiss: dismiss()
+        case .closeObjective:
+            title = ""
+            lines = ""
+            deadline = false
+            adding = false
+        case .reloadDraft:
+            if let draft = model.state?.briefing.plan { review(draft) }
+        case .reloadSettings:
+            if let value = model.state?.briefing { readSettings(value) }
+        }
+    }
+
     private var hasUnsavedChanges: Bool {
-        guard let value = model.state?.briefing else { return false }
         switch page {
         case .settings:
-            return learning != value.learning || (model.scope.assistantId == nil && alerts != value.alerts)
+            return learning != savedPreferences.learning ||
+                (model.scope.assistantId == nil && alerts != savedPreferences.alerts)
+        case .saveRoutine:
+            return title != initialRoutineName
         case .preview:
-            guard let draft = value.plan, draft.id == reviewedPlan else { return !name.isEmpty || !steps.isEmpty }
+            guard let draft = reviewedPlan else { return false }
             return title != draft.title || lines != draft.steps.joined(separator: "\n")
         case .plan, .objectives:
             return !name.isEmpty || !steps.isEmpty || deadline
@@ -257,7 +303,7 @@ struct ActivityPlanningSheet: View {
     }
 
     @ViewBuilder private func preview(_ state: ActivityContinuity) -> some View {
-        if let draft = state.briefing.plan, reviewedPlan == draft.id {
+        if let draft = state.briefing.plan, reviewedPlan?.id == draft.id {
             let issue = problem()
             Section {
                 nameField("Plan title")
@@ -292,8 +338,12 @@ struct ActivityPlanningSheet: View {
         } else {
             Section {
                 Text("This draft changed elsewhere. Your edits haven’t been applied.")
-                if let updated = state.briefing.plan {
-                    Button("Load current draft") { review(updated) }
+                if hasUnsavedChanges {
+                    Text("Copy your edits before loading another draft.").font(.subheadline)
+                    Text(verbatim: title + "\n" + lines).textSelection(.enabled)
+                }
+                if state.briefing.plan != nil {
+                    Button("Load current draft") { request(.reloadDraft) }
                 }
             }
         }
@@ -352,7 +402,7 @@ private extension ActivityPlanningSheet {
     @ViewBuilder func objectives(_ state: ActivityContinuity) -> some View {
         Section {
             Button(adding ? "Close editor" : "New objective", systemImage: adding ? "chevron.up" : "plus") {
-                adding.toggle()
+                if adding { request(.closeObjective) } else { adding = true; notice = nil }
             }
             .accessibilityIdentifier("activity.objective.add")
         } footer: {
@@ -360,7 +410,14 @@ private extension ActivityPlanningSheet {
                 Text("Set a longer-term goal and break it into milestones. Plan the next assignment whenever you’re ready.")
             }
         }
-        if adding { planner(state, ongoing: true) }
+        if adding {
+            planner(state, ongoing: true)
+        } else {
+            objectiveList(state)
+        }
+    }
+
+    @ViewBuilder func objectiveList(_ state: ActivityContinuity) -> some View {
         ForEach(state.briefing.goals) { goal in
             Section {
                 VStack(alignment: .leading, spacing: 8) {
@@ -478,6 +535,7 @@ private extension ActivityPlanningSheet {
                             guard let assignment = await model.completedAssignment(suggestion.assignmentId),
                                   phase == .active else { return }
                             source = assignment
+                            initialRoutineName = suggestion.title
                             title = suggestion.title
                             page = .saveRoutine
                         }
@@ -552,9 +610,9 @@ private extension ActivityPlanningSheet {
             Text("Use future outcomes here to guide drafts and suggest routines. Turning this off clears learned outcomes and suggestions. Saved routines stay available.")
         }
         Section {
-            if settingsRevision != value.revision {
-                Text("The settings changed. Reload before saving this destination.")
-                Button("Reload preferences") { readSettings(value) }
+            if savedPreferences.revision != value.revision {
+                Text("Activity changed elsewhere. Reload before saving these preferences.")
+                Button("Reload preferences") { request(.reloadSettings) }
             } else {
                 Button("Save preferences") {
                     let level = state.scope.assistantId == nil ? alerts : .inbox
@@ -574,7 +632,7 @@ private extension ActivityPlanningSheet {
     }
 
     func readSettings(_ value: ActivityBriefing) {
-        settingsRevision = value.revision
+        savedPreferences = Preferences(value)
         alerts = value.alerts
         learning = value.learning
     }
@@ -595,7 +653,7 @@ private extension ActivityPlanningSheet {
     }
 
     func review(_ draft: ActivityBriefing.Plan) {
-        reviewedPlan = draft.id
+        reviewedPlan = draft
         title = draft.title
         lines = draft.steps.joined(separator: "\n")
         page = .preview

@@ -99,7 +99,6 @@ struct ActivityView: View {
             selected = nil
             if section == .now {
                 continuity.clear()
-                Task { await continuity.load(filter ?? .personal) }
             }
         }
         .onChange(of: phase) {
@@ -128,6 +127,10 @@ struct ActivityView: View {
             Button("Cancel", role: .cancel) {}
         } message: { _ in
             Text("You can approve changes again on every device. Unfreezing won’t restore earlier permissions. Review pending plans before you decide.")
+        }
+        .task(id: filter) {
+            guard section == .now, phase == .active, model.capabilities != nil else { return }
+            await continuity.load(filter ?? .personal)
         }
         .task(id: Refresh(section: section, signal: ActivityInvalidation(phase, session))) {
             guard phase == .active else { return }

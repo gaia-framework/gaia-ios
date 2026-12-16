@@ -49,7 +49,7 @@ struct DelegationDetail: View {
                     if active { actions(value) }
                     milestones(value)
                     if !active { actions(value) }
-                    if value.canPlanNextSteps, model.access != nil {
+                    if value.canPlanNextSteps, model.access != nil, continuity.scope == value.item.scope {
                         ActivityBriefingSection(model: continuity, services: services, sources: sources,
                                                 presentation: .assignment(value), onOpen: onOpen)
                             .disabled(!model.canAct)
@@ -67,7 +67,7 @@ struct DelegationDetail: View {
         .onChange(of: phase) {
             if phase != .active {
                 model.clear()
-                continuity.clear()
+                if phase == .background { continuity.clear() }
                 sharing = false
                 discussion = nil
                 if draft?.patch != nil { draft = nil }

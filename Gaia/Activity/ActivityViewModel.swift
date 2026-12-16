@@ -16,12 +16,13 @@ final class ActivityViewModel: ObservableObject {
     private var generation = UUID()
     private let services: any ActivityServices
     private let authority = OAuthCredentialState.shared.currentAuthority
+    private let profile = ServerProfile.current
 
     init(services: any ActivityServices) {
         self.services = services
     }
 
-    var current: Bool { authority == OAuthCredentialState.shared.currentAuthority }
+    var current: Bool { authority == OAuthCredentialState.shared.currentAuthority && profile == ServerProfile.current }
 
     func clear(keepingPolicy: Bool = false) {
         generation = UUID()

@@ -346,7 +346,8 @@ struct NotificationsView: View {
             .buttonStyle(.plain)
         } else if let action = resolvedAction(for: notification) {
             Button(action: {
-                if !notification.read {
+                // The shell rechecks Activity rows before marking them read.
+                if !notification.read, notification.type != "activity.updated" {
                     Task {
                         await appSession.markNotificationRead(notification.id)
                     }
@@ -360,7 +361,9 @@ struct NotificationsView: View {
                 case .workflow(let destination, _):
                     appRouter.workflowRequest = destination
                 case .activity(let destination, _):
-                    appRouter.activityRequest = destination
+                    var target = destination
+                    target.inboxNotificationID = notification.id
+                    appRouter.activityRequest = target
                 case .insight(let destination, _):
                     var target = destination
                     if notification.type == "insight.available", !notification.archived {

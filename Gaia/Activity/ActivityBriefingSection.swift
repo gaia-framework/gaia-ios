@@ -23,7 +23,10 @@ struct ActivityBriefingSection: View {
                     Label(issue, systemImage: "exclamationmark.triangle")
                     Button("Refresh briefing") { Task { await model.load() } }
                     if model.scope != .personal {
-                        Button("Show Personal") { select(.personal) }
+                        switch presentation {
+                        case .assignment: EmptyView()
+                        case .activity, .preferences: Button("Show Personal") { select(.personal) }
+                        }
                     }
                 }
                 if let state = model.state {
@@ -239,6 +242,7 @@ extension View {
                     model.page = nil
                     onOpen(id)
                 }
+                .id(state.scope)
             }
         }
     }

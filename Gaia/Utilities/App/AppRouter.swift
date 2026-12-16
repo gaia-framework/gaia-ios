@@ -26,14 +26,16 @@ class AppRouter: ObservableObject {
         let id: String?
         let request = UUID()
         let authority = OAuthCredentialState.shared.currentAuthority
-        let issuer = ServerProfile.current?.issuer
+        private let profile = ServerProfile.current
         var pushNotificationID: String?
         var inboxNotificationID: String?
         /// Only populated from an authenticated detail response. Never resolved from a URL.
         var projectID: String?
 
+        func hash(into hasher: inout Hasher) { hasher.combine(request) }
+
         var isCurrent: Bool {
-            issuer != nil && issuer == ServerProfile.current?.issuer && authority == OAuthCredentialState.shared.currentAuthority
+            profile != nil && profile == ServerProfile.current && authority == OAuthCredentialState.shared.currentAuthority
         }
 
         init() { id = nil }

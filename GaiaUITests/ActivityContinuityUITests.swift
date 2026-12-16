@@ -144,6 +144,15 @@ final class ActivityContinuityUITests: XCTestCase {
         discard()
         tap("saveRoutine")
         verifySheet("Save a routine")
+        enter(" revised", in: "planning.title")
+        tap("planning.done")
+        let discardName = app.buttons["Discard edits"].firstMatch
+        XCTAssertTrue(discardName.waitForExistence(timeout: 5))
+        capture("Activity routine edits")
+        discardName.tap()
+        XCTAssertTrue(app.navigationBars["Save a routine"].waitForNonExistence(timeout: 5))
+        tap("saveRoutine")
+        verifySheet("Save a routine")
         tap("routine.save")
         verifySheet("Routines & outcomes")
         capture("Activity routines")
@@ -151,6 +160,68 @@ final class ActivityContinuityUITests: XCTestCase {
         verifySheet("Review draft")
         capture("Activity routine preview")
         discard()
+    }
+
+    func testClosingObjectiveEditorRequiresDiscardingEdits() {
+        tap("objectives")
+        verifySheet("Ongoing objectives")
+        tap("objective.add")
+        enter("Review the agenda", in: "planning.title")
+        XCTAssertFalse(element("goal.plan").exists)
+        tap("objective.add")
+        let discard = app.buttons["Discard edits"].firstMatch
+        XCTAssertTrue(discard.waitForExistence(timeout: 5))
+        capture("Activity objective edits")
+        discard.tap()
+        XCTAssertTrue(element("planning.title").waitForNonExistence(timeout: 5))
+    }
+
+    /// Simulate a second device advancing the displayed milestone while its confirmation is open.
+    @MainActor func testStaleConfirmationCannotAdvanceTheNextMilestone() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let port = env["GAIA_ACTIVITY_UI_PORT"].flatMap(UInt16.init),
+              env["GAIA_CONTINUITY_CONFLICT_UI"] == "1", env["GAIA_ACTIVITY_FIXTURE_TOKEN"] == nil else {
+            throw XCTSkip("Requires the disposable simulator relay on loopback.")
+        }
+        let endpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/api/v1/me/activity/continuity"))
+        func snapshot(_ body: [String: Any]? = nil) async throws -> [String: Any] {
+            var request = URLRequest(url: endpoint)
+            request.setValue("Bearer simulator-fixture", forHTTPHeaderField: "Authorization")
+            if let body {
+                request.httpMethod = "POST"
+                request.httpBody = try JSONSerialization.data(withJSONObject: body)
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            }
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+        let title = "Review notes " + UUID().uuidString.prefix(6)
+        tap("objectives")
+        verifySheet("Ongoing objectives")
+        tap("objective.add")
+        enter(String(title), in: "planning.title")
+        enter("Check the notes\nReview unanswered questions\nFile the summary", in: "planning.lines")
+        tap("objective.save")
+        XCTAssertTrue(element("saved").waitForExistence(timeout: 8))
+        tap("goal.advance")
+        let confirm = app.alerts.buttons["Mark complete"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 6))
+        let before = try await snapshot()
+        let first = try XCTUnwrap((before["goals"] as? [[String: Any]])?.first)
+        guard first["title"] as? String == title, first["completed"] as? Int == 0 else {
+            return XCTFail("Expected a new untouched objective")
+        }
+        let after = try await snapshot(["action": "advance", "goalId": try XCTUnwrap(first["id"] as? String),
+                                        "revision": try XCTUnwrap(before["revision"] as? Int)])
+        confirm.tap()
+        let conflict = app.staticTexts["This work changed. Review the latest version before deciding."].firstMatch
+        XCTAssertTrue(conflict.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Next · Review unanswered questions"].firstMatch.waitForExistence(timeout: 5))
+        let final = try await snapshot()
+        XCTAssertEqual(final["revision"] as? Int, after["revision"] as? Int)
+        XCTAssertEqual((final["goals"] as? [[String: Any]])?.first?["completed"] as? Int, 1)
+        capture("Activity stale confirmation")
     }
 
     func testObjectiveAndNextAssignment() {

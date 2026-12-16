@@ -1250,6 +1250,8 @@ final class AppSessionStore: ObservableObject {
     }
 
     private func notification(_ notification: AppNotification, targetsConversationId targetConversationId: String) -> Bool {
+        guard !notification.type.hasPrefix("activity."), notification.action?.type != "open_activity",
+              notification.action?.href.map(AppRouter.isActivityLink) != true else { return false }
         if let action = notification.action {
             if action.type == "open_conversation", action.targetId == targetConversationId {
                 return true

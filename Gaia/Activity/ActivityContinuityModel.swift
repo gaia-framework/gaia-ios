@@ -12,6 +12,7 @@ final class ActivityContinuityModel: ObservableObject {
     @Published private(set) var stale = true
     private let api: ActivityClient
     private let authority = OAuthCredentialState.shared.currentAuthority
+    private let profile = ServerProfile.current
     private var generation = UUID()
     private var saving = false
     private var pendingLoad: InsightScope?
@@ -21,8 +22,8 @@ final class ActivityContinuityModel: ObservableObject {
         self.scope = scope
     }
 
-    var current: Bool { authority == OAuthCredentialState.shared.currentAuthority }
-    var canEdit: Bool { current && !busy && !stale && state != nil }
+    var current: Bool { authority == OAuthCredentialState.shared.currentAuthority && profile == ServerProfile.current }
+    var canEdit: Bool { current && !saving && !busy && !stale && state != nil }
 
     func clear() {
         generation = UUID()
@@ -36,15 +37,20 @@ final class ActivityContinuityModel: ObservableObject {
 
     func load(_ destination: InsightScope? = nil) async {
         guard current else { clear(); return }
-        guard !saving else {
-            // A foreground transition or a destination change can race the previous write.
-            if state == nil || (destination != nil && destination != scope) { pendingLoad = destination ?? scope }
-            return
-        }
+        guard !Task.isCancelled else { return }
         if let destination, scope != destination {
+            // Invalidate the previous write before waiting for it. It must not navigate in the new scope.
             clear()
             scope = destination
         }
+        guard !saving else {
+            if state == nil { pendingLoad = scope }
+            return
+        }
+        await refresh()
+    }
+
+    private func refresh(conflict: String? = nil) async {
         let token = UUID()
         generation = token
         stale = true
@@ -54,7 +60,7 @@ final class ActivityContinuityModel: ObservableObject {
             let result = try await api.continuity(in: scope)
             guard current, token == generation, !Task.isCancelled else { return }
             state = result
-            issue = nil
+            issue = conflict
             stale = false
         } catch {
             guard current, token == generation, !Task.isCancelled else { return }
@@ -113,15 +119,9 @@ final class ActivityContinuityModel: ObservableObject {
             if ActivityProblem.denied(error) { state = nil; page = nil }
             let status = (error as? NetworkError)?.insightStatusCode
             if status == 409 {
-                saving = false
-                await load()
-                if current && !stale {
-                    if case NetworkError.apiError(_, let detail?, _) = error {
-                        issue = detail
-                    } else {
-                        issue = "This work changed. Review the latest version before trying again."
-                    }
-                }
+                // Keep ownership of this write until the conflict read finishes. A late response
+                // must not attach its message to a newer destination or release another write.
+                await refresh(conflict: ActivityProblem.message(error))
             } else {
                 stale = status != 400 && status != 422
                 issue = ActivityProblem.message(error, writing: true)

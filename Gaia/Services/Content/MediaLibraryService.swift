@@ -24,14 +24,13 @@ final class MediaLibraryService: MediaClient, @unchecked Sendable {
         do {
             return try await musicModels()
         } catch let error as NetworkError {
-            // Earlier servers reject the optional music catalog at the shared models endpoint.
+            // Older servers lack the optional music discovery route. Surface access and transport failures.
             switch error {
-            case .apiError(let status, _, _), .httpError(let status, _):
-                if [400, 404, 422].contains(status) { return [] }
+            case .apiError(404, _, _), .httpError(404, _), .apiError(405, _, _), .httpError(405, _):
+                return []
             default:
-                break
+                throw error
             }
-            throw error
         }
     }
 

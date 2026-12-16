@@ -2125,18 +2125,20 @@ final class ConnectedDeviceHTTPTests: ConfiguredServerTestCase {
     @MainActor
     func testAbsentMusicCatalogIsOptionalButOutagesAreRetryable() async throws {
         let service = MediaLibraryService(apiClient: client())
-        for status in [400, 404, 422, 503] {
+        for status in [200, 404, 405, 403, 503] {
             StubDeviceURLProtocol.handler = { request in
-                XCTAssertEqual(request.url?.path, "/api/v1/models")
-                XCTAssertEqual(request.url?.query, "type=music")
+                XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertEqual(request.url?.path, "/api/v1/music/models")
+                XCTAssertNil(request.url?.query)
+                if status == 200 { return (status, Data(#"{"models":[],"defaultModel":""}"#.utf8)) }
                 return (status, Data(#"{"error":"Music models unavailable"}"#.utf8))
             }
             do {
                 let models = try await service.availableMusicModels()
-                XCTAssertNotEqual(status, 503)
+                XCTAssertTrue([200, 404, 405].contains(status))
                 XCTAssertTrue(models.isEmpty)
             } catch {
-                XCTAssertEqual(status, 503)
+                XCTAssertTrue([403, 503].contains(status))
             }
         }
     }

@@ -14,7 +14,7 @@ In the app, open a completed watcher and choose **Watch again** to review its se
 
 ## Creating music
 
-Open **Media Library → Create music** (under **Add media** when space is limited). The option appears when the signed-in server lists a music model. Choose an output format, describe the style and instrumentation, and add lyrics, time marks or a target length in the prompt. Tap **Generate** and follow progress in the library. **Stop waiting** stops local progress tracking. Generation may still complete.
+Open **Media Library → Create music** (under **Add media** when space is limited). The option appears when the signed-in server lists a music model through `GET /api/v1/music/models`. An empty catalog or an older server without that route leaves music creation hidden. The existing `GET /api/v1/models` catalog stays unchanged. Choose an output format, describe the style and instrumentation, and add lyrics, time marks or a target length in the prompt. Tap **Generate** and follow progress in the library. **Stop waiting** stops local progress tracking. Generation may still complete.
 
 For Lyria 4, choose one instrumental MP3 or WAV from the library or tap **Upload instrumental** to save one. The app checks the catalog's file size and known duration limits. Tell the model whether to borrow the style or rearrange the clip. Vocals, humming and speech are unsuitable as references. To revise a generated song, open its details and tap **Edit music** when available. Edits can include vocals and save a new track. A song's saved audio can outlast its editing session.
 

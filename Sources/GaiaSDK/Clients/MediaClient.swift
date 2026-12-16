@@ -55,7 +55,7 @@ open class MediaClient: @unchecked Sendable {
 
     public func musicModels() async throws -> [MusicGenerationModel] {
         struct Catalog: Decodable { let models: [MusicGenerationModel] }
-        let result: Catalog = try await apiClient.requestJSON("/models", queryItems: [.init(name: "type", value: "music")])
+        let result: Catalog = try await apiClient.requestJSON(GaiaOperation.listMusicModels.path)
         return result.models.filter { !$0.capabilities.formats.isEmpty }
     }
 

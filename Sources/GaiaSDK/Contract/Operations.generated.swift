@@ -975,6 +975,9 @@ public extension GaiaOperation {
     /// List configured models
     static var listModels: Self { Self(.GET, "/models", access: .bearerOrKey) }
 
+    /// List configured music models
+    static var listMusicModels: Self { Self(.GET, "/music/models", access: .bearerOrKey) }
+
     /// List your personal voices
     static var listOwnedSpeechVoices: Self { Self(.GET, "/voices/mine", access: .bearerOrKey) }
 

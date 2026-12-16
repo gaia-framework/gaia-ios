@@ -25,10 +25,11 @@ private final class LibraryTransport: URLProtocol {
             let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
             var reply: String
             switch url.path {
-            case "/api/models" where url.query == "type=music":
+            case "/api/music/models":
                 XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertNil(url.query)
                 reply = #"""
-                {"models":[{"id":"fixture/song","provider":"fixture","displayName":"Song","type":"music",
+                {"defaultModel":"fixture/song","models":[{"id":"fixture/song","provider":"fixture","displayName":"Song","type":"music",
                 "capabilities":{"formats":["mp3","wav"],"audioReference":true,"editing":true,
                 "minReferenceSeconds":3,"maxReferenceSeconds":307,"maxReferenceBytes":1024,"uploadPartBytes":512}}]}
                 """#

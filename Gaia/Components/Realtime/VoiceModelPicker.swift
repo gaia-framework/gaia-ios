@@ -3,41 +3,54 @@ import SwiftUI
 
 struct VoiceModelPicker: View {
     @ObservedObject var manager: VoiceSessionManager
+    let onRetry: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Voice model").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            if typeSize.isAccessibilitySize {
-                Menu {
-                    ForEach(manager.models) { model in
-                        Button { manager.selectModel(model.id) } label: {
-                            if model.id == manager.model?.id {
-                                Label(model.callLabel, systemImage: "checkmark")
-                            } else { Text(model.callLabel) }
-                        }.disabled(!model.canStartCall)
-                    }
-                } label: { accessibleSelection(modelLabel) }
-                    .accessibilityLabel("Model, \(modelLabel)")
+            if let reason = manager.catalog.unavailableReason {
+                Text(reason).font(.subheadline).foregroundStyle(.secondary)
+                Button("Check again", systemImage: "arrow.clockwise", action: onRetry)
+                    .buttonStyle(.borderless)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("voice.models.retry")
+            } else if manager.models.isEmpty {
+                ProgressView("Checking voice models…")
             } else {
-                Picker("Model", selection: Binding(get: { manager.model?.id ?? "" }, set: manager.selectModel)) {
-                    if manager.model == nil { Text("Select a model").tag("") }
-                    ForEach(manager.models) { model in
-                        Text(model.callLabel).tag(model.id).disabled(!model.canStartCall)
-                    }
-                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            }
-            if let model = manager.model {
-                voicePicker(for: model)
-            } else if !manager.models.contains(where: \.canStartCall) {
-                Text("Voice models are unavailable.").font(.caption).foregroundStyle(.secondary)
-            } else {
-                Text("The previous model is unavailable. Choose another model.").font(.caption).foregroundStyle(.secondary)
+                selection
             }
         }
         .pickerStyle(.menu)
         .frame(maxWidth: .infinity, alignment: .leading)
         .disabled(manager.isConnected)
+    }
+
+    @ViewBuilder private var selection: some View {
+        if typeSize.isAccessibilitySize {
+            Menu {
+                ForEach(manager.models) { model in
+                    Button { manager.selectModel(model.id) } label: {
+                        if model.id == manager.model?.id {
+                            Label(model.callLabel, systemImage: "checkmark")
+                        } else { Text(model.callLabel) }
+                    }.disabled(!model.canStartCall)
+                }
+            } label: { accessibleSelection(modelLabel) }
+                .accessibilityLabel("Model, \(modelLabel)")
+        } else {
+            Picker("Model", selection: Binding(get: { manager.model?.id ?? "" }, set: manager.selectModel)) {
+                if manager.model == nil { Text("Select a model").tag("") }
+                ForEach(manager.models) { model in
+                    Text(model.callLabel).tag(model.id).disabled(!model.canStartCall)
+                }
+            }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        }
+        if let model = manager.model {
+            voicePicker(for: model)
+        } else {
+            Text("The previous model is unavailable. Choose another model.").font(.caption).foregroundStyle(.secondary)
+        }
     }
 
     @ViewBuilder private func voicePicker(for model: VoiceModel) -> some View {

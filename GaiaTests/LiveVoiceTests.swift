@@ -605,6 +605,24 @@ final class LiveVoiceTests: XCTestCase {
         XCTAssertEqual(state.captions.map(\.revision), [2, 3])
     }
 
+    func testVoiceCatalogDistinguishesUnavailableModelsFromPendingAndFailedLoads() {
+        let voice = RealtimeVoiceInfo(id: "marin", displayName: "Marin", type: nil, tone: nil, description: nil)
+        let models = VoiceModel.legacy(RealtimeProviderInfo(
+            name: "openai", enabled: true, defaultModel: "realtime", models: ["realtime"],
+            defaultVoice: voice.id, voices: [voice]
+        ))
+        let available = VoiceModelCatalog.loaded(models)
+        XCTAssertFalse(available.models.isEmpty)
+        XCTAssertNil(available.unavailableReason)
+        XCTAssertTrue(VoiceModelCatalog.loading.isLoading)
+        XCTAssertNil(VoiceModelCatalog.loading.unavailableReason)
+        XCTAssertTrue(VoiceModelCatalog.loading.models.isEmpty)
+        XCTAssertTrue(VoiceModelCatalog.failed.models.isEmpty)
+        XCTAssertNotNil(VoiceModelCatalog.failed.unavailableReason)
+        XCTAssertNotNil(VoiceModelCatalog.loaded([]).unavailableReason)
+        XCTAssertNotEqual(VoiceModelCatalog.failed.unavailableReason, VoiceModelCatalog.loaded([]).unavailableReason)
+    }
+
     func testManagedAzureModelUsesCatalogIdentityAndHonorsRefreshedAccess() throws {
         let json = #"""
         {
@@ -649,6 +667,8 @@ final class LiveVoiceTests: XCTestCase {
         let disabled = try decode(json.replacingOccurrences(of: #""configured":true"#, with: #""configured":false"#))
         XCTAssertNil(select([disabled] + legacy, retaining: azure.id))
         XCTAssertNil(select([disabled]))
+        XCTAssertNotNil(VoiceModelCatalog.loaded([disabled]).unavailableReason)
+        XCTAssertNil(VoiceModelCatalog.loaded([disabled] + legacy).unavailableReason)
         XCTAssertNil(select([], retaining: azure.id))
         XCTAssertEqual(select(mixed, retaining: azure.id)?.id, azure.id)
         let noVoices = try decode(json.replacingOccurrences(of: #"[{"id":"marin","displayName":"Marin"}]"#, with: "[]"))

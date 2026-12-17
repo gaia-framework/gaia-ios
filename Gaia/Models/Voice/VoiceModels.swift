@@ -1,6 +1,30 @@
 import GaiaSDK
 import Foundation
 
+/// Only a successful refresh can offer a model for a new call.
+enum VoiceModelCatalog {
+    case idle, loading, loaded([VoiceModel]), failed
+
+    var models: [VoiceModel] {
+        if case let .loaded(models) = self { return models }
+        return []
+    }
+
+    var unavailableReason: String? {
+        switch self {
+        case .idle, .loading: nil
+        case .failed: "Voice models couldn’t be loaded."
+        case .loaded(let models):
+            models.contains(where: \.canStartCall) ? nil : "No voice models are available right now."
+        }
+    }
+
+    var isLoading: Bool {
+        if case .loading = self { return true }
+        return false
+    }
+}
+
 extension VoiceModel {
     var callLabel: String {
         let name: String = switch provider.lowercased() {

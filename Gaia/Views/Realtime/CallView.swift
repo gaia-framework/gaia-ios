@@ -12,7 +12,6 @@ struct CallView: View {
     @State private var endedCallDuration: TimeInterval = 0
     @State private var hasTriggeredExit = false
     @State private var hasStartedConnection = false
-    @State private var refreshingModels = false
     @State private var presenceOwner = UUID()
     @State private var preparationGeneration = UUID()
     @State private var showLiveDetails = false
@@ -36,6 +35,8 @@ struct CallView: View {
         _webSocketManager = StateObject(wrappedValue: restoring ?? VoiceSessionManager(services: services))
         _hasStartedConnection = State(initialValue: restoring != nil)
     }
+
+    private var refreshingModels: Bool { webSocketManager.catalog.isLoading }
 
     private var liveAudioLevel: CGFloat {
         max(webSocketManager.smoothedAudioLevel, webSocketManager.audioLevel)
@@ -253,12 +254,15 @@ struct CallView: View {
                     Text("Choose a voice model, then start talking.").font(.subheadline).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
-                VoiceModelPicker(manager: webSocketManager).padding(20)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24))
+                VoiceModelPicker(manager: webSocketManager) {
+                    Task { await loadModels(force: true) }
+                }
+                .padding(20)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24))
                 if webSocketManager.model?.isLive == true {
                     taskSettings
                 }
-                if activityAvailable, !activityExamples.isEmpty {
+                if webSocketManager.model != nil, activityAvailable, !activityExamples.isEmpty {
                     DisclosureGroup {
                         VStack(alignment: .leading, spacing: 12) {
                             ForEach(activityExamples, id: \.self) { example in
@@ -466,7 +470,7 @@ struct CallView: View {
                 .font(.title3.weight(.bold))
                 .foregroundStyle(.primary)
 
-            Text(webSocketManager.liveState.error ?? "Please try the voice call again. The live session could not be established.")
+            Text(webSocketManager.catalog.unavailableReason ?? webSocketManager.liveState.error ?? "Please try the voice call again.")
                 .font(.subheadline)
                 .foregroundStyle(Color.gaiaMutedText)
                 .multilineTextAlignment(.center)
@@ -585,15 +589,11 @@ struct CallView: View {
     private func prepareAndConnect(forceRefresh: Bool = false) async {
         guard companion.call == nil else { companion.expanded = true; return }
         guard !refreshingModels else { return }
-        refreshingModels = forceRefresh
-        defer { refreshingModels = false }
         let expected = preparationGeneration
         guard await loadModels(force: forceRefresh), expected == preparationGeneration,
               !Task.isCancelled, !hasTriggeredExit, !webSocketManager.isConnected else { return }
         guard webSocketManager.model != nil else {
-            guard webSocketManager.models.contains(where: \.canStartCall) else { return }
-            // The deployment disappeared. Leave the failed call and show the picker
-            // so the caller can explicitly choose a replacement.
+            // Leave the failed call so the caller can refresh or choose a replacement.
             hasStartedConnection = false
             webSocketManager.dispose()
             webSocketManager.connectionError = false
@@ -616,7 +616,8 @@ struct CallView: View {
                 legacyModel: nil, voice: settingsManager.realtimeVoice, force: force)
             return true
         } catch {
-            if !Task.isCancelled { webSocketManager.connectionError = true }
+            // Initial catalog failures belong to the picker. Retrying the lookup
+            // must never start a call before the caller chooses Start.
             return false
         }
     }

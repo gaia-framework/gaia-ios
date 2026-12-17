@@ -5,7 +5,7 @@ import Foundation
 
 /// The existing call views observe one service. Provider-specific event and audio behavior stays below it.
 @MainActor final class VoiceSessionManager: ObservableObject {
-    @Published private(set) var models: [VoiceModel] = []
+    @Published private(set) var catalog: VoiceModelCatalog = .idle
     @Published private(set) var selectedModelId = ""
     @Published var selectedVoice = ""
     @Published private(set) var liveState = LiveVoiceState()
@@ -46,7 +46,7 @@ import Foundation
         }
     }
 
-
+    var models: [VoiceModel] { catalog.models }
     var model: VoiceModel? { models.first { $0.id == selectedModelId && $0.canStartCall } }
     var isConnected: Bool { isPreparing || (usesLive ? [.connecting, .active, .recovering, .closing].contains(liveState.connection) : legacy.isConnected) }
     var presentedConversationId: String? {
@@ -73,16 +73,24 @@ import Foundation
     }
 
     func loadModels(provider: String, legacyModel: String?, voice: String, force: Bool = false) async throws {
-        guard force || models.isEmpty else { return }
+        guard !isConnected, !isReconnecting, force || connectionError || model == nil else { return }
         let expected = UUID()
         catalogGeneration = expected
-        let catalog = try await services.voiceService.models()
-        guard !Task.isCancelled, catalogGeneration == expected, !isConnected else { return }
-        models = catalog
+        catalog = .loading
+        do {
+            let available = try await services.voiceService.models()
+            try Task.checkCancellation()
+            guard catalogGeneration == expected else { return }
+            catalog = .loaded(available)
+        } catch {
+            guard catalogGeneration == expected else { return }
+            catalog = Task.isCancelled ? .idle : .failed
+            throw error
+        }
         // Keep the previous identity through an empty or disabled catalog. A later
         // retry must not silently move an explicit choice to a different provider.
         guard let selected = VoiceModel.selectedForCall(
-            in: catalog, retaining: selectedModelId, provider: provider, legacyModel: legacyModel
+            in: models, retaining: selectedModelId, provider: provider, legacyModel: legacyModel
         ) else { return }
         let preferred = selectedModelId.isEmpty ? voice : selectedVoice
         selectedModelId = selected.id
@@ -188,6 +196,7 @@ import Foundation
     func dispose() {
         disconnect()
         catalogGeneration = UUID()
+        if catalog.isLoading { catalog = .idle }
         liveSession?.dispose()
         liveObservation = nil
         liveState = LiveVoiceState()

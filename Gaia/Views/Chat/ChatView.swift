@@ -1176,7 +1176,9 @@ struct ChatView: View {
             callDuration: inlineVoiceCallManager.callDuration,
             isConnected: inlineVoiceCallManager.isConnected,
             isPreparing: isPreparingInlineVoiceCall,
-            optionsSummary: "\(inlineVoiceCallManager.model?.displayName ?? "Voice") · \(inlineVoiceCallManager.selectedVoice)",
+            optionsSummary: inlineVoiceCallManager.model.map {
+                $0.callLabel + " · " + inlineVoiceCallManager.selectedVoice
+            } ?? "Choose a voice model",
             reduceMotion: accessibilityReduceMotion
         )
     }
@@ -1185,7 +1187,10 @@ struct ChatView: View {
         NavigationStack {
             Form {
                 Section {
-                    VoiceModelPicker(manager: inlineVoiceCallManager).disabled(inlineVoiceOptionsAreLocked)
+                    VoiceModelPicker(manager: inlineVoiceCallManager) {
+                        Task { await loadInlineVoiceModels() }
+                    }
+                    .disabled(inlineVoiceOptionsAreLocked)
                     if !inlineVoiceOptionsAreLocked {
                         Button("Start conversation") {
                             isShowingInlineVoiceOptions = false
@@ -1380,7 +1385,9 @@ struct ChatView: View {
                 legacyModel: nil, voice: settingsManager.realtimeVoice)
             guard expected == inlineVoiceGeneration, !Task.isCancelled else { return }
             guard inlineVoiceCallManager.model != nil else {
-                inlineVoiceCallError = "Choose an available voice model in Voice options."
+                inlineVoiceCallManager.connectionError = true
+                inlineVoiceCallError = inlineVoiceCallManager.catalog.unavailableReason
+                    ?? "Choose another model in Voice Options."
                 expandInlineVoiceCallPanel()
                 return
             }
@@ -1403,7 +1410,7 @@ struct ChatView: View {
                 handlers: makeRealtimeChatEventHandlers())
         } catch {
             guard expected == inlineVoiceGeneration, !Task.isCancelled else { return }
-            inlineVoiceCallError = error.localizedDescription
+            inlineVoiceCallError = inlineVoiceCallManager.catalog.unavailableReason ?? error.localizedDescription
             inlineVoiceCallManager.connectionError = true
             expandInlineVoiceCallPanel()
         }
@@ -1421,10 +1428,10 @@ struct ChatView: View {
     }
 
     private func loadInlineVoiceModels() async {
-        do {
-            try await inlineVoiceCallManager.loadModels(provider: settingsManager.realtimeProvider,
-                legacyModel: nil, voice: settingsManager.realtimeVoice)
-        } catch { if !Task.isCancelled { inlineVoiceCallError = "Voice models could not be loaded." } }
+        guard !inlineVoiceOptionsAreLocked else { return }
+        // The picker presents the catalog error and retries without starting a call.
+        try? await inlineVoiceCallManager.loadModels(provider: settingsManager.realtimeProvider,
+            legacyModel: nil, voice: settingsManager.realtimeVoice)
     }
 
     private func makeRealtimeChatEventHandlers() -> RealtimeChatEventHandlers {

@@ -213,6 +213,9 @@ public extension GaiaOperation {
         Self(.POST, "/me/delegations/\(try segment(id))/commands", access: .bearer)
     }
 
+    /// Compare a temporary change with the current forecast
+    static var comparePlanningScenario: Self { Self(.POST, "/me/insights/planning/scenario", access: .bearer) }
+
     /// Validate and save a recording to the Media Library
     static func completeMediaUpload(uploadId: String) throws -> Self {
         Self(.POST, "/media/uploads/\(try segment(uploadId))/complete", access: .bearerOrKey)
@@ -516,7 +519,7 @@ public extension GaiaOperation {
     /// Generate a video
     static var generateVideo: Self { Self(.POST, "/videos", access: .bearerOrKey) }
 
-    /// Read the destination briefing, objectives and routines
+    /// Read the destination briefing, planning limits, objectives, versioned routines and eligible outcome counts
     static var getActivityContinuity: Self { Self(.GET, "/me/activity/continuity", access: .bearer) }
 
     /// Count active work and review requests
@@ -559,6 +562,9 @@ public extension GaiaOperation {
     static func getDelegation(id: String) throws -> Self {
         Self(.GET, "/me/delegations/\(try segment(id))", access: .bearer)
     }
+
+    /// Review evidence from comparable assignments
+    static var getDelegationAdvice: Self { Self(.POST, "/me/delegations/advice", access: .bearer) }
 
     /// Check deployment limits
     static var getDelegationCapabilities: Self { Self(.GET, "/me/delegations/capabilities", access: .bearer) }
@@ -1305,6 +1311,9 @@ public extension GaiaOperation {
     /// Transcribe uploaded audio
     static var recognizeSpeechAudioAlias: Self { Self(.POST, "/audio/speech/stt/recognize", access: .bearerOrKey) }
 
+    /// Find a next step for the current time window
+    static var recommendNextAction: Self { Self(.POST, "/me/insights/planning/next", access: .bearer) }
+
     /// Respond to a suggestion
     static func recordInsightFeedback(id: String) throws -> Self {
         Self(.POST, "/me/insights/\(try segment(id))/feedback", access: .bearer)
@@ -1498,7 +1507,7 @@ public extension GaiaOperation {
     /// Synthesize speech audio
     static var synthesizeSpeechAudioAlias: Self { Self(.POST, "/audio/speech/tts/synthesize", access: .bearerOrKey) }
 
-    /// Update a briefing or prepare a plan for separate approval
+    /// Use the current revision to change destination preferences, edit or restore a routine, or preview a plan for separate approval
     static var updateActivityContinuity: Self { Self(.POST, "/me/activity/continuity", access: .bearer) }
 
     /// Update an owned assistant

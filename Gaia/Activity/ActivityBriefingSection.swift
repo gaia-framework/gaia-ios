@@ -170,6 +170,9 @@ struct ActivityBriefingSection: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Label("Review draft", systemImage: "doc.text.magnifyingglass")
                     Text(verbatim: plan.title).font(.subheadline).foregroundStyle(.secondary)
+                    if value.learning, value.contextualAdvice == true {
+                        Text("Check past outcomes while reviewing this draft.").font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
             }
             .accessibilityIdentifier("activity.reviewDraft")

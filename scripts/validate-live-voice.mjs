@@ -30,9 +30,10 @@ writeFileSync(join(directory, 'SharedModels.swift'), runModels.slice(0, runModel
 const session = read('Gaia/Services/Voice/LiveVoiceSession.swift');
 const policy = session.slice(session.indexOf('protocol VoiceConversationServing'), session.indexOf('@MainActor'))
   .replace('extension ConversationService: VoiceConversationServing {}', '');
-writeFileSync(join(directory, 'VoiceConversation.swift'), 'import Foundation\n' + policy + sdk('Models/Chat') +
-  sdk('Models/SubagentModels').split('struct Subagent:')[0] +
-  runModels.slice(runModels.indexOf('struct ToolReference:'), runModels.indexOf('struct RunContentItem:')));
+const conversationModels = sdk('Models/Chat') + sdk('Models/SubagentModels').split('struct Subagent:')[0] +
+  runModels.slice(runModels.indexOf('struct ToolReference:'), runModels.indexOf('struct RunContentItem:'));
+writeFileSync(join(directory, 'VoiceConversation.swift'), 'import Foundation\n' + policy + conversationModels);
+writeFileSync(join(directory, 'NetworkError.swift'), sdk('Models/NetworkError'));
 const tests = read('GaiaTests/LiveVoiceTests.swift').replace('@testable import Gaia', '');
 const methods = [...tests.matchAll(/    func (test\w+)\(/g)].map(match => match[1]);
 writeFileSync(join(directory, 'main.swift'), tests + `\nXCTMain([testCase([${methods.map(name => tests.includes(`func ${name}() async`) ? `("${name}", asyncTest(LiveVoiceTests.${name}))` : `("${name}", LiveVoiceTests.${name})`).join(',')}])])\n`);
@@ -55,10 +56,10 @@ for (const file of [...files, 'Gaia/Services/Voice/LiveVoiceSocket.swift',
     .replace('import Combine', '').replace('import CryptoKit', '')
     .replace('import Foundation', 'import Foundation\nimport FoundationNetworking'));
 }
-for (const name of ['VoiceModels.swift', 'VoiceAudioFrame.swift', 'SharedModels.swift', 'VoiceConversation.swift']) {
-  const source = readFileSync(join(directory, name), 'utf8');
-  writeFileSync(join(coordination, name), name === 'VoiceConversation.swift' ? source.slice(source.indexOf('struct Chat:')) : source);
+for (const name of ['VoiceModels.swift', 'VoiceAudioFrame.swift', 'SharedModels.swift']) {
+  writeFileSync(join(coordination, name), readFileSync(join(directory, name), 'utf8'));
 }
+writeFileSync(join(coordination, 'VoiceConversation.swift'), conversationModels);
 writeFileSync(join(coordination, 'VoiceClient.swift'), sdk('Clients/VoiceClient'));
 writeFileSync(join(coordination, 'Companion.swift'), sdk('Clients/Companion'));
 writeFileSync(join(coordination, 'RunStatusPresentation.swift'),
@@ -198,6 +199,7 @@ struct LiveAudioPosition { let playedSamples: Int; let queuedSamples: Int; let d
  var inputLevel: Float { 0 }; var outputLevel: Float { 0 }
  func connect(_ grant: VoiceMediaGrant, changed: @escaping (Bool) -> Void, failed: @escaping () -> Void) async throws {}
  func setControls(active: Bool, microphoneMuted: Bool, outputMuted: Bool) {}
+ func clearPlayback() {}
  func playback() -> [String: JSONValue]? { nil }
  @discardableResult func stop() -> Task<Void, Never> { Task {} }
 }
@@ -323,7 +325,8 @@ console.log(`LIVE_SWIFT_TESTS ${methods.length} discovered. See XCTest for skipp
 
 const native = join(directory, 'native');
 mkdirSync(native);
-for (const file of ['Gaia/Services/Voice/LiveKitVoiceAudio.swift', 'Gaia/Services/Voice/LiveVoiceAudio.swift', 'Gaia/ViewModels/Realtime/VoiceSessionManager.swift',
+for (const file of ['Gaia/Services/Voice/LiveKitVoiceAudio.swift', 'Gaia/Services/Voice/LiveVoiceAudio.swift',
+  'Gaia/Services/Voice/RealtimePlayback.swift', 'Gaia/ViewModels/Realtime/VoiceSessionManager.swift',
   'Gaia/Companion/CompanionScene.swift', 'Gaia/Companion/VoiceCompanion.swift',
   'Gaia/Companion/CompanionWorkViews.swift', 'Gaia/Companion/CompanionSettings.swift',
   'Gaia/Components/Realtime/VoiceModelPicker.swift', 'Gaia/Components/Realtime/LiveCallDetails.swift', 'Gaia/Components/Realtime/VoiceActivityView.swift',

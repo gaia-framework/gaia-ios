@@ -23,6 +23,19 @@ open class ConversationsClient: @unchecked Sendable {
         fresh: Bool? = nil,
         delegation: DelegationSettings? = nil
     ) async throws -> Chat {
+        try await createConversation(title: title, model: model, instructions: instructions,
+                                     assistantId: assistantId, fresh: fresh, workUpdates: nil, delegation: delegation)
+    }
+
+    public func createConversation(
+        title: String,
+        model: String,
+        instructions: String? = nil,
+        assistantId: String? = nil,
+        fresh: Bool? = nil,
+        workUpdates: WorkUpdates?,
+        delegation: DelegationSettings? = nil
+    ) async throws -> Chat {
         try await apiClient.requestJSON(
             "/conversations",
             method: .POST,
@@ -32,6 +45,7 @@ open class ConversationsClient: @unchecked Sendable {
                 instructions: instructions,
                 assistantId: assistantId,
                 fresh: fresh,
+                workUpdates: workUpdates,
                 delegation: delegation
             ),
             headers: noCacheHeaders()
@@ -62,6 +76,10 @@ open class ConversationsClient: @unchecked Sendable {
 
     public func updateFresh(chatId: String, fresh: Bool) async throws {
         try await apiClient.requestVoid("/conversations/\(chatId)", method: .PUT, payload: ["fresh": fresh])
+    }
+
+    public func updateWorkUpdates(chatId: String, workUpdates: WorkUpdates) async throws {
+        try await apiClient.requestVoid("/conversations/\(chatId)", method: .PUT, payload: ["workUpdates": workUpdates])
     }
 
     public func updateDelegation(chatId: String, delegation: DelegationSettings?) async throws {
@@ -116,6 +134,7 @@ private struct CreateConversationRequest: Codable {
     let instructions: String?
     let assistantId: String?
     let fresh: Bool?
+    let workUpdates: WorkUpdates?
     let delegation: DelegationSettings?
 }
 

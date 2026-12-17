@@ -79,6 +79,9 @@ struct InsightSituationView: View {
                             selected = $0
                         }
                     }
+                    if page.contextualPlanning == true, let goal = page.goals.first(where: { $0.id == id && $0.isPlannable }) {
+                        InsightPlanningButton(model: model, api: services.insights, page: page, goal: goal) { selected = $0 }
+                    }
                     links(situation, revision: page.revision)
                     if !situation.history.isEmpty { history(situation.history) }
                 } else if model.busy {

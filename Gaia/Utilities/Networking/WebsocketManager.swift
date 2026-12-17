@@ -101,12 +101,8 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
     private var realtimeCanonicalSessionActive = false
     private var assistantPlaybackHoldUntil = Date.distantPast
     private var hasSentRealtimeConfigure = false
-    private let playbackContinuationQueue = DispatchQueue(label: "ai.voice.playback.continuation.queue")
-    private var activeAssistantAudioBufferCount = 0
-    private var playbackGeneration = 0
-    private var pendingPlaybackContinuationIds: [String] = []
-    private var acknowledgedPlaybackContinuationIds: Set<String> = []
-    
+    private var playback = RealtimePlayback()
+
     private let capturesDeviceAudio: Bool
 
     override convenience init() {
@@ -188,7 +184,7 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
         realtimeTextByContentItemId.removeAll()
         realtimeCanonicalSessionActive = false
         hasSentRealtimeConfigure = false
-        resetPlaybackContinuationState()
+        playback = RealtimePlayback()
         let socket = urlSession.webSocketTask(with: negotiated)
         webSocketTask = socket
         let connectedTask = webSocketTask
@@ -224,7 +220,7 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
         chatEventHandlers = nil
         realtimeTextByContentItemId.removeAll()
         realtimeCanonicalSessionActive = false
-        resetPlaybackContinuationState()
+        playback = RealtimePlayback()
         DispatchQueue.main.async {
             guard self.webSocketTask == nil else { return }
             self.isConnected = false
@@ -291,6 +287,8 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
             let jsonObject = try JSONSerialization.jsonObject(with: jsonData, options: [])
             guard let json = jsonObject as? [String: Any], let messageType = json["type"] as? String else { return }
             
+            let response = json["response"] as? [String: Any]
+            let responseId = stringValue(json["response_id"]) ?? stringValue(json["responseId"]) ?? stringValue(response?["id"])
             switch messageType {
             case "realtime.configured":
                 print("[WebSocketManager] Realtime session configured.")
@@ -314,9 +312,8 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
                 guard let role = canonicalEntryRole(from: entryData) else {
                     break
                 }
-                DispatchQueue.main.async {
-                    self.chatEventHandlers?.onRealtimeItemAdded(role, metadata)
-                }
+                guard playback.observeEntry(metadata, assistant: role == "assistant") else { break }
+                chatEventHandlers?.onRealtimeItemAdded(role, metadata)
 
             case "conversation.item.added":
                 guard let item = json["item"] as? [String: Any] else {
@@ -334,16 +331,15 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
                 guard let role = canonicalEntryRole(from: item) ?? legacyRealtimeRole(from: item) else {
                     break
                 }
-                DispatchQueue.main.async {
-                    self.chatEventHandlers?.onRealtimeItemAdded(role, metadata)
-                }
+                guard playback.observeEntry(metadata, assistant: role == "assistant") else { break }
+                chatEventHandlers?.onRealtimeItemAdded(role, metadata)
 
             case "conversation.entry.delta":
                 guard let delta = json["delta"] as? String, !delta.isEmpty else {
                     break
                 }
                 let metadata = realtimeMetadata(from: json)
-                guard metadata.hasTimelineIdentity else {
+                guard metadata.hasTimelineIdentity, playback.accepts(metadata) else {
                     break
                 }
                 realtimeCanonicalSessionActive = true
@@ -355,16 +351,14 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
                     break
                 }
                 let contentType = stringValue(json["contentType"]) ?? "text"
-                DispatchQueue.main.async {
-                    self.chatEventHandlers?.onRealtimeMessageDelta(nextText, role, contentType, metadata)
-                }
+                self.chatEventHandlers?.onRealtimeMessageDelta(nextText, role, contentType, metadata)
 
             case "conversation.message.delta":
                 guard let delta = json["delta"] as? String, !delta.isEmpty else {
                     break
                 }
                 let metadata = realtimeMetadata(from: json)
-                guard metadata.hasTimelineIdentity else {
+                guard metadata.hasTimelineIdentity, playback.accepts(metadata) else {
                     break
                 }
                 realtimeCanonicalSessionActive = true
@@ -376,9 +370,7 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
                     break
                 }
                 let contentType = stringValue(json["contentType"]) ?? "text"
-                DispatchQueue.main.async {
-                    self.chatEventHandlers?.onRealtimeMessageDelta(nextText, role, contentType, metadata)
-                }
+                self.chatEventHandlers?.onRealtimeMessageDelta(nextText, role, contentType, metadata)
 
             case "conversation.entry.content_item.updated":
                 let metadata = realtimeMetadata(from: json)
@@ -393,12 +385,13 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
                 let text = stringValue(json["text"])
                 let contentItem = decodedContentItem(from: json["contentItem"])
                     ?? text.map { MessageContentItem(type: "text", text: $0, url: nil, contentItemId: metadata.contentItemId) }
+                // Suppress interrupted speech fragments only. Tool updates and saved records
+                // still belong in the conversation, even when the user interrupts the audio.
+                if role == "assistant", contentItem?.type == "text", !playback.accepts(metadata) { break }
                 if let contentItemId = metadata.contentItemId, let text {
                     realtimeTextByContentItemId[contentItemId] = text
                 }
-                DispatchQueue.main.async {
-                    self.chatEventHandlers?.onRealtimeContentItemUpdated(role, text, contentItem, metadata)
-                }
+                self.chatEventHandlers?.onRealtimeContentItemUpdated(role, text, contentItem, metadata)
 
             case "conversation.message.content_item.updated":
                 let metadata = realtimeMetadata(from: json)
@@ -413,12 +406,13 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
                 let text = stringValue(json["text"])
                 let contentItem = decodedContentItem(from: json["contentItem"])
                     ?? text.map { MessageContentItem(type: "text", text: $0, url: nil, contentItemId: metadata.contentItemId) }
+                // Suppress interrupted speech fragments only. Tool updates and saved records
+                // still belong in the conversation, even when the user interrupts the audio.
+                if role == "assistant", contentItem?.type == "text", !playback.accepts(metadata) { break }
                 if let contentItemId = metadata.contentItemId, let text {
                     realtimeTextByContentItemId[contentItemId] = text
                 }
-                DispatchQueue.main.async {
-                    self.chatEventHandlers?.onRealtimeContentItemUpdated(role, text, contentItem, metadata)
-                }
+                self.chatEventHandlers?.onRealtimeContentItemUpdated(role, text, contentItem, metadata)
 
             case "conversation.entry.completed":
                 let metadata = realtimeMetadata(from: json)
@@ -434,11 +428,9 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
                 guard let role = completedEntryRole(from: json, messageObject: messageObject) else {
                     break
                 }
-                DispatchQueue.main.async {
-                    self.chatEventHandlers?.onRealtimeMessageCompleted(role, messageId, sequence, contentItems, metadata)
-                    if role == "assistant" {
-                        self.chatEventHandlers?.onSavedMessageSources(messageId, self.decodedWebSources(from: json["message"]))
-                    }
+                self.chatEventHandlers?.onRealtimeMessageCompleted(role, messageId, sequence, contentItems, metadata)
+                if role == "assistant" {
+                    self.chatEventHandlers?.onSavedMessageSources(messageId, self.decodedWebSources(from: json["message"]))
                 }
 
             case "conversation.message.persisted":
@@ -457,11 +449,9 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
                 guard let role = persistedMessageRole(from: messageObject) else {
                     break
                 }
-                DispatchQueue.main.async {
-                    self.chatEventHandlers?.onRealtimeMessageCompleted(role, messageId, sequence, contentItems, metadata)
-                    if role == "assistant" {
-                        self.chatEventHandlers?.onSavedMessageSources(messageId, self.decodedWebSources(from: json["message"]))
-                    }
+                self.chatEventHandlers?.onRealtimeMessageCompleted(role, messageId, sequence, contentItems, metadata)
+                if role == "assistant" {
+                    self.chatEventHandlers?.onSavedMessageSources(messageId, self.decodedWebSources(from: json["message"]))
                 }
 
             case "conversation.message.completed":
@@ -478,23 +468,18 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
                 guard let role = legacyRealtimeRole(from: json, messageObject: messageObject) else {
                     break
                 }
-                DispatchQueue.main.async {
-                    self.chatEventHandlers?.onRealtimeMessageCompleted(role, messageId, sequence, contentItems, metadata)
-                    if role == "assistant" {
-                        self.chatEventHandlers?.onSavedMessageSources(messageId, self.decodedWebSources(from: json["message"]))
-                    }
+                self.chatEventHandlers?.onRealtimeMessageCompleted(role, messageId, sequence, contentItems, metadata)
+                if role == "assistant" {
+                    self.chatEventHandlers?.onSavedMessageSources(messageId, self.decodedWebSources(from: json["message"]))
                 }
 
             case "conversation.entry.interrupted", "conversation.item.interrupted":
                 let metadata = realtimeMetadata(from: json)
-                guard metadata.hasTimelineIdentity else {
-                    break
-                }
+                guard metadata.hasTimelineIdentity, let active = playback.interruptEntry(metadata) else { break }
                 realtimeCanonicalSessionActive = true
                 markRealtimeConnectionHealthy()
-                DispatchQueue.main.async {
-                    self.chatEventHandlers?.onRealtimeItemInterrupted(metadata)
-                }
+                if active { clearOutput() }
+                chatEventHandlers?.onRealtimeItemInterrupted(metadata)
 
             case "realtime.tool_approval_decision.accepted":
                 markRealtimeConnectionHealthy()
@@ -507,19 +492,17 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
                 }
 
                 markRealtimeConnectionHealthy()
-                handlePlaybackContinuationWaiting(continuationId: continuationId)
+                handlePlaybackContinuationWaiting(continuationId, responseId: responseId,
+                                                  supportsCancellation: json["playbackCancellation"] as? Bool == true)
                 
             case "response.output_audio_transcript.delta":
-                if realtimeCanonicalSessionActive {
+                if realtimeCanonicalSessionActive || !playback.accepts(responseId: responseId) {
                     break
                 }
                 if let delta = json["delta"] as? String {
                     markRealtimeConnectionHealthy()
-                    DispatchQueue.main.async {
-                        self.transcript += delta
-                    }
+                    self.transcript += delta
                 }
-
 
             case "conversation.item.input_audio_transcription.completed":
                 let metadata = realtimeMetadata(from: json)
@@ -528,9 +511,7 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
                         .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     if transcript.isEmpty {
                         markRealtimeConnectionHealthy()
-                        DispatchQueue.main.async {
-                            self.chatEventHandlers?.onRealtimeItemRemoved(metadata)
-                        }
+                        self.chatEventHandlers?.onRealtimeItemRemoved(metadata)
                     }
                     break
                 }
@@ -543,9 +524,7 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
                    !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     let itemId = json["item_id"] as? String
                     markRealtimeConnectionHealthy()
-                    DispatchQueue.main.async {
-                        self.chatEventHandlers?.onUserTranscriptCompleted(transcript.trimmingCharacters(in: .whitespacesAndNewlines), itemId)
-                    }
+                    self.chatEventHandlers?.onUserTranscriptCompleted(transcript.trimmingCharacters(in: .whitespacesAndNewlines), itemId)
                 }
 
             case "message.text.delta":
@@ -556,9 +535,7 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
                 if let delta = json["delta"] as? String, !delta.isEmpty {
                     let contentItemId = json["contentItemId"] as? String
                     markRealtimeConnectionHealthy()
-                    DispatchQueue.main.async {
-                        self.chatEventHandlers?.onMessageTextDelta(delta, contentItemId)
-                    }
+                    self.chatEventHandlers?.onMessageTextDelta(delta, contentItemId)
                 }
 
             case "message.intermediate.delta":
@@ -569,9 +546,7 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
                 if let delta = json["delta"] as? String, !delta.isEmpty {
                     let contentItemId = json["contentItemId"] as? String
                     markRealtimeConnectionHealthy()
-                    DispatchQueue.main.async {
-                        self.chatEventHandlers?.onIntermediateTextDelta(delta, contentItemId)
-                    }
+                    self.chatEventHandlers?.onIntermediateTextDelta(delta, contentItemId)
                 }
 
             case "message.intermediate.completed":
@@ -582,9 +557,7 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
                 let contentItems = decodedContentItems(fromMessageObject: json["message"])
                 if !contentItems.isEmpty {
                     markRealtimeConnectionHealthy()
-                    DispatchQueue.main.async {
-                        self.chatEventHandlers?.onIntermediateCompleted(contentItems)
-                    }
+                    self.chatEventHandlers?.onIntermediateCompleted(contentItems)
                 }
 
             case "message.tool_invocation.updated":
@@ -594,9 +567,7 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
 
                 if let contentItem = decodedContentItem(from: json["toolInvocation"]) {
                     markRealtimeConnectionHealthy()
-                    DispatchQueue.main.async {
-                        self.chatEventHandlers?.onToolInvocationUpdated(contentItem)
-                    }
+                    self.chatEventHandlers?.onToolInvocationUpdated(contentItem)
                 }
 
             case "message.completed":
@@ -608,34 +579,34 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
                 let messageId = messageObject?["id"] as? String
                 let contentItems = decodedContentItems(fromMessageObject: json["message"])
                 markRealtimeConnectionHealthy()
-                DispatchQueue.main.async {
-                    self.chatEventHandlers?.onMessageCompleted(messageId, contentItems)
-                    self.chatEventHandlers?.onSavedMessageSources(messageId, self.decodedWebSources(from: json["message"]))
-                }
+                self.chatEventHandlers?.onMessageCompleted(messageId, contentItems)
+                self.chatEventHandlers?.onSavedMessageSources(messageId, self.decodedWebSources(from: json["message"]))
                 
             case "response.output_audio.delta":
-                if let base64Audio = json["delta"] as? String {
-                    print("[WebSocketManager] Received audio data (base64): \(base64Audio.prefix(20))...")
-                    self.assistantPlaybackHoldUntil = Date().addingTimeInterval(0.35)
-                    markRealtimeConnectionHealthy()
-                    DispatchQueue.main.async {
-                        self.assistantAudioLevel = max(self.assistantAudioLevel, 0.18)
-                    }
-                    playAIBase64(base64Audio, sampleRate: lastOutputSampleRate)
-                }
-                
+                guard playback.accepts(responseId: responseId), let base64 = json["delta"] as? String else { break }
+                markRealtimeConnectionHealthy()
+                playAIBase64(base64, responseId: responseId)
+
             case "input_audio_buffer.speech_started":
                 print("[WebSocketManager] Speech started, clearing audio.")
                 markRealtimeConnectionHealthy()
-                DispatchQueue.main.async {
-                    self.isAssistantSpeaking = false
-                    self.assistantAudioLevel = 0.0
-                    self.chatEventHandlers?.onSpeechStarted()
-                }
+                self.isAssistantSpeaking = false
+                self.assistantAudioLevel = 0.0
+                self.chatEventHandlers?.onSpeechStarted()
                 clearOutput()
                 
+            case "response.created":
+                playback.observeResponse(responseId)
+                markRealtimeConnectionHealthy()
+
             case "response.done":
-                print("[WebSocketManager] Response completed.")
+                let status = stringValue(response?["status"])
+                if status == "completed" {
+                    playback.observeResponse(responseId)
+                } else if let status, ["cancelled", "failed", "incomplete"].contains(status),
+                          playback.shouldClearFailedResponse(responseId) {
+                    clearOutput()
+                }
                 markRealtimeConnectionHealthy()
 
             case "error":
@@ -654,9 +625,7 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
                     return
                 }
 
-                DispatchQueue.main.async {
-                    self.connectionError = true
-                }
+                self.connectionError = true
                 
             default:
                 print("[WebSocketManager] Unhandled message type: \(messageType)")
@@ -719,90 +688,25 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
         }
     }
 
-    private func handlePlaybackContinuationWaiting(continuationId: String) {
-        playbackContinuationQueue.async { [weak self] in
-            guard let self else { return }
-
-            guard !self.acknowledgedPlaybackContinuationIds.contains(continuationId),
-                  !self.pendingPlaybackContinuationIds.contains(continuationId) else {
-                return
-            }
-
-            self.pendingPlaybackContinuationIds.append(continuationId)
-            self.sendPlaybackContinuationsIfDrained()
+    private func handlePlaybackContinuationWaiting(_ id: String, responseId: String?, supportsCancellation: Bool) {
+        sendReceipts(playback.wait(id, responseId: responseId, supportsCancellation: supportsCancellation))
+        guard playback.waiting(id) else { return }
+        let expected = connectionGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
+            guard let self, self.connectionGeneration == expected else { return }
+            self.sendReceipts(self.playback.timeout(id))
         }
     }
 
-    private func markAssistantAudioBufferScheduled() -> Int {
-        playbackContinuationQueue.sync {
-            activeAssistantAudioBufferCount += 1
-            return playbackGeneration
-        }
-    }
-
-    private func markAssistantAudioBufferCompleted(generation: Int) {
-        playbackContinuationQueue.async { [weak self] in
-            guard let self, generation == self.playbackGeneration else {
-                return
-            }
-
-            self.activeAssistantAudioBufferCount = max(0, self.activeAssistantAudioBufferCount - 1)
-            self.sendPlaybackContinuationsIfDrained()
-        }
-    }
-
-    private func sendPlaybackContinuationsIfDrained() {
-        guard activeAssistantAudioBufferCount == 0, !pendingPlaybackContinuationIds.isEmpty else {
-            return
-        }
-
-        let continuationIds = pendingPlaybackContinuationIds
-        pendingPlaybackContinuationIds.removeAll()
-
-        for continuationId in continuationIds where !acknowledgedPlaybackContinuationIds.contains(continuationId) {
-            acknowledgedPlaybackContinuationIds.insert(continuationId)
-            sendRealtimePlaybackCompleted(continuationId: continuationId)
-        }
-    }
-
-    private func sendRealtimePlaybackCompleted(continuationId: String) {
-        guard let webSocketTask, isConnected else {
-            print("[WebSocketManager] Skipping playback continuation ack without an active realtime websocket: \(continuationId)")
-            return
-        }
-
-        let payload: [String: Any] = [
-            "type": "realtime.response.continuation.playback_completed",
-            "continuationId": continuationId,
-        ]
-
-        do {
-            let data = try JSONSerialization.data(withJSONObject: payload, options: [])
-            guard let message = String(data: data, encoding: .utf8) else {
-                print("[WebSocketManager] Failed to encode playback continuation ack as UTF-8: \(continuationId)")
-                return
-            }
-
-            webSocketTask.send(.string(message)) { error in
-                if let error {
-                    print("[WebSocketManager] Failed to send playback continuation ack \(continuationId): \(error)")
-                } else {
-                    print("[WebSocketManager] Sent playback continuation ack: \(continuationId)")
-                }
-            }
-        } catch {
-            print("[WebSocketManager] Failed to encode playback continuation ack \(continuationId): \(error)")
-        }
-    }
-
-    private func resetPlaybackContinuationState() {
-        playbackContinuationQueue.async { [weak self] in
-            guard let self else { return }
-
-            self.playbackGeneration += 1
-            self.activeAssistantAudioBufferCount = 0
-            self.pendingPlaybackContinuationIds.removeAll()
-            self.acknowledgedPlaybackContinuationIds.removeAll()
+    /// Only the socket which received this wait can acknowledge it. An uncertain send
+    /// is terminal. Never issue a response request, replay input or resubmit approval.
+    private func sendReceipts(_ receipts: [RealtimePlayback.Receipt]) {
+        guard let webSocketTask, !isDisconnecting else { return }
+        for receipt in receipts {
+            let event = receipt.completed ? "playback_completed" : "playback_cancelled"
+            let payload = ["type": "realtime.response.continuation." + event, "continuationId": receipt.id]
+            guard let data = try? JSONEncoder().encode(payload) else { continue }
+            webSocketTask.send(.string(String(decoding: data, as: UTF8.self))) { _ in }
         }
     }
 
@@ -913,6 +817,7 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
             try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
             print("[WebSocketManager] Audio session configured successfully.")
         } catch {
+            isRecording = false
             print("[WebSocketManager] Failed to set up audio session: \(error)")
             return
         }
@@ -1018,6 +923,9 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
     }
 
     private func stopRecording() {
+        // Accessing inputNode can create an audio unit, even on a socket that never
+        // opened the microphone. Only tear down the graph after a real start.
+        guard isRecording else { return }
         print("[WebSocketManager] Stopping recording...")
         audioEngine.inputNode.removeTap(onBus: 0)
         audioEngine.mainMixerNode.removeTap(onBus: 0)
@@ -1026,7 +934,7 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
         isRecording = false
         meterQueue.async { self.currentOutputRMS = 0 }
         assistantPlaybackHoldUntil = Date.distantPast
-        resetPlaybackContinuationState()
+        playback = RealtimePlayback()
         DispatchQueue.main.async {
             self.isAssistantSpeaking = false
             self.assistantAudioLevel = 0.0
@@ -1342,37 +1250,39 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
 // MARK: - Output helpers (engine-backed playback)
 private extension WebSocketManager {
     /// Plays base64-encoded 16-bit little-endian PCM mono at `sampleRate`
-    func playAIBase64(_ base64: String, sampleRate: Double) {
-        guard let data = Data(base64Encoded: base64), data.count > 0 else { return }
-        guard let fmt = self.playerFormat else {
-            print("[WebSocketManager] Player format not set; ignoring audio.")
+    func playAIBase64(_ base64: String, responseId: String?) {
+        guard let data = Data(base64Encoded: base64), !data.isEmpty, data.count.isMultiple(of: 2),
+              let format = playerFormat, audioEngine.isRunning,
+              let buffer = makeFloat32Buffer(fromPCM16LE: data, format: format) else {
+            sendReceipts(playback.interrupt(responseId: responseId))
             return
         }
-        guard let buf = makeFloat32Buffer(fromPCM16LE: data, format: fmt) else { return }
+        guard let ticket = playback.schedule(responseId: responseId) else { return }
+        assistantPlaybackHoldUntil = Date().addingTimeInterval(0.35)
+        assistantAudioLevel = max(assistantAudioLevel, 0.18)
         if !player.isPlaying { player.play() }
-        let generation = markAssistantAudioBufferScheduled()
-        player.scheduleBuffer(buf) { [weak self] in
-            self?.markAssistantAudioBufferCompleted(generation: generation)
+        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.sendReceipts(self.playback.finish(ticket))
+            }
         }
     }
-    
+
     func clearOutput() {
-        player.stop()
+        // stop() may synchronously release pending audio callbacks. Invalidate tickets first.
+        sendReceipts(playback.interrupt())
+        if player.isPlaying { player.stop() }
         assistantPlaybackHoldUntil = Date.distantPast
-        resetPlaybackContinuationState()
-        DispatchQueue.main.async {
-            self.isAssistantSpeaking = false
-            self.assistantAudioLevel = 0.0
-        }
-        if audioEngine.isRunning, !player.isPlaying {
-            player.play()
-        }
+        isAssistantSpeaking = false
+        assistantAudioLevel = 0.0
+        if audioEngine.isRunning, !player.isPlaying { player.play() }
     }
-    
+
     func stopOutput() {
         if player.isPlaying { player.stop() }
         assistantPlaybackHoldUntil = Date.distantPast
-        resetPlaybackContinuationState()
+        playback = RealtimePlayback()
         DispatchQueue.main.async {
             self.isAssistantSpeaking = false
             self.assistantAudioLevel = 0.0

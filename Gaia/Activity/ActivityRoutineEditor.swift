@@ -5,7 +5,7 @@ import SwiftUI
 @Observable
 final class ActivityRoutineDraft {
     let routine: ActivityBriefing.Routine
-    let revision: Int
+    private(set) var revision: Int
     let editing: Bool
     var title: String
     var enabled: Bool
@@ -18,6 +18,12 @@ final class ActivityRoutineDraft {
         title = routine.title
         enabled = routine.enabled != false
         values = Self.defaults(routine)
+    }
+
+    func acknowledgeDismissal(_ value: ActivityBriefing) {
+        if value.routines.contains(where: { $0.id == routine.id && $0.version == routine.version }) {
+            revision = value.revision
+        }
     }
 
     private static func defaults(_ routine: ActivityBriefing.Routine) -> [String: String] {

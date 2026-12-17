@@ -469,7 +469,7 @@ public struct InsightsClient: Sendable {
         return try api.decode(Result.self, from: data)
     }
 
-    private func ownerRequest<Payload: Encodable, Result: Decodable>(
+    func ownerRequest<Payload: Encodable, Result: Decodable>(
         _ operation: GaiaOperation, payload: Payload
     ) async throws -> Result {
         try await ownerRequest(operation, body: api.encode(payload))

@@ -409,22 +409,8 @@ struct ChatView: View {
             NavigationStack {
                 Form {
                     ChatModelSettingsSection(chat: viewModel)
-                    Section {
-                        Picker("Memory", selection: $viewModel.draftFresh) {
-                            Text("Use account default").tag(nil as Bool?)
-                            Text("Fresh chat").tag(true as Bool?)
-                            Text("Use memory").tag(false as Bool?)
-                        }
-                    } footer: {
-                        switch viewModel.draftFresh {
-                        case true:
-                            Text("This chat will stay in history without using or adding memories.")
-                        case false:
-                            Text("This chat can use memories. Your learning preference still applies.")
-                        case nil:
-                            Text("Your Fresh chat default in Memory applies here. Choose a different setting for this chat only.")
-                        }
-                    }
+                    DraftMemorySettings(service: services.memoryService, fresh: $viewModel.draftFresh,
+                                        selection: $viewModel.draftWorkUpdates)
                     Section {
                         if viewModel.draftAssistant == nil {
                             Toggle("Allow subagents", isOn: $viewModel.draftDelegationEnabled)

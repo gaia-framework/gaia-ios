@@ -1,5 +1,10 @@
 import Foundation
 
+public enum WorkUpdates: String, Codable, Sendable {
+    case inherit
+    case onRequest = "on_request"
+}
+
 public struct Chat: Identifiable, Codable, Sendable {
     public var id: String
     public let title: String
@@ -21,6 +26,9 @@ public struct Chat: Identifiable, Codable, Sendable {
     public let sourceConversationId: String?
     public let tools: [ToolReference]?
     public let fresh: Bool?
+    /// Omitted on deployments that predate per-chat work updates.
+    public let workUpdates: WorkUpdates?
+    public var allowsWorkOffers: Bool { fresh == false && workUpdates != .onRequest }
     public let delegation: DelegationSettings?
 
     enum CodingKeys: String, CodingKey {
@@ -41,6 +49,7 @@ public struct Chat: Identifiable, Codable, Sendable {
         case sourceConversationId
         case tools
         case fresh
+        case workUpdates
         case delegation
         case timestamp
     }
@@ -71,6 +80,7 @@ public struct Chat: Identifiable, Codable, Sendable {
         self.source = try container.decodeIfPresent(String.self, forKey: .source)
         self.sourceConversationId = try container.decodeIfPresent(String.self, forKey: .sourceConversationId)
         self.tools = try container.decodeIfPresent([ToolReference].self, forKey: .tools)
+        self.workUpdates = try container.decodeIfPresent(WorkUpdates.self, forKey: .workUpdates)
         self.fresh = try container.decodeIfPresent(Bool.self, forKey: .fresh)
         self.delegation = try container.decodeIfPresent(DelegationSettings.self, forKey: .delegation)
     }
@@ -95,6 +105,7 @@ public struct Chat: Identifiable, Codable, Sendable {
         sourceConversationId: String? = nil,
         tools: [ToolReference]? = nil,
         fresh: Bool? = nil,
+        workUpdates: WorkUpdates? = nil,
         delegation: DelegationSettings? = nil
     ) {
         self.id = id
@@ -116,6 +127,7 @@ public struct Chat: Identifiable, Codable, Sendable {
         self.sourceConversationId = sourceConversationId
         self.tools = tools
         self.fresh = fresh
+        self.workUpdates = workUpdates
         self.delegation = delegation
     }
 
@@ -177,6 +189,7 @@ public struct Chat: Identifiable, Codable, Sendable {
         try container.encodeIfPresent(sourceConversationId, forKey: .sourceConversationId)
         try container.encodeIfPresent(tools, forKey: .tools)
         try container.encodeIfPresent(fresh, forKey: .fresh)
+        try container.encodeIfPresent(workUpdates, forKey: .workUpdates)
         try container.encodeIfPresent(delegation, forKey: .delegation)
     }
 

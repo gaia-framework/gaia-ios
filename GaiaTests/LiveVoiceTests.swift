@@ -553,6 +553,22 @@ final class LiveVoiceTests: XCTestCase {
         XCTAssertThrowsError(try codec.command("voice.input.text", payload: ["text": .string(String(repeating: "\n", count: 12_000))]))
     }
 
+    func testForeignAndRetargetedCaptionUpdatesNeverDriveSpeech() throws {
+        var state = LiveVoiceState(sessionId: "s", conversationId: "c", epoch: 2, generation: 1)
+        func entry(_ session: String, _ speaker: String, _ revision: Int, epoch: Int = 2) throws -> LiveVoiceEnvelope {
+            let caption = VoiceCaption(id: "line", messageId: "m", sessionId: session, epoch: epoch, speaker: speaker,
+                                       index: 0, revision: revision, text: "go on", startMs: 10, endMs: 30, partial: true)
+            let data = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(caption))
+            return LiveVoiceEnvelope(version: 1, type: "conversation.entry.updated", sessionId: "s", conversationId: "c",
+                                     epoch: 2, generation: 1, sequence: revision, commandId: nil, payload: ["entry": data])
+        }
+        XCTAssertNotNil(try LiveVoiceProjection.apply(entry("s", "assistant", 1), to: &state))
+        XCTAssertNil(try LiveVoiceProjection.apply(entry("other", "assistant", 2), to: &state))
+        XCTAssertNil(try LiveVoiceProjection.apply(entry("s", "assistant", 3, epoch: 1), to: &state))
+        XCTAssertNil(try LiveVoiceProjection.apply(entry("s", "user", 4), to: &state))
+        XCTAssertEqual(state.captions.map(\.revision), [1])
+    }
+
     func testCaptionRevisionsKeepOverlapAndStableRows() {
         func caption(_ id: String, _ speaker: String, _ index: Int, _ revision: Int, _ text: String) -> VoiceCaption {
             VoiceCaption(id: id, messageId: "message-\(id)", sessionId: "session", epoch: 1, speaker: speaker,
@@ -621,6 +637,23 @@ final class LiveVoiceTests: XCTestCase {
         XCTAssertNotNil(VoiceModelCatalog.failed.unavailableReason)
         XCTAssertNotNil(VoiceModelCatalog.loaded([]).unavailableReason)
         XCTAssertNotEqual(VoiceModelCatalog.failed.unavailableReason, VoiceModelCatalog.loaded([]).unavailableReason)
+    }
+
+    func testCallPolicyIgnoresOtherChatsAndOlderEventsAndRevalidatesOnRecovery() {
+        func chat(_ id: String = "a", version: Int = 4, fresh: Bool? = false,
+                  updates: WorkUpdates? = .inherit) -> Chat {
+            Chat(id: id, title: "Call", model: "model", summaryVersion: version, fresh: fresh, workUpdates: updates)
+        }
+        let policy = VoiceConversationPolicy(chat())
+        XCTAssertFalse(policy.changed(in: chat("b", fresh: true)))
+        XCTAssertFalse(policy.changed(in: chat(version: 3, fresh: true)))
+        XCTAssertFalse(policy.changed(in: chat(fresh: nil, updates: nil)))
+        XCTAssertTrue(policy.changed(in: chat(fresh: true)))
+        XCTAssertTrue(policy.changed(in: chat(updates: .onRequest)))
+        XCTAssertTrue(policy.canResume(chat(version: 5)))
+        XCTAssertFalse(policy.canResume(chat(fresh: nil)))
+        XCTAssertFalse(policy.canResume(chat(updates: .onRequest)))
+        XCTAssertFalse(policy.canResume(chat("b")))
     }
 
     func testManagedAzureModelUsesCatalogIdentityAndHonorsRefreshedAccess() throws {

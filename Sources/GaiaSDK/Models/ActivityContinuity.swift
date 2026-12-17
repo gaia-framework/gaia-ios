@@ -117,6 +117,7 @@ public struct ActivityBriefing: Decodable, Sendable {
     public let items: [Item]
     public let alerts: AssignmentAlerts
     public let learning: Bool
+    public let contextualAdvice: Bool?
     public let goals: [Goal]
     public let routines: [Routine]
     public let lessons: [Lesson]
@@ -183,6 +184,7 @@ public enum ActivityContinuityAction: Sendable {
     case saveRoutine(from: Delegation, title: String)
     case deleteRoutine(id: String)
     case forget(lessonId: String)
+    case dismissAdvice(adviceId: String)
     case plan(ActivityPlanSource)
     case propose(planId: String, title: String, steps: [String])
     case discard(planId: String)

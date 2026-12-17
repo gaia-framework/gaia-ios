@@ -137,6 +137,12 @@ import OSLog
     }
 
     private func publishMuted(_ track: LocalAudioTrack, in room: Room) async throws {
+        // LiveKit's no-device mixer supplies its own frames. Reconfiguring input
+        // while its render thread is running can tear down an active buffer.
+        if AudioManager.shared.isManualRenderingMode {
+            _ = try await room.localParticipant.publish(audioTrack: track)
+            return
+        }
         // Do not ask the SDK to wait for an input frame while startup input is
         // intentionally muted. This applies to physical devices too. Restore
         // input availability before declaring ready; voice processing stays enabled.

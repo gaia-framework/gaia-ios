@@ -9,6 +9,9 @@ enum ActivityPlanningPage: String, Identifiable {
     case replan = "Replan"
     case saveRoutine = "Save a routine"
     case settings = "Assignment alerts"
+    case controls = "Planning controls"
+    case editRoutine = "Edit routine"
+    case useRoutine = "Use routine"
 
     var id: String { rawValue }
 }
@@ -28,14 +31,23 @@ struct ActivityPlanningSheet: View {
     @State private var decision: Decision?
     @State private var confirmDismissal = false
     @State private var discardIntent = DiscardIntent.dismiss
-    private enum DiscardIntent { case dismiss, closeObjective, reloadDraft, reloadSettings }
-    @State private var notice: String?
+    private enum DiscardIntent { case dismiss, closeObjective, reloadDraft, reloadSettings, closeRoutine }
+    @State private var notice: Notice?
+    private enum Notice: String {
+        case preferences = "Preferences saved."
+        case objective = "Objective saved."
+        case routine = "Routine saved."
+        case stale = "This work changed. Review it before deciding again."
+    }
     @State private var title = ""
     @State private var lines = ""
     @State private var deadline = false
     @State private var target: Date
     private let clock: InsightClock?
     @State private var adding = false
+    @State private var insightGoalId: String?
+    @State private var routineDraft: ActivityRoutineDraft?
+    @State private var planning: ActivityBriefing.Planning?
     @State private var reviewedPlan: ActivityBriefing.Plan?
     @State private var initialRoutineName = ""
     @State private var alerts: AssignmentAlerts
@@ -45,11 +57,13 @@ struct ActivityPlanningSheet: View {
         let revision: Int
         let alerts: AssignmentAlerts
         let learning: Bool
+        let planning: ActivityBriefing.Planning?
 
         init(_ value: ActivityBriefing) {
             revision = value.revision
             alerts = value.alerts
             learning = value.learning
+            planning = value.planning
         }
     }
     @FocusState private var editing: Field?
@@ -81,6 +95,7 @@ struct ActivityPlanningSheet: View {
         _target = State(initialValue: (clock?.now ?? Date()).addingTimeInterval(30 * 86_400))
         _alerts = State(initialValue: briefing.alerts)
         _learning = State(initialValue: briefing.learning)
+        _planning = State(initialValue: briefing.planning)
         _savedPreferences = State(initialValue: Preferences(briefing))
         if start == .preview, let plan = briefing.plan {
             _reviewedPlan = State(initialValue: plan)
@@ -104,8 +119,10 @@ struct ActivityPlanningSheet: View {
                             Label(issue, systemImage: "exclamationmark.triangle")
                             Button("Refresh") { Task { await model.load() } }
                         } else if let notice {
-                            Label(notice, systemImage: "checkmark.circle").foregroundStyle(.secondary)
-                                .accessibilityIdentifier("activity.saved")
+                            Label(notice.rawValue, systemImage: notice == .stale ? "arrow.clockwise.circle" : "checkmark.circle")
+                                .foregroundStyle(.secondary)
+                                .accessibilityElement(children: .combine)
+                                .accessibilityIdentifier(notice == .stale ? "activity.changed" : "activity.saved")
                         }
                     }
                     Group {
@@ -120,6 +137,10 @@ struct ActivityPlanningSheet: View {
                             if let source { assignment(state, value: source) }
                         case .routines:
                             routines(state)
+                        case .controls:
+                            controls(state)
+                        case .editRoutine, .useRoutine:
+                            routineEditor(state)
                         case .settings:
                             preferences(state)
                         }
@@ -169,10 +190,14 @@ struct ActivityPlanningSheet: View {
             .onChange(of: model.state?.briefing.revision) {
                 if let choice = decision, choice.state.briefing.revision != model.state?.briefing.revision {
                     decision = nil
-                    notice = "This work changed. Review it before deciding again."
+                    notice = .stale
                 }
             }
+            .onChange(of: notice) {
+                if let notice { AccessibilityNotification.Announcement(notice.rawValue).post() }
+            }
             .onChange(of: alerts) { notice = nil }
+            .onChange(of: planning) { notice = nil }
             .onChange(of: learning) { notice = nil }
         }
         .interactiveDismissDisabled(model.busy || hasUnsavedChanges)
@@ -191,7 +216,11 @@ struct ActivityPlanningSheet: View {
         guard phase == .active, model.current else { return }
         switch intent {
         case .dismiss: dismiss()
+        case .closeRoutine:
+            routineDraft = nil
+            page = .routines
         case .closeObjective:
+            insightGoalId = nil
             title = ""
             lines = ""
             deadline = false
@@ -205,6 +234,10 @@ struct ActivityPlanningSheet: View {
 
     private var hasUnsavedChanges: Bool {
         switch page {
+        case .controls:
+            return planning != savedPreferences.planning
+        case .editRoutine, .useRoutine:
+            return routineDraft?.hasChanges == true
         case .settings:
             return learning != savedPreferences.learning ||
                 (model.scope.assistantId == nil && alerts != savedPreferences.alerts)
@@ -214,7 +247,7 @@ struct ActivityPlanningSheet: View {
             guard let draft = reviewedPlan else { return false }
             return title != draft.title || lines != draft.steps.joined(separator: "\n")
         case .plan, .objectives:
-            return !name.isEmpty || !steps.isEmpty || deadline
+            return !name.isEmpty || !steps.isEmpty || deadline || insightGoalId != nil
         default: return false
         }
     }
@@ -265,10 +298,24 @@ struct ActivityPlanningSheet: View {
 
     @ViewBuilder private func planner(_ state: ActivityContinuity, ongoing: Bool) -> some View {
         let issue = problem(ongoing: ongoing, freeform: !ongoing)
+        let links = state.briefing.planning == nil ? [] : (state.briefing.linkableGoals ?? [])
+        let missing = insightGoalId != nil && !links.contains { $0.id == insightGoalId }
         Section {
             nameField(ongoing ? "Objective title" : "What do you want to accomplish?")
             stepEditor(ongoing ? "One milestone per line" : "Optional steps, one per line")
             if ongoing {
+                if missing {
+                    Text("The selected Insights goal is no longer available.")
+                    Button("Remove link") { insightGoalId = nil }
+                } else if !links.isEmpty {
+                    Picker("Insights goal", selection: $insightGoalId) {
+                        Text("None").tag(String?.none)
+                        ForEach(links) { goal in
+                            Text(verbatim: goal.title).tag(Optional(goal.id))
+                        }
+                    }
+                    .accessibilityIdentifier("activity.objective.link")
+                }
                 Toggle("Set a target date", isOn: $deadline)
                 if deadline { DatePicker("Target", selection: $target, in: (clock?.now ?? Date())...) }
             } else {
@@ -277,10 +324,11 @@ struct ActivityPlanningSheet: View {
             if let issue { Text(issue).foregroundStyle(.secondary) }
             if ongoing {
                 Button("Save objective") {
-                    send(.objective(title: name, milestones: steps, targetAt: deadline ? target : nil), on: state)
+                    send(.objective(title: name, milestones: steps, targetAt: deadline ? target : nil,
+                                    insightGoalId: insightGoalId), on: state)
                 }
                 .accessibilityIdentifier("activity.objective.save")
-                .disabled(name.isEmpty || steps.isEmpty || issue != nil)
+                .disabled(name.isEmpty || steps.isEmpty || issue != nil || missing)
             } else {
                 Button("Preview steps") { plan(.objective(name, milestones: steps), on: state) }
                     .accessibilityIdentifier("activity.previewSteps")
@@ -422,6 +470,11 @@ private extension ActivityPlanningSheet {
             Section {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(verbatim: goal.title).font(.headline)
+                    if let id = goal.insightGoalId, state.briefing.planning != nil {
+                        let title = state.briefing.linkableGoals?.first { $0.id == id }?.title
+                        Label(title.map { "Insights goal · " + $0 } ?? "Linked to Insights", systemImage: "link")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
                     ProgressView(value: Double(goal.completed), total: Double(max(1, goal.milestones.count))) {
                         Text("\(goal.completed) of \(goal.milestones.count) complete · \(goal.status.capitalized)")
                             .font(.subheadline)
@@ -497,6 +550,103 @@ private extension ActivityPlanningSheet {
         }
     }
 
+    @ViewBuilder func controls(_ state: ActivityContinuity) -> some View {
+        let value = state.briefing
+        if savedPreferences.revision != value.revision {
+            Section {
+                Text("Activity changed elsewhere. Reload before saving these preferences.")
+                Button("Reload preferences") { request(.reloadSettings) }
+            }
+        } else if let options = planning {
+            ActivityPlanningControls(options: Binding(
+                get: { planning ?? options },
+                set: { if savedPreferences.revision == value.revision { planning = $0 } }
+            ), learning: value.learning)
+            Section {
+                Button("Save planning controls") { send(.planning(options), on: state) }
+                    .disabled(!hasUnsavedChanges)
+                    .accessibilityIdentifier("activity.planning.save")
+            }
+        } else {
+            Text("Planning controls aren’t available in this destination.")
+        }
+    }
+
+    @ViewBuilder func routineEditor(_ state: ActivityContinuity) -> some View {
+        if let draft = routineDraft,
+           let version = draft.routine.version, state.briefing.planning != nil,
+           draft.revision == state.briefing.revision,
+           state.briefing.routines.contains(where: { $0.id == draft.routine.id && $0.version == version }) {
+            ActivityRoutineEditor(draft: draft, clock: clock)
+            Section {
+                if draft.editing {
+                    Button("Save new version") {
+                        let action = ActivityContinuityAction.editRoutine(
+                            id: draft.routine.id, version: version, title: draft.title,
+                            defaults: draft.defaults, enabled: draft.enabled
+                        )
+                        saveVersion(action, on: state)
+                    }
+                    .disabled(draft.problem != nil || !draft.hasChanges)
+                    .accessibilityIdentifier("activity.routine.update")
+                } else {
+                    Button("Preview steps") {
+                        plan(.routine(id: draft.routine.id, inputs: draft.values), on: state)
+                    }
+                    .disabled(draft.problem != nil)
+                    .accessibilityIdentifier("activity.routine.preview")
+                }
+            }
+        } else {
+            Text("Activity changed elsewhere. Reopen the routine to review the current version.")
+        }
+        Button("Back to routines") { request(.closeRoutine) }
+    }
+
+    func saveVersion(_ action: ActivityContinuityAction, on state: ActivityContinuity) {
+        if state.briefing.plan?.sourceId != nil {
+            confirm(action, state, "Save a new version?",
+                    "If the current draft uses this routine, it will be cleared on all devices. Existing assignments stay unchanged.",
+                    "Save new version")
+        } else {
+            send(action, on: state)
+        }
+    }
+
+    func openRoutine(_ routine: ActivityBriefing.Routine, revision: Int, editing: Bool) {
+        notice = nil
+        routineDraft = ActivityRoutineDraft(routine, revision: revision, editing: editing)
+        page = editing ? .editRoutine : .useRoutine
+    }
+
+    @ViewBuilder func routineActions(_ routine: ActivityBriefing.Routine, on state: ActivityContinuity) -> some View {
+        let value = state.briefing
+        if routine.enabled != false {
+            Button("Use routine", systemImage: "doc.on.doc") {
+                if routine.version != nil, value.planning != nil, routine.parameters?.isEmpty == false {
+                    openRoutine(routine, revision: value.revision, editing: false)
+                } else {
+                    plan(.routine(id: routine.id), on: state)
+                }
+            }
+            .accessibilityIdentifier("activity.routine.use")
+        }
+        if value.planning != nil, let version = routine.version {
+            Button("Edit routine", systemImage: "pencil") {
+                openRoutine(routine, revision: value.revision, editing: true)
+            }
+            .accessibilityIdentifier("activity.routine.edit")
+            ActivityRoutineHistory(routine: routine, onOpen: onOpen) { prior in
+                let action = ActivityContinuityAction.restoreRoutine(
+                    id: routine.id, version: version, restoreVersion: prior.version
+                )
+                confirm(action, state, "Restore version \(prior.version)?",
+                        prior.title + "\n\nThis restores the name, availability and saved defaults as a new version. It clears this routine’s draft. Existing assignments stay unchanged.",
+                        "Restore", destructive: false)
+            }
+        }
+    }
+
     @ViewBuilder func routines(_ state: ActivityContinuity) -> some View {
         let value = state.briefing
         if value.routines.isEmpty {
@@ -507,16 +657,21 @@ private extension ActivityPlanningSheet {
         }
         ForEach(value.routines) { routine in
             Section {
-                Text(verbatim: routine.title).font(.headline)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: routine.title).font(.headline)
+                    if value.planning != nil, let version = routine.version {
+                        Text("Version \(version) · " + (routine.enabled == false ? "Disabled" : "Review before use"))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
                 let stepsLabel = routine.steps.count == 1 ? "1 step" : "\(routine.steps.count) steps"
-                let usage = routine.uses == 0 ? "Ready to use" : routine.uses == 1 ? "Used once" : "Used \(routine.uses) times"
+                let usage = routine.uses == 0 ? "Never used" : routine.uses == 1 ? "Used once" : "Used \(routine.uses) times"
                 DisclosureGroup(stepsLabel + " · " + usage) {
                     ForEach(Array(routine.steps.enumerated()), id: \.offset) { index, step in
                         Text(verbatim: "\(index + 1). " + step)
                     }
                 }
-                Button("Use routine", systemImage: "doc.on.doc") { plan(.routine(id: routine.id), on: state) }
-                    .accessibilityIdentifier("activity.routine.use")
+                routineActions(routine, on: state)
                 Button("Delete routine", role: .destructive) {
                     confirm(.deleteRoutine(id: routine.id), state, "Delete this routine?",
                             routine.title + "\n\nIts draft will also be removed. Existing assignments stay in Activity.", "Delete")
@@ -549,6 +704,9 @@ private extension ActivityPlanningSheet {
                 Text("Learning is off. You can still save routines from completed assignments.")
             } else if value.lessons.isEmpty {
                 Text("Outcomes from new assignments will appear here.")
+            }
+            if value.planning != nil, value.learning, let reliability = value.reliability {
+                ActivityReliabilitySummary(counts: reliability)
             }
             Button("Assignment alerts & learning") { readSettings(value); page = .settings }
         }
@@ -635,6 +793,7 @@ private extension ActivityPlanningSheet {
         savedPreferences = Preferences(value)
         alerts = value.alerts
         learning = value.learning
+        planning = value.planning
     }
 
     func confirm(_ action: ActivityContinuityAction, _ state: ActivityContinuity, _ title: String,
@@ -667,23 +826,28 @@ private extension ActivityPlanningSheet {
             guard let value = await model.save(action, on: state), phase == .active else { return }
             switch action {
             case .plan:
-                if let draft = value.plan { review(draft) }
+                if let draft = value.plan {
+                    routineDraft = nil
+                    review(draft)
+                }
             case .propose:
                 if let id = value.proposalId { onOpen(id) }
             case .discard:
                 dismiss()
-            case .settings:
+            case .settings, .planning:
                 readSettings(value)
-                notice = "Preferences saved."
+                notice = .preferences
             case .objective:
+                insightGoalId = nil
                 adding = false
                 title = ""
                 lines = ""
                 deadline = false
-                notice = "Objective saved."
-            case .saveRoutine:
+                notice = .objective
+            case .saveRoutine, .editRoutine, .restoreRoutine:
+                routineDraft = nil
                 page = .routines
-                notice = "Routine saved."
+                notice = .routine
             case .goal, .forget, .deleteRoutine, .seen:
                 break
             }

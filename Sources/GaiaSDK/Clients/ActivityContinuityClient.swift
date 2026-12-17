@@ -49,6 +49,13 @@ public extension ActivityClient {
             guard result.plan != nil else { throw NetworkError.invalidResponse }
         case .propose:
             guard let id = result.proposalId, UUID(uuidString: id) != nil else { throw NetworkError.invalidResponse }
+        case .planning(let options):
+            guard options == result.planning else { throw NetworkError.invalidResponse }
+        case .editRoutine(let id, let version, _, _, _), .restoreRoutine(let id, let version, _):
+            guard let saved = result.routines.first(where: { $0.id == id }),
+                  let currentVersion = saved.version, currentVersion > version else {
+                throw NetworkError.invalidResponse
+            }
         case .settings(let alerts, let learning):
             guard result.alerts == alerts, result.learning == learning else { throw NetworkError.invalidResponse }
         default: break
@@ -62,12 +69,44 @@ private extension ActivityBriefing {
         guard revision >= 0, total >= items.count, items.count <= 3, !asOf.isEmpty,
               Set(items.map(\.id)).count == items.count,
               goals.allSatisfy({ (0...$0.milestones.count).contains($0.completed) }),
-              learning || (lessons.isEmpty && suggestions.isEmpty) else { throw NetworkError.invalidResponse }
+              learning || (lessons.isEmpty && suggestions.isEmpty && reliability == nil) else {
+            throw NetworkError.invalidResponse
+        }
+        if let planning {
+            let goalIDs = (linkableGoals ?? []).map(\.id)
+            let assignmentIDs = (recommendations ?? []).map(\.assignmentId)
+            guard planning.limit >= 0, (0...planning.limit).contains(planning.maxReplans),
+                  Set(goalIDs).count == goalIDs.count, Set(assignmentIDs).count == assignmentIDs.count,
+                  Set(routines.map(\.id)).count == routines.count else {
+                throw NetworkError.invalidResponse
+            }
+            guard routines.allSatisfy(\.hasValidHistory) else { throw NetworkError.invalidResponse }
+        }
         if let plan {
             guard [.track, .prepare, .review].contains(plan.permission),
                   UUID(uuidString: plan.id) != nil else { throw NetworkError.invalidResponse }
         }
         return ActivityContinuity(scope: scope, briefing: self)
+    }
+}
+
+private extension ActivityBriefing.Routine {
+    var hasValidHistory: Bool {
+        let revisions = history ?? []
+        let runs = executions ?? []
+        let current = version ?? 1
+        return current > 0 && validKeys(parameters) &&
+            Set(revisions.map(\.version)).count == revisions.count &&
+            Set(runs.map(\.assignmentId)).count == runs.count &&
+            revisions.allSatisfy { $0.version > 0 && $0.version < current && validKeys($0.parameters) } &&
+            runs.allSatisfy { $0.version > 0 && $0.version <= current && UUID(uuidString: $0.assignmentId) != nil }
+    }
+
+    func validKeys(_ fields: [Parameter]?) -> Bool {
+        let keys = (fields ?? []).map(\.key)
+        return keys.count == Set(keys).count && keys.allSatisfy {
+            $0.range(of: #"\Ap[1-9][0-9]{0,2}\z"#, options: .regularExpression) != nil
+        }
     }
 }
 
@@ -86,7 +125,17 @@ private struct ContinuityChange: Encodable {
     var goalId: String?
     var assignmentId: String?
     var assignmentRevision: Int?
+    var insightGoalId: String?
+    var suggestPlans: Bool?
+    var autoReplan: Bool?
+    var suggestRoutines: Bool?
+    var maxReplans: Int?
     var routineId: String?
+    var inputs: [String: String]?
+    var defaults: [String: String]?
+    var enabled: Bool?
+    var version: Int?
+    var restoreVersion: Int?
     var lessonId: String?
     var planId: String?
     var steps: [String]?
@@ -106,7 +155,23 @@ private struct ContinuityChange: Encodable {
             action = "settings"
             alerts = preference
             learning = optIn
-        case .objective(let name, let lines, let target):
+        case .planning(let options):
+            guard let current = value.planning, current.limit == options.limit,
+                  (0...current.limit).contains(options.maxReplans) else {
+                throw NetworkError.invalidResponse
+            }
+            action = "planning"
+            suggestPlans = options.suggestPlans
+            autoReplan = options.autoReplan
+            suggestRoutines = options.suggestRoutines
+            maxReplans = options.maxReplans
+        case .objective(let name, let lines, let target, let link):
+            if let link {
+                guard value.planning != nil, value.linkableGoals?.contains(where: { $0.id == link }) == true else {
+                    throw NetworkError.invalidResponse
+                }
+                insightGoalId = link
+            }
             action = "objective"
             title = try Self.text(name, maximum: 200)
             milestones = try Self.lines(lines, maximum: 50, length: 300)
@@ -123,6 +188,23 @@ private struct ContinuityChange: Encodable {
             assignmentId = assignment.id
             assignmentRevision = assignment.item.revision
             title = try Self.text(name, maximum: 200)
+        case let .editRoutine(id, reviewed, name, values, usable):
+            let routine = try Self.routine(in: value, id: id, version: reviewed)
+            action = "editRoutine"
+            routineId = id
+            version = reviewed
+            title = try Self.text(name, maximum: 200)
+            defaults = try Self.parameters(values, for: routine)
+            enabled = usable
+        case let .restoreRoutine(id, reviewed, previous):
+            let routine = try Self.routine(in: value, id: id, version: reviewed)
+            guard routine.history?.contains(where: { $0.version == previous }) == true else {
+                throw NetworkError.invalidResponse
+            }
+            action = "restoreRoutine"
+            routineId = id
+            version = reviewed
+            restoreVersion = previous
         case .deleteRoutine(let id):
             guard value.routines.contains(where: { $0.id == id }) else { throw NetworkError.invalidResponse }
             action = "deleteRoutine"
@@ -142,8 +224,14 @@ private struct ContinuityChange: Encodable {
                     throw NetworkError.invalidResponse
                 }
                 goalId = id
-            case .routine(let id):
-                guard value.routines.contains(where: { $0.id == id }) else { throw NetworkError.invalidResponse }
+            case .routine(let id, let values):
+                guard let routine = value.routines.first(where: { $0.id == id }), routine.enabled != false else {
+                    throw NetworkError.invalidResponse
+                }
+                if let values {
+                    guard value.planning != nil, routine.version != nil else { throw NetworkError.invalidResponse }
+                    inputs = try Self.parameters(values, for: routine)
+                }
                 routineId = id
             case .replan(let assignment):
                 guard assignment.item.scope == state.scope, assignment.canPlanNextSteps else {
@@ -163,6 +251,29 @@ private struct ContinuityChange: Encodable {
             action = "discard"
             planId = id
         }
+    }
+
+    private static func routine(in state: ActivityBriefing, id: String, version: Int) throws -> ActivityBriefing.Routine {
+        guard state.planning != nil, version > 0,
+              let routine = state.routines.first(where: { $0.id == id && $0.version == version }) else {
+            throw NetworkError.invalidResponse
+        }
+        return routine
+    }
+
+    private static func parameters(_ values: [String: String], for routine: ActivityBriefing.Routine) throws -> [String: String] {
+        let fields = routine.parameters ?? []
+        let normalized = values.mapValues { $0.trimmingCharacters(in: .whitespaces) }
+        for (key, value) in normalized {
+            guard let field = fields.first(where: { $0.key == key }),
+                  value.utf16.count <= 160, !value.contains(where: \.isNewline) else {
+                throw NetworkError.invalidResponse
+            }
+            if field.kind == "date", !value.isEmpty, ActivityBriefing.Routine.Parameter.date(from: value) == nil {
+                throw NetworkError.invalidResponse
+            }
+        }
+        return normalized
     }
 
     private static func text(_ input: String, maximum: Int) throws -> String {

@@ -5,7 +5,7 @@ import Foundation
 
 /// The existing call views observe one service. Provider-specific event and audio behavior stays below it.
 @MainActor final class VoiceSessionManager: ObservableObject {
-    @Published private(set) var models: [VoiceModel] = []
+    @Published private(set) var catalog: VoiceModelCatalog = .idle
     @Published private(set) var selectedModelId = ""
     @Published var selectedVoice = ""
     @Published private(set) var liveState = LiveVoiceState()
@@ -46,8 +46,8 @@ import Foundation
         }
     }
 
-
-    var model: VoiceModel? { models.first { $0.id == selectedModelId } }
+    var models: [VoiceModel] { catalog.models }
+    var model: VoiceModel? { models.first { $0.id == selectedModelId && $0.canStartCall } }
     var isConnected: Bool { isPreparing || (usesLive ? [.connecting, .active, .recovering, .closing].contains(liveState.connection) : legacy.isConnected) }
     var presentedConversationId: String? {
         guard (isConnected || isReconnecting), !isDisconnecting, !connectionError else { return nil }
@@ -73,27 +73,34 @@ import Foundation
     }
 
     func loadModels(provider: String, legacyModel: String?, voice: String, force: Bool = false) async throws {
-        guard force || models.isEmpty else { return }
+        guard !isConnected, !isReconnecting, force || connectionError || model == nil else { return }
         let expected = UUID()
         catalogGeneration = expected
-        let catalog = try await services.voiceService.models()
-        guard !Task.isCancelled, catalogGeneration == expected else { return }
-        models = catalog
-        guard !catalog.contains(where: { $0.id == selectedModelId }) else { return }
-        let candidates = catalog.filter { $0.runtime == "realtime" && $0.availability.configured }
-        let selected = candidates.first { $0.provider == provider && $0.providerModel == legacyModel }
-            ?? candidates.first { $0.provider == provider && $0.isDefault == true }
-            ?? candidates.first { $0.provider == provider } ?? candidates.first
-        if let selected {
-            selectModel(selected.id)
-            if selected.voices.contains(where: { $0.id == voice }) { selectedVoice = voice }
+        catalog = .loading
+        do {
+            let available = try await services.voiceService.models()
+            try Task.checkCancellation()
+            guard catalogGeneration == expected else { return }
+            catalog = .loaded(available)
+        } catch {
+            guard catalogGeneration == expected else { return }
+            catalog = Task.isCancelled ? .idle : .failed
+            throw error
         }
+        // Keep the previous identity through an empty or disabled catalog. A later
+        // retry must not silently move an explicit choice to a different provider.
+        guard let selected = VoiceModel.selectedForCall(
+            in: models, retaining: selectedModelId, provider: provider, legacyModel: legacyModel
+        ) else { return }
+        let preferred = selectedModelId.isEmpty ? voice : selectedVoice
+        selectedModelId = selected.id
+        selectedVoice = selected.callVoice(preferred: preferred)
     }
 
     func selectModel(_ id: String) {
-        guard !isConnected, let model = models.first(where: { $0.id == id && $0.availability.configured }) else { return }
+        guard !isConnected, let model = models.first(where: { $0.id == id && $0.canStartCall }) else { return }
         selectedModelId = id
-        if !model.voices.contains(where: { $0.id == selectedVoice }) { selectedVoice = model.defaultVoice }
+        selectedVoice = model.callVoice(preferred: selectedVoice)
     }
 
     func start(conversationId: String?, reasoningModel: String, instructions: String?, toolNames: [String]?,
@@ -189,6 +196,7 @@ import Foundation
     func dispose() {
         disconnect()
         catalogGeneration = UUID()
+        if catalog.isLoading { catalog = .idle }
         liveSession?.dispose()
         liveObservation = nil
         liveState = LiveVoiceState()

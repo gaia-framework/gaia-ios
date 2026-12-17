@@ -24,12 +24,17 @@ public struct InsightSituation: Decodable, Identifiable, Sendable {
         public let title: String
         public let reason: String
         public let relationship: Relationship
+        public let itemRevision: Int?
+        public let relation: String?
+        public let needsReview: Bool?
+
+        public var canRelate: Bool { relationship != .excluded && itemRevision != nil }
 
         public var isLinked: Bool { relationship == .verified || relationship == .confirmed }
 
         public func allows(_ decision: Decision) -> Bool {
             switch decision {
-            case .confirm: relationship == .suggested || relationship == .available
+            case .confirm: needsReview != true && (relationship == .suggested || relationship == .available)
             case .exclude: isLinked || relationship == .suggested
             case .restore: relationship == .excluded
             }
@@ -38,6 +43,11 @@ public struct InsightSituation: Decodable, Identifiable, Sendable {
 
     public enum Relationship: String, Decodable, Sendable {
         case verified, confirmed, suggested, excluded, available
+    }
+
+    /// How a single update contributes to this goal, independent of its confirmation status.
+    public enum Relation: String, CaseIterable, Sendable {
+        case relatesTo, dependsOn, blocks, supports, verifies, supersedes, fulfills
     }
 
     public enum Decision: String, Sendable {

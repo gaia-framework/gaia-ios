@@ -1,6 +1,20 @@
 import GaiaSDK
 import SwiftUI
 
+private extension InsightSituation.Relation {
+    var label: String {
+        switch self {
+        case .relatesTo: "Update relates to goal"
+        case .dependsOn: "Goal depends on update"
+        case .blocks: "Update blocks goal"
+        case .supports: "Update supports goal"
+        case .verifies: "Update verifies a result"
+        case .supersedes: "Update replaces a result"
+        case .fulfills: "Update fulfills a commitment"
+        }
+    }
+}
+
 struct InsightSituationRow: View {
     let situation: InsightSituation
 
@@ -13,7 +27,10 @@ struct InsightSituationRow: View {
             } else {
                 Text(verbatim: situation.summary).font(.subheadline).lineLimit(3)
             }
-            if situation.links.contains(where: { $0.relationship == .suggested }) {
+            if situation.links.contains(where: { $0.needsReview == true }) {
+                Label("Review changed links", systemImage: "exclamationmark.triangle")
+                    .font(.footnote.weight(.medium)).foregroundStyle(.tint)
+            } else if situation.links.contains(where: { $0.relationship == .suggested }) {
                 Label("Review possible links", systemImage: "questionmark.circle")
                     .font(.footnote.weight(.medium)).foregroundStyle(.tint)
             }
@@ -189,7 +206,15 @@ struct InsightSituationView: View {
             }
             .accessibilityHint("Review evidence for this update")
             .accessibilityIdentifier("insights.situation.evidence")
-            if !link.reason.isEmpty && link.relationship != .confirmed {
+            if let raw = link.relation, let relation = InsightSituation.Relation(rawValue: raw) {
+                Text(relation.label).font(.subheadline.weight(.medium))
+            }
+            if link.needsReview == true {
+                Label("This update changed. Review the evidence before confirming the link again.",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if !link.reason.isEmpty && link.relationship != .confirmed && link.needsReview != true {
                 Text(verbatim: link.reason).font(.subheadline).foregroundStyle(.secondary)
             }
             ViewThatFits(in: .horizontal) {
@@ -213,7 +238,29 @@ struct InsightSituationView: View {
     }
 
     @ViewBuilder private func actions(_ link: InsightSituation.Link, revision: Int) -> some View {
-        if link.allows(.confirm) {
+        if link.canRelate, let itemRevision = link.itemRevision {
+            Menu {
+                Section("Confirm how this update relates to the goal") {
+                    ForEach(InsightSituation.Relation.allCases, id: \.rawValue) { relation in
+                        Button {
+                            let action = InsightContinuityChange.relate(id: id, itemId: link.id,
+                                                                        relation: relation, itemRevision: itemRevision)
+                            Task { await model.submit(action, revision: revision) }
+                        } label: {
+                            if link.relation == relation.rawValue {
+                                Label(relation.label, systemImage: "checkmark")
+                            } else {
+                                Text(relation.label)
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Label(link.isLinked ? "Review link" : "Link update", systemImage: "link")
+                    .frame(minHeight: 44)
+            }
+            .accessibilityIdentifier("insights.situation.confirm")
+        } else if link.allows(.confirm) {
             Button { change(link, .confirm, revision: revision) } label: {
                 Label(link.relationship == .available ? "Link update" : "Confirm link", systemImage: "link")
                     .frame(minHeight: 44)

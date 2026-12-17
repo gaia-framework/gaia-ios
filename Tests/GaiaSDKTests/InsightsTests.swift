@@ -332,6 +332,27 @@ final class InsightsTests: XCTestCase {
                                                       reviewBehavior: false), on: page)
     }
 
+    func testRelationshipDecisionsUseTheReviewedEvidenceRevision() async throws {
+        let page = try await api.continuity(scope: .init(projectId: "project", assistantId: "atlas"))
+        let situation = try XCTUnwrap(page.situations.first)
+        let changed = try XCTUnwrap(situation.links.first { $0.id == "confirmed" })
+        XCTAssertEqual(changed.needsReview, true)
+        XCTAssertEqual(changed.relation, "blocks")
+        for relation in InsightSituation.Relation.allCases {
+            let change = InsightContinuityChange.relate(id: situation.id, itemId: changed.id,
+                                                        relation: relation, itemRevision: 9)
+            let updated = try await api.updateContinuity(change, on: page)
+            XCTAssertEqual(updated.revision, page.revision + 1)
+        }
+        for (id, revision) in [("confirmed", 8), ("excluded", 9), ("available", 9)] {
+            do {
+                _ = try await api.updateContinuity(.relate(id: situation.id, itemId: id, relation: .blocks,
+                                                           itemRevision: revision), on: page)
+                XCTFail("Sent an excluded, stale or unsupported link change.")
+            } catch NetworkError.invalidResponse {}
+        }
+    }
+
     func testSituationLinksAreScopedAndOnlyOfferValidTransitions() async throws {
         let scope = InsightScope(projectId: "project", assistantId: "atlas")
         let page = try await api.continuity(scope: scope)
@@ -1011,7 +1032,9 @@ private final class InsightTransport: URLProtocol {
 
     private static func situation(_ body: [String: Any]) -> String {
         let links = ["available", "verified", "excluded", "confirmed", "suggested"].map { label in
-            #"{"title":"Update","itemId":"\#(label)","relationship":"\#(label)","reason":"Details"}"#
+            let metadata = ["excluded", "confirmed"].contains(label)
+                ? #","itemRevision":9,"relation":"blocks","needsReview":true"# : ""
+            return #"{"title":"Update","itemId":"\#(label)","relationship":"\#(label)","reason":"Details"\#(metadata)}"#
         }.joined(separator: ",")
         return #"""
         "investigationLimit":\#(body["investigationLimit"] as? Int ?? 4),
@@ -1034,6 +1057,14 @@ private final class InsightTransport: URLProtocol {
             XCTAssertTrue(scoped)
             XCTAssertEqual(revision, 7)
             XCTAssertEqual(body["id"] as? String, "goal")
+            if let relation = body["relation"] as? String {
+                XCTAssertEqual(Set(body.keys), keys.union(["id", "itemId", "decision", "itemRevision", "relation"]))
+                XCTAssertEqual(body["decision"] as? String, "confirm")
+                XCTAssertEqual(body["itemId"] as? String, "confirmed")
+                XCTAssertEqual(body["itemRevision"] as? Int, 9)
+                XCTAssertNotNil(InsightSituation.Relation(rawValue: relation))
+                return
+            }
             XCTAssertEqual(Set(body.keys), keys.union(["id", "itemId", "decision"]))
             let links: [String: Set<String>] = [
                 "confirm": ["available", "suggested"], "exclude": ["verified", "confirmed", "suggested"],

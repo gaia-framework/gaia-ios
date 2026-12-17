@@ -35,7 +35,7 @@ struct ActivityBriefingSection: View {
                         briefing(state)
                     case .preferences:
                         destination
-                        settingsButton
+                        settingsButtons(state.briefing)
                     case .assignment(let source):
                         Button("Replan", systemImage: "arrow.triangle.branch") { model.page = .replan }
                             .accessibilityIdentifier("activity.planAgain")
@@ -147,6 +147,24 @@ struct ActivityBriefingSection: View {
                 .accessibilityIdentifier("activity.briefing.seen")
             }
         }
+        if value.planning != nil, let recommendations = value.recommendations, !recommendations.isEmpty {
+            DisclosureGroup("Plans to review (\(recommendations.count))") {
+                ForEach(recommendations) { item in
+                    Button { onOpen(item.assignmentId) } label: {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(verbatim: item.title).font(.headline)
+                            Text(verbatim: item.reason).font(.subheadline).foregroundStyle(.secondary)
+                            Label("Review assignment", systemImage: "arrow.triangle.branch")
+                                .foregroundStyle(.tint)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("activity.recommendation.review")
+                }
+            }
+        }
         if let plan = value.plan {
             Button { model.page = .preview } label: {
                 VStack(alignment: .leading, spacing: 4) {
@@ -166,10 +184,14 @@ struct ActivityBriefingSection: View {
             LabeledContent("Routines & outcomes", value: String(value.routines.count))
         }
         .accessibilityIdentifier("activity.routines")
-        settingsButton
+        settingsButtons(value)
     }
 
-    private var settingsButton: some View {
+    @ViewBuilder private func settingsButtons(_ value: ActivityBriefing) -> some View {
+        if value.planning != nil {
+            Button("Planning controls", systemImage: "slider.horizontal.3") { model.page = .controls }
+                .accessibilityIdentifier("activity.planning.controls")
+        }
         Button("Assignment alerts & learning", systemImage: "bell.badge") { model.page = .settings }
             .accessibilityIdentifier("activity.alerts")
     }
@@ -221,7 +243,11 @@ struct ActivityBriefingSection: View {
                 }
             }
             Text(verbatim: item.title).font(.headline)
-            if !item.detail.isEmpty { Text(verbatim: item.detail).font(.subheadline) }
+            if !item.detail.isEmpty {
+                let detail = item.source == "goal" && item.detail == item.status
+                    ? ActivityItem.displayStatus(item.status) : item.detail
+                Text(verbatim: detail).font(.subheadline)
+            }
             Text(InsightClock.display(item.updatedAt)).font(.footnote).foregroundStyle(.secondary)
         }
         .multilineTextAlignment(.leading)

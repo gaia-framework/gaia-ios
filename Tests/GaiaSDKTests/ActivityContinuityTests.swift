@@ -36,6 +36,77 @@ final class ActivityContinuityTests: XCTestCase {
         XCTAssertTrue(changed.briefing.learning)
     }
 
+    func testExactRoutineDatesRejectRolloverAndPreserveOffsets() throws {
+        let parse = ActivityBriefing.Routine.Parameter.date(from:)
+        let expected = try XCTUnwrap(parse("2028-03-01T04:59:00Z"))
+        XCTAssertEqual(parse(" 2028-02-29T23:59:00-05:00 "), expected)
+        XCTAssertEqual(parse("2028-03-01T10:29:00.000+05:30"), expected)
+        for invalid in ["2027-02-29T10:00:00Z", "2028-02-30T10:00:00Z", "2028-04-01T25:00:00Z",
+                        "2028-04-01T10:00Z", "2028-04-01T10:00:00", "2028-04-01T10:00:00+05:30BAD"] {
+            XCTAssertNil(parse(invalid), invalid)
+        }
+    }
+
+    func testPlanningControlsAndRoutineChangesUseReviewedScopeAndVersion() async throws {
+        let api = try client()
+        let scope = InsightScope(projectId: ContinuityTransport.project, assistantId: ContinuityTransport.assistant)
+        let initial = try await api.continuity(in: scope)
+        var options = try XCTUnwrap(initial.briefing.planning)
+        options.suggestPlans = false
+        options.autoReplan = true
+        options.maxReplans = options.limit
+        let state = try await api.updateContinuity(.planning(options), on: initial)
+        XCTAssertEqual(state.briefing.planning, options)
+        XCTAssertEqual(state.briefing.recommendations?.first?.assignmentRevision, 7)
+        XCTAssertEqual(state.briefing.reliability?.verified, 3)
+        let goal = try XCTUnwrap(state.briefing.linkableGoals?.first)
+        _ = try await api.updateContinuity(.objective(title: "Launch", milestones: ["Verify"],
+                                                      insightGoalId: goal.id), on: state)
+        let saved = try XCTUnwrap(state.briefing.routines.first)
+        XCTAssertEqual(saved.parameters?.first?.value, "v1")
+        XCTAssertEqual(saved.history?.first?.parameters?.first?.value, "v0")
+        XCTAssertEqual(saved.history?.first?.enabled, false)
+        XCTAssertEqual(saved.executions?.first?.version, 1)
+        XCTAssertEqual(saved.executions?.first?.assignmentId, ContinuityTransport.proposal)
+        XCTAssertEqual(saved.executions?.first?.status, "completed")
+        let run = ActivityPlanSource.routine(id: saved.id, inputs: ["p1": " v2 ", "p100": " 2028-02-29T15:00:00Z ", "p999": ""])
+        let preview = try await api.updateContinuity(.plan(run), on: state)
+        XCTAssertEqual(preview.briefing.plan?.steps, ["Check v2"])
+        let edit = ActivityContinuityAction.editRoutine(id: saved.id, version: 2, title: "Test",
+                                                       defaults: [:], enabled: false)
+        let edited = try await api.updateContinuity(edit, on: state)
+        XCTAssertEqual(edited.briefing.routines.first?.enabled, false)
+        let restore = ActivityContinuityAction.restoreRoutine(id: saved.id, version: 3, restoreVersion: 1)
+        let restored = try await api.updateContinuity(restore, on: edited)
+        XCTAssertEqual(restored.briefing.routines.first?.version, 4)
+        XCTAssertEqual(restored.briefing.routines.first?.enabled, true)
+        options.maxReplans += 1
+        let invalid: [ActivityContinuityAction] = [
+            .planning(options), edit, .plan(.routine(id: saved.id)),
+            .restoreRoutine(id: saved.id, version: 3, restoreVersion: 5),
+            .objective(title: "Launch", milestones: ["Verify"], insightGoalId: "missing")
+        ]
+        for action in invalid {
+            do {
+                _ = try await api.updateContinuity(action, on: edited)
+                XCTFail("A stale, disabled or out-of-scope change was sent.")
+            } catch NetworkError.invalidResponse {}
+        }
+        for input in [["p2": "bad"], ["p100": "2027-02-30T12:00:00Z"], ["p1": "extra\nline"],
+                      ["p1": String(repeating: "a", count: 161)]] {
+            do {
+                _ = try await api.updateContinuity(.plan(.routine(id: saved.id, inputs: input)), on: state)
+                XCTFail("Invalid input reached a plan.")
+            } catch NetworkError.invalidResponse {}
+        }
+        let older = try await api.continuity()
+        XCTAssertNil(older.briefing.planning)
+        do {
+            _ = try await api.updateContinuity(.planning(try XCTUnwrap(initial.briefing.planning)), on: older)
+            XCTFail("Planning reached a server without planning controls.")
+        } catch NetworkError.invalidResponse {}
+    }
+
     func testInvalidInputsAndPartialBriefingNeverSendChanges() async throws {
         let api = try client()
         do {
@@ -133,6 +204,14 @@ final class ActivityContinuityTests: XCTestCase {
         } catch NetworkError.httpError(statusCode: 409, message: _),
                 NetworkError.apiError(statusCode: 409, message: _, code: _) {}
 
+        if var options = snapshot.briefing.planning {
+            options.suggestPlans.toggle()
+            snapshot = try await api.updateContinuity(.planning(options), on: snapshot)
+            let fresh = try await api.continuity()
+            XCTAssertEqual(fresh.briefing.planning, options)
+            options.suggestPlans.toggle()
+            snapshot = try await api.updateContinuity(.planning(options), on: fresh)
+        }
         let serverTime = try Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(snapshot.briefing.asOf)
         let target = serverTime.addingTimeInterval(400 * 86_400)
         let steps = ["Review evidence", "Confirm readiness"]
@@ -183,11 +262,25 @@ final class ActivityContinuityTests: XCTestCase {
         let reusable = try XCTUnwrap(snapshot.briefing.plan)
         XCTAssertEqual(reusable.steps, steps)
         snapshot = try await api.updateContinuity(.discard(planId: reusable.id), on: snapshot)
+        if snapshot.briefing.planning != nil, let version = routine.version {
+            let edit = ActivityContinuityAction.editRoutine(id: routine.id, version: version,
+                                                           title: "Disabled review", defaults: [:], enabled: false)
+            snapshot = try await api.updateContinuity(edit, on: snapshot)
+            let changed = try XCTUnwrap(snapshot.briefing.routines.first)
+            XCTAssertEqual(changed.enabled, false)
+            let restore = ActivityContinuityAction.restoreRoutine(id: routine.id,
+                                                                 version: try XCTUnwrap(changed.version),
+                                                                 restoreVersion: version)
+            snapshot = try await api.updateContinuity(restore, on: snapshot)
+            XCTAssertEqual(snapshot.briefing.routines.first?.title, routine.title)
+            XCTAssertEqual(snapshot.briefing.routines.first?.enabled, true)
+        }
         let lesson = try XCTUnwrap(snapshot.briefing.lessons.first)
         snapshot = try await api.updateContinuity(.forget(lessonId: lesson.id), on: snapshot)
         XCTAssertFalse(snapshot.briefing.lessons.contains { $0.id == lesson.id })
         snapshot = try await api.updateContinuity(.settings(alerts: .inbox, learning: false), on: snapshot)
         XCTAssertTrue(snapshot.briefing.lessons.isEmpty)
+        XCTAssertNil(snapshot.briefing.reliability)
         XCTAssertEqual(snapshot.briefing.routines.first?.id, routine.id)
         snapshot = try await api.updateContinuity(.deleteRoutine(id: routine.id), on: snapshot)
         snapshot = try await api.updateContinuity(.goal(.delete, id: goal.id), on: snapshot)
@@ -204,6 +297,8 @@ private final class ContinuityTransport: URLProtocol {
     static let assistant = UUID().uuidString
     static let proposal = UUID().uuidString
     static let plan = UUID().uuidString
+    static let routine = UUID().uuidString
+    static let goal = UUID().uuidString
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "continuity.test" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
@@ -233,6 +328,7 @@ private final class ContinuityTransport: URLProtocol {
         var status = 200
         if request.httpMethod == "GET" {
             if let query = url.query {
+                configure(&response)
                 XCTAssertEqual(query, "projectId=\(Self.project)&assistantId=\(Self.assistant)")
             } else { response["partial"] = ["task"] }
         } else {
@@ -245,6 +341,10 @@ private final class ContinuityTransport: URLProtocol {
             if ["seen", "settings"].contains(body["action"] as? String ?? "") {
                 XCTAssertEqual(body["projectId"] as? String, Self.project)
                 XCTAssertEqual(body["assistantId"] as? String, Self.assistant)
+            }
+            if body["routineId"] != nil || body["insightGoalId"] != nil || body["action"] as? String == "planning" {
+                configure(&response, body: body)
+                return respond(url, response)
             }
             switch body["action"] as? String {
             case "seen":
@@ -276,6 +376,69 @@ private final class ContinuityTransport: URLProtocol {
             }
         }
         respond(url, response, status: status)
+    }
+
+    private func configure(_ response: inout [String: Any], body: [String: Any] = [:]) {
+        let action = body["action"] as? String
+        let common: Set<String> = ["projectId", "assistantId", "revision", "action"]
+        if action != nil {
+            XCTAssertEqual(body["projectId"] as? String, Self.project)
+            XCTAssertEqual(body["assistantId"] as? String, Self.assistant)
+        }
+        var version = 2
+        switch action {
+        case "planning":
+            XCTAssertEqual(Set(body.keys), common.union(["suggestPlans", "suggestRoutines", "autoReplan", "maxReplans"]))
+            XCTAssertEqual(body["revision"] as? Int, 12)
+            XCTAssertEqual(body["maxReplans"] as? Int, 4)
+        case "objective":
+            XCTAssertEqual(Set(body.keys), common.union(["title", "milestones", "insightGoalId"]))
+            XCTAssertEqual(body["insightGoalId"] as? String, Self.goal)
+        case "plan":
+            XCTAssertEqual(Set(body.keys), common.union(["inputs", "routineId"]))
+            XCTAssertEqual(body["inputs"] as? [String: String], [
+                "p1": "v2", "p100": "2028-02-29T15:00:00Z", "p999": ""
+            ])
+            response["plan"] = ["id": Self.plan, "permission": "track", "title": "Test", "steps": ["Check v2"],
+                                "preserved": [], "removed": [], "explanation": []] as [String: Any]
+        case "editRoutine":
+            XCTAssertEqual(Set(body.keys), common.union(["routineId", "title", "version", "defaults", "enabled"]))
+            XCTAssertEqual(body["version"] as? Int, 2)
+            XCTAssertEqual(body["enabled"] as? Bool, false)
+            XCTAssertEqual(body["defaults"] as? [String: String], [:])
+            version = 3
+        case "restoreRoutine":
+            XCTAssertEqual(Set(body.keys), common.union(["routineId", "version", "restoreVersion"]))
+            XCTAssertEqual(body["version"] as? Int, 3)
+            XCTAssertEqual(body["restoreVersion"] as? Int, 1)
+            version = 4
+        case nil: break
+        default: XCTFail("Unexpected action")
+        }
+        response["planning"] = ["suggestPlans": action != "planning", "autoReplan": action == "planning",
+                                "suggestRoutines": true, "maxReplans": 4, "limit": 4] as [String: Any]
+        response["learning"] = true
+        response["reliability"] = ["verified": 3, "confirmed": 1, "uncertain": 0, "failed": 1, "corrected": 0, "reversed": 0]
+        response["linkableGoals"] = [["id": Self.goal, "title": "Launch"]]
+        response["recommendations"] = [["assignmentId": Self.proposal, "assignmentRevision": 7,
+                                        "title": "Check", "reason": "Changed"] as [String: Any]]
+        let previous: [String: Any] = [
+            "version": 1, "title": "Original", "enabled": false,
+            "parameters": [["key": "p1", "kind": "tag", "label": "Version", "value": "v0"]]
+        ]
+        let run: [String: Any] = [
+            "version": 1, "assignmentId": Self.proposal, "title": "Earlier check",
+            "status": "completed", "updatedAt": "2026-12-15T12:00:00Z"
+        ]
+        let fields = [
+            ["key": "p1", "kind": "tag", "label": "Version", "value": "v1"],
+            ["key": "p100", "kind": "date", "label": "Time"],
+            ["key": "p999", "kind": "repository", "label": "Repository"]
+        ]
+        response["routines"] = [["id": Self.routine, "title": "Review", "uses": 2, "steps": ["Check"],
+                                 "enabled": version != 3, "version": version,
+                                 "parameters": fields,
+                                 "history": [previous], "executions": [run]] as [String: Any]]
     }
 
     private func respond(_ url: URL, _ response: Any, status: Int = 200) {

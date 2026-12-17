@@ -14,6 +14,7 @@ struct RealtimePlayback {
     private var interruptedEntries: Set<String> = []
     private var notifiedEntries: Set<String> = []
     private var currentEntry: String?
+    private var clearedEntry: String?
     private var entryIndex: Int?
     private var tickets: Set<UUID> = []
     private var interrupted = false
@@ -38,7 +39,9 @@ struct RealtimePlayback {
     mutating func interruptEntry(_ metadata: RealtimeTimelineMetadata) -> Bool? {
         guard let id = metadata.entryId ?? metadata.timelineItemId, notifiedEntries.insert(id).inserted else { return nil }
         interruptedEntries.insert(id)
-        return currentEntry == nil || currentEntry == id
+        // The next response can start before its entry arrives. Deliver the
+        // transcript interruption once, without clearing the new audio.
+        return id != clearedEntry && (currentEntry == nil || currentEntry == id)
     }
 
     func accepts(responseId id: String?) -> Bool {
@@ -96,6 +99,7 @@ struct RealtimePlayback {
 
     mutating func interrupt(responseId: String? = nil) -> [Receipt] {
         if let id = responseId ?? response { retired.insert(id) }
+        clearedEntry = currentEntry
         if let currentEntry, !tickets.isEmpty || !pending.isEmpty { interruptedEntries.insert(currentEntry) }
         tickets.removeAll()
         interrupted = true

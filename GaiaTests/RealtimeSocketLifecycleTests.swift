@@ -200,6 +200,25 @@ import XCTest
         XCTAssertEqual(playback.finish(ticket), [.init(id: "resume", completed: true)])
     }
 
+    func testLateInterruptionBeforeTheNextEntryCannotClearNewPlayback() throws {
+        let old = RealtimeTimelineMetadata(entryId: "old", entryIndex: 6)
+        let new = RealtimeTimelineMetadata(entryId: "new", entryIndex: 7)
+        var playback = RealtimePlayback()
+        XCTAssertTrue(playback.observeEntry(old, assistant: true))
+        let stale = try XCTUnwrap(playback.schedule(responseId: "old-response"))
+        XCTAssertTrue(playback.interrupt().isEmpty)
+
+        // Provider audio can arrive before its conversation entry.
+        let current = try XCTUnwrap(playback.schedule(responseId: "new-response"))
+        XCTAssertTrue(playback.wait("resume", responseId: "new-response", supportsCancellation: true).isEmpty)
+        XCTAssertEqual(playback.interruptEntry(old), false)
+        XCTAssertNil(playback.interruptEntry(old))
+        XCTAssertTrue(playback.finish(stale).isEmpty)
+        XCTAssertTrue(playback.observeEntry(new, assistant: true))
+        XCTAssertEqual(playback.finish(current), [.init(id: "resume", completed: true)])
+        XCTAssertEqual(playback.interruptEntry(new), true)
+    }
+
     func testInterruptionOverSocketCancelsOnceWithoutReissuingRequests() async throws {
         let server = try RealtimeLoopbackFixture()
         defer { server.stop() }
@@ -220,21 +239,26 @@ import XCTest
         let wait: [String: Any] = ["type": "realtime.response.continuation.waiting_for_playback",
                                    "continuationId": "wait", "responseId": "old", "playbackCancellation": true]
         server.send(["type": "input_audio_buffer.speech_started"])
+        server.send(["type": "response.created", "response": ["id": "next"]])
         server.send(["type": "conversation.entry.interrupted", "entryId": "old"])
         server.send(wait)
         server.send(wait)
         server.send(["type": "conversation.entry.delta", "entryRole": "assistant", "entryId": "old", "delta": "late"])
         server.send(["type": "conversation.entry.completed", "entryRole": "assistant", "entryId": "old",
                      "message": ["role": "assistant", "id": "saved"]])
+        server.send(["type": "response.done", "response": ["id": "next", "status": "completed"]])
+        server.send(["type": "realtime.response.continuation.waiting_for_playback",
+                     "continuationId": "continue", "responseId": "next", "playbackCancellation": true])
         server.send(["type": "conversation.entry.created", "entryRole": "assistant", "entryId": "reply"])
         server.send(["type": "conversation.entry.delta", "entryRole": "assistant", "entryId": "reply", "delta": "answer"])
-        try await waitUntil { server.received.count >= 2 && !lines.isEmpty }
+        try await waitUntil { server.received.count >= 3 && !lines.isEmpty }
         XCTAssertEqual(lines, ["answer"])
         XCTAssertEqual(saved, ["saved"])
         XCTAssertEqual(interrupted, ["old"])
         XCTAssertEqual(server.received.compactMap { $0["type"] as? String },
-                       ["realtime.configure", "realtime.response.continuation.playback_cancelled"])
-        XCTAssertEqual(server.received.last?["continuationId"] as? String, "wait")
+                       ["realtime.configure", "realtime.response.continuation.playback_cancelled",
+                        "realtime.response.continuation.playback_completed"])
+        XCTAssertEqual(server.received.compactMap { $0["continuationId"] as? String }, ["wait", "continue"])
     }
 
     func testEndCallPreventsQueuedReconnectAndLateEvents() async throws {

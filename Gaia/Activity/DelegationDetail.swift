@@ -45,7 +45,8 @@ struct DelegationDetail: View {
                 }
                 if let value = model.assignment {
                     summary(value)
-                    let active = ["monitoring", "running"].contains(value.item.status) && value.steps.contains(where: \.changesRepository)
+                    let active = ["monitoring", "running", "review"].contains(value.item.status) &&
+                        value.steps.contains(where: \.changesRepository)
                     if active { actions(value) }
                     milestones(value)
                     if !active { actions(value) }
@@ -165,6 +166,11 @@ struct DelegationDetail: View {
             Label(value.item.stateLabel, systemImage: value.item.needsYou ? "person.crop.circle.badge.clock" : "list.bullet")
                 .font(.headline)
             Text(verbatim: value.item.readableDetail)
+            if let done = value.item.done, let total = value.item.total, total > 1, (0...total).contains(done) {
+                ProgressView(value: Double(done), total: Double(total)) {
+                    Text("\(done) of \(total) steps complete").font(.subheadline)
+                }
+            }
             if value.replaces != nil, value.item.status == "proposed" {
                 Text("Starting replaces the paused plan. Its previous confirmations and approvals won’t carry over.")
                     .font(.subheadline.weight(.medium))
@@ -249,26 +255,7 @@ struct DelegationDetail: View {
                     Text(verbatim: "\(index + 1). " + step.readableLabel).font(.headline)
                     Label(step.status.capitalized, systemImage: icon(step.status))
                         .font(.subheadline.weight(.medium))
-                    if step.changesRepository {
-                        Text(verbatim: step.label).font(.footnote.monospaced())
-                        DisclosureGroup("Repository details") {
-                            Text(verbatim: step.detail).font(.subheadline)
-                        }
-                        if let receipt = step.executionId {
-                            Text(verbatim: "GitHub reference · " + receipt).font(.footnote.monospaced())
-                        }
-                    } else if !step.repeatsWaitTime {
-                        Text(verbatim: step.detail)
-                        if step.kind == "patch" || ReleaseCheck(rawValue: step.kind) != nil {
-                            Text(verbatim: step.label).font(.footnote.monospaced())
-                        }
-                    }
-                    if let at = step.authorizedAt, step.changesRepository {
-                        Text("Authorized " + InsightClock.display(at)).font(.footnote).foregroundStyle(.secondary)
-                    }
-                    if let at = step.verifiedAt {
-                        Text(InsightClock.display(at)).font(.footnote).foregroundStyle(.secondary)
-                    }
+                    stepEvidence(step)
                     if model.canAct, let patch = step.verifiedPatch ?? step.proposedPatch {
                         if step.verifiedPatch != nil {
                             DisclosureGroup("Assignment ID for this patch") {
@@ -303,6 +290,50 @@ struct DelegationDetail: View {
             } else {
                 Text("Steps")
             }
+        }
+    }
+
+    @ViewBuilder private func stepEvidence(_ step: Delegation.Step) -> some View {
+        // Preserve full targets and conditions while work is pending or uncertain.
+        let releaseCheck = ReleaseCheck(rawValue: step.kind) != nil
+        if step.status == "verified", step.changesRepository || releaseCheck {
+            if let date = step.verifiedAt {
+                Text(InsightClock.display(date)).font(.footnote).foregroundStyle(.secondary)
+            }
+            DisclosureGroup("View evidence") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(verbatim: step.detail).font(.subheadline)
+                    Text(verbatim: step.label).font(.footnote.monospaced())
+                    repositoryReceipt(step)
+                }
+                .padding(.vertical, 5)
+            }
+            .accessibilityIdentifier("activity.step.evidence")
+        } else {
+            if step.changesRepository {
+                Text(verbatim: step.label).font(.footnote.monospaced())
+                DisclosureGroup("Repository details") {
+                    Text(verbatim: step.detail).font(.subheadline)
+                }
+                repositoryReceipt(step)
+            } else if !step.repeatsWaitTime {
+                Text(verbatim: step.detail)
+                if step.kind == "patch" || releaseCheck {
+                    Text(verbatim: step.label).font(.footnote.monospaced())
+                }
+            }
+            if let at = step.verifiedAt {
+                Text(InsightClock.display(at)).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private func repositoryReceipt(_ step: Delegation.Step) -> some View {
+        if let receipt = step.executionId {
+            Text(verbatim: "GitHub reference · " + receipt).font(.footnote.monospaced())
+        }
+        if let at = step.authorizedAt {
+            Text("Authorized " + InsightClock.display(at)).font(.footnote).foregroundStyle(.secondary)
         }
     }
 

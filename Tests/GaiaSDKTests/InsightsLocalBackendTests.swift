@@ -232,7 +232,15 @@ final class InsightsLocalBackendTests: XCTestCase {
             return fresh
         }
 
-        let confirmed = try await review(.confirm, on: original)
+        let confirmed: InsightContinuity
+        if let itemRevision = link.itemRevision {
+            confirmed = try await api.updateContinuity(.relate(id: goal.id, itemId: link.id, relation: .supports,
+                                                              itemRevision: itemRevision), on: original)
+            let situation = try XCTUnwrap(confirmed.situations.first { $0.id == goal.id })
+            XCTAssertEqual(situation.links.first { $0.id == link.id }?.relation, "supports")
+        } else {
+            confirmed = try await review(.confirm, on: original)
+        }
         XCTAssertEqual(try relationship(confirmed), .confirmed)
         do {
             _ = try await api.updateContinuity(.settings(investigationLimit: limit), on: original)

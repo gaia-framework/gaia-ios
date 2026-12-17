@@ -60,6 +60,8 @@ final class ContextualPlanningUITests: XCTestCase {
         reveal(element("insights.planning.change"))
         capture("Scenario timing controls")
         tap(element("insights.planning.change"))
+        XCTAssertTrue(app.buttons["Change priority"].firstMatch.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["Change dependency timing"].firstMatch.exists)
         tap(app.buttons["Change priority"].firstMatch)
         tap(element("insights.planning.other"))
         verifyEligibleGoals()

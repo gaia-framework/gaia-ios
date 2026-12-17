@@ -5,6 +5,12 @@ public extension InsightGoal {
     var isPlannable: Bool {
         state == .active && steps.contains { !$0.done }
     }
+
+    /// Clearing external prerequisites must leave some work to schedule.
+    var canCompareDependencyTiming: Bool {
+        state == .active && steps.contains { !$0.done && $0.automatic } &&
+            steps.contains { !$0.done && !$0.automatic }
+    }
 }
 
 /// One uninterrupted interval. A nil constraint lets GAIA use the current schedule.
@@ -179,6 +185,7 @@ public extension InsightsClient {
                   (1...1440).contains(minutes) else { throw NetworkError.invalidResponse }
         }
         let candidates = Set(page.goals.filter { $0.isPlannable && $0.id != goalId }.map(\.id))
+        if case .dependency = scenario, !goal.canCompareDependencyTiming { throw NetworkError.invalidResponse }
         if case .prioritize(let id) = scenario, !candidates.contains(id) { throw NetworkError.invalidResponse }
         let body = Request(projectId: page.scope.projectId, assistantId: page.scope.assistantId,
                            revision: page.revision, goalId: goalId, scenario: scenario)

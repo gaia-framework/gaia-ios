@@ -758,6 +758,26 @@ final class ActivityNavigationTests: XCTestCase {
 }
 
 final class InsightNavigationTests: XCTestCase {
+    func testPlanningInputsNoticeTrackedProgressAtTheSameRevision() throws {
+        func goal(_ id: String, verified: Bool) throws -> InsightGoal {
+            let data = Data(#"""
+            {"id":"\#(id)","title":"Release","state":"active","matches":[],"steps":[
+              {"label":"pr owner/repo#42","done":\#(verified),"detail":""},
+              {"label":"Review notes","done":false,"detail":""}]}
+            """#.utf8)
+            return try JSONDecoder().decode(InsightGoal.self, from: data)
+        }
+        let pending = try goal("release", verified: false)
+        let verified = try goal("release", verified: true)
+        let other = try goal("other", verified: true)
+        let inputs = InsightPlanningInputs(revision: 12, goals: [pending, other])
+        XCTAssertEqual(inputs, InsightPlanningInputs(revision: 12, goals: [other, pending]))
+        XCTAssertNotEqual(inputs, InsightPlanningInputs(revision: 12, goals: [verified, other]))
+        XCTAssertNotEqual(inputs, InsightPlanningInputs(revision: 13, goals: [pending, other]))
+        XCTAssertTrue(pending.canCompareDependencyTiming)
+        XCTAssertFalse(verified.canCompareDependencyTiming)
+    }
+
     @MainActor
     func testSpokenBriefingsRequireBothVoicePermissions() {
         XCTAssertNotNil(InsightContinuityModel.spokenRequirement(serverAllowsVoice: false, ownerAllowsVoice: true))

@@ -1,31 +1,47 @@
 import GaiaSDK
 import SwiftUI
 
+/// External checks can finish without an owner edit or a revision change.
+struct InsightPlanningInputs: Equatable {
+    let revision: Int
+    private let progress: [String: [Bool]]
+
+    init(revision: Int, goals: [InsightGoal]) {
+        self.revision = revision
+        progress = Dictionary(uniqueKeysWithValues: goals.map { ($0.id, $0.steps.map(\.done)) })
+    }
+}
+
 struct InsightPlanningButton: View {
     @ObservedObject var model: InsightContinuityModel
     let api: InsightsClient
     let page: InsightContinuity
     let goal: InsightGoal?
     let open: (String) -> Void
-    @State private var request: Int?
+    @State private var request: InsightPlanningInputs?
     @Environment(\.scenePhase) private var phase
+
+    private var inputs: InsightPlanningInputs? {
+        guard let current = model.page, current.contextualPlanning == true else { return nil }
+        return .init(revision: current.revision, goals: current.goals)
+    }
 
     var body: some View {
         Button(goal == nil ? "What can I get done?" : "Explore a change",
                systemImage: goal == nil ? "clock" : "arrow.triangle.branch") {
-            request = page.revision
+            request = inputs
         }
         .accessibilityIdentifier(goal == nil ? "insights.next" : "insights.compare")
         .sheet(isPresented: Binding(get: { request != nil }, set: { if !$0 { request = nil } })) {
-            if phase == .active, model.isCurrent, page.revision == request, page.scope == model.scope,
-               model.page?.revision == request, model.page?.contextualPlanning == true {
+            if let submitted = request, phase == .active, model.isCurrent, page.scope == model.scope,
+               page.revision == submitted.revision, inputs == submitted {
                 InsightPlanningSheet(api: api, page: page, initialGoal: goal, zone: model.planningZone) { id in
                     request = nil
                     open(id)
                 }
             }
         }
-        .onChange(of: model.page?.revision) { request = nil }
+        .onChange(of: inputs) { request = nil }
         .onChange(of: phase) { if phase != .active { request = nil } }
     }
 }
@@ -51,7 +67,7 @@ struct InsightPlanningSheet: View {
         case problem(String)
     }
 
-    private enum Change: String, CaseIterable {
+    private enum Change: String {
         case target = "Change the target"
         case delay = "Start later"
         case busy = "Block out time"
@@ -95,6 +111,13 @@ struct InsightPlanningSheet: View {
 
     private var otherGoals: [InsightGoal] {
         page.goals.filter { $0.id != initialGoal?.id && $0.isPlannable }
+    }
+
+    private func changes(for goal: InsightGoal) -> [Change] {
+        var options: [Change] = [.target, .delay, .busy, .effort]
+        if goal.canCompareDependencyTiming { options.append(.dependency) }
+        if !otherGoals.isEmpty { options.append(.prioritize) }
+        return options
     }
 
     private var valid: Bool {
@@ -263,7 +286,7 @@ struct InsightPlanningSheet: View {
 
     @ViewBuilder private func scenarioFields(_ goal: InsightGoal) -> some View {
         Picker("Change", selection: $form.change) {
-            ForEach(Change.allCases, id: \.self) { change in
+            ForEach(changes(for: goal), id: \.self) { change in
                 Text(change.rawValue).tag(change)
             }
         }
@@ -285,14 +308,11 @@ struct InsightPlanningSheet: View {
             minutesField
         case .dependency: datePicker("Available at", $form.start)
         case .prioritize:
-            if otherGoals.isEmpty { Text("Comparing priorities requires two active goals with unfinished steps.") }
-            else {
-                Picker("Work on this before", selection: $form.other) {
-                    Text("Choose a goal").tag(String?.none)
-                    ForEach(otherGoals) { goal in Text(verbatim: goal.title).tag(Optional(goal.id)) }
-                }
-                .accessibilityIdentifier("insights.planning.other")
+            Picker("Work on this before", selection: $form.other) {
+                Text("Choose a goal").tag(String?.none)
+                ForEach(otherGoals) { goal in Text(verbatim: goal.title).tag(Optional(goal.id)) }
             }
+            .accessibilityIdentifier("insights.planning.other")
         }
     }
 

@@ -117,6 +117,21 @@ final class ContextualPlanningTests: XCTestCase {
         }
     }
 
+    func testPlanningDependencyTimingRequiresBothAPendingCheckAndWorkAfterward() async throws {
+        let api = client().insights
+        let scenario = InsightScenario.dependency(availableAt: ContextTransport.instant)
+        let mixed = try await client("mixed").insights.continuity(scope: ContextTransport.scope)
+        let result = try await api.compare(scenario, goalId: "release", on: mixed)
+        XCTAssertEqual(result.revision, mixed.revision)
+        for host in ["context", "checks-only"] {
+            let page = try await client(host).insights.continuity(scope: ContextTransport.scope)
+            do {
+                _ = try await api.compare(scenario, goalId: "release", on: page)
+                XCTFail("Dependency timing requires both a pending check and unfinished manual work")
+            } catch NetworkError.invalidResponse {}
+        }
+    }
+
     func testQuietAndFreshAreIndependentAndOldServersCanOmitThePreference() async throws {
         let api = ConversationsClient(apiClient: client())
         let legacy = try await api.createConversation(title: "Legacy", model: "model")
@@ -159,7 +174,7 @@ final class ContextualPlanningTests: XCTestCase {
             XCTFail("Server window cannot extend past the requested end")
         } catch NetworkError.invalidResponse {}
         for scenario in [InsightScenario.target(instant), .delayStart(instant), .busy(start: instant, end: instant.addingTimeInterval(60)),
-                         .dependency(availableAt: instant), .effort(step: 2, minutes: 15), .prioritize(beforeGoalId: "second")] {
+                         .effort(step: 2, minutes: 15), .prioritize(beforeGoalId: "second")] {
             let estimate = try await api.compare(scenario, goalId: "release", on: current)
             XCTAssertEqual(estimate.affected.first?.goalId, "second")
             XCTAssertEqual(estimate.revision, current.revision)
@@ -267,11 +282,14 @@ private final class ContextTransport: URLProtocol {
         let instant = Self.instant.ISO8601Format()
         switch url.path {
         case "/api/v1/me/insights/continuity":
+            let tracked = url.host == "mixed.example" || url.host == "checks-only.example"
+            let first = tracked ? "pr owner/repo#42" : "SDK"
             return #"""
             {"revision":12,"contextualPlanning":true,"rememberFeedback":true,"smartCatchUp":false,"backgroundInvestigations":false,
              "reviewBehavior":false,"signals":[],"groups":[],"reflections":[],
              "goals":[{"id":"release","title":"Release","state":"active","matches":[],"steps":[
-                {"label":"SDK","done":true,"detail":""},{"label":"Android","done":false,"detail":""}]},
+                {"label":"\#(first)","done":\#(!tracked),"detail":""},
+                {"label":"Android","done":\#(url.host == "checks-only.example"),"detail":""}]},
                 {"id":"second","title":"Second","state":"active","matches":[],"steps":[{"label":"Test","done":false,"detail":""}]},
                 {"id":"checked","title":"Checked off","state":"active","matches":[],"steps":[{"label":"Test","done":true,"detail":""}]},
                 {"id":"paused","title":"Paused","state":"paused","matches":[],"steps":[{"label":"Test","done":false,"detail":""}]}]}

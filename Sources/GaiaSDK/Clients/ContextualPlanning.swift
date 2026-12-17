@@ -14,7 +14,9 @@ public enum InsightAvailability: Equatable, Sendable {
 
     /// A rolling 24 hours of elapsed time, including daylight-saving transitions.
     public static func endTimes(from now: Date) -> ClosedRange<Date> {
-        now...now.addingTimeInterval(24 * 60 * 60)
+        // The server requires a strictly future end, and ISO8601Format drops fractions.
+        let first = Date(timeIntervalSince1970: now.timeIntervalSince1970.rounded(.down) + 1)
+        return first...now.addingTimeInterval(24 * 60 * 60)
     }
 }
 
@@ -51,7 +53,8 @@ public enum InsightScenario: Equatable, Sendable, Encodable {
     /// Match the server’s rolling six-week horizon. Apply the same whole-second
     /// precision used by ISO8601Format when comparing an interval’s endpoints.
     public static func dates(from now: Date) -> ClosedRange<Date> {
-        now...now.addingTimeInterval(42 * 86_400)
+        let first = Date(timeIntervalSince1970: now.timeIntervalSince1970.rounded(.up))
+        return first...now.addingTimeInterval(42 * 86_400)
     }
 
     public func timingIsValid(at now: Date) -> Bool {
@@ -135,9 +138,7 @@ public extension InsightsClient {
             guard (1...1440).contains(count) else { throw NetworkError.invalidResponse }
             body.availableMinutes = count
         case .until(let time):
-            let now = Date()
-            guard InsightAvailability.endTimes(from: now).contains(time),
-                  time.timeIntervalSince1970.rounded(.down) > now.timeIntervalSince1970 else {
+            guard InsightAvailability.endTimes(from: Date()).contains(time) else {
                 throw NetworkError.invalidResponse
             }
             body.availableUntil = time.ISO8601Format()

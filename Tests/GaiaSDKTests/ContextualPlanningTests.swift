@@ -84,6 +84,19 @@ final class ContextualPlanningTests: XCTestCase {
         XCTAssertFalse(InsightScenario.busy(start: now, end: now.addingTimeInterval(0.1)).timingIsValid(at: now))
     }
 
+    func testPlanningLowerBoundsUseTheTimeSentToTheServer() {
+        let second = Date(timeIntervalSince1970: 1_800_000_000)
+        let now = second.addingTimeInterval(0.25)
+        let earlierOnWire = second.addingTimeInterval(0.75)
+        let next = second.addingTimeInterval(1)
+        XCTAssertFalse(InsightScenario.target(earlierOnWire).timingIsValid(at: now))
+        XCTAssertFalse(InsightScenario.busy(start: earlierOnWire, end: next).timingIsValid(at: now))
+        XCTAssertFalse(InsightAvailability.endTimes(from: now).contains(earlierOnWire))
+        XCTAssertFalse(InsightAvailability.endTimes(from: second).contains(second))
+        XCTAssertTrue(InsightAvailability.endTimes(from: now).contains(next))
+        XCTAssertTrue(InsightScenario.target(next).timingIsValid(at: now))
+    }
+
     func testPlanningExcludesPausedAndFullyCheckedOffGoals() async throws {
         let api = client().insights
         let page = try await api.continuity(scope: ContextTransport.scope)

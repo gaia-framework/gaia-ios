@@ -41,7 +41,10 @@ struct RealtimePlayback {
         interruptedEntries.insert(id)
         // The next response can start before its entry arrives. Deliver the
         // transcript interruption once, without clearing the new audio.
-        return id != clearedEntry && (currentEntry == nil || currentEntry == id)
+        if let currentEntry { return id == currentEntry && id != clearedEntry }
+        // An interrupted response can end before its first transcript fragment.
+        // An unbound entry cannot identify a replacement provider response.
+        return response == nil || retired.isEmpty
     }
 
     func accepts(responseId id: String?) -> Bool {
@@ -53,7 +56,15 @@ struct RealtimePlayback {
     /// Never let an old response.done event re-arm a cancelled response.
     mutating func observeResponse(_ id: String?) {
         guard let id, id != response, accepts(responseId: id) else { return }
-        if let response { retired.insert(response) }
+        if let response {
+            retired.insert(response)
+            // A new response can supersede the previous one without a speech event.
+            // After an explicit interrupt, the next entry may already have arrived.
+            if !interrupted, let currentEntry {
+                clearedEntry = currentEntry
+                self.currentEntry = nil
+            }
+        }
         response = id
         interrupted = false
     }

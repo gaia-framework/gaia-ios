@@ -186,6 +186,7 @@ import XCTest
         let old = RealtimeTimelineMetadata(entryId: "old", entryIndex: 6)
         let new = RealtimeTimelineMetadata(entryId: "new", entryIndex: 7)
         var playback = RealtimePlayback()
+        playback.observeResponse("old-response")
         XCTAssertTrue(playback.observeEntry(old, assistant: true))
         XCTAssertTrue(playback.interrupt().isEmpty)
         XCTAssertTrue(playback.accepts(old), "An idle microphone event should not lose a saved response.")
@@ -198,6 +199,23 @@ import XCTest
         XCTAssertTrue(playback.accepts(new))
         XCTAssertTrue(playback.wait("resume", responseId: "new-response", supportsCancellation: true).isEmpty)
         XCTAssertEqual(playback.finish(ticket), [.init(id: "resume", completed: true)])
+        XCTAssertEqual(playback.interruptEntry(new), true)
+    }
+
+    func testReplacementResponseRetiresThePreviousEntryWithoutASpeechEvent() throws {
+        let old = RealtimeTimelineMetadata(entryId: "old", entryIndex: 6)
+        let new = RealtimeTimelineMetadata(entryId: "new", entryIndex: 7)
+        var playback = RealtimePlayback()
+        playback.observeResponse("first")
+        XCTAssertTrue(playback.observeEntry(old, assistant: true))
+        playback.observeResponse("second")
+        let ticket = try XCTUnwrap(playback.schedule(responseId: "second"))
+        XCTAssertTrue(playback.wait("resume", responseId: "second", supportsCancellation: true).isEmpty)
+        XCTAssertEqual(playback.interruptEntry(old), false)
+        XCTAssertNil(playback.interruptEntry(old))
+        XCTAssertTrue(playback.observeEntry(new, assistant: true))
+        XCTAssertEqual(playback.finish(ticket), [.init(id: "resume", completed: true)])
+        XCTAssertEqual(playback.interruptEntry(new), true)
     }
 
     func testLateInterruptionBeforeTheNextEntryCannotClearNewPlayback() throws {
@@ -216,6 +234,27 @@ import XCTest
         XCTAssertTrue(playback.finish(stale).isEmpty)
         XCTAssertTrue(playback.observeEntry(new, assistant: true))
         XCTAssertEqual(playback.finish(current), [.init(id: "resume", completed: true)])
+        XCTAssertEqual(playback.interruptEntry(new), true)
+    }
+
+    func testUnannouncedEntryCannotClearReplacementPlayback() throws {
+        let old = RealtimeTimelineMetadata(entryId: "unannounced")
+        var first = RealtimePlayback()
+        first.observeResponse("only")
+        XCTAssertEqual(first.interruptEntry(old), true)
+        var playback = RealtimePlayback()
+        // The provider can be interrupted before the first transcript fragment.
+        let stale = try XCTUnwrap(playback.schedule(responseId: "first"))
+        XCTAssertTrue(playback.interrupt().isEmpty)
+        let current = try XCTUnwrap(playback.schedule(responseId: "second"))
+        XCTAssertTrue(playback.wait("resume", responseId: "second", supportsCancellation: true).isEmpty)
+        XCTAssertEqual(playback.interruptEntry(old), false)
+        XCTAssertNil(playback.interruptEntry(old))
+        XCTAssertFalse(playback.accepts(old))
+        XCTAssertTrue(playback.finish(stale).isEmpty)
+        XCTAssertEqual(playback.finish(current), [.init(id: "resume", completed: true)])
+        let new = RealtimeTimelineMetadata(entryId: "current")
+        XCTAssertTrue(playback.observeEntry(new, assistant: true))
         XCTAssertEqual(playback.interruptEntry(new), true)
     }
 

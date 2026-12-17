@@ -77,23 +77,20 @@ import Foundation
         let expected = UUID()
         catalogGeneration = expected
         let catalog = try await services.voiceService.models()
-        guard !Task.isCancelled, catalogGeneration == expected else { return }
+        guard !Task.isCancelled, catalogGeneration == expected, !isConnected else { return }
         models = catalog
-        guard !catalog.contains(where: { $0.id == selectedModelId }) else { return }
-        let candidates = catalog.filter { $0.runtime == "realtime" && $0.availability.configured }
-        let selected = candidates.first { $0.provider == provider && $0.providerModel == legacyModel }
-            ?? candidates.first { $0.provider == provider && $0.isDefault == true }
-            ?? candidates.first { $0.provider == provider } ?? candidates.first
-        if let selected {
-            selectModel(selected.id)
-            if selected.voices.contains(where: { $0.id == voice }) { selectedVoice = voice }
-        }
+        let selected = VoiceModel.selectedForCall(
+            in: catalog, retaining: selectedModelId, provider: provider, legacyModel: legacyModel
+        )
+        let preferred = selectedModelId.isEmpty ? voice : selectedVoice
+        selectedModelId = selected?.id ?? ""
+        selectedVoice = selected?.callVoice(preferred: preferred) ?? ""
     }
 
     func selectModel(_ id: String) {
-        guard !isConnected, let model = models.first(where: { $0.id == id && $0.availability.configured }) else { return }
+        guard !isConnected, let model = models.first(where: { $0.id == id && $0.canStartCall }) else { return }
         selectedModelId = id
-        if !model.voices.contains(where: { $0.id == selectedVoice }) { selectedVoice = model.defaultVoice }
+        selectedVoice = model.callVoice(preferred: selectedVoice)
     }
 
     func start(conversationId: String?, reasoningModel: String, instructions: String?, toolNames: [String]?,

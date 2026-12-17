@@ -1,6 +1,47 @@
 import GaiaSDK
 import Foundation
 
+extension VoiceModel {
+    var callLabel: String {
+        let name: String = switch provider.lowercased() {
+        case "azure": "Azure"
+        case "openai": "OpenAI"
+        case "xai": "xAI"
+        default: provider
+        }
+        if name.isEmpty || displayName.lowercased().hasSuffix("(\(name.lowercased()))") { return displayName }
+        return "\(displayName) · \(name)"
+    }
+
+    var canStartCall: Bool {
+        compatible && availability.configured && !voices.isEmpty
+    }
+
+    /// A refresh must never move an explicit choice to another provider.
+    /// Keep the existing Realtime preference for mixed catalogs.
+    static func selectedForCall(
+        in models: [VoiceModel], retaining id: String, provider: String, legacyModel: String?
+    ) -> VoiceModel? {
+        let usable = models.filter(\.canStartCall)
+        if !id.isEmpty { return usable.first { $0.id == id } }
+        let realtime = usable.filter { !$0.isLive }
+        if let preferred = realtime.first(where: { $0.provider == provider && $0.providerModel == legacyModel }) {
+            return preferred
+        }
+        if let fallback = realtime.first(where: { $0.provider == provider && $0.isDefault == true })
+            ?? realtime.first(where: { $0.provider == provider }) ?? realtime.first {
+            return fallback
+        }
+        return usable.first { $0.isDefault == true } ?? usable.first
+    }
+
+    func callVoice(preferred: String) -> String {
+        if voices.contains(where: { $0.id == preferred }) { return preferred }
+        if voices.contains(where: { $0.id == defaultVoice }) { return defaultVoice }
+        return voices.first?.id ?? ""
+    }
+}
+
 struct VoiceClipUpdate: Sendable {
     static let notification = Notification.Name("gaia.voice.clip.updated")
     let sessionId: String

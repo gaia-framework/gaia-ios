@@ -532,8 +532,9 @@ final class ActivityNavigationTests: XCTestCase {
     }
 
     func testFreshAndUnverifiedVoiceCallsExcludeSelectedPrivateTools() {
-        let tools = ["get_delegation", "list_activity", "propose_delegation", "control_tracking",
-                     "request_delegation_change", "explain_outcome", "get_briefing", "plan_next_steps", "use_routine", "search"]
+        let tools = ["delegation", "get_delegation", "list_activity", "find_work", "propose_delegation",
+                     "control_tracking", "request_delegation_change", "explain_outcome", "get_briefing",
+                     "plan_next_steps", "use_routine", "propose_routine", "search"]
         XCTAssertEqual(ActivityCallPolicy.selected(tools, fresh: true), ["search"])
         XCTAssertEqual(ActivityCallPolicy.selected(tools, fresh: nil), ["search"])
         XCTAssertEqual(ActivityCallPolicy.selected(tools, fresh: false), tools)

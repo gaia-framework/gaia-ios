@@ -62,9 +62,9 @@ private actor VoiceIdentityReceiver {
     }
 
     func configure(_ model: VoiceModel, briefing: Bool = false, fresh: Bool = false) throws -> Data {
-        let tools = briefing ? ActivityCallPolicy.selected(["get_briefing"], fresh: fresh) : []
+        let tools = briefing ? ActivityCallPolicy.selected(["get_briefing", "find_work"], fresh: fresh) : []
         let instructions = briefing
-            ? "Answer briefly. For assignment questions, use get_briefing if available. Read exact titles without adding any words. Never make changes."
+            ? "Answer briefly. When available use find_work for a specific assignment or get_briefing for the latest update. Read exact titles without adding any words. Never make changes."
             : "Acknowledge the caller briefly."
         return try wire.configure(model: model, conversationId: conversation, voice: "marin", recoverSessionId: nil,
                                   toolNames: tools, voiceInstructions: instructions)
@@ -603,6 +603,52 @@ final class LiveVoiceTests: XCTestCase {
         XCTAssertEqual(state.captions.map(\.id), ["first", "second"])
         XCTAssertEqual(state.captions.map(\.text), ["Copper lantern ready.", "Copper lantern ready."])
         XCTAssertEqual(state.captions.map(\.revision), [2, 3])
+    }
+
+    func testManagedAzureModelUsesCatalogIdentityAndHonorsRefreshedAccess() throws {
+        let json = #"""
+        {
+            "id":"azure:gpt-live-1.1", "displayName":"GPT Live 1.1", "provider":"azure",
+            "providerModel":"gpt-live-1.1", "runtime":"live", "protocolVersion":1, "websocketRoute":"/live",
+            "voices":[{"id":"marin","displayName":"Marin"}], "defaultVoice":"marin",
+            "audio":{"encoding":"pcm16le","sampleRate":24000,"channels":1},
+            "capabilities":{"continuousAudio":true,"delegatedWork":true,"textContext":true,
+                            "assistantRecording":true,"fullCallRecording":false},
+            "availability":{"configured":true,"access":"unverified"}
+        }
+        """#
+        func decode(_ source: String) throws -> VoiceModel {
+            try JSONDecoder().decode(VoiceModel.self, from: Data(source.utf8))
+        }
+        func select(_ models: [VoiceModel], retaining id: String = "") -> VoiceModel? {
+            VoiceModel.selectedForCall(in: models, retaining: id, provider: "openai", legacyModel: nil)
+        }
+        let azure = try decode(json)
+        let model = try XCTUnwrap(select([azure]))
+        XCTAssertEqual(model.callLabel, "GPT Live 1.1 · Azure")
+        let branded = try decode(json.replacingOccurrences(of: "GPT Live 1.1", with: "GPT Live 1.1 (Azure)"))
+        XCTAssertEqual(branded.callLabel, "GPT Live 1.1 (Azure)")
+        XCTAssertTrue(model.isLive)
+        XCTAssertEqual(model.callVoice(preferred: "removed"), "marin")
+        let data = try LiveVoiceProtocol().configure(
+            model: model, conversationId: "chat", voice: "marin", recoverSessionId: nil,
+            toolNames: ActivityCallPolicy.selected(["find_work", "search"], fresh: true)
+        )
+        let request = try JSONDecoder().decode([String: JSONValue].self, from: data)
+        XCTAssertEqual(request["payload"]?.objectValue?["modelId"], .string("azure:gpt-live-1.1"))
+        XCTAssertEqual(request["payload"]?.objectValue?["tools"], .array([.object(["name": .string("search")])]))
+
+        let legacy = VoiceModel.legacy(RealtimeProviderInfo(
+            name: "openai", enabled: true, defaultModel: "realtime", models: ["realtime"],
+            defaultVoice: "marin", voices: azure.voices
+        ))
+        let mixed = [azure] + legacy
+        XCTAssertEqual(select(mixed)?.id, "openai:realtime")
+        XCTAssertEqual(select(mixed, retaining: azure.id)?.id, azure.id)
+        XCTAssertNil(select(legacy, retaining: azure.id))
+        let disabled = try decode(json.replacingOccurrences(of: #""configured":true"#, with: #""configured":false"#))
+        XCTAssertNil(select([disabled] + legacy, retaining: azure.id))
+        XCTAssertNil(select([disabled]))
     }
 
     func testRuntimeRoutingNeverUsesModelNameSubstrings() throws {

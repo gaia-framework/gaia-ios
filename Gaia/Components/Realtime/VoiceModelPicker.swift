@@ -13,9 +13,9 @@ struct VoiceModelPicker: View {
                     ForEach(manager.models) { model in
                         Button { manager.selectModel(model.id) } label: {
                             if model.id == manager.selectedModelId {
-                                Label("\(model.displayName) · \(model.provider)", systemImage: "checkmark")
-                            } else { Text("\(model.displayName) · \(model.provider)") }
-                        }.disabled(!model.availability.configured)
+                                Label(model.callLabel, systemImage: "checkmark")
+                            } else { Text(model.callLabel) }
+                        }.disabled(!model.canStartCall)
                     }
                 } label: { accessibleSelection(modelLabel) }
                     .accessibilityLabel("Model, \(modelLabel)")
@@ -23,35 +23,44 @@ struct VoiceModelPicker: View {
                 Picker("Model", selection: Binding(get: { manager.selectedModelId }, set: manager.selectModel)) {
                     if manager.selectedModelId.isEmpty { Text("Select a model").tag("") }
                     ForEach(manager.models) { model in
-                        Text("\(model.displayName) · \(model.provider)").tag(model.id).disabled(!model.availability.configured)
+                        Text(model.callLabel).tag(model.id).disabled(!model.canStartCall)
                     }
                 }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             }
-            Text("Voice").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            if typeSize.isAccessibilitySize {
-                Menu {
-                    ForEach(manager.model?.voices ?? []) { voice in
-                        Button { manager.selectedVoice = voice.id } label: {
-                            if voice.id == manager.selectedVoice { Label(voice.displayName, systemImage: "checkmark") }
-                            else { Text(voice.displayName) }
-                        }
-                    }
-                } label: { accessibleSelection(voiceLabel) }
-                    .accessibilityLabel("Voice, \(voiceLabel)")
+            if let model = manager.model {
+                voicePicker(for: model)
+            } else if !manager.models.contains(where: \.canStartCall) {
+                Text("Voice models are unavailable.").font(.caption).foregroundStyle(.secondary)
             } else {
-                Picker("Voice", selection: $manager.selectedVoice) {
-                    ForEach(manager.model?.voices ?? []) { voice in Text(voice.displayName).tag(voice.id) }
-                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                Text("Choose a model to see its voices.").font(.caption).foregroundStyle(.secondary)
             }
-            if manager.models.isEmpty { Text("Voice models are unavailable.").font(.caption).foregroundStyle(.secondary) }
         }
         .pickerStyle(.menu)
         .frame(maxWidth: .infinity, alignment: .leading)
         .disabled(manager.isConnected)
     }
 
+    @ViewBuilder private func voicePicker(for model: VoiceModel) -> some View {
+        Text("Voice").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        if typeSize.isAccessibilitySize {
+            Menu {
+                ForEach(model.voices) { voice in
+                    Button { manager.selectedVoice = voice.id } label: {
+                        if voice.id == manager.selectedVoice { Label(voice.displayName, systemImage: "checkmark") }
+                        else { Text(voice.displayName) }
+                    }
+                }
+            } label: { accessibleSelection(voiceLabel) }
+                .accessibilityLabel("Voice, \(voiceLabel)")
+        } else {
+            Picker("Voice", selection: $manager.selectedVoice) {
+                ForEach(model.voices) { voice in Text(voice.displayName).tag(voice.id) }
+            }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        }
+    }
+
     private var modelLabel: String {
-        manager.model.map { "\($0.displayName) · \($0.provider)" } ?? "Select a model"
+        manager.model?.callLabel ?? "Select a model"
     }
     private var voiceLabel: String {
         manager.model?.voices.first { $0.id == manager.selectedVoice }?.displayName ?? "Select a voice"

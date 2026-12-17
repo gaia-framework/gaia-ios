@@ -228,6 +228,7 @@ public enum InsightContinuityChange: Sendable {
                   investigationLimit: Int? = nil, spokenBriefings: Bool? = nil,
                   briefingLength: InsightBriefingLength? = nil, workSchedule: [InsightWorkday]? = nil,
                   timeZone: String? = nil)
+    case relate(id: String, itemId: String, relation: InsightSituation.Relation, itemRevision: Int)
     case situationLink(id: String, itemId: String, decision: InsightSituation.Decision)
     case saveGoal(InsightGoalDraft)
     case deleteGoal(id: String)
@@ -274,6 +275,16 @@ public enum InsightContinuityChange: Sendable {
             body["smartCatchUp"] = catchUp.map(JSONValue.bool)
             body["backgroundInvestigations"] = investigations.map(JSONValue.bool)
             body["reviewBehavior"] = behavior.map(JSONValue.bool)
+        case let .relate(id, itemId, relation, itemRevision):
+            guard let situation = page.situations.first(where: { $0.id == id }),
+                  let link = situation.links.first(where: { $0.id == itemId }),
+                  link.canRelate, link.itemRevision == itemRevision else { throw NetworkError.invalidResponse }
+            body["action"] = .string("situation_link")
+            body["id"] = .string(id)
+            body["itemId"] = .string(itemId)
+            body["decision"] = .string("confirm")
+            body["relation"] = .string(relation.rawValue)
+            body["itemRevision"] = .number(Double(itemRevision))
         case let .situationLink(id, itemId, decision):
             guard let situation = page.situations.first(where: { $0.id == id }),
                   let link = situation.links.first(where: { $0.id == itemId }),

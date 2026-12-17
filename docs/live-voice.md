@@ -4,15 +4,30 @@ A voice call can start in the Voice tab or within an existing chat. Both use the
 
 ## Activity in a regular call
 
-When available, ask “What changed since my last check?” or “What should I do next?” You can also ask to preview a saved routine. With a custom tool selection, enable `get_briefing`, `plan_next_steps` and `use_routine` as needed. These tools are excluded from Fresh calls and chats. A spoken preview leaves the current Activity draft intact. Open [Activity](swift-sdk.md#briefings-and-planning-across-assignments) to review the steps, start the assignment or approve a change.
+Ask “What changed since my last check?” or “How’s the launch checklist from yesterday’s chat going?” When choosing tools manually, select `get_briefing` for the latest updates and `find_work` for a specific assignment in the same destination. If several items match, name the one you mean. Fresh calls and chats exclude personal Activity tools.
+
+Use `plan_next_steps` or `use_routine` to preview a plan. A spoken preview leaves the current Activity draft intact. If the server offers `propose_routine`, you can ask GAIA to save a proposal from the reviewed version and defaults. The proposal requires approval. Open [Activity](swift-sdk.md#briefings-and-planning-across-assignments) to check the actual targets, start the assignment and approve changes separately. Ending the call leaves accepted work in Activity. Check its status before repeating a request after a disconnect.
 
 For proactive assignment offers, choose decisions or completions under **Assignment alerts & learning**. In Insights, enable **Offer updates during voice calls** and switch on **Spoken briefings** under **Goals, situations & learning**. Offers require an eligible personal call and a private audio route. GAIA waits for consent before speaking details. Project or named-assistant updates stay out of the call.
 
 ## Transport and audio
 
-The [voice service](../Gaia/Services/Voice/VoiceService.swift) reads the selected server’s authenticated model catalog. Use the advertised runtime and transports when connecting. The GAIA WebSocket carries Live control messages. Audio travels over that socket or through [LiveKit audio](../Gaia/Services/Voice/LiveKitVoiceAudio.swift), depending on the route. The server supplies short-lived grants for the session.
+The [voice service](../Gaia/Services/Voice/VoiceService.swift) reads the selected server’s authenticated model catalog. Both runtimes connect to GAIA. The iOS app does not open a WebRTC session directly with a model provider.
+
+| Runtime | Model selection | Audio path |
+| --- | --- | --- |
+| Realtime, protocol 0 | For `azure:gpt-realtime-2.1`, the app requests `/realtime` with `platform=azure` and the conversation ID. It sends the catalog’s `providerModel` in the session configuration. | GAIA WebSocket |
+| Live, protocol 1 | The app sends the full catalog ID, such as `azure:gpt-live-1.1`, over `/live`. That socket carries call controls throughout the session. | GAIA WebSocket or [LiveKit WebRTC](../Gaia/Services/Voice/LiveKitVoiceAudio.swift) when GAIA issues a short-lived media grant |
+
+The picker prefers Realtime when both runtimes are available. A Live-only server can select a configured Live model with a usable voice. If a selected model disappears or becomes unavailable on refresh, choose another model before starting a call. Managed Live requires mono `pcm16le` at 24 kHz. The deployment owns provider credentials and any mapping to an Azure deployment name.
 
 Microphone mute discards queued input. Speaker mute controls playback separately. When a session reconnects, restore GAIA’s saved conversation context and discard microphone packets from the previous connection. End Call releases local audio. A Run already accepted by the backend can continue after the call ends.
+
+### Checking LiveKit in the simulator
+
+Use a disposable owner with a test assignment, a reachable LiveKit room and WebSocket audio fallback disabled. In a simulator-only test harness, enable LiveKit’s manual rendering mode before opening the room. Send synthetic speech through the SDK mixer and capture the admitted assistant track with an audio renderer. The manual mixer supplies its own frames. Switching its input availability during publication can interrupt the render thread, so the app leaves that graph running. Normal microphone calls still publish muted before accepting speech.
+
+Check both directions of the RTC track statistics, listen to the returned samples and compare the saved transcript with the expected assignment. Repeat in Fresh and verify that no Activity tool ran and no private result was spoken. Drop the control connection, confirm the same session returns with a newer epoch and media generation, then verify a new spoken exchange and close the call. This exercises the network and codec paths. Test physical microphones, output routes and interruption handling separately on a device.
 
 ## History and recording
 

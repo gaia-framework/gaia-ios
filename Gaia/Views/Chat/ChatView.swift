@@ -1379,6 +1379,11 @@ struct ChatView: View {
             try await inlineVoiceCallManager.loadModels(provider: settingsManager.realtimeProvider,
                 legacyModel: nil, voice: settingsManager.realtimeVoice)
             guard expected == inlineVoiceGeneration, !Task.isCancelled else { return }
+            guard inlineVoiceCallManager.model != nil else {
+                inlineVoiceCallError = "Choose an available voice model in Voice options."
+                expandInlineVoiceCallPanel()
+                return
+            }
 
             let conversationId = try await viewModel.ensureConversationForRealtimeVoiceCall(
                 instructions: resolvedInstructions,

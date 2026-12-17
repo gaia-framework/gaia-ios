@@ -227,19 +227,19 @@ struct CallView: View {
         }
     }
 
-    private var activityHelp: String? {
+    private var activityExamples: [String] {
         let custom = settingsManager.realtimeUseSelectedTools
         let selected = settingsManager.selectedToolNames
-        func available(_ name: String) -> Bool { !custom || selected.contains(name) }
+        func available(_ name: String) -> Bool { !custom || selected.contains("delegation") || selected.contains(name) }
         var options: [String] = []
-        if available("get_briefing") { options.append("what changed since your last check") }
-        else if available("list_activity") { options.append("what’s running") }
-        if available("plan_next_steps") { options.append("a plan for the next steps") }
-        if available("use_routine") { options.append("a draft from a saved routine") }
-        if available("control_tracking") { options.append("starting or stopping read-only tracking") }
-        guard !options.isEmpty else { return nil }
-        return "Ask about " + options.formatted(.list(type: .or)) +
-            ". Review plans and approve changes in Activity. Fresh calls are excluded."
+        if available("get_briefing") { options.append("What changed since my last check?") }
+        else if available("list_activity") { options.append("What’s running?") }
+        if available("find_work") { options.append("How’s the checklist from yesterday’s chat going?") }
+        if available("plan_next_steps") { options.append("Help me plan the next steps for the launch.") }
+        if available("use_routine") { options.append("Preview my release routine.") }
+        if available("propose_routine") { options.append("Save the routine we reviewed as a proposal.") }
+        if available("control_tracking") { options.append("Pause my read-only release checks.") }
+        return options
     }
 
     private var selectionContent: some View {
@@ -252,16 +252,28 @@ struct CallView: View {
                     Text("Choose a voice model, then start talking.").font(.subheadline).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
-                if activityAvailable, let help = activityHelp {
-                    Label(help,
-                          systemImage: "list.bullet.rectangle")
-                        .font(.footnote).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
                 VoiceModelPicker(manager: webSocketManager).padding(20)
                     .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24))
                 if webSocketManager.model?.isLive == true {
                     taskSettings
+                }
+                if activityAvailable, !activityExamples.isEmpty {
+                    DisclosureGroup {
+                        VStack(alignment: .leading, spacing: 12) {
+                            ForEach(activityExamples, id: \.self) { example in
+                                Text(verbatim: "“" + example + "”")
+                            }
+                            Text("Review plans and approve changes in Activity. Fresh calls are excluded.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 12)
+                    } label: {
+                        Label("Ask about your work", systemImage: "list.bullet.rectangle")
+                            .frame(minHeight: 44)
+                    }
+                    .font(.subheadline)
+                    .padding(.horizontal)
                 }
             }.frame(maxWidth: 560).padding(.vertical, 24).frame(maxWidth: .infinity)
         }.scrollIndicators(.hidden)
@@ -357,7 +369,7 @@ struct CallView: View {
                 isAssistantSpeaking: webSocketManager.isAssistantSpeaking,
                 isMuted: isMuted,
                 duration: formattedTime(webSocketManager.callDuration),
-                connectionLabel: webSocketManager.model?.displayName ?? "Voice",
+                connectionLabel: webSocketManager.model?.callLabel ?? "Voice",
                 showsConnectionDetails: !webSocketManager.usesLive
             )
         }
@@ -491,14 +503,16 @@ struct CallView: View {
                 .tint(Color.gaiaAccentBlue)
                 .scaleEffect(1.25)
 
-            Text("Connecting to voice call...")
+            Text(webSocketManager.isReconnecting ? "Reconnecting your call…" : "Connecting to voice…")
                 .font(.headline)
                 .foregroundStyle(.primary)
 
             Text(webSocketManager.liveState.error ?? "Getting ready to listen.")
                 .font(.subheadline)
-                .foregroundStyle(Color.gaiaMutedText)
+                .foregroundStyle(.secondary)
         }
+        .multilineTextAlignment(.center)
+        .accessibilityElement(children: .combine)
         .padding(28)
         .background(
             RoundedRectangle(cornerRadius: 34, style: .continuous)
@@ -750,6 +764,10 @@ struct VoiceCallActiveContent: View {
                 VStack(spacing: 24) {
                     VStack(spacing: 8) {
                         Text("Voice with GAIA").font(.title2.weight(.semibold))
+                        if !showsConnectionDetails {
+                            Text(verbatim: connectionLabel).font(.subheadline)
+                                .foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        }
                         Text(duration).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                             .accessibilityLabel("Call duration").accessibilityValue(duration)
                     }.padding(.top, 16)

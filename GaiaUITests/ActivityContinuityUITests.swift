@@ -41,6 +41,18 @@ final class ActivityContinuityUITests: XCTestCase {
         XCTFail("Unable to reach " + target.description)
     }
 
+    /// Nested disclosure groups can grow beyond the screen on smaller phones.
+    /// A full swipe can skip the requested row before SwiftUI realizes it.
+    private func revealNextRow(_ target: XCUIElement) {
+        for _ in 0..<8 {
+            if target.exists && target.isHittable { return }
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.72))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.47))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        XCTFail("Unable to locate the next row " + target.description)
+    }
+
     private func tap(_ name: String) {
         let target = element(name)
         reveal(target)
@@ -142,6 +154,210 @@ final class ActivityContinuityUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Plan next steps"].waitForNonExistence(timeout: 5))
     }
 
+    func testReadObjectiveAndRoutineFromAnotherDevice() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let title = env["GAIA_CONTINUITY_SHARED_TITLE"], !title.isEmpty else {
+            throw XCTSkip("Requires a disposable objective and restored routine from another client.")
+        }
+        tap("objectives")
+        verifySheet("Ongoing objectives")
+        let name = app.staticTexts[title].firstMatch
+        reveal(name)
+        XCTAssertTrue(app.staticTexts["Next · Plan the next review"].firstMatch.waitForExistence(timeout: 5))
+        capture("Activity shared objective")
+        tap("planning.done")
+        XCTAssertTrue(app.navigationBars["Ongoing objectives"].waitForNonExistence(timeout: 5))
+        tap("routines")
+        verifySheet("Routines & outcomes")
+        reveal(name)
+        XCTAssertTrue(app.staticTexts["Version 3 · Review before use"].firstMatch.waitForExistence(timeout: 5))
+        capture("Activity restored routine")
+    }
+
+    /// The isolated relay permits only confirmation of the named, single-step manual fixture.
+    func testInspectSharedAssignment() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let title = env["GAIA_CONTINUITY_REVIEW_TITLE"], !title.isEmpty,
+              env["GAIA_ACTIVITY_FIXTURE_TOKEN"] == nil else {
+            throw XCTSkip("Requires an isolated read-only Activity relay and an existing assignment.")
+        }
+        let work = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", title)).firstMatch
+        reveal(work)
+        work.tap()
+        verifySheet("Assignment")
+        XCTAssertTrue(app.staticTexts[title].firstMatch.waitForExistence(timeout: 8))
+        capture("Activity cross-device assignment")
+        if let step = env["GAIA_CONTINUITY_REVIEW_STEP"], !step.isEmpty {
+            let text = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", step)).firstMatch
+            reveal(text)
+            capture("Activity cross-device step")
+        }
+        if let receipt = env["GAIA_CONTINUITY_REVIEW_REFERENCE"], !receipt.isEmpty {
+            tap("step.evidence")
+            let reference = app.staticTexts.matching(NSPredicate(format: "label == %@", "GitHub reference · " + receipt)).firstMatch
+            XCTAssertTrue(reference.waitForExistence(timeout: 5))
+            for _ in 0..<5 where reference.frame.maxY > app.frame.maxY - 42 {
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.7))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.4))
+                start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+            }
+            XCTAssertTrue(app.frame.contains(reference.frame))
+            capture("Activity cross-device evidence")
+        }
+    }
+
+    func testCompleteManualWorkFromOtherClients() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let mode = env["GAIA_CONTINUITY_FINISH_UI"], ["1", "review"].contains(mode),
+              let title = env["GAIA_CONTINUITY_FINISH_TITLE"], !title.isEmpty,
+              let step = env["GAIA_CONTINUITY_FINISH_STEP"], !step.isEmpty,
+              env["GAIA_ACTIVITY_FIXTURE_TOKEN"] == nil else {
+            throw XCTSkip("Requires an isolated Activity relay and a waiting manual assignment.")
+        }
+        let work = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", title)).firstMatch
+        reveal(work)
+        work.tap()
+        verifySheet("Assignment")
+        XCTAssertTrue(app.staticTexts[title].firstMatch.waitForExistence(timeout: 5))
+        if mode == "1" {
+            capture("Activity shared manual step")
+            tap("confirm")
+            let reviewed = app.alerts.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", step)).firstMatch
+            XCTAssertTrue(reviewed.waitForExistence(timeout: 5))
+            confirm("Confirm step complete")
+            XCTAssertTrue(app.staticTexts["Confirmed by you."].firstMatch.waitForExistence(timeout: 8))
+        }
+        reveal(app.staticTexts["Completed"].firstMatch, scrollDown: true)
+        reveal(app.staticTexts["1. " + step].firstMatch)
+        XCTAssertTrue(app.staticTexts["Confirmed"].firstMatch.exists)
+        capture("Activity shared completion")
+    }
+
+    private func selectLaunchProject() {
+        tap("briefing.destination")
+        let project = app.buttons["Atlas launch"].firstMatch
+        XCTAssertTrue(project.waitForExistence(timeout: 5))
+        project.tap()
+        XCTAssertTrue(app.buttons["Briefing for Atlas launch"].firstMatch.waitForExistence(timeout: 8))
+    }
+
+    func testRecentRoutineAssignmentAndPriorDefaults() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_CONTINUITY_HISTORY_UI"] == "1")
+        selectLaunchProject()
+        tap("routines")
+        verifySheet("Routines & outcomes")
+        let history = app.buttons["Previous versions"].firstMatch
+        reveal(history)
+        history.tap()
+        let prior = app.buttons["Version 2 · Changelog review"].firstMatch
+        reveal(prior)
+        prior.tap()
+        let oldDefault = app.staticTexts["2030-04-10T15:00:00Z"].firstMatch
+        reveal(oldDefault)
+        capture("Activity routine defaults")
+        let recent = app.buttons["Recent assignments"].firstMatch
+        // A quick swipe can still be decelerating when the row becomes hittable.
+        for _ in 0..<6 where !recent.exists || !recent.isHittable || recent.frame.minY < 100 {
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.34))
+            let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.68))
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        XCTAssertTrue(recent.isHittable)
+        recent.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        let assignment = app.buttons["activity.routine.assignment"].firstMatch
+        revealNextRow(assignment)
+        capture("Activity routine assignments")
+        assignment.tap()
+        verifySheet("Assignment")
+        XCTAssertTrue(app.staticTexts["Changelog review"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    func testRoutineInputsAffectOnlyThePreview() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_CONTINUITY_INPUTS_UI"] == "1")
+        selectLaunchProject()
+
+        func openInputs() {
+            tap("routines")
+            verifySheet("Routines & outcomes")
+            tap("routine.use")
+            verifySheet("Use routine")
+        }
+        openInputs()
+        capture("Activity routine inputs")
+        tap("routine.preview")
+        verifySheet("Review draft")
+        let lines = element("planning.lines")
+        reveal(lines)
+        XCTAssertTrue((lines.value as? String)?.contains("Choose a current target") == true)
+        discard()
+        openInputs()
+        let target = Date().addingTimeInterval(86_400).ISO8601Format()
+        enter(target, in: "routine.field.p1")
+        tap("routine.preview")
+        verifySheet("Review draft")
+        reveal(lines)
+        XCTAssertEqual(lines.value as? String, "wait " + target)
+        capture("Activity resolved routine")
+        discard()
+        openInputs()
+        XCTAssertNotEqual(element("routine.field.p1").value as? String, target)
+        let picker = app.buttons["Choose date and time"].firstMatch
+        reveal(picker)
+        picker.tap()
+        tap("routine.chooseTime")
+        let chosen = try XCTUnwrap(element("routine.field.p1").value as? String)
+        XCTAssertTrue(chosen.hasSuffix("Z"))
+        capture("Activity local time")
+        tap("routine.preview")
+        verifySheet("Review draft")
+        reveal(lines)
+        XCTAssertEqual(lines.value as? String, "wait " + chosen)
+        discard()
+    }
+
+    func testLinkedObjectiveDraft() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_CONTINUITY_GOAL_UI"] == "1")
+        tap("objectives")
+        verifySheet("Ongoing objectives")
+        tap("objective.add")
+        enter("Release review", in: "planning.title")
+        enter("Publish brief", in: "planning.lines")
+        tap("objective.link")
+        let goal = app.buttons["Spring launch"].firstMatch
+        XCTAssertTrue(goal.waitForExistence(timeout: 5))
+        goal.tap()
+        tap("objective.save")
+        XCTAssertTrue(element("saved").waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Insights goal · Spring launch"].firstMatch.waitForExistence(timeout: 5))
+        capture("Activity linked objective")
+        tap("goal.plan")
+        verifySheet("Review draft")
+        discard()
+    }
+
+    func testPlanningControlsPersistForThisDestination() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GAIA_CONTINUITY_PLANNING_UI"] == "1")
+        tap("planning.controls")
+        verifySheet("Planning controls")
+        let control = app.switches["activity.planning.suggest"].firstMatch
+        reveal(control)
+        let initial = try XCTUnwrap(control.value as? String)
+        func toggleAndSave() {
+            control.switches.firstMatch.exists ? control.switches.firstMatch.tap() : control.tap()
+            tap("planning.save")
+            reveal(element("saved"), scrollDown: true)
+        }
+        toggleAndSave()
+        capture("Activity planning controls")
+        tap("planning.done")
+        XCTAssertTrue(app.navigationBars["Planning controls"].waitForNonExistence(timeout: 5))
+        tap("planning.controls")
+        verifySheet("Planning controls")
+        reveal(control)
+        XCTAssertNotEqual(control.value as? String, initial)
+        toggleAndSave()
+    }
+
     func testManualAssignmentAndReplanning() {
         tap("plan")
         verifySheet("Plan next steps")
@@ -181,6 +397,30 @@ final class ActivityContinuityUITests: XCTestCase {
         tap("routine.save")
         verifySheet("Routines & outcomes")
         capture("Activity routines")
+        if ProcessInfo.processInfo.environment["GAIA_CONTINUITY_PLANNING_UI"] == "1" {
+            tap("routine.edit")
+            verifySheet("Edit routine")
+            let enabled = app.switches["activity.routine.enabled"].firstMatch
+            reveal(enabled)
+            enabled.switches.firstMatch.exists ? enabled.switches.firstMatch.tap() : enabled.tap()
+            tap("routine.update")
+            verifySheet("Routines & outcomes")
+            XCTAssertTrue(app.staticTexts["Version 2 · Disabled"].firstMatch.waitForExistence(timeout: 5))
+            let history = app.buttons["Previous versions"].firstMatch
+            reveal(history)
+            history.tap()
+            let first = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Version 1 ·")).firstMatch
+            if first.waitForExistence(timeout: 2) {
+                reveal(first)
+                first.tap()
+            }
+            let restore = app.buttons["activity.routine.restore.1"].firstMatch
+            revealNextRow(restore)
+            capture("Activity routine versions")
+            restore.tap()
+            confirm("Restore")
+            XCTAssertTrue(app.staticTexts["Version 3 · Review before use"].firstMatch.waitForExistence(timeout: 8))
+        }
         tap("routine.use")
         verifySheet("Review draft")
         capture("Activity routine preview")

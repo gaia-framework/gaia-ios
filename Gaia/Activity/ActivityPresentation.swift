@@ -63,7 +63,9 @@ extension ActivityItem {
         }
     }
 
-    var stateLabel: String {
+    var stateLabel: String { Self.displayStatus(status) }
+
+    static func displayStatus(_ status: String) -> String {
         switch status {
         case "proposed": return "Ready for review"
         case "uncertain": return "Outcome unknown"

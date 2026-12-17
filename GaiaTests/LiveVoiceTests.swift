@@ -649,6 +649,10 @@ final class LiveVoiceTests: XCTestCase {
         let disabled = try decode(json.replacingOccurrences(of: #""configured":true"#, with: #""configured":false"#))
         XCTAssertNil(select([disabled] + legacy, retaining: azure.id))
         XCTAssertNil(select([disabled]))
+        XCTAssertNil(select([], retaining: azure.id))
+        XCTAssertEqual(select(mixed, retaining: azure.id)?.id, azure.id)
+        let noVoices = try decode(json.replacingOccurrences(of: #"[{"id":"marin","displayName":"Marin"}]"#, with: "[]"))
+        XCTAssertNil(select([noVoices] + legacy, retaining: azure.id))
     }
 
     func testRuntimeRoutingNeverUsesModelNameSubstrings() throws {

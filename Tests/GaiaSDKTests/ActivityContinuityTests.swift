@@ -36,6 +36,17 @@ final class ActivityContinuityTests: XCTestCase {
         XCTAssertTrue(changed.briefing.learning)
     }
 
+    func testExactRoutineDatesRejectRolloverAndPreserveOffsets() throws {
+        let parse = ActivityBriefing.Routine.Parameter.date(from:)
+        let expected = try XCTUnwrap(parse("2028-03-01T04:59:00Z"))
+        XCTAssertEqual(parse(" 2028-02-29T23:59:00-05:00 "), expected)
+        XCTAssertEqual(parse("2028-03-01T10:29:00.000+05:30"), expected)
+        for invalid in ["2027-02-29T10:00:00Z", "2028-02-30T10:00:00Z", "2028-04-01T25:00:00Z",
+                        "2028-04-01T10:00Z", "2028-04-01T10:00:00", "2028-04-01T10:00:00+05:30BAD"] {
+            XCTAssertNil(parse(invalid), invalid)
+        }
+    }
+
     func testPlanningControlsAndRoutineChangesUseReviewedScopeAndVersion() async throws {
         let api = try client()
         let scope = InsightScope(projectId: ContinuityTransport.project, assistantId: ContinuityTransport.assistant)
@@ -58,7 +69,7 @@ final class ActivityContinuityTests: XCTestCase {
         XCTAssertEqual(saved.executions?.first?.version, 1)
         XCTAssertEqual(saved.executions?.first?.assignmentId, ContinuityTransport.proposal)
         XCTAssertEqual(saved.executions?.first?.status, "completed")
-        let run = ActivityPlanSource.routine(id: saved.id, inputs: ["p1": " v2 "])
+        let run = ActivityPlanSource.routine(id: saved.id, inputs: ["p1": " v2 ", "p100": " 2028-02-29T15:00:00Z ", "p999": ""])
         let preview = try await api.updateContinuity(.plan(run), on: state)
         XCTAssertEqual(preview.briefing.plan?.steps, ["Check v2"])
         let edit = ActivityContinuityAction.editRoutine(id: saved.id, version: 2, title: "Test",
@@ -81,7 +92,8 @@ final class ActivityContinuityTests: XCTestCase {
                 XCTFail("A stale, disabled or out-of-scope change was sent.")
             } catch NetworkError.invalidResponse {}
         }
-        for input in [["p2": "bad"], ["p1": "extra\nline"], ["p1": String(repeating: "a", count: 161)]] {
+        for input in [["p2": "bad"], ["p100": "2027-02-30T12:00:00Z"], ["p1": "extra\nline"],
+                      ["p1": String(repeating: "a", count: 161)]] {
             do {
                 _ = try await api.updateContinuity(.plan(.routine(id: saved.id, inputs: input)), on: state)
                 XCTFail("Invalid input reached a plan.")
@@ -384,7 +396,9 @@ private final class ContinuityTransport: URLProtocol {
             XCTAssertEqual(body["insightGoalId"] as? String, Self.goal)
         case "plan":
             XCTAssertEqual(Set(body.keys), common.union(["inputs", "routineId"]))
-            XCTAssertEqual(body["inputs"] as? [String: String], ["p1": "v2"])
+            XCTAssertEqual(body["inputs"] as? [String: String], [
+                "p1": "v2", "p100": "2028-02-29T15:00:00Z", "p999": ""
+            ])
             response["plan"] = ["id": Self.plan, "permission": "track", "title": "Test", "steps": ["Check v2"],
                                 "preserved": [], "removed": [], "explanation": []] as [String: Any]
         case "editRoutine":
@@ -416,9 +430,14 @@ private final class ContinuityTransport: URLProtocol {
             "version": 1, "assignmentId": Self.proposal, "title": "Earlier check",
             "status": "completed", "updatedAt": "2026-12-15T12:00:00Z"
         ]
+        let fields = [
+            ["key": "p1", "kind": "tag", "label": "Version", "value": "v1"],
+            ["key": "p100", "kind": "date", "label": "Time"],
+            ["key": "p999", "kind": "repository", "label": "Repository"]
+        ]
         response["routines"] = [["id": Self.routine, "title": "Review", "uses": 2, "steps": ["Check"],
                                  "enabled": version != 3, "version": version,
-                                 "parameters": [["key": "p1", "kind": "tag", "label": "Version", "value": "v1"]],
+                                 "parameters": fields,
                                  "history": [previous], "executions": [run]] as [String: Any]]
     }
 

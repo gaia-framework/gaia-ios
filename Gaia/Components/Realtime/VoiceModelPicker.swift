@@ -12,7 +12,7 @@ struct VoiceModelPicker: View {
                 Menu {
                     ForEach(manager.models) { model in
                         Button { manager.selectModel(model.id) } label: {
-                            if model.id == manager.selectedModelId {
+                            if model.id == manager.model?.id {
                                 Label(model.callLabel, systemImage: "checkmark")
                             } else { Text(model.callLabel) }
                         }.disabled(!model.canStartCall)
@@ -20,8 +20,8 @@ struct VoiceModelPicker: View {
                 } label: { accessibleSelection(modelLabel) }
                     .accessibilityLabel("Model, \(modelLabel)")
             } else {
-                Picker("Model", selection: Binding(get: { manager.selectedModelId }, set: manager.selectModel)) {
-                    if manager.selectedModelId.isEmpty { Text("Select a model").tag("") }
+                Picker("Model", selection: Binding(get: { manager.model?.id ?? "" }, set: manager.selectModel)) {
+                    if manager.model == nil { Text("Select a model").tag("") }
                     ForEach(manager.models) { model in
                         Text(model.callLabel).tag(model.id).disabled(!model.canStartCall)
                     }
@@ -32,7 +32,7 @@ struct VoiceModelPicker: View {
             } else if !manager.models.contains(where: \.canStartCall) {
                 Text("Voice models are unavailable.").font(.caption).foregroundStyle(.secondary)
             } else {
-                Text("Choose a model to see its voices.").font(.caption).foregroundStyle(.secondary)
+                Text("The previous model is unavailable. Choose another model.").font(.caption).foregroundStyle(.secondary)
             }
         }
         .pickerStyle(.menu)

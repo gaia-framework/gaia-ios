@@ -72,7 +72,7 @@ struct ActivityRoutineHistory: View {
             ForEach(saved) { field in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: field.label).font(.subheadline).foregroundStyle(.secondary)
-                    if field.kind == "date", let value = field.value, let date = InsightClock.date(value) {
+                    if field.kind == "date", let value = field.value, let date = ActivityBriefing.Routine.Parameter.date(from: value) {
                         ActivityRoutineLocalTime(date: date)
                         Text(verbatim: value).font(.footnote).foregroundStyle(.secondary)
                             .textSelection(.enabled)

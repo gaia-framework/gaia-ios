@@ -104,7 +104,9 @@ private extension ActivityBriefing.Routine {
 
     func validKeys(_ fields: [Parameter]?) -> Bool {
         let keys = (fields ?? []).map(\.key)
-        return !keys.contains("") && keys.count == Set(keys).count
+        return keys.count == Set(keys).count && keys.allSatisfy {
+            $0.range(of: #"\Ap[1-9][0-9]{0,2}\z"#, options: .regularExpression) != nil
+        }
     }
 }
 
@@ -260,11 +262,18 @@ private struct ContinuityChange: Encodable {
     }
 
     private static func parameters(_ values: [String: String], for routine: ActivityBriefing.Routine) throws -> [String: String] {
-        let keys = Set((routine.parameters ?? []).map(\.key))
-        guard keys.isSuperset(of: values.keys), values.values.allSatisfy({
-            $0.utf16.count <= 160 && !$0.contains(where: \.isNewline)
-        }) else { throw NetworkError.invalidResponse }
-        return values.mapValues { $0.trimmingCharacters(in: .whitespaces) }
+        let fields = routine.parameters ?? []
+        let normalized = values.mapValues { $0.trimmingCharacters(in: .whitespaces) }
+        for (key, value) in normalized {
+            guard let field = fields.first(where: { $0.key == key }),
+                  value.utf16.count <= 160, !value.contains(where: \.isNewline) else {
+                throw NetworkError.invalidResponse
+            }
+            if field.kind == "date", !value.isEmpty, ActivityBriefing.Routine.Parameter.date(from: value) == nil {
+                throw NetworkError.invalidResponse
+            }
+        }
+        return normalized
     }
 
     private static func text(_ input: String, maximum: Int) throws -> String {

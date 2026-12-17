@@ -54,6 +54,11 @@ public struct ActivityBriefing: Decodable, Sendable {
             public let label: String
             public let kind: String
             public let value: String?
+
+            /// Parse an exact routine date without changing a malformed day or time.
+            public static func date(from input: String) -> Date? {
+                ExactDate.instant(input.trimmingCharacters(in: .whitespaces))
+            }
         }
 
         public struct Revision: Decodable, Identifiable, Sendable {

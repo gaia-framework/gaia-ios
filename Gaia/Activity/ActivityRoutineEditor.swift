@@ -34,6 +34,10 @@ final class ActivityRoutineDraft {
         if name.utf16.count > 200 { return "Shorten the name to 200 characters." }
         for field in routine.parameters ?? [] {
             guard let value = values[field.key] else { continue }
+            if field.kind == "date", !value.trimmingCharacters(in: .whitespaces).isEmpty,
+               ActivityBriefing.Routine.Parameter.date(from: value) == nil {
+                return "Check \(field.label). Choose a date or enter a valid time with seconds and a time zone."
+            }
             if value.utf16.count > 160 || value.contains(where: \.isNewline) {
                 return "Keep \(field.label) on one line, up to 160 characters."
             }
@@ -65,7 +69,7 @@ private struct ActivityRoutineTime: View {
     private var now: Date { clock?.now ?? Date() }
 
     private var selected: Date? {
-        InsightClock.date(input.trimmingCharacters(in: .whitespaces))
+        ActivityBriefing.Routine.Parameter.date(from: input)
     }
 
     var body: some View {
@@ -76,7 +80,7 @@ private struct ActivityRoutineTime: View {
                     .font(.footnote)
             }
         } else if !input.trimmingCharacters(in: .whitespaces).isEmpty {
-            Text("Use the date picker or enter a date with its time zone.")
+            Text("Choose a date below or enter a time such as 2028-04-10T15:00:00Z.")
                 .font(.footnote)
         }
         DisclosureGroup("Choose date and time", isExpanded: $expanded) {

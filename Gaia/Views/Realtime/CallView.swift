@@ -12,6 +12,7 @@ struct CallView: View {
     @State private var endedCallDuration: TimeInterval = 0
     @State private var hasTriggeredExit = false
     @State private var hasStartedConnection = false
+    @State private var refreshingModels = false
     @State private var presenceOwner = UUID()
     @State private var preparationGeneration = UUID()
     @State private var showLiveDetails = false
@@ -470,20 +471,17 @@ struct CallView: View {
                 .foregroundStyle(Color.gaiaMutedText)
                 .multilineTextAlignment(.center)
 
-            Button(action: {
-                print("[CallView] Retrying connection...")
-                webSocketManager.connectionError = false
-                Task {
-                    await prepareAndConnect(forceRefresh: true)
-                }
-            }) {
-                Text("Retry")
+            Button {
+                Task { await prepareAndConnect(forceRefresh: true) }
+            } label: {
+                Text(refreshingModels ? "Checking models…" : "Retry")
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(.primary)
                     .frame(maxWidth: .infinity)
                     .frame(height: 54)
                     .gaiaComposerGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
+            .disabled(refreshingModels)
         }
         .padding(28)
         .background(
@@ -586,10 +584,22 @@ struct CallView: View {
 
     private func prepareAndConnect(forceRefresh: Bool = false) async {
         guard companion.call == nil else { companion.expanded = true; return }
+        guard !refreshingModels else { return }
+        refreshingModels = forceRefresh
+        defer { refreshingModels = false }
         let expected = preparationGeneration
-        await loadModels(force: forceRefresh)
-        guard expected == preparationGeneration, !Task.isCancelled, !hasTriggeredExit,
-              webSocketManager.model != nil else { return }
+        guard await loadModels(force: forceRefresh), expected == preparationGeneration,
+              !Task.isCancelled, !hasTriggeredExit, !webSocketManager.isConnected else { return }
+        guard webSocketManager.model != nil else {
+            guard webSocketManager.models.contains(where: \.canStartCall) else { return }
+            // The deployment disappeared. Leave the failed call and show the picker
+            // so the caller can explicitly choose a replacement.
+            hasStartedConnection = false
+            webSocketManager.dispose()
+            webSocketManager.connectionError = false
+            return
+        }
+        webSocketManager.connectionError = false
         hasStartedConnection = true
         webSocketManager.start(conversationId: nil, reasoningModel: webSocketManager.model?.isLive == true ? (taskModel?.id ?? settingsManager.selectedModel) : settingsManager.selectedModel,
             instructions: webSocketManager.model?.isLive == true ? settingsManager.instructions : settingsManager.resolvedRealtimeInstructions(),
@@ -599,12 +609,15 @@ struct CallView: View {
             handlers: makeStandaloneRealtimeHandlers())
     }
 
-    private func loadModels(force: Bool = false) async {
+    @discardableResult
+    private func loadModels(force: Bool = false) async -> Bool {
         do {
             try await webSocketManager.loadModels(provider: settingsManager.realtimeProvider,
                 legacyModel: nil, voice: settingsManager.realtimeVoice, force: force)
+            return true
         } catch {
             if !Task.isCancelled { webSocketManager.connectionError = true }
+            return false
         }
     }
 

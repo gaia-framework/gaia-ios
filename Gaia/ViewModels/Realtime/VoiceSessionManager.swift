@@ -47,7 +47,7 @@ import Foundation
     }
 
 
-    var model: VoiceModel? { models.first { $0.id == selectedModelId } }
+    var model: VoiceModel? { models.first { $0.id == selectedModelId && $0.canStartCall } }
     var isConnected: Bool { isPreparing || (usesLive ? [.connecting, .active, .recovering, .closing].contains(liveState.connection) : legacy.isConnected) }
     var presentedConversationId: String? {
         guard (isConnected || isReconnecting), !isDisconnecting, !connectionError else { return nil }
@@ -79,12 +79,14 @@ import Foundation
         let catalog = try await services.voiceService.models()
         guard !Task.isCancelled, catalogGeneration == expected, !isConnected else { return }
         models = catalog
-        let selected = VoiceModel.selectedForCall(
+        // Keep the previous identity through an empty or disabled catalog. A later
+        // retry must not silently move an explicit choice to a different provider.
+        guard let selected = VoiceModel.selectedForCall(
             in: catalog, retaining: selectedModelId, provider: provider, legacyModel: legacyModel
-        )
+        ) else { return }
         let preferred = selectedModelId.isEmpty ? voice : selectedVoice
-        selectedModelId = selected?.id ?? ""
-        selectedVoice = selected?.callVoice(preferred: preferred) ?? ""
+        selectedModelId = selected.id
+        selectedVoice = selected.callVoice(preferred: preferred)
     }
 
     func selectModel(_ id: String) {

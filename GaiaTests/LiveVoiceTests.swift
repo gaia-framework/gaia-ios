@@ -681,6 +681,7 @@ final class LiveVoiceTests: XCTestCase {
         let legacy = RealtimeProviderInfo(name: "google", enabled: true, defaultModel: "gemini-live",
             models: ["gemini-live", "gpt-live-looking-name"], defaultVoice: "voice", voices: [])
         for model in VoiceModel.legacy(legacy) {
+            XCTAssertEqual(model.callLabel, model.displayName + " · Google")
             XCTAssertTrue(model.compatible)
             XCTAssertFalse(model.isLive)
             XCTAssertEqual(model.websocketRoute, "/realtime")

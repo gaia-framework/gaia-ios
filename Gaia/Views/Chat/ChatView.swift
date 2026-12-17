@@ -1197,8 +1197,6 @@ struct ChatView: View {
                             Task { await startInlineVoiceCall() }
                         }.disabled(inlineVoiceCallManager.model == nil)
                     }
-                } header: {
-                    Text("VOICE")
                 } footer: {
                     Text(inlineVoiceOptionsAreLocked ? "End the current voice call to change model or voice." : "These settings apply to the next voice call in this chat.")
                 }

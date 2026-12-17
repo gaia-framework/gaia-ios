@@ -29,6 +29,7 @@ extension VoiceModel {
     var callLabel: String {
         let name: String = switch provider.lowercased() {
         case "azure": "Azure"
+        case "google": "Google"
         case "openai": "OpenAI"
         case "xai": "xAI"
         default: provider

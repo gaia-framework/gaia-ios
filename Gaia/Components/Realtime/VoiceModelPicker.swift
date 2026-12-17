@@ -44,7 +44,9 @@ struct VoiceModelPicker: View {
                 ForEach(manager.models) { model in
                     Text(model.callLabel).tag(model.id).disabled(!model.canStartCall)
                 }
-            }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            }
+            .labelsHidden()
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         }
         if let model = manager.model {
             voicePicker(for: model)
@@ -68,7 +70,9 @@ struct VoiceModelPicker: View {
         } else {
             Picker("Voice", selection: $manager.selectedVoice) {
                 ForEach(model.voices) { voice in Text(voice.displayName).tag(voice.id) }
-            }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            }
+            .labelsHidden()
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         }
     }
 

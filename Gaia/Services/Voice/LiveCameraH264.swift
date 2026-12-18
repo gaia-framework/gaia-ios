@@ -1,4 +1,5 @@
 import Foundation
+import GaiaSDK
 #if canImport(VideoToolbox)
 import CoreImage
 import VideoToolbox

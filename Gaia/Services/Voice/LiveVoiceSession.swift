@@ -64,6 +64,7 @@ struct VoiceCallConfiguration {
     var toolNames: [String]? = nil
     var voiceInstructions: String? = nil
     var delegation: DelegationSettings? = nil
+    var toolHandling: LiveToolHandling = .automatic
 
     /// Existing chats retain their own policy; setup options apply only to a new call conversation.
     func resolveConversation(using service: any VoiceConversationServing) async throws -> Chat {
@@ -203,7 +204,7 @@ struct VoiceCallConfiguration {
         guard current(expected, epoch) else { await driver.close(); return }
         try await driver.send(wire.configure(model: configuration.model, conversationId: conversationId,
             voice: configuration.voice, recoverSessionId: recovering, toolNames: recovering == nil ? configuration.toolNames : nil,
-            voiceInstructions: recovering == nil ? configuration.voiceInstructions : nil))
+            voiceInstructions: recovering == nil ? configuration.voiceInstructions : nil, toolHandling: configuration.toolHandling))
         deadlineTask?.cancel()
         deadlineTask = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: 25_000_000_000) } catch { return }
@@ -234,6 +235,7 @@ struct VoiceCallConfiguration {
                 audio.clearPlayback()
                 roomAudio?.clearPlayback()
                 state.outputLevel = 0
+                state.captionPreviews.removeAll { $0.speaker == "assistant" }
                 state.playbackInterruptions += 1
             case "voice.recording.updated":
                 diagnostic("Recording confirmed: \(event.payload["fullCallActive"]?.boolValue ?? false)")
@@ -291,6 +293,7 @@ struct VoiceCallConfiguration {
             await roomShutdown?.value
         }
         localReady = false; workerReady = false
+        state.captionPreviews.removeAll()
         state.sessionId = event.sessionId
         state.epoch = event.epoch ?? 0
         state.generation = event.generation ?? 0
@@ -372,6 +375,7 @@ struct VoiceCallConfiguration {
               resolved.voice == configuration?.voice,
               (!resolved.recording.fullCallActive || (wire.isRecovery && resolved.recording.allowed)) else { throw VoiceProtocolError.incompatible }
         deadlineTask?.cancel()
+        state.captionPreviews.removeAll()
         state.sessionId = event.sessionId
         state.epoch = event.epoch ?? 0
         state.generation = event.generation ?? 0

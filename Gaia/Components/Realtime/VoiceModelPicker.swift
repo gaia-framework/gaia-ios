@@ -50,6 +50,17 @@ struct VoiceModelPicker: View {
         }
         if let model = manager.model {
             voicePicker(for: model)
+            if model.toolHandlingModes.count > 1 {
+                Text("Tool handling").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Picker("Tool handling", selection: $manager.toolHandling) {
+                    ForEach(LiveToolHandling.allCases, id: \.self) { choice in
+                        Text(choice.label).tag(choice)
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .accessibilityIdentifier("voice.toolHandling")
+            }
             if model.supportsCamera || (model.isLive && !model.capabilities.textContext) {
                 Divider()
                 LiveCameraInfo(model: model)
@@ -61,7 +72,10 @@ struct VoiceModelPicker: View {
 
     @ViewBuilder private func voicePicker(for model: VoiceModel) -> some View {
         Text("Voice").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-        if typeSize.isAccessibilitySize {
+        if model.needsVoiceSearch {
+            SearchableCallVoicePicker(model: model, selection: $manager.selectedVoice,
+                                      labelInset: typeSize.isAccessibilitySize ? 0 : 12)
+        } else if typeSize.isAccessibilitySize {
             Menu {
                 ForEach(model.voices) { voice in
                     Button { manager.selectedVoice = voice.id } label: {
@@ -92,5 +106,69 @@ struct VoiceModelPicker: View {
             Spacer(minLength: 0)
             Image(systemName: "chevron.up.chevron.down").font(.caption).accessibilityHidden(true)
         }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+    }
+}
+
+struct SearchableCallVoicePicker: View {
+    let model: VoiceModel
+    @Binding var selection: String
+    var labelInset: CGFloat = 0
+    @State private var showing = false
+    @State private var query = ""
+
+    var body: some View {
+        Button {
+            query = ""
+            showing = true
+        } label: {
+            HStack {
+                Text(model.voices.first { $0.id == selection }?.displayName ?? "Select a voice")
+                    .multilineTextAlignment(.leading)
+                Spacer()
+                Image(systemName: "magnifyingglass").accessibilityHidden(true)
+            }
+            .padding(.horizontal, labelInset)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityHint("Search voices by name, language or tone")
+        .sheet(isPresented: $showing) {
+            NavigationStack {
+                let matches = model.matchingVoices(query)
+                List(matches) { voice in
+                    Button {
+                        selection = voice.id
+                        showing = false
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(voice.displayName).foregroundStyle(Color.primary)
+                                if let tone = voice.tone, !tone.isEmpty {
+                                    Text(tone).font(.subheadline).foregroundStyle(Color.secondary)
+                                }
+                            }
+                            Spacer()
+                            if selection == voice.id {
+                                Image(systemName: "checkmark").foregroundStyle(.tint)
+                            }
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selection == voice.id ? .isSelected : [])
+                }
+                .overlay {
+                    if matches.isEmpty { ContentUnavailableView.search(text: query) }
+                }
+                .searchable(text: $query, prompt: "Name, language or tone")
+                .navigationTitle("Voice")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { showing = false }
+                    }
+                }
+            }
+        }
     }
 }

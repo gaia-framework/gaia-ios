@@ -100,7 +100,8 @@ struct LiveVoiceProtocol: Sendable {
     }
 
     func configure(model: VoiceModel, conversationId: String, voice: String, recoverSessionId: String?,
-                   toolNames: [String]? = nil, voiceInstructions: String? = nil) throws -> Data {
+                   toolNames: [String]? = nil, voiceInstructions: String? = nil,
+                   toolHandling: LiveToolHandling = .automatic) throws -> Data {
         guard model.isLive, model.compatible, model.voices.contains(where: { $0.id == voice }) else {
             throw VoiceProtocolError.incompatible
         }
@@ -110,9 +111,8 @@ struct LiveVoiceProtocol: Sendable {
         payload["clientCapabilities"] = .object(capabilities)
         // Single-mode providers must not inherit an incompatible assistant or deployment default.
         // On recovery the server restores the session's pinned mode.
-        if recoverSessionId == nil, model.capabilities.delegatedWork,
-           model.capabilities.delegationModes == ["client"] {
-            payload["delegationMode"] = .string("client")
+        if recoverSessionId == nil, let mode = model.delegationMode(for: toolHandling) {
+            payload["delegationMode"] = .string(mode)
         }
         if let recoverSessionId { payload["recoverSessionId"] = .string(recoverSessionId) }
         if let voiceInstructions {

@@ -1,5 +1,16 @@
 # Live voice
 
+For **Muse Realtime Voice** on a compatible server, select Meta in a conversation
+or the voice call screen. Search large catalogs by name, language or tone.
+Muse uses audio without camera sharing. Models with two delegation modes offer
+**Tool handling**. Choose **Use default** to inherit the assistant or server
+setting, **GAIA (client)** or **Provider (Responses)**. Reconnecting keeps the
+original call's choice. Changing models resets it.
+
+Muse shows live captions for both speakers. Words can change as the call
+continues. Only confirmed transcript entries are saved or used for spoken
+decisions. Unfinished previews disappear when the call disconnects.
+
 A voice call can start in the Voice tab or within an existing chat. Both use the same [voice session manager](../Gaia/ViewModels/Realtime/VoiceSessionManager.swift). A standalone call creates a conversation for its messages. The selected voice model is independent of the conversation’s reasoning model.
 
 ## Live captions and camera

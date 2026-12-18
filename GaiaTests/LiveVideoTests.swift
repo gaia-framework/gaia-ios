@@ -134,6 +134,24 @@ import XCTest
         }
     }
 
+    func testRecoveryRequiresFreshCameraAdmissionAndPreservesMute() {
+        var state = LiveVoiceState(connection: .active, sessionId: "call", cameraAvailable: true,
+                                   muted: true, outputMuted: true, recordingActive: true)
+        state.inputLevel = 0.6
+        state.outputLevel = 0.3
+        state.beginRecovery()
+        XCTAssertEqual(state.connection, .recovering)
+        XCTAssertFalse(state.cameraAvailable)
+        XCTAssertFalse(state.recordingActive)
+        XCTAssertEqual(state.inputLevel, 0)
+        XCTAssertEqual(state.outputLevel, 0)
+        XCTAssertTrue(state.muted)
+        XCTAssertTrue(state.outputMuted)
+        XCTAssertEqual(state.sessionId, "call")
+        state.connection = .active
+        XCTAssertFalse(state.cameraAvailable)
+    }
+
     func testBothModesAcceptCameraButOnlyLiveOneAdmitsTextAndTaskImages() throws {
         let image = try syntheticJPEG()
         let size = try XCTUnwrap(UIImage(data: image)).size
@@ -198,9 +216,82 @@ import XCTest
         state.captions = [line("user", 1, "I"), line("assistant", 1, "Hello")]
         state.captions = VoiceCaption.merge(state.captions, [line("user", 2, "I see"), line("assistant", 0, "Old")])
         XCTAssertEqual(state.rollingCaptions.map(\.text), ["I see", "Hello"])
+        XCTAssertEqual(state.currentCameraCaption?.text, "Hello")
+        state.captionPreviews = [.init(id: "next", speaker: "user", text: "What changed?")]
+        XCTAssertEqual(state.currentCameraCaption?.text, "What changed?")
+        state.captionPreviews = []
         state.epoch += 1
+        XCTAssertNil(state.currentCameraCaption)
         XCTAssertTrue(state.rollingCaptions.isEmpty)
         XCTAssertEqual(state.captionRows.count, 2)
+    }
+
+    func testAudioStartupNotificationsKeepOnlyAnUnchangedRunningRoute() {
+        func route(_ mic: String = "mic", speaker: String = "speaker", rate: Double = 48000) -> LiveAudioRoute {
+            LiveAudioRoute(inputs: [mic], outputs: [speaker], sampleRate: rate,
+                           inputChannels: 1, outputChannels: 2, category: .playAndRecord, mode: .voiceChat)
+        }
+        let initial = route()
+        for reason in [AVAudioSession.RouteChangeReason.categoryChange, .routeConfigurationChange] {
+            XCTAssertTrue(initial.permitsReconfiguration(reason: reason, current: initial))
+            for changed in [route("headset"), route(speaker: "airpods"), route(rate: 24000)] {
+                XCTAssertFalse(initial.permitsReconfiguration(reason: reason, current: changed))
+            }
+        }
+        for reason: AVAudioSession.RouteChangeReason? in [.oldDeviceUnavailable, .newDeviceAvailable,
+                                                           .noSuitableRouteForCategory, .unknown, nil] {
+            XCTAssertFalse(initial.permitsReconfiguration(reason: reason, current: initial))
+        }
+    }
+
+    func testVoiceProcessingRestartIsBoundedAndStopRevokesAGraphEvenWhenMuted() {
+        let start = ContinuousClock.now
+        var engine = LiveAudioStartup(now: start)
+        XCTAssertTrue(engine.allowRestart(now: start.advanced(by: .milliseconds(150))))
+        XCTAssertFalse(engine.allowRestart(now: start.advanced(by: .milliseconds(200))))
+        var settled = LiveAudioStartup(now: start)
+        XCTAssertFalse(settled.allowRestart(now: start.advanced(by: .seconds(2))))
+        let mic = LiveMicrophoneBuffer()
+        mic.start(muted: true)
+        XCTAssertTrue(mic.isActive)
+        XCTAssertNil(mic.token)
+        XCTAssertTrue(mic.stop())
+        XCTAssertFalse(mic.stop())
+        XCTAssertFalse(mic.isActive)
+    }
+
+    func testSharingOnlyIncludesTheVisiblePreviewAndStopsOnRevocation() throws {
+        let grant = LiveCameraGrant()
+        XCTAssertNil(grant.visibleRegion)
+        let image = CGRect(x: 0, y: 0, width: 1280, height: 720)
+        let region = CGRect(x: 0.125, y: 0.25, width: 0.75, height: 0.5)
+        grant.setVisibleRegion(region)
+        XCTAssertEqual(LiveCameraCapture.visibleBounds(of: image, region: try XCTUnwrap(grant.visibleRegion)),
+                       CGRect(x: 160, y: 180, width: 960, height: 360))
+        let top = CGRect(x: -0.1, y: 0, width: 1.2, height: 0.25)
+        XCTAssertEqual(LiveCameraCapture.visibleBounds(of: image, region: top),
+                       CGRect(x: 0, y: 540, width: 1280, height: 180))
+        XCTAssertNil(LiveCameraCapture.visibleBounds(of: image, region: .zero))
+        XCTAssertNil(LiveCameraCapture.visibleBounds(of: image, region: .null))
+        grant.revoke()
+        grant.setVisibleRegion(region)
+        XCTAssertNil(grant.visibleRegion)
+    }
+
+    func testPreviewRatesRespectTheLensAndNeverIncreaseNetworkSampling() {
+        XCTAssertEqual(LivePreviewRate.standard.resolved(in: [.standard, .smooth]), .standard)
+        XCTAssertEqual(LivePreviewRate.smooth.resolved(in: [.standard, .smooth]), .smooth)
+        XCTAssertEqual(LivePreviewRate.smooth.resolved(in: [.standard]), .standard)
+        XCTAssertNil(LivePreviewRate.smooth.resolved(in: []))
+        for rate in LivePreviewRate.allCases {
+            let grant = LiveCameraGrant()
+            let samples = (0...rate.rawValue).filter { frame in
+                guard grant.begin(at: UInt64(frame) * 1_000_000_000 / UInt64(rate.rawValue)) else { return false }
+                grant.finish()
+                return true
+            }
+            XCTAssertEqual(samples, [0, rate.rawValue])
+        }
     }
 
     func testCaptureDoesNotQueueWorkOrSurviveRevocation() {
@@ -238,10 +329,11 @@ import XCTest
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertNil(source.token)
         XCTAssertFalse(camera.running)
-        XCTAssertNil(camera.preview)
+        XCTAssertNil(camera.feed)
+        XCTAssertFalse(camera.hasSentFrame)
     }
 
-    func testFlipCameraRevokesOldFramesAndDisplaysOnlyNewPreview() async throws {
+    func testFlipCameraRevokesOldFramesAndKeepsPresentationWhileChangingLenses() async throws {
         let rear = FakeLiveCamera()
         let front = FakeLiveCamera()
         var devices = [rear, front]
@@ -255,18 +347,69 @@ import XCTest
         camera.start(position: .front) { _, token in token.valid }
         XCTAssertFalse(oldToken.valid)
         XCTAssertTrue(rear.stopped)
-        XCTAssertNil(camera.preview)
+        XCTAssertTrue(camera.running)
+        XCTAssertNil(camera.feed)
+        XCTAssertFalse(camera.hasSentFrame)
 
         try await waitFor { front.token != nil }
         XCTAssertEqual(front.position, .front)
         let jpeg = try syntheticJPEG()
         rear.emit(jpeg)
         front.emit(jpeg)
-        try await waitFor { camera.preview != nil }
+        try await waitFor { camera.hasSentFrame }
         XCTAssertEqual(camera.position, .front)
         camera.stop()
-        XCTAssertNil(camera.preview)
+        XCTAssertNil(camera.feed)
+        XCTAssertFalse(camera.hasSentFrame)
         XCTAssertTrue(front.stopped)
+    }
+
+    func testStalledCameraStopsAfterFirstDeliveryEvenWhenWritesAreSkipped() async throws {
+        let source = FakeLiveCamera()
+        let deadlines = CameraDeadlines()
+        let camera = LiveCamera(makeSource: { source }, sleepUntil: deadlines.sleep, permission: { true })
+        defer { camera.stop(); deadlines.resumeAll() }
+        let skipped = expectation(description: "Writer was busy")
+        camera.start(position: .back) { data, _ in
+            if data.isEmpty { skipped.fulfill(); return false }
+            return true
+        }
+        try await waitFor { deadlines.waiting == 1 }
+        let token = try XCTUnwrap(source.token)
+        source.emit(try syntheticJPEG())
+        try await waitFor { camera.hasSentFrame }
+        try deadlines.resumeNext()
+        try await waitFor { deadlines.waiting == 1 }
+        XCTAssertTrue(camera.running)
+
+        source.emit(Data())
+        await fulfillment(of: [skipped], timeout: 5)
+        try deadlines.resumeNext()
+        try await waitFor { !camera.running }
+        XCTAssertFalse(token.valid)
+        XCTAssertTrue(source.stopped)
+        XCTAssertNil(camera.feed)
+        XCTAssertFalse(camera.hasSentFrame)
+        XCTAssertNotNil(camera.message)
+    }
+
+    func testExpiredBackCameraDeadlineCannotStopTheFrontCamera() async throws {
+        let rear = FakeLiveCamera()
+        let front = FakeLiveCamera()
+        var devices = [rear, front]
+        let deadlines = CameraDeadlines()
+        let camera = LiveCamera(makeSource: { devices.removeFirst() }, sleepUntil: deadlines.sleep, permission: { true })
+        defer { camera.stop(); deadlines.resumeAll() }
+        camera.start(position: .back) { _, _ in true }
+        try await waitFor { deadlines.waiting == 1 }
+        camera.start(position: .front) { _, _ in true }
+        try await waitFor { deadlines.waiting == 2 }
+        try deadlines.resumeNext()
+        front.emit(try syntheticJPEG())
+        try await waitFor { camera.hasSentFrame }
+        XCTAssertTrue(camera.running)
+        XCTAssertNil(camera.message)
+        XCTAssertFalse(front.stopped)
     }
 
     func testCameraOnRealSocketDropsBurstsAndBackgroundStopsPendingFrames() async throws {
@@ -288,7 +431,7 @@ import XCTest
         XCTAssertFalse(camera.canSwitch)
         let token = try XCTUnwrap(source.token)
         source.emit(frame)
-        try await waitFor { server.videoFrames.count == 1 && camera.preview != nil }
+        try await waitFor { server.videoFrames.count == 1 && camera.hasSentFrame }
         let burst = try await socket.sendVideo(frame, codec: wire, grant: token)
         XCTAssertFalse(burst)
         try await Task.sleep(for: .milliseconds(1_050))
@@ -297,7 +440,8 @@ import XCTest
         NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
         XCTAssertFalse(token.valid)
         XCTAssertTrue(source.stopped)
-        XCTAssertNil(camera.preview)
+        XCTAssertNil(camera.feed)
+        XCTAssertFalse(camera.hasSentFrame)
         source.emit(frame)
         try await Task.sleep(for: .milliseconds(1_050))
         let stale = try await socket.sendVideo(frame, codec: wire, grant: token)
@@ -307,13 +451,36 @@ import XCTest
     }
 }
 
+/// Deliberately wake cancelled timers too, so stale grants have to be fenced.
+@MainActor private final class CameraDeadlines {
+    private var pending: [CheckedContinuation<Void, Never>] = []
+    var waiting: Int { pending.count }
+
+    func sleep(until _: ContinuousClock.Instant) async {
+        await withCheckedContinuation { pending.append($0) }
+    }
+
+    func resumeNext() throws {
+        let next = try XCTUnwrap(pending.first)
+        pending.removeFirst()
+        next.resume()
+    }
+
+    func resumeAll() {
+        pending.forEach { $0.resume() }
+        pending.removeAll()
+    }
+}
+
 private final class FakeLiveCamera: LiveCameraSource {
     private(set) var position: AVCaptureDevice.Position?
     private(set) var token: LiveCameraGrant?
     private(set) var stopped = false
     private var receive: (@Sendable (Result<Data, LiveCameraFailure>) -> Void)?
 
-    func start(position: AVCaptureDevice.Position, grant: LiveCameraGrant, receive: @escaping @Sendable (Result<Data, LiveCameraFailure>) -> Void) {
+    func start(position: AVCaptureDevice.Position, grant: LiveCameraGrant, rate: LivePreviewRate,
+               preview: @escaping @MainActor @Sendable (LiveCameraFeed) -> Void,
+               receive: @escaping @Sendable (Result<Data, LiveCameraFailure>) -> Void) {
         self.position = position
         token = grant
         self.receive = receive

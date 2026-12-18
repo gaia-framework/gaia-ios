@@ -38,6 +38,7 @@ struct InlineVoiceCallPanel: View {
 
     @GestureState private var dragOffset: CGFloat = 0
     @Environment(\.verticalSizeClass) private var verticalSize
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var showsVideoControls: Bool {
         manager.usesLive && manager.model?.capabilities.continuousVideo != nil && manager.liveState.connection == .active
@@ -46,7 +47,7 @@ struct InlineVoiceCallPanel: View {
     var body: some View {
         Group {
             if state.isExpanded && showsVideoControls {
-                expandedPanel.frame(maxWidth: 560)
+                expandedPanel.frame(maxWidth: verticalSize == .compact ? 760 : 560)
             } else if state.isExpanded {
                 expandedPanel
             } else {
@@ -163,7 +164,7 @@ struct InlineVoiceCallPanel: View {
                     HStack(spacing: 8) {
                         iconButton(
                             name: "Collapse voice call",
-                            systemImage: "chevron.up",
+                            systemImage: "chevron.down",
                             tint: .secondary,
                             isDisabled: false,
                             action: onCollapse
@@ -230,9 +231,7 @@ struct InlineVoiceCallPanel: View {
 
     @ViewBuilder private var panelActions: some View {
         if showsVideoControls, let session = manager.liveSession {
-            LiveCallVideo(camera: session.camera, state: manager.liveState,
-                          model: manager.model,
-                          compact: true, start: session.shareCamera)
+            LiveCallVideo(camera: session.camera, manager: manager, compact: true)
         } else {
             if companion.prefs.enabled && state.isConnected {
                 VoiceCompanionToggle(manager: manager)
@@ -277,12 +276,22 @@ struct InlineVoiceCallPanel: View {
         .buttonStyle(.plain)
     }
 
+    private var levelPercent: String {
+        let level = state.isMuted && !state.isAssistantSpeaking ? 0 : state.level
+        return Double(min(max(level, 0), 1)).formatted(.percent.precision(.fractionLength(0)))
+    }
+
     private var callLevelPill: some View {
         HStack(spacing: 8) {
             Image(systemName: state.orbIcon)
                 .foregroundStyle(state.orbTint)
-            Text("\(state.levelTitle) \(Int(min(max(state.level, 0), 1) * 100))%")
-                .lineLimit(1)
+            if !typeSize.isAccessibilitySize {
+                ViewThatFits(in: .horizontal) {
+                    Text("\(state.levelTitle) \(levelPercent)").fixedSize()
+                    Text(levelPercent).fixedSize()
+                }
+                .monospacedDigit()
+            }
         }
         .font(.caption.weight(.semibold))
         .frame(maxWidth: .infinity)
@@ -291,6 +300,9 @@ struct InlineVoiceCallPanel: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(controlSurfaceFill)
         )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(state.levelTitle)
+        .accessibilityValue(levelPercent)
     }
 
     private var dragGesture: some Gesture {
@@ -386,6 +398,7 @@ struct InlineVoiceCallPanel: View {
             .frame(maxWidth: .infinity, minHeight: 44)
             .contentShape(Rectangle())
         }
+        .accessibilityLabel(title)
         .buttonStyle(.plain)
         .foregroundStyle(isDisabled ? Color.gaiaMutedText : tint)
         .background(

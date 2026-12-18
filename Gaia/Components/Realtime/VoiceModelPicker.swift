@@ -52,13 +52,15 @@ struct VoiceModelPicker: View {
             voicePicker(for: model)
             if model.toolHandlingModes.count > 1 {
                 Text("Tool handling").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                Picker("Tool handling", selection: $manager.toolHandling) {
-                    ForEach(LiveToolHandling.allCases, id: \.self) { choice in
-                        Text(choice.label).tag(choice)
+                Menu {
+                    Picker("Tool handling", selection: $manager.toolHandling) {
+                        ForEach(LiveToolHandling.allCases, id: \.self) { choice in
+                            Text(choice.label).tag(choice)
+                        }
                     }
-                }
-                .labelsHidden()
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                } label: { accessibleSelection(manager.toolHandling.label) }
+                .accessibilityLabel("Tool handling")
+                .accessibilityValue(manager.toolHandling.label)
                 .accessibilityIdentifier("voice.toolHandling")
             }
             if model.supportsCamera || (model.isLive && !model.capabilities.textContext) {

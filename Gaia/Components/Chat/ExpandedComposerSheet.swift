@@ -562,6 +562,7 @@ struct ComposerAttachmentMenuButton<Visual: View>: View {
         .accessibilityIdentifier("chat.composer.actions")
         .contentShape(Circle())
         .frame(width: 44, height: 44)
+        .coversInlineVoiceCall(showingActions)
         .sheet(isPresented: $showingActions, onDismiss: performSelection) {
             NavigationStack {
                 List { actions }

@@ -11,6 +11,15 @@ final class LiveCameraGrant: @unchecked Sendable {
     private var active = true
     private var processing = false
     private var lastCapture: UInt64?
+    private var region: CGRect?
+
+    // Normalized, unrotated sensor coordinates from the current viewfinder.
+    // Don't transmit before SwiftUI has actually shown a nonempty preview.
+    var visibleRegion: CGRect? { lock.withLock { active ? region : nil } }
+
+    func setVisibleRegion(_ value: CGRect?) {
+        lock.withLock { if active { region = value } }
+    }
 
     var valid: Bool { lock.withLock { active } }
 
@@ -38,15 +47,111 @@ enum LiveCameraFailure: Error {
     case unavailable, interrupted, encoding
 }
 
+/// Local capture cadence is independent of the grant's network sampling budget.
+enum LivePreviewRate: Int, CaseIterable, Sendable {
+    case standard = 30
+    case smooth = 60
+
+    var duration: CMTime { CMTime(value: 1, timescale: CMTimeScale(rawValue)) }
+
+    static func supported(by format: AVCaptureDevice.Format) -> [Self] {
+        allCases.filter { rate in
+            format.videoSupportedFrameRateRanges.contains {
+                $0.minFrameDuration <= rate.duration && rate.duration <= $0.maxFrameDuration
+            }
+        }
+    }
+
+    func resolved(in options: [Self]) -> Self? {
+        options.contains(self) ? self : options.first
+    }
+}
+
+/// The preview layer may read the configured session on the main actor. Only
+/// the capture queue configures its device, including changes during a call.
+final class LiveCameraFeed: @unchecked Sendable {
+    let session: AVCaptureSession
+    let device: AVCaptureDevice
+    let rates: [LivePreviewRate]
+    let initialRate: LivePreviewRate?
+    let grant: LiveCameraGrant
+
+    init(session: AVCaptureSession, device: AVCaptureDevice, preferred: LivePreviewRate, grant: LiveCameraGrant) {
+        self.grant = grant
+        self.session = session
+        self.device = device
+        // Prefer a single format for both rates so a change does not restart the
+        // session. Avoid high-resolution photo, HDR and high-speed capture modes.
+        let current = device.activeFormat
+        var format = current
+        if !LivePreviewRate.supported(by: current).contains(.smooth) {
+            let candidates = device.formats.filter {
+                let dimensions = $0.formatDescription.dimensions
+                let subtype = $0.formatDescription.mediaSubType
+                return ((dimensions.width == 1280 && dimensions.height == 720) ||
+                        (dimensions.width == 1920 && dimensions.height == 1080)) &&
+                    (subtype == .init(rawValue: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) ||
+                     subtype == .init(rawValue: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)) &&
+                    LivePreviewRate.supported(by: $0).count == LivePreviewRate.allCases.count
+            }
+            format = candidates.min { $0.formatDescription.dimensions.width < $1.formatDescription.dimensions.width } ?? current
+        }
+        let supported = LivePreviewRate.supported(by: format)
+        if let rate = preferred.resolved(in: supported),
+           Self.apply(rate, format: format, to: device, in: session) {
+            rates = supported
+            initialRate = rate
+        } else {
+            // Let the platform choose its default on fixed-rate external cameras.
+            rates = []
+            initialRate = nil
+        }
+    }
+
+    private static func apply(_ rate: LivePreviewRate, format: AVCaptureDevice.Format,
+                              to device: AVCaptureDevice, in session: AVCaptureSession) -> Bool {
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        do { try device.lockForConfiguration() } catch { return false }
+        defer { device.unlockForConfiguration() }
+        guard LivePreviewRate.supported(by: format).contains(rate) else { return false }
+        if device.activeFormat != format { device.activeFormat = format }
+        if device.isAutoVideoFrameRateEnabled { device.isAutoVideoFrameRateEnabled = false }
+        device.activeVideoMinFrameDuration = rate.duration
+        device.activeVideoMaxFrameDuration = rate.duration
+        return true
+    }
+
+    // Keep the old surface alive until stopRunning / commitConfiguration
+    // has completed. The main actor never waits on the session queue.
+    static func afterCaptureWork(_ action: @escaping @MainActor @Sendable () -> Void) {
+        LiveCameraCapture.queue.async { DispatchQueue.main.async(execute: action) }
+    }
+
+    func change(to rate: LivePreviewRate) async -> Bool {
+        await withCheckedContinuation { completion in
+            LiveCameraCapture.queue.async { [self] in
+                guard grant.valid, session.isRunning, rates.contains(rate) else {
+                    completion.resume(returning: false)
+                    return
+                }
+                completion.resume(returning: Self.apply(rate, format: device.activeFormat, to: device, in: session))
+            }
+        }
+    }
+}
+
 protocol LiveCameraSource: AnyObject {
-    func start(position: AVCaptureDevice.Position, grant: LiveCameraGrant, receive: @escaping @Sendable (Result<Data, LiveCameraFailure>) -> Void)
+    func start(position: AVCaptureDevice.Position, grant: LiveCameraGrant, rate: LivePreviewRate,
+               preview: @escaping @MainActor @Sendable (LiveCameraFeed) -> Void,
+               receive: @escaping @Sendable (Result<Data, LiveCameraFailure>) -> Void)
     func stop()
 }
 
 /// Capture session state is confined to a serial queue. This is a camera-only session:
 /// adding or removing it must never change the call's audio route or capture audio.
 final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
-    private static let queue = DispatchQueue(label: "gaia.live.camera", qos: .userInitiated)
+    fileprivate static let queue = DispatchQueue(label: "gaia.live.camera", qos: .userInitiated)
     private let context = CIContext(options: [.cacheIntermediates: false])
     private var session: AVCaptureSession?
     private var rotation: AVCaptureDevice.RotationCoordinator?
@@ -60,7 +165,9 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
         return AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position)
     }
 
-    func start(position: AVCaptureDevice.Position, grant: LiveCameraGrant, receive: @escaping @Sendable (Result<Data, LiveCameraFailure>) -> Void) {
+    func start(position: AVCaptureDevice.Position, grant: LiveCameraGrant, rate: LivePreviewRate,
+               preview: @escaping @MainActor @Sendable (LiveCameraFeed) -> Void,
+               receive: @escaping @Sendable (Result<Data, LiveCameraFailure>) -> Void) {
         Self.queue.async { [self] in
             guard grant.valid else { return }
             guard let device = Self.camera(at: position),
@@ -70,7 +177,12 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
             }
             let capture = AVCaptureSession()
             capture.automaticallyConfiguresApplicationAudioSession = false
-            if capture.canSetSessionPreset(.vga640x480) { capture.sessionPreset = .vga640x480 }
+            // A sharp local preview. The encoder still limits transmitted JPEGs to 640 px.
+            if capture.canSetSessionPreset(.hd1280x720) {
+                capture.sessionPreset = .hd1280x720
+            } else if capture.canSetSessionPreset(.vga640x480) {
+                capture.sessionPreset = .vga640x480
+            }
             let output = AVCaptureVideoDataOutput()
             output.alwaysDiscardsLateVideoFrames = true
             guard capture.canAddInput(input) else { receive(.failure(.unavailable)); return }
@@ -81,6 +193,7 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
                 connection.automaticallyAdjustsVideoMirroring = false
                 connection.isVideoMirrored = false
             }
+            let feed = LiveCameraFeed(session: capture, device: device, preferred: rate, grant: grant)
             rotation = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
             output.setSampleBufferDelegate(self, queue: Self.queue)
             tokens = [AVCaptureSession.wasInterruptedNotification, AVCaptureSession.runtimeErrorNotification].map { name in
@@ -92,7 +205,12 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
             self.grant = grant
             self.receive = receive
             session = capture
-            if grant.valid { capture.startRunning() }
+            guard grant.valid else { return }
+            capture.startRunning()
+            guard capture.isRunning, grant.valid else { receive(.failure(.interrupted)); return }
+            Task { @MainActor in
+                if grant.valid { preview(feed) }
+            }
         }
     }
 
@@ -109,14 +227,31 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
-        guard let grant, let receive, let buffer = CMSampleBufferGetImageBuffer(sample),
+        guard let grant, let receive, let region = grant.visibleRegion, let buffer = CMSampleBufferGetImageBuffer(sample),
               grant.begin(at: DispatchTime.now().uptimeNanoseconds) else { return }
         let angle = rotation?.videoRotationAngleForHorizonLevelCapture ?? 0
-        guard let jpeg = Self.encode(CIImage(cvPixelBuffer: buffer), degrees: angle, context: context) else {
+        let image = CIImage(cvPixelBuffer: buffer)
+        guard let bounds = Self.visibleBounds(of: image.extent, region: region) else { grant.finish(); return }
+        guard let jpeg = Self.encode(image.cropped(to: bounds), degrees: angle, context: context) else {
             receive(.failure(.encoding))
             return
         }
-        if grant.valid { receive(.success(jpeg)) }
+        guard grant.visibleRegion == region else { grant.finish(); return }
+        receive(.success(jpeg))
+    }
+
+    /// AVFoundation's normalized origin is top left. Core Image's is bottom left.
+    /// Round inward so even the edge pixels are inside the visible frame.
+    static func visibleBounds(of image: CGRect, region: CGRect) -> CGRect? {
+        guard !image.isEmpty, !image.isInfinite, !region.isEmpty, !region.isInfinite else { return nil }
+        let crop = region.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard !crop.isEmpty else { return nil }
+        let x = ceil(image.minX + crop.minX * image.width)
+        let y = ceil(image.minY + (1 - crop.maxY) * image.height)
+        let width = floor(image.minX + crop.maxX * image.width) - x
+        let height = floor(image.minY + (1 - crop.minY) * image.height) - y
+        guard width > 0, height > 0 else { return nil }
+        return CGRect(x: x, y: y, width: width, height: height)
     }
 
     /// A new JPEG from the oriented pixel data omits device, location and photo metadata.
@@ -148,7 +283,11 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
     typealias SendFrame = @Sendable (Data, LiveCameraGrant) async throws -> Bool
 
     @Published private(set) var running = false
-    @Published private(set) var preview: UIImage?
+    @Published private(set) var feed: LiveCameraFeed?
+    @Published private(set) var hasSentFrame = false
+    @Published private(set) var previewRate: LivePreviewRate?
+    @Published private(set) var changingRate = false
+    private var preferredRate: LivePreviewRate = .standard
     @Published private(set) var message: String?
     @Published private(set) var denied = false
     private(set) var position: AVCaptureDevice.Position = .unspecified
@@ -162,12 +301,19 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
     private let permission: () async -> Bool
     private var source: LiveCameraSource?
     private var grant: LiveCameraGrant?
-    private var startup: Task<Void, Never>?
+    private var captureTask: Task<Void, Never>?
+    private var frameDeadline: ContinuousClock.Instant?
+    private let sleepUntil: @MainActor (ContinuousClock.Instant) async throws -> Void
+    private static let deliveryTimeout: Duration = .seconds(10)
     private var background: AnyCancellable?
 
     init(makeSource: @escaping () -> LiveCameraSource = { LiveCameraCapture() },
+         sleepUntil: @escaping @MainActor (ContinuousClock.Instant) async throws -> Void = {
+             try await Task.sleep(until: $0, clock: .continuous)
+         },
          permission: @escaping () async -> Bool = { await AVCaptureDevice.requestAccess(for: .video) }) {
         self.makeSource = makeSource
+        self.sleepUntil = sleepUntil
         self.permission = permission
         background = NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification).sink { [weak self] _ in
             MainActor.assumeIsolated { self?.stop() }
@@ -176,17 +322,18 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
 
     deinit {
         grant?.revoke()
-        startup?.cancel()
+        captureTask?.cancel()
         source?.stop()
     }
 
     func start(position: AVCaptureDevice.Position, send: @escaping SendFrame) {
-        stop()
+        // A flip replaces the grant but keeps the same full-screen presentation.
+        resetCapture()
         self.position = position
         let token = LiveCameraGrant()
         grant = token
-        running = true
-        startup = Task { [weak self, permission] in
+        if !running { running = true }
+        captureTask = Task { [weak self, permission, sleepUntil] in
             guard token.valid, !Task.isCancelled else { return }
             let allowed = await permission()
             // iOS can return permission just before it reactivates the presenting scene.
@@ -194,25 +341,44 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
                 guard token.valid else { return }
                 do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
             }
-            guard let self, token.valid, !Task.isCancelled else { return }
+            guard token.valid, !Task.isCancelled else { return }
             guard allowed else {
-                stop()
-                denied = true
-                message = "Allow camera access in Settings to share video."
+                self?.fail("Allow camera access in Settings to share video.")
+                self?.denied = true
                 return
             }
-            guard UIApplication.shared.applicationState == .active else { stop(); return }
-            canSwitch = position != .unspecified && hasTwoCameras
-            let device = makeSource()
-            source = device
-            device.start(position: position, grant: token) { [weak self] result in
-                Task { @MainActor in
-                    guard let self, self.grant === token else { return }
-                    await self.receive(result, token: token, send: send)
+            guard UIApplication.shared.applicationState == .active else { self?.stop(); return }
+            self?.open(position: position, token: token, send: send)
+
+            // Successful sends advance the deadline. Keep a single sleeper for this
+            // grant and never let a skipped write keep a stale preview alive.
+            while let deadline = self?.frameDeadline {
+                do { try await sleepUntil(deadline) } catch { return }
+                guard let self, self.grant === token, token.valid, !Task.isCancelled else { return }
+                if frameDeadline == deadline {
+                    fail(!hasSentFrame
+                        ? "Camera unavailable. Check other apps and try again."
+                        : "Camera sharing stopped because no new frames were sent. Your voice call is still connected.")
+                    return
                 }
             }
-            do { try await Task.sleep(for: .seconds(10)) } catch { return }
-            if token.valid && preview == nil { fail("Camera unavailable. Check other apps and try again.") }
+        }
+    }
+
+    private func open(position: AVCaptureDevice.Position, token: LiveCameraGrant, send: @escaping SendFrame) {
+        canSwitch = position != .unspecified && hasTwoCameras
+        let device = makeSource()
+        source = device
+        frameDeadline = ContinuousClock.now.advanced(by: Self.deliveryTimeout)
+        device.start(position: position, grant: token, rate: preferredRate, preview: { [weak self] feed in
+            guard let self, self.grant === token, token.valid else { return }
+            self.previewRate = feed.initialRate
+            self.feed = feed
+        }) { [weak self] result in
+            Task { @MainActor in
+                guard let self, self.grant === token else { return }
+                await self.receive(result, token: token, send: send)
+            }
         }
     }
 
@@ -226,10 +392,25 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
         guard token.valid, UIApplication.shared.applicationState == .active else { return }
         do {
             guard try await send(jpeg, token), token.valid else { return }
-            preview = UIImage(data: jpeg)
+            frameDeadline = ContinuousClock.now.advanced(by: Self.deliveryTimeout)
+            if !hasSentFrame { hasSentFrame = true }
         } catch {
             if token.valid { fail("Camera sharing stopped. Try again when your connection is stable.") }
         }
+    }
+
+    func setPreviewRate(_ rate: LivePreviewRate) async -> Bool {
+        guard let feed, let grant, grant.valid, !changingRate, feed.rates.contains(rate) else { return false }
+        guard rate != previewRate else { return true }
+        changingRate = true
+        let changed = await feed.change(to: rate)
+        guard self.grant === grant, grant.valid else { return true }
+        changingRate = false
+        if changed {
+            preferredRate = rate
+            previewRate = rate
+        }
+        return changed
     }
 
     private func fail(_ message: String) {
@@ -238,15 +419,24 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
     }
 
     func stop() {
+        guard running || denied || message != nil else { return }
+        resetCapture()
+        running = false
+    }
+
+    private func resetCapture() {
         grant?.revoke()
         grant = nil
-        startup?.cancel()
-        startup = nil
+        captureTask?.cancel()
+        captureTask = nil
+        frameDeadline = nil
         source?.stop()
         source = nil
         canSwitch = false
-        preview = nil
-        running = false
+        feed = nil
+        previewRate = nil
+        changingRate = false
+        hasSentFrame = false
         denied = false
         message = nil
     }

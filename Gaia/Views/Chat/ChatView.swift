@@ -2,6 +2,27 @@ import GaiaSDK
 import SwiftUI
 import PhotosUI
 
+// Child sheets can cover an inline camera preview without removing the call view.
+private struct InlineCallCoverKey: PreferenceKey {
+    static let defaultValue = false
+
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
+extension View {
+    func coversInlineVoiceCall(_ presented: Bool) -> some View {
+        // A chat row can also contain a child image or video with its own sheet.
+        transformPreference(InlineCallCoverKey.self) { $0 = $0 || presented }
+    }
+}
+
+private extension EnvironmentValues {
+    // The integration download sheet is presented by the app shell above ChatView.
+    @Entry var sharingIntegrationDownload = false
+}
+
 struct ChatView: View {
     private struct ConversationReadState: Equatable {
         let hasUnread: Bool
@@ -67,6 +88,7 @@ struct ChatView: View {
     @State private var inlineVoiceCallError: String?
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.sharingIntegrationDownload) private var sharingIntegrationDownload
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     
     @EnvironmentObject var settingsManager: SettingsManager
@@ -170,12 +192,20 @@ struct ChatView: View {
 
     private var cameraPanelObscured: Bool {
         !isShowingInlineVoiceCall || !isInlineVoiceCallExpanded || isShowingCamera || isShowingPhotoPicker ||
-        isShowingChatSettings || isShowingInlineVoiceOptions || showLiveDetails || showCallHistory ||
+        isShowingChatSettings || isShowingInlineVoiceOptions || showLiveDetails || showCallHistory || sharingIntegrationDownload ||
         showReadAloudVoiceSelection || selectedDesktop != nil || selectedSubagentParent != nil || voiceHistory != nil
     }
 
     private var callPresentationContent: some View {
         navigationContent
+            .background {
+                if let session = inlineVoiceCallManager.liveSession {
+                    LiveCameraPresenter(camera: session.camera, manager: inlineVoiceCallManager, onEnd: endInlineVoiceCall)
+                }
+            }
+            .onPreferenceChange(InlineCallCoverKey.self) { covered in
+                if covered { inlineVoiceCallManager.liveSession?.camera.stop() }
+            }
             .onChange(of: cameraPanelObscured) { _, hidden in
                 if hidden { inlineVoiceCallManager.liveSession?.camera.stop() }
             }
@@ -212,7 +242,7 @@ struct ChatView: View {
     private var conversationContent: some View {
         callPresentationContent
             .onChange(of: inlineVoiceCallManager.liveState.connection) { _, connection in
-                if inlineVoiceCallManager.usesLive && connection == .closed {
+                if inlineVoiceCallManager.usesLive, connection == .closing || connection == .closed {
                     inlineVoiceGeneration = UUID()
                     isPreparingInlineVoiceCall = false
                     inlineVoiceCallError = nil
@@ -562,6 +592,7 @@ struct ChatView: View {
     }
 
     private func handleChatAppear() {
+        guard !isChatVisible else { return }
         companion.remove(conversation: viewModel.currentChatId)
         if companion.resumeInline(inlineVoiceCallManager) {
             isShowingInlineVoiceCall = true
@@ -623,6 +654,8 @@ struct ChatView: View {
     }
 
     private func handleChatDisappear() {
+        // Presenting the camera covers this chat without leaving its call.
+        guard inlineVoiceCallManager.liveSession?.camera.running != true else { return }
         isChatVisible = false
         conversationRuns.suspend()
         // Hidden Run metadata stops even when same-chat inspection preserves the call owner.
@@ -892,7 +925,7 @@ struct ChatView: View {
                 },
                 voiceInput: liveComposerInput,
                 voiceOnly: inlineVoiceCallManager.usesLive && inlineVoiceCallManager.isConnected &&
-                    !inlineVoiceCallManager.liveState.textContext,
+                    !inlineVoiceCallManager.isDisconnecting && !inlineVoiceCallManager.liveState.textContext,
                 onPresentSheet: { inlineVoiceCallManager.liveSession?.camera.stop() }
             )
             .disabled(!viewModel.delegationPolicyReady)
@@ -1244,20 +1277,11 @@ struct ChatView: View {
             return "Reconnecting Voice"
         }
 
-        if inlineVoiceCallManager.isAssistantSpeaking {
-            return "GAIA Speaking"
-        }
-
-        if inlineVoiceUserIsSpeaking {
-            return "You're Speaking"
-        }
-
-        if inlineVoiceCallManager.isMuted {
-            return "Microphone muted"
-        }
-
         if inlineVoiceCallManager.isSessionCreated {
-            return "Voice Live"
+            if inlineVoiceCallManager.isMuted { return "Mic muted" }
+            if inlineVoiceCallManager.isAssistantSpeaking { return "GAIA is speaking" }
+            if inlineVoiceUserIsSpeaking { return "You’re speaking" }
+            return "Listening"
         }
 
         if inlineVoiceCallShowsConnectionError {
@@ -1332,12 +1356,13 @@ struct ChatView: View {
             return inlineVoiceCallManager.usesLive ? "Restoring context from GAIA" : "Reconnecting without ending the call"
         }
 
-        if inlineVoiceUserIsSpeaking {
-            return "You're speaking"
-        }
-
         if inlineVoiceCallManager.isSessionCreated {
-            return inlineVoiceCallManager.isAssistantSpeaking ? "Assistant speaking" : "Listening in this chat"
+            if inlineVoiceCallManager.isMuted && inlineVoiceCallManager.isAssistantSpeaking {
+                return "GAIA is speaking"
+            }
+            guard let model = inlineVoiceCallManager.model else { return "Voice call" }
+            let voice = model.voices.first { $0.id == inlineVoiceCallManager.selectedVoice }
+            return voice.map { model.displayName + " · " + $0.displayName } ?? model.displayName
         }
 
         if inlineVoiceCallShowsConnectionError {
@@ -1415,13 +1440,14 @@ struct ChatView: View {
     }
 
     private func presentVoiceOptions() {
+        guard !inlineVoiceCallManager.isDisconnecting else { return }
         if inlineVoiceCallManager.isConnected { isShowingInlineVoiceCall = true; expandInlineVoiceCallPanel() }
         else { isShowingInlineVoiceOptions = true }
     }
 
     private var liveComposerInput: ((String, [String], [String]) async throws -> Void)? {
         guard inlineVoiceCallManager.usesLive, inlineVoiceCallManager.isConnected,
-              inlineVoiceCallManager.liveState.textContext, let session = inlineVoiceCallManager.liveSession else { return nil }
+              !inlineVoiceCallManager.isDisconnecting, inlineVoiceCallManager.liveState.textContext, let session = inlineVoiceCallManager.liveSession else { return nil }
         return { text, images, mediaIds in try await session.sendText(text, imageDataUrls: images, imageMediaIds: mediaIds) }
     }
 
@@ -1880,6 +1906,7 @@ struct GoogleDownloadPresentation: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .environment(\.sharingIntegrationDownload, export != nil)
             .environment(
                 \.openURL,
                 OpenURLAction { url in

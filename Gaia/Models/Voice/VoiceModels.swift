@@ -238,6 +238,16 @@ extension LiveVoiceState {
         }
     }
 
+    /// Prefer speech in progress on a compact preview. The full two-speaker
+    /// projection is grouped by speaker, so its last row can be an older turn.
+    var currentCameraCaption: VoiceCaptionRow? {
+        if let preview = captionPreviews.last { return VoiceCaptionRow(preview) }
+        return captions.last {
+            $0.sessionId == sessionId && $0.epoch == epoch &&
+            !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }.map(VoiceCaptionRow.init)
+    }
+
     var captionRows: [VoiceCaptionRow] {
         let anchored = Dictionary(grouping: typedInputs, by: \.afterCaptionId)
         var rows = (anchored[nil] ?? []).map(VoiceCaptionRow.init)

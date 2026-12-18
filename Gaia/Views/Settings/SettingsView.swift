@@ -482,8 +482,12 @@ private struct RealtimeSettingsView: View {
             Section {
                 defaultChoice
                 if let model = liveDefault {
-                    Picker("Voice", selection: $settingsManager.preferredLiveVoice) {
-                        ForEach(model.voices) { voice in Text(voiceLabel(for: voice)).tag(voice.id) }
+                    if model.needsVoiceSearch {
+                        SearchableCallVoicePicker(model: model, selection: $settingsManager.preferredLiveVoice)
+                    } else {
+                        Picker("Voice", selection: $settingsManager.preferredLiveVoice) {
+                            ForEach(model.voices) { voice in Text(voiceLabel(for: voice)).tag(voice.id) }
+                        }
                     }
                     if model.supportsCamera || !model.capabilities.textContext { LiveCameraInfo(model: model) }
                 } else if !settingsManager.preferredLiveModel.isEmpty && !isLoading {

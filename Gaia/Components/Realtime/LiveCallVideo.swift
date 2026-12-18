@@ -213,6 +213,7 @@ struct LiveCallVideo: View {
                         .frame(minWidth: 36, alignment: .leading)
                     Text(line.text)
                         .font(compact ? .subheadline : .body)
+                        .foregroundStyle(line.isPreview ? VoiceDetailStyle.secondaryText : Color.primary)
                         .lineLimit(compact ? 2 : typeSize.isAccessibilitySize ? nil : 3)
                         .truncationMode(.head)
                         .fixedSize(horizontal: false, vertical: true)

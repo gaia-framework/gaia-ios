@@ -8,6 +8,7 @@ import Foundation
     @Published private(set) var catalog: VoiceModelCatalog = .idle
     @Published private(set) var selectedModelId = ""
     @Published var selectedVoice = ""
+    @Published var toolHandling: LiveToolHandling = .automatic
     @Published private(set) var liveState = LiveVoiceState()
     @Published private(set) var isPreparing = false
     @Published private var realtimeConversationId: String?
@@ -96,6 +97,7 @@ import Foundation
             appliedDefaults = defaults
             selectedModelId = ""
             selectedVoice = ""
+            toolHandling = .automatic
         }
         // Keep the previous identity through an empty or disabled catalog. A later
         // retry must not silently move an explicit choice to a different provider.
@@ -111,6 +113,7 @@ import Foundation
 
     func selectModel(_ id: String) {
         guard !isConnected, let model = models.first(where: { $0.id == id && $0.canStartCall }) else { return }
+        if selectedModelId != id { toolHandling = .automatic }
         selectedModelId = id
         selectedVoice = model.callVoice(preferred: selectedVoice)
     }
@@ -144,7 +147,8 @@ import Foundation
             // @Published replays the current state synchronously when we subscribe.
             session.start(VoiceCallConfiguration(model: model, voice: selectedVoice, conversationId: conversationId,
                 reasoningModel: reasoningModel, instructions: instructions, toolNames: toolNames,
-                voiceInstructions: voiceInstructions?.isEmpty == false ? voiceInstructions : nil, delegation: delegation))
+                voiceInstructions: voiceInstructions?.isEmpty == false ? voiceInstructions : nil, delegation: delegation,
+                toolHandling: toolHandling))
             liveObservation = session.$state.sink { [weak self, weak session] state in
                 guard let self, let session, self.liveSession === session else { return }
                 self.liveState = state

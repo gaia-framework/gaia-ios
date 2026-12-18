@@ -25,13 +25,35 @@ import XCTest
         return try JSONDecoder().decode(VoiceModel.self, from: Data(json.utf8))
     }
 
-    private func ready(_ model: VoiceModel) throws -> LiveVoiceProtocol {
-        var wire = LiveVoiceProtocol(conversationId: "chat", supportsSubagents: true)
+    private func gptLive(_ name: String, video: Bool?) throws -> VoiceModel {
+        let json = """
+        {
+          "id":"openai:\(name)", "displayName":"\(name)", "provider":"openai", "providerModel":"\(name)",
+          "runtime":"live", "protocolVersion":1, "websocketRoute":"/live",
+          "voices":[{"id":"marin","displayName":"Marin"}], "defaultVoice":"marin", "defaultDelegationMode":"client",
+          "audio":{"encoding":"pcm16le","sampleRate":24000,"channels":1},
+          "capabilities":{
+            "continuousAudio":true, "continuousVideo":\(video.map(String.init) ?? "null"),
+            "delegatedWork":true, "textContext":true, "delegationModes":["client","responses"],
+            "assistantRecording":true, "fullCallRecording":false
+          },
+          "availability":{"configured":true,"access":"unverified"}
+        }
+        """
+        return try JSONDecoder().decode(VoiceModel.self, from: Data(json.utf8))
+    }
+
+    private func readyEvent(_ model: VoiceModel) throws -> Data {
         let catalog = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(model))
         let event = LiveVoiceEnvelope(version: 1, type: "voice.session.ready", sessionId: "test",
                                       conversationId: "chat", epoch: 2, generation: 3, sequence: 1,
                                       commandId: nil, payload: ["model": catalog])
-        _ = try wire.accept(JSONEncoder().encode(event))
+        return try JSONEncoder().encode(event)
+    }
+
+    private func ready(_ model: VoiceModel) throws -> LiveVoiceProtocol {
+        var wire = LiveVoiceProtocol(conversationId: "chat", supportsSubagents: true, selectedModel: model)
+        _ = try wire.accept(readyEvent(model))
         return wire
     }
 
@@ -73,6 +95,43 @@ import XCTest
         XCTAssertEqual(restored.preferredLiveVoice, "Fola")
         XCTAssertEqual(restored.preferredLiveModel, duplex.id)
         XCTAssertEqual(restored.realtimeVoice, "existing")
+    }
+
+    func testGPTLive12CameraWorksWithBothToolHandlingModes() throws {
+        let selected = try gptLive("gpt-live-1.2", video: true)
+        let image = try syntheticJPEG()
+
+        for mode in [LiveToolHandling.client, .responses] {
+            var wire = LiveVoiceProtocol(conversationId: "chat", selectedModel: selected)
+            let configure = try wire.configure(
+                model: selected, conversationId: "chat", voice: "marin", recoverSessionId: nil, toolHandling: mode
+            )
+            let request = try JSONDecoder().decode(LiveVoiceEnvelope.self, from: configure)
+            XCTAssertEqual(request.payload["modelId"]?.stringValue, "openai:gpt-live-1.2")
+            XCTAssertEqual(request.payload["delegationMode"]?.stringValue, mode.rawValue)
+            XCTAssertThrowsError(try wire.video(image))
+
+            _ = try wire.accept(readyEvent(selected))
+            XCTAssertTrue(wire.cameraEnabled)
+            let command = try JSONDecoder().decode(LiveVoiceEnvelope.self, from: wire.video(image))
+            XCTAssertEqual(command.type, "voice.input.video")
+            XCTAssertEqual(command.payload["jpeg"]?.stringValue, image.base64EncodedString())
+        }
+    }
+
+    func testCameraRequiresMatchingCatalogAndSessionOnEveryConnection() throws {
+        let image = try syntheticJPEG()
+        let enabled = try gptLive("gpt-live-1.2", video: true)
+        let disabled = try gptLive("gpt-live-1.2", video: false)
+        let legacy = try gptLive("gpt-live-1.1", video: nil)
+        let gemini = try model()
+
+        for (selected, resolved) in [(legacy, legacy), (disabled, enabled), (enabled, disabled), (enabled, gemini)] {
+            var wire = LiveVoiceProtocol(conversationId: "chat", recoverSessionId: "test", selectedModel: selected)
+            _ = try wire.accept(readyEvent(resolved))
+            XCTAssertFalse(wire.cameraEnabled)
+            XCTAssertThrowsError(try wire.video(image))
+        }
     }
 
     func testBothModesAcceptCameraButOnlyLiveOneAdmitsTextAndTaskImages() throws {

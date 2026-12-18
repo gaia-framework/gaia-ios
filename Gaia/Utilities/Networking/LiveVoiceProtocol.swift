@@ -37,16 +37,24 @@ struct LiveVoiceProtocol: Sendable {
     private(set) var generation = 0
     private(set) var mediaGeneration = 0
     private var established = false
-    private var cameraAdvertised = false
+    private(set) var cameraEnabled = false
+    private let selectedCameraModelID: String?
     private var textContext = true
     private let expectedConversation: String?
     private let expectedSession: String?
     private let supportsRtc: Bool
     private let supportsSubagents: Bool
 
-    init(conversationId: String? = nil, recoverSessionId: String? = nil, supportsRtc: Bool = false, supportsSubagents: Bool = false) {
+    init(
+        conversationId: String? = nil,
+        recoverSessionId: String? = nil,
+        supportsRtc: Bool = false,
+        supportsSubagents: Bool = false,
+        selectedModel: VoiceModel? = nil
+    ) {
         expectedConversation = conversationId
         expectedSession = recoverSessionId
+        selectedCameraModelID = selectedModel.flatMap { $0.canStartCall && $0.supportsCamera ? $0.id : nil }
         self.supportsRtc = supportsRtc
         self.supportsSubagents = supportsSubagents
     }
@@ -81,8 +89,12 @@ struct LiveVoiceProtocol: Sendable {
             guard !established else { return nil }
             try admit(event)
             established = true
-            let capabilities = event.payload["model"]?.objectValue?["capabilities"]?.objectValue
-            cameraAdvertised = capabilities?["continuousVideo"]?.boolValue == true
+            let model = event.payload["model"]?.objectValue
+            let capabilities = model?["capabilities"]?.objectValue
+            // A stale catalog or a different model on recovery must never enable frame delivery.
+            if let selectedCameraModelID, model?["id"]?.stringValue == selectedCameraModelID {
+                cameraEnabled = capabilities?["continuousVideo"]?.boolValue == true
+            }
             textContext = capabilities?["textContext"]?.boolValue ?? true
         } else if event.type == "voice.audio.delta" && (!established || mediaGeneration > 0) { return nil }
         eventSequence = sequence
@@ -136,7 +148,7 @@ struct LiveVoiceProtocol: Sendable {
     static let maxVideoBytes = 131_072
 
     func video(_ jpeg: Data) throws -> Data {
-        guard established, cameraAdvertised else { throw VoiceProtocolError.notReady }
+        guard established, cameraEnabled else { throw VoiceProtocolError.notReady }
         guard jpeg.count <= Self.maxVideoBytes else { throw VoiceProtocolError.overloaded }
         guard jpeg.starts(with: [0xff, 0xd8, 0xff]), jpeg.suffix(2).elementsEqual([0xff, 0xd9]) else {
             throw VoiceProtocolError.malformed

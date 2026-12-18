@@ -30,7 +30,7 @@ struct LiveCameraInfo: View {
 struct LiveCallVideo: View {
     @ObservedObject var camera: LiveCamera
     let state: LiveVoiceState
-    let modelName: String
+    let model: VoiceModel?
     let compact: Bool
     let start: (AVCaptureDevice.Position) -> Void
     var companion: VoiceSessionManager?
@@ -41,6 +41,16 @@ struct LiveCallVideo: View {
     @Environment(\.verticalSizeClass) private var verticalSize
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.openURL) private var openURL
+
+    private var modelName: String { model?.displayName ?? "Live voice" }
+
+    private var sharingNotice: String {
+        var notice = "GAIA sends up to one frame per second to \(modelName)."
+        if model?.toolHandlingModes.contains(.responses) == true {
+            notice += " When using Provider (Responses), a reasoning model may also receive selected frames."
+        }
+        return notice + " Muting your microphone doesn’t stop the camera."
+    }
 
     var body: some View {
         Group {
@@ -72,7 +82,7 @@ struct LiveCallVideo: View {
                 Button("Share camera") { if scenePhase == .active { start(.unspecified) } }
             }
         } message: {
-            Text("GAIA sends up to one frame per second to \(modelName) while you share. Muting your microphone doesn’t stop the camera.")
+            Text(sharingNotice)
         }
         .onChange(of: scenePhase) { _, phase in
             // The system permission prompt can temporarily deactivate a scene.

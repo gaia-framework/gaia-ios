@@ -401,7 +401,7 @@ struct CallView: View {
         if webSocketManager.usesLive, webSocketManager.model?.capabilities.continuousVideo != nil,
            let session = webSocketManager.liveSession {
             LiveCallVideo(camera: session.camera, state: webSocketManager.liveState,
-                          modelName: webSocketManager.model?.displayName ?? "Live voice",
+                          model: webSocketManager.model,
                           compact: false, start: session.shareCamera,
                           companion: companion.prefs.enabled && webSocketManager.showsCompanion ? webSocketManager : nil)
         } else if companion.prefs.enabled && webSocketManager.showsCompanion {

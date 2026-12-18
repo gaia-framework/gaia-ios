@@ -188,7 +188,13 @@ struct VoiceCallConfiguration {
         socket = driver
         connection = UUID()
         let epoch = connection
-        wire = LiveVoiceProtocol(conversationId: conversationId, recoverSessionId: recovering, supportsRtc: !websocketFallback, supportsSubagents: true)
+        wire = LiveVoiceProtocol(
+            conversationId: conversationId,
+            recoverSessionId: recovering,
+            supportsRtc: !websocketFallback,
+            supportsSubagents: true,
+            selectedModel: configuration.model
+        )
         receivedAudio = -1
         discardedAudio = 0
         state.connection = recovering == nil ? .connecting : .recovering
@@ -379,7 +385,7 @@ struct VoiceCallConfiguration {
         state.sessionId = event.sessionId
         state.epoch = event.epoch ?? 0
         state.generation = event.generation ?? 0
-        state.cameraAvailable = resolved.model.supportsCamera && configuration?.model.supportsCamera == true
+        state.cameraAvailable = wire.cameraEnabled && resolved.model.supportsCamera
         state.textContext = resolved.model.capabilities.textContext && configuration?.model.capabilities.textContext == true
         recordingConfirmed = resolved.recording.fullCallActive
         LiveVoiceProjection.readyRecording(allowed: resolved.recording.allowed, active: resolved.recording.fullCallActive, to: &state)

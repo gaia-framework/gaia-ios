@@ -2027,7 +2027,7 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Gaia/Info.plist;
-				INFOPLIST_KEY_NSCameraUsageDescription = "Take photos or share one camera frame per second with the selected voice model when you turn camera sharing on.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Take photos or share frames with voice and reasoning models when you turn on camera sharing.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Record audio attachments and use voice conversations.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "This app requires access to your photo library to save images.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -2058,7 +2058,7 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Gaia/Info.plist;
-				INFOPLIST_KEY_NSCameraUsageDescription = "Take photos or share one camera frame per second with the selected voice model when you turn camera sharing on.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Take photos or share frames with voice and reasoning models when you turn on camera sharing.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Record audio attachments and use voice conversations.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "This app requires access to your photo library to save images.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;

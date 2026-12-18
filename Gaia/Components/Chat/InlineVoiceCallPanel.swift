@@ -231,7 +231,7 @@ struct InlineVoiceCallPanel: View {
     @ViewBuilder private var panelActions: some View {
         if showsVideoControls, let session = manager.liveSession {
             LiveCallVideo(camera: session.camera, state: manager.liveState,
-                          modelName: manager.model?.displayName ?? "Live voice",
+                          model: manager.model,
                           compact: true, start: session.shareCamera)
         } else {
             if companion.prefs.enabled && state.isConnected {

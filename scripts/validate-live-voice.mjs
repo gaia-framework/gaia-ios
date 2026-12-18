@@ -85,8 +85,9 @@ final class AnyCancellable {}
 @MainActor final class VoiceRecordingPlayer { static func stopCurrent() {} }
 // Keep the production privacy gate in the portable writer. AVFoundation capture is tested in Xcode.
 ${grant}
+enum AVCaptureDevice { enum Position { case unspecified, front, back } }
 @MainActor final class LiveCamera {
- func start(front: Bool, send: @escaping @Sendable (Data, LiveCameraGrant) async throws -> Bool) {}
+ func start(position: AVCaptureDevice.Position, send: @escaping @Sendable (Data, LiveCameraGrant) async throws -> Bool) {}
  func stop() {}
 }
 // Apple speech and route checks run in the iOS target. The portable session gets no audio route.

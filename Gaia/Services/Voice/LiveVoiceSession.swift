@@ -92,6 +92,7 @@ struct VoiceCallConfiguration {
     private let services: ServiceBundle
     private let insightOffer = InsightVoiceOffer()
     private(set) var conversationPolicy: VoiceConversationPolicy?
+    let camera = LiveCamera()
     private var audio = LiveVoiceAudio()
     private var roomAudio: LiveKitVoiceAudio?
     private var mediaTask: Task<Void, Never>?
@@ -150,7 +151,7 @@ struct VoiceCallConfiguration {
         configuration = requested
         tasks.clear()
         subagents.reset()
-        state = LiveVoiceState(connection: .connecting)
+        state = LiveVoiceState(connection: .connecting, textContext: requested.model.capabilities.textContext)
         startedAt = DispatchTime.now().uptimeNanoseconds
         startTask = Task {
             do {
@@ -293,6 +294,7 @@ struct VoiceCallConfiguration {
         state.sessionId = event.sessionId
         state.epoch = event.epoch ?? 0
         state.generation = event.generation ?? 0
+        camera.stop()
         let adapter = LiveKitVoiceAudio()
         roomAudio = adapter
         mediaTask = Task {
@@ -333,6 +335,7 @@ struct VoiceCallConfiguration {
         let wasActive = state.connection == .active
         let ready = providerReady && workerReady && localReady
         roomAudio.setControls(active: ready, microphoneMuted: state.muted, outputMuted: state.outputMuted)
+        if !ready { camera.stop() }
         state.connection = ready ? .active : .recovering
         state.recordingActive = ready && recordingConfirmed
         if ready {
@@ -372,6 +375,8 @@ struct VoiceCallConfiguration {
         state.sessionId = event.sessionId
         state.epoch = event.epoch ?? 0
         state.generation = event.generation ?? 0
+        state.cameraAvailable = resolved.model.supportsCamera && configuration?.model.supportsCamera == true
+        state.textContext = resolved.model.capabilities.textContext && configuration?.model.capabilities.textContext == true
         recordingConfirmed = resolved.recording.fullCallActive
         LiveVoiceProjection.readyRecording(allowed: resolved.recording.allowed, active: resolved.recording.fullCallActive, to: &state)
         state.restoredContext = resolved.restoredContext
@@ -430,6 +435,14 @@ struct VoiceCallConfiguration {
         if !accepted { discardedAudio += pcm.count / 2 }
     }
 
+    func shareCamera(front: Bool = false) {
+        guard wanted, state.connection == .active, state.cameraAvailable, let socket else { return }
+        let codec = wire
+        camera.start(front: front) { jpeg, grant in
+            try await socket.sendVideo(jpeg, codec: codec, grant: grant)
+        }
+    }
+
     func answerInsightBriefing(accept: Bool) {
         insightOffer.answer(accept: accept, state: state)
     }
@@ -474,6 +487,7 @@ struct VoiceCallConfiguration {
     }
 
     func sendText(_ text: String, imageDataUrls: [String] = [], imageMediaIds: [String] = []) async throws {
+        guard state.textContext else { throw VoiceProtocolError.incompatible }
         guard (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !imageDataUrls.isEmpty || !imageMediaIds.isEmpty), !state.pendingText,
               state.connection == .active, let sessionId = state.sessionId else { throw VoiceProtocolError.notReady }
         guard imageDataUrls.count + imageMediaIds.count <= 4 else { throw VoiceProtocolError.invalidImage }
@@ -518,6 +532,8 @@ struct VoiceCallConfiguration {
     }
 
     private func stopAudio() {
+        camera.stop()
+        state.cameraAvailable = false
         insightOffer.stop()
         state.offeredInsight = false
         state.offeredBriefingCount = nil
@@ -587,6 +603,7 @@ struct VoiceCallConfiguration {
 
     private func transportFailed(_ error: Error, call expected: UUID, connection epoch: UUID) async {
         guard current(expected, epoch) else { return }
+        camera.stop()
         diagnostic("Control transport failed: \(String(describing: type(of: error))), code \((error as NSError).code)")
         if case NetworkError.httpError(let status, _) = error, status == 401 || status == 403 {
             if status == 401 && !refreshedAuthorization {

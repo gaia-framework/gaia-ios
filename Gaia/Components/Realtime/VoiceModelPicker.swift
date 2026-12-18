@@ -50,6 +50,10 @@ struct VoiceModelPicker: View {
         }
         if let model = manager.model {
             voicePicker(for: model)
+            if model.supportsCamera || (model.isLive && !model.capabilities.textContext) {
+                Divider()
+                LiveCameraInfo(model: model)
+            }
         } else {
             Text("The previous model is unavailable. Choose another model.").font(.caption).foregroundStyle(.secondary)
         }

@@ -688,6 +688,18 @@ final class LiveVoiceTests: XCTestCase {
         let request = try JSONDecoder().decode([String: JSONValue].self, from: data)
         XCTAssertEqual(request["payload"]?.objectValue?["modelId"], .string("azure:gpt-live-1.1"))
         XCTAssertEqual(request["payload"]?.objectValue?["tools"], .array([.object(["name": .string("search")])]))
+        XCTAssertNil(request["payload"]?.objectValue?["delegationMode"])
+        XCTAssertFalse(azure.supportsCamera)
+
+        let openAI = try decode(json.replacingOccurrences(of: "azure", with: "openai"))
+        func liveChoice(_ models: [VoiceModel], retaining id: String = "") -> VoiceModel? {
+            VoiceModel.selectedForCall(in: models, retaining: id, provider: "openai", legacyModel: nil,
+                                       preferredLive: azure.id)
+        }
+        XCTAssertEqual(liveChoice([openAI, azure])?.id, azure.id)
+        XCTAssertEqual(liveChoice([openAI, azure], retaining: openAI.id)?.id, openAI.id)
+        XCTAssertNil(liveChoice([openAI]))
+        XCTAssertNil(liveChoice([azure], retaining: openAI.id))
 
         let legacy = VoiceModel.legacy(RealtimeProviderInfo(
             name: "openai", enabled: true, defaultModel: "realtime", models: ["realtime"],
@@ -695,9 +707,11 @@ final class LiveVoiceTests: XCTestCase {
         ))
         let mixed = [azure] + legacy
         XCTAssertEqual(select(mixed)?.id, "openai:realtime")
+        XCTAssertEqual(liveChoice(mixed)?.id, azure.id)
         XCTAssertEqual(select(mixed, retaining: azure.id)?.id, azure.id)
         XCTAssertNil(select(legacy, retaining: azure.id))
         let disabled = try decode(json.replacingOccurrences(of: #""configured":true"#, with: #""configured":false"#))
+        XCTAssertNil(liveChoice([disabled, openAI] + legacy))
         XCTAssertNil(select([disabled] + legacy, retaining: azure.id))
         XCTAssertNil(select([disabled]))
         XCTAssertNotNil(VoiceModelCatalog.loaded([disabled]).unavailableReason)

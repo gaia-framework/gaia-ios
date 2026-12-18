@@ -37,10 +37,17 @@ struct InlineVoiceCallPanel: View {
     let onShowOptions: () -> Void
 
     @GestureState private var dragOffset: CGFloat = 0
+    @Environment(\.verticalSizeClass) private var verticalSize
+
+    private var showsVideoControls: Bool {
+        manager.usesLive && manager.model?.capabilities.continuousVideo != nil && manager.liveState.connection == .active
+    }
 
     var body: some View {
         Group {
-            if state.isExpanded {
+            if state.isExpanded && showsVideoControls {
+                expandedPanel.frame(maxWidth: 560)
+            } else if state.isExpanded {
                 expandedPanel
             } else {
                 collapsedPanel
@@ -56,57 +63,78 @@ struct InlineVoiceCallPanel: View {
     }
 
     private var collapsedPanel: some View {
-        Button(action: onExpand) {
-            HStack(spacing: 12) {
-                character(size: 48)
+        HStack(spacing: 6) {
+            Button(action: onExpand) {
+                HStack(spacing: 8) {
+                    character(size: 42)
 
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text(state.title)
-                            .font(.headline.weight(.semibold))
-                            .foregroundStyle(.primary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(state.title)
+                                .font(.headline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+
+                            Circle()
+                                .fill(state.orbTint)
+                                .frame(width: 6, height: 6)
+                        }
+
+                        Text(state.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(Color.gaiaMutedText)
                             .lineLimit(1)
-
-                        Circle()
-                            .fill(state.orbTint)
-                            .frame(width: 6, height: 6)
                     }
 
-                    Text(state.subtitle)
-                        .font(.caption)
-                        .foregroundStyle(Color.gaiaMutedText)
-                        .lineLimit(1)
+                    Spacer(minLength: 0)
+
+                    timeBadge(size: 14, includesIcon: false)
                 }
-
-                Spacer(minLength: 0)
-
-                timeBadge(size: 14, includesIcon: false)
-
-                iconButton(
-                    systemImage: state.isMuted ? "mic.slash.fill" : "mic.fill",
-                    tint: state.isMuted ? .orange : Color.gaiaAccentCyan,
-                    isDisabled: !state.isConnected,
-                    action: onToggleMute
-                )
-
-                iconButton(
-                    systemImage: state.isConnected ? "phone.down.fill" : "phone.fill",
-                    tint: state.isConnected ? .red : .green,
-                    isDisabled: state.isPreparing,
-                    action: onToggleConnection
-                )
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(panelBackground(cornerRadius: 28))
-            .overlay(panelStroke(cornerRadius: 28))
-            .shadow(color: state.orbTint.opacity(0.07), radius: 7, x: 0, y: 2)
-            .contentShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .accessibilityLabel("Expand voice call")
+            .accessibilityValue(state.title + ", " + formattedCallTime(state.callDuration))
+
+            iconButton(
+                name: state.isMuted ? "Unmute microphone" : "Mute microphone",
+                systemImage: state.isMuted ? "mic.slash.fill" : "mic.fill",
+                tint: state.isMuted ? .orange : Color.gaiaAccentCyan,
+                isDisabled: !state.isConnected,
+                action: onToggleMute
+            )
+
+            iconButton(
+                name: state.isConnected ? "End call" : "Start call",
+                systemImage: state.isConnected ? "phone.down.fill" : "phone.fill",
+                tint: state.isConnected ? .red : .green,
+                isDisabled: state.isPreparing,
+                action: onToggleConnection
+            )
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(panelBackground(cornerRadius: 28))
+        .overlay(panelStroke(cornerRadius: 28))
+        .shadow(color: state.orbTint.opacity(0.07), radius: 7, x: 0, y: 2)
+        .contentShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
         .buttonStyle(.plain)
     }
 
     private var expandedPanel: some View {
+        let landscape = showsVideoControls && verticalSize == .compact
+        let layout = landscape ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+        return layout {
+            callSummary
+            panelActions
+        }
+        .padding(14)
+        .background(panelBackground(cornerRadius: 28))
+        .overlay(panelStroke(cornerRadius: 28))
+        .shadow(color: state.orbTint.opacity(0.07), radius: 8, x: 0, y: 2)
+    }
+
+    private var callSummary: some View {
         VStack(alignment: .leading, spacing: 14) {
             Capsule(style: .continuous)
                 .fill(Color.gaiaMutedText.opacity(0.28))
@@ -115,7 +143,7 @@ struct InlineVoiceCallPanel: View {
                 .padding(.top, 1)
 
             HStack(alignment: .center, spacing: 14) {
-                character(size: 62)
+                character(size: showsVideoControls && verticalSize == .compact ? 48 : 62)
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text(state.title)
@@ -134,21 +162,29 @@ struct InlineVoiceCallPanel: View {
                 VStack(alignment: .trailing, spacing: 8) {
                     HStack(spacing: 8) {
                         iconButton(
+                            name: "Collapse voice call",
                             systemImage: "chevron.up",
                             tint: .secondary,
                             isDisabled: false,
                             action: onCollapse
                         )
 
-                        iconButton(
-                            systemImage: "xmark",
-                            tint: .secondary,
-                            isDisabled: false,
-                            action: onClose
-                        )
+                        if !state.isConnected {
+                            iconButton(
+                                name: "Close voice panel",
+                                systemImage: "xmark",
+                                tint: .secondary,
+                                isDisabled: false,
+                                action: onClose
+                            )
+                        }
                     }
 
-                    timeBadge(size: 18, includesIcon: true)
+                    if showsVideoControls && verticalSize == .compact {
+                        timeBadge(size: 14, includesIcon: false)
+                    } else {
+                        timeBadge(size: 18, includesIcon: true)
+                    }
                 }
             }
 
@@ -169,7 +205,7 @@ struct InlineVoiceCallPanel: View {
                 callLevelPill
 
                 controlButton(
-                    title: state.isMuted ? "Muted" : "Mute",
+                    title: state.isMuted ? "Unmute" : "Mute",
                     systemImage: state.isMuted ? "mic.slash.fill" : "mic.fill",
                     tint: state.isMuted ? .orange : .primary,
                     background: controlSurfaceFill,
@@ -181,21 +217,25 @@ struct InlineVoiceCallPanel: View {
                     title: state.isConnected ? "End" : "Start",
                     systemImage: state.isConnected ? "phone.down.fill" : "phone.fill",
                     tint: .white,
-                    background: state.isConnected ? .red : .green,
+                    background: state.isConnected ? VoiceDetailStyle.destructive : .green,
                     isDisabled: state.isPreparing,
                     action: onToggleConnection
                 )
             }
+        }
+    }
 
+    @ViewBuilder private var panelActions: some View {
+        if showsVideoControls, let session = manager.liveSession {
+            LiveCallVideo(camera: session.camera, state: manager.liveState,
+                          modelName: manager.model?.displayName ?? "Live voice",
+                          compact: true, start: session.shareCamera)
+        } else {
             if companion.prefs.enabled && state.isConnected {
                 VoiceCompanionToggle(manager: manager)
             }
             optionsButton
         }
-        .padding(14)
-        .background(panelBackground(cornerRadius: 28))
-        .overlay(panelStroke(cornerRadius: 28))
-        .shadow(color: state.orbTint.opacity(0.07), radius: 8, x: 0, y: 2)
     }
 
     private var optionsButton: some View {
@@ -306,6 +346,7 @@ struct InlineVoiceCallPanel: View {
     }
 
     private func iconButton(
+        name: String,
         systemImage: String,
         tint: Color,
         isDisabled: Bool,
@@ -317,7 +358,10 @@ struct InlineVoiceCallPanel: View {
                 .foregroundStyle(isDisabled ? Color.gaiaMutedText : tint)
                 .frame(width: 34, height: 34)
                 .background(Circle().fill(controlSurfaceFill))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
+        .accessibilityLabel(name)
         .buttonStyle(.plain)
         .disabled(isDisabled)
     }
@@ -331,10 +375,13 @@ struct InlineVoiceCallPanel: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Label(title, systemImage: systemImage)
-                .font(.caption.weight(.semibold))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
+            ViewThatFits(in: .horizontal) {
+                Label(title, systemImage: systemImage).fixedSize()
+                Label(title, systemImage: systemImage).labelStyle(.iconOnly)
+            }
+            .font(.subheadline.weight(.semibold))
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .foregroundStyle(isDisabled ? Color.gaiaMutedText : tint)
@@ -357,6 +404,8 @@ struct InlineVoiceCallPanel: View {
                 .font(.system(size: size, weight: .bold, design: .rounded))
                 .foregroundStyle(.primary)
                 .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
         .padding(.horizontal, includesIcon ? 11 : 10)
         .padding(.vertical, includesIcon ? 8 : 7)

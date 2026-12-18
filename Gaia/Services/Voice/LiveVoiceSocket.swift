@@ -20,6 +20,7 @@ actor LiveVoiceSocket {
     private var reader: Task<Void, Never>?
     private var writer: Task<Void, Never>?
     private var pending: [Write] = []
+    private var lastVideoAt: UInt64?
     private var queuedBytes = 0
     private var queuedAudioBytes = 0
     private var onFailure: (@Sendable (Error) async -> Void)?
@@ -84,6 +85,31 @@ actor LiveVoiceSocket {
         try enqueue(data, binary: binary)
     }
 
+    /// Video has no backlog. Only use an idle writer and reserve its queue for voice and controls.
+    func sendVideo(_ jpeg: Data, codec: LiveVoiceProtocol, grant: LiveCameraGrant) async throws -> Bool {
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard let socket, writer == nil, pending.isEmpty, grant.valid else { return false }
+        if let lastVideoAt, now - lastVideoAt < 1_000_000_000 { return false }
+
+        let data = try codec.video(jpeg)
+        let text = String(decoding: data, as: UTF8.self)
+        guard grant.valid else { return false }
+        lastVideoAt = now
+        let identity = generation
+        let send = Task {
+            guard grant.valid, isCurrent(identity) else { return false }
+            let timeout = writeTimeout(identity)
+            defer { timeout.cancel() }
+            try await socket.send(.string(text))
+            return true
+        }
+        writer = Task {
+            _ = await send.result
+            await drain(identity)
+        }
+        return try await send.value
+    }
+
     private func enqueue(_ data: Data, binary: Bool, muted: Bool = false, authorize: (@Sendable () -> Data?)? = nil) throws {
         guard socket != nil else { throw VoiceProtocolError.notReady }
         let limit = binary ? 4_832 : 16_384
@@ -136,10 +162,7 @@ actor LiveVoiceSocket {
                 data = allowed
             } else { data = write.data }
             guard let socket else { return }
-            let timeout = Task { [weak self] in
-                do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { return }
-                await self?.failed(VoiceProtocolError.overloaded, identity: identity)
-            }
+            let timeout = writeTimeout(identity)
             do {
                 if write.binary { try await socket.send(.data(data)) }
                 else {
@@ -154,6 +177,13 @@ actor LiveVoiceSocket {
             }
         }
         if generation == identity { writer = nil }
+    }
+
+    private func writeTimeout(_ identity: UUID) -> Task<Void, Never> {
+        Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            await self?.failed(VoiceProtocolError.overloaded, identity: identity)
+        }
     }
 
     private func isCurrent(_ identity: UUID) -> Bool { identity == generation && socket != nil }
@@ -183,6 +213,7 @@ actor LiveVoiceSocket {
         reader = nil
         writer = nil
         pending.removeAll()
+        lastVideoAt = nil
         queuedBytes = 0
         queuedAudioBytes = 0
         socket?.cancel(with: .goingAway, reason: nil)

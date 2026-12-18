@@ -2,6 +2,16 @@
 
 A voice call can start in the Voice tab or within an existing chat. Both use the same [voice session manager](../Gaia/ViewModels/Realtime/VoiceSessionManager.swift). A standalone call creates a conversation for its messages. The selected voice model is independent of the conversation’s reasoning model.
 
+## Live captions and camera
+
+Choose a model and voice before the call, or save a default under **Settings → Realtime Voice → Call model**. Selecting **Realtime provider default** uses the previous provider and voice. The server controls availability. An unavailable Live default requires a new choice.
+
+Gemini Live 1 accepts speech and typed context. To ask a question about a saved image, choose a task model with image input and open **Call details → Send text or images**. Gemini Live Duplex 1 supports speaking and listening simultaneously. Give it instructions aloud. Both show the caller and assistant captions separately. **Call details** shows the full transcript, delegated tasks and approvals.
+
+When the server advertises camera sharing, choose **Share camera** during an active call. Choose the front or back camera when both are available and confirm camera access. The preview shows the latest frame sent. Use **Flip camera** on supported devices or **Stop sharing** to continue by voice. If camera access is denied, choose **Open Settings** to change it or **Dismiss** to continue without video. Muting the microphone leaves camera sharing unchanged.
+
+Each call starts with the camera off. Hiding the camera panel, opening call details, leaving the app, reconnecting or ending the call stops sharing. Restart it explicitly if needed. The app sends at most one JPEG per second through GAIA's control socket to the selected model. It skips frames under load and does not add them to the Media Library. Avoid sharing sensitive scenes. Descriptions of what the model sees may appear in the transcript.
+
 ## Activity in a regular call
 
 Ask “What changed since my last check?” or “How’s the launch checklist from yesterday’s chat going?” When choosing tools manually, select `get_briefing` for the latest updates and `find_work` for a specific assignment in the same destination. If several items match, name the one you mean. Fresh calls and chats exclude personal Activity tools.

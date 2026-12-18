@@ -175,7 +175,7 @@ struct LiveCallDetails: View {
         List {
             callRecording
             recordingFeedback
-            if active {
+            if active && session.state.textContext {
                 Section {
                     DisclosureGroup("Send text or images", isExpanded: $composerExpanded) {
                         TextField("Message, correction, or image question", text: $text, axis: .vertical)

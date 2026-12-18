@@ -45,10 +45,14 @@ extension VoiceModel {
     /// A refresh must never move an explicit choice to another provider.
     /// Keep the existing Realtime preference for mixed catalogs.
     static func selectedForCall(
-        in models: [VoiceModel], retaining id: String, provider: String, legacyModel: String?
+        in models: [VoiceModel], retaining id: String, provider: String, legacyModel: String?,
+        preferredLive: String = ""
     ) -> VoiceModel? {
         let usable = models.filter(\.canStartCall)
         if !id.isEmpty { return usable.first { $0.id == id } }
+        if !preferredLive.isEmpty {
+            return usable.first { $0.id == preferredLive && $0.isLive }
+        }
         let realtime = usable.filter { !$0.isLive }
         if let preferred = realtime.first(where: { $0.provider == provider && $0.providerModel == legacyModel }) {
             return preferred
@@ -110,6 +114,8 @@ struct LiveVoiceState: Sendable {
     var conversationId: String?
     var epoch = 0
     var generation = 0
+    var cameraAvailable = false
+    var textContext = true
     var muted = false
     var outputMuted = false
     var offeredInsight = false
@@ -153,6 +159,17 @@ extension LiveVoiceState {
         if next?.speaker == "user" { return nil }
         if caption.partial { return next?.speaker == "assistant" ? 250 : nil }
         return next?.speaker == "assistant" ? 0 : 350
+    }
+
+    /// With overlapping speech both speakers can have a partial line at once.
+    /// Replace the line as its revision advances, keeping the other speaker visible.
+    var rollingCaptions: [VoiceCaption] {
+        ["user", "assistant"].compactMap { speaker in
+            captions.last {
+                $0.speaker == speaker && $0.sessionId == sessionId && $0.epoch == epoch &&
+                !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+        }
     }
 
     var captionRows: [VoiceCaptionRow] {

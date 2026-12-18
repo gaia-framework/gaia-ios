@@ -28,6 +28,7 @@ struct InsightsView: View {
         }
         .privacySensitive()
         .navigationTitle("Insights")
+        .gaiaLibraryTitleDisplayMode()
         .navigationDestination(isPresented: $configuring) { InsightPreferencesView(services: services, scope: model.query.scope) }
         .navigationDestination(isPresented: $continuity) {
             InsightContinuityView(services: services, scope: model.query.scope, destination: model.destinationName)
@@ -36,7 +37,11 @@ struct InsightsView: View {
             InsightReviewView(services: services, kind: kind, scope: model.query.scope, destination: model.destinationName)
         }
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                if !needsSetup, model.status != nil || model.error != nil {
+                    Button("Sources and delivery", systemImage: "slider.horizontal.3") { configuring = true }
+                        .accessibilityIdentifier("insights.controls")
+                }
                 Menu {
                     Button("Check now", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
                         .disabled(!model.canRefresh)
@@ -44,6 +49,21 @@ struct InsightsView: View {
                         Task { await model.previewHistory() }
                     }
                     .disabled(!model.canReviewHistory)
+                    if model.mayOpenGoals || model.status?.reviewEnabled == true {
+                        Section("Explore") {
+                            if model.mayOpenGoals {
+                                Button("Goals, situations & learning", systemImage: "target") { continuity = true }
+                            }
+                            if model.status?.reviewEnabled == true {
+                                if model.mayOpenDetail {
+                                    Button(InsightReviewKind.catchUp.title, systemImage: "clock.arrow.circlepath") {
+                                        review = .catchUp
+                                    }
+                                }
+                                Button(InsightReviewKind.quiet.title, systemImage: "bell.slash") { review = .quiet }
+                            }
+                        }
+                    }
                     Button("Proactive Intelligence", systemImage: "gearshape") { configuring = true }
                 } label: { Label("Insight options", systemImage: "ellipsis.circle") }
                 .accessibilityIdentifier("insights.options")
@@ -55,20 +75,15 @@ struct InsightsView: View {
         }
         .onChange(of: phase) { if phase != .active { model.clear() } }
         .onChange(of: session.insightsRefreshID) { model.invalidate() }
-        .task(id: model.preferences?.revision) {
+        .task(id: model.preferences) {
             if phase == .active { await model.loadScopes() }
         }
         .task(id: Refresh(query: model.query, phase: phase, invalidation: session.insightsRefreshID)) {
             guard phase == .active else { return }
-            await model.load()
-            guard !Task.isCancelled else { return }
-            if let pending {
-                self.pending = nil
-                if model.mayOpenDetail { selected = pending }
-            }
+            await loadInbox()
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(60)) } catch { return }
-                if !model.loading && model.status?.available == true { await model.load() }
+                if !model.loading && model.status?.available == true { await loadInbox() }
             }
         }
     }
@@ -79,28 +94,41 @@ struct InsightsView: View {
         let invalidation: UUID
     }
 
+    private var needsSetup: Bool {
+        model.preferences?.enabled == false && model.status?.available == true
+    }
+
+    private func loadInbox() async {
+        await model.load()
+        guard !Task.isCancelled, phase == .active, !model.loading, model.error == nil,
+              model.mayOpenDetail, let pending else { return }
+        selected = pending
+        self.pending = nil
+    }
+
     private var inbox: some View {
         List {
             if phase == .active, model.isCurrent {
-                if model.preferences?.enabled == false && model.status?.available == true {
+                if needsSetup {
                     introduction
-                    if model.status?.reviewEnabled == true {
-                        reviewLink(.quiet, icon: "bell.slash")
-                    }
-                } else if model.status != nil || model.error != nil {
+                } else if model.preferences?.enabled == true {
                     controls
                 }
-                if model.reviewingHistory { ProgressView("Checking past commitments…") }
+                if model.reviewingHistory {
+                    ProgressView("Checking past commitments…")
+                } else if model.refreshing {
+                    ProgressView("Requesting a check…")
+                }
                 if let error = model.error {
                     Section {
-                        Text(error)
-                        Button("Try again") { Task { await model.load() } }
+                        Label(error, systemImage: "exclamationmark.circle")
+                        Button("Try again") { Task { await loadInbox() } }.disabled(model.loading)
                     }
-                } else if model.status?.available == false || model.status?.shadow == true {
-                    if model.status?.shadow == true {
+                } else if model.status?.available == false || model.status?.shadow == true || model.preferences?.shadow == true {
+                    if model.status?.shadow == true || model.preferences?.shadow == true {
                         Section {
                             Label("Preview only", systemImage: "eye.slash")
-                            Text(model.status?.serverShadow == false
+                            Text(model.status?.serverShadow == false || model.status?.shadow == false
                                  ? "GAIA checks your selected sources privately. Turn off Preview only in Sources and delivery to see your inbox, use actions and receive eligible alerts."
                                  : "Your server is evaluating Insights privately. The inbox, actions and alerts are unavailable.")
                                 .font(.subheadline).foregroundStyle(.secondary)
@@ -113,15 +141,19 @@ struct InsightsView: View {
                     if model.mayOpenDetail {
                         Section { rows }
                     }
-                } else if model.loading {
-                    ProgressView("Checking insights…")
+                } else {
+                    ProgressView("Checking insights…").frame(maxWidth: .infinity, minHeight: 88)
+                }
+                if model.mayOpenGoals || model.status?.reviewEnabled == true {
+                    explore
                 }
             }
         }
         .gaiaReadableListContent()
         .refreshable {
-            await model.load()
-            await model.loadScopes()
+            let previous = model.preferences
+            await loadInbox()
+            if previous == model.preferences { await model.loadScopes() }
         }
     }
 
@@ -151,28 +183,43 @@ struct InsightsView: View {
         }
     }
 
-    @ViewBuilder private var controls: some View {
-        Section {
-            DisclosureGroup {
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Menu {
                 scopePickers
-                Text("Switching inboxes doesn’t grant access. Choose projects and assistants in Sources and delivery.")
-                    .font(.footnote).foregroundStyle(.secondary)
             } label: {
-                Group {
-                    if typeSize.isAccessibilitySize {
-                        Text(model.destinationName).font(.subheadline)
-                    } else {
-                        Label(model.destinationName, systemImage: "person.crop.circle")
-                    }
+                HStack(spacing: 7) {
+                    Image(systemName: model.query.scope.projectId == nil ? "person.crop.circle" : "folder")
+                    Text(verbatim: model.destinationName).multilineTextAlignment(.leading)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption.weight(.semibold))
                 }
-                .foregroundStyle(.primary)
-                .accessibilityHint("Switch the project or assistant shown here")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Color.gaiaAccentBlue)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
             .accessibilityIdentifier("insights.scope")
-            destinationRow("Sources and delivery", icon: "slider.horizontal.3") { configuring = true }
-                .accessibilityIdentifier("insights.controls")
+            .accessibilityHint("Switch the project or assistant shown here")
+            if model.catalogUnavailable {
+                Text("Some destinations couldn’t load. Pull down to retry.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if model.mayOpenDetail {
+                if typeSize.isAccessibilitySize {
+                    tabPicker.pickerStyle(.menu)
+                } else {
+                    tabPicker.pickerStyle(.segmented)
+                }
+            }
+        }
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets())
+    }
+
+    private var explore: some View {
+        Section {
             if model.mayOpenGoals {
-                destinationRow("Goals, situations & learning", icon: "target") { continuity = true }
+                GaiaDisclosureButton("Goals, situations & learning", icon: "target") { continuity = true }
                     .accessibilityIdentifier("insights.continuity")
                     .accessibilityHint("Review progress, linked evidence, plans and feedback preferences")
             }
@@ -183,51 +230,35 @@ struct InsightsView: View {
                 reviewLink(.quiet, icon: "bell.slash")
             }
         } header: {
-            Text("Private inbox")
+            Text("Explore").foregroundStyle(Color.primary.opacity(0.72))
         } footer: {
-            Text(model.query.scope == .personal
-                 ? "You decide when to start a chat. Alerts, briefings and voice offers are optional."
-                 : "Details stay in this inbox. Project alerts are optional and hide details. Assistant updates stay here.")
-        }
-        if model.mayOpenDetail {
-            if typeSize.isAccessibilitySize {
-                tabPicker.pickerStyle(.menu)
-            } else {
-                tabPicker.pickerStyle(.segmented)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets())
+            if model.preferences?.enabled == true {
+                Label(model.query.scope == .personal
+                      ? "This inbox is private. Alerts, briefings and voice offers are optional."
+                      : "Switching inboxes doesn’t grant access. Manage access in Sources and delivery.",
+                      systemImage: "lock")
+                    .foregroundStyle(Color.primary.opacity(0.72))
             }
         }
     }
 
     private func reviewLink(_ kind: InsightReviewKind, icon: String) -> some View {
-        destinationRow(kind.title, icon: icon) { review = kind }
+        GaiaDisclosureButton(kind.title, icon: icon) { review = kind }
             .accessibilityIdentifier(kind == .quiet ? "insights.quiet" : "insights.catchUp")
     }
 
-    private func destinationRow(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Label {
-                    Text(title).foregroundStyle(.primary)
-                        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                } icon: {
-                    if !typeSize.isAccessibilitySize {
-                        Image(systemName: icon).foregroundStyle(.tint).accessibilityHidden(true)
-                    }
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary).accessibilityHidden(true)
-            }
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
+    @ViewBuilder private var scopePickers: some View {
+        Section("Project") {
+            projectPicker
         }
-        .buttonStyle(.plain)
-        .listRowInsets(EdgeInsets(top: 5, leading: 20, bottom: 5, trailing: 20))
+        Section("Assistant") {
+            assistantPicker
+        }
+        Divider()
+        Button("Sources and delivery", systemImage: "slider.horizontal.3") { configuring = true }
     }
 
-    @ViewBuilder private var scopePickers: some View {
+    private var projectPicker: some View {
         Picker("Project", selection: $model.query.scope.projectSelection) {
             Text("Personal").tag(String?.none)
             ForEach(model.projects) { Text($0.name).tag(Optional($0.id)) }
@@ -235,15 +266,15 @@ struct InsightsView: View {
                 Text("Selected project").tag(Optional(id))
             }
         }
+    }
+
+    private var assistantPicker: some View {
         Picker("Assistant", selection: $model.query.scope.assistantSelection) {
             Text("GAIA").tag(String?.none)
             ForEach(model.assistants) { Text($0.name).tag(Optional($0.id)) }
             if let id = model.query.scope.assistantId, !model.assistants.contains(where: { $0.id == id }) {
                 Text("Selected assistant").tag(Optional(id))
             }
-        }
-        if model.catalogUnavailable {
-            Text("Some destinations couldn’t load. Pull down to retry.").font(.footnote)
         }
     }
 
@@ -273,8 +304,8 @@ struct InsightsView: View {
 
     @ViewBuilder private var rows: some View {
         if model.items.isEmpty {
-            if model.loading {
-                ProgressView("Loading…")
+            if model.loading || model.historyClock == nil {
+                ProgressView("Loading…").frame(maxWidth: .infinity, minHeight: 130)
             } else {
                 emptyState.accessibilityIdentifier("insights.empty")
             }
@@ -288,18 +319,17 @@ struct InsightsView: View {
         }
     }
 
-    @ViewBuilder private var emptyState: some View {
+    private var emptyState: some View {
+        let message: (title: String, icon: String, detail: String)
         switch model.query.tab {
         case .inbox:
-            ContentUnavailableView("No updates yet", systemImage: "tray",
-                                   description: Text("Review your sources or pull down to refresh \(model.destinationName)."))
+            message = ("No updates yet", "tray", "Pull down to refresh or review your sources.")
         case .briefing:
-            ContentUnavailableView("No briefing yet", systemImage: "newspaper",
-                                   description: Text("Highlights from \(model.destinationName) appear here when available."))
+            message = ("No briefing yet", "newspaper", "Highlights from this inbox will appear here.")
         case .history:
-            ContentUnavailableView("No past updates", systemImage: "clock.arrow.circlepath",
-                                   description: Text("Review previous updates for \(model.destinationName) here."))
+            message = ("No past updates", "clock.arrow.circlepath", "Previous updates will appear here.")
         }
+        return GaiaListEmptyState(title: message.title, icon: message.icon, description: message.detail)
     }
 }
 
@@ -366,12 +396,22 @@ struct InsightRow: View {
                 }
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(Color.gaiaAccentBlue)
-                Text(item.title).font(.headline).foregroundStyle(.primary)
+                HStack(alignment: .firstTextBaseline) {
+                    Text(verbatim: item.title).font(.headline).foregroundStyle(.primary)
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.forward").font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary).accessibilityHidden(true)
+                }
                 if item.delivery?.protected == true {
                     Label("Deadline protected", systemImage: "bell.badge").font(.footnote)
                 }
-                Text(item.summary).lineLimit(typeSize.isAccessibilitySize ? nil : 3).foregroundStyle(.secondary)
-                Text(item.why).font(.subheadline).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                if !item.summary.isEmpty, item.summary != item.title {
+                    Text(verbatim: item.summary).lineLimit(typeSize.isAccessibilitySize ? nil : 3)
+                }
+                if !item.why.isEmpty, item.why != item.summary {
+                    Text(verbatim: item.why).font(.subheadline).foregroundStyle(.secondary)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                }
                 if let label = item.evidence.first?.label {
                     Label(label, systemImage: "doc.text").font(.footnote).foregroundStyle(.secondary)
                 }
@@ -386,6 +426,7 @@ struct InsightRow: View {
                 Text("\(item.confidence) · \(item.state.capitalized) · Checked \(InsightClock.display(item.verifiedAt))")
                     .font(.footnote).foregroundStyle(.secondary)
             }
+            .multilineTextAlignment(.leading)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())

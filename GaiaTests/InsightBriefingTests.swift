@@ -1,3 +1,4 @@
+import Combine
 import AVFoundation
 import GaiaSDK
 import XCTest
@@ -314,5 +315,249 @@ private final class BriefingTransport: URLProtocol, @unchecked Sendable {
                             cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(output.utf8))
         client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+final class InsightsLoadingTests: XCTestCase {
+    @MainActor
+    private func api(host: String = "gaia.example") -> InsightsClient {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [InboxTransport.self]
+        let client = GaiaClient(endpoint: URL(string: "https://\(host)/api/v1")!,
+                                session: URLSession(configuration: configuration)) { _ in "test" }
+        return client.insights
+    }
+
+    @MainActor
+    func testTabChangeClearsResultsButKeepsAuthorizedDestinations() async {
+        let model = InsightsViewModel(api: api(), scope: .personal)
+        await model.load()
+        await model.loadScopes()
+        XCTAssertNil(model.error)
+        XCTAssertEqual(model.items.map(\.id), ["first"])
+        XCTAssertEqual(model.next, "page2")
+        XCTAssertEqual(model.projects.map(\.name), ["Orchid"])
+        XCTAssertEqual(model.assistants.map(\.name), ["Research"])
+
+        model.query.tab = .history
+        XCTAssertTrue(model.items.isEmpty)
+        XCTAssertNil(model.next)
+        XCTAssertFalse(model.canReviewHistory)
+        XCTAssertFalse(model.canRefresh)
+        XCTAssertEqual(model.preferences?.revision, 1)
+        XCTAssertEqual(model.projects.map(\.id), ["p"])
+        await model.load()
+        XCTAssertEqual(model.items.map(\.id), ["history"])
+        XCTAssertTrue(model.canReviewHistory)
+    }
+
+    @MainActor
+    func testScopeChangeAndInvalidationNeverReusePrivateRows() async {
+        let model = InsightsViewModel(api: api(), scope: .personal)
+        await model.load()
+        await model.loadScopes()
+        await model.load(more: true)
+        XCTAssertEqual(model.items.map(\.id), ["first", "second"])
+        XCTAssertNil(model.next)
+
+        model.query.scope = .init(projectId: "p")
+        XCTAssertTrue(model.items.isEmpty)
+        XCTAssertEqual(model.destinationName, "Orchid · GAIA")
+        await model.load()
+        XCTAssertEqual(model.items.map(\.id), ["project"])
+        model.query.scope = .init(projectId: "ungranted")
+        await model.load()
+        XCTAssertFalse(model.mayOpenDetail)
+        XCTAssertTrue(model.items.isEmpty)
+        model.invalidate()
+        XCTAssertTrue(model.projects.isEmpty)
+        XCTAssertTrue(model.assistants.isEmpty)
+        XCTAssertNil(model.preferences)
+        XCTAssertNil(model.status)
+    }
+
+    @MainActor
+    func testDetailVerifiesReminderZoneAndWithdrawsOnRevokedAccess() async {
+        let model = InsightDetailModel(api: api(), id: "reminder", scope: .personal)
+        await model.load()
+        XCTAssertEqual(model.item?.id, "reminder")
+        XCTAssertEqual(model.reminderZone, TimeZone(identifier: "UTC"))
+        XCTAssertFalse(model.busy)
+
+        let revoked = InsightDetailModel(api: api(host: "revoked.example"), id: "reminder", scope: .personal)
+        await revoked.load()
+        XCTAssertNil(revoked.item)
+        XCTAssertNil(revoked.reminderZone)
+        XCTAssertNotNil(revoked.error)
+    }
+
+    @MainActor
+    func testPlanningWithdrawsMeetingWhenAccessIsLostOrItemIsNotPersonal() async {
+        let meeting = InsightDetailModel(api: api(), id: "meeting", scope: .personal)
+        await meeting.load()
+        XCTAssertEqual(meeting.plannableAppointment?.revision, 3)
+        meeting.invalidate()
+        XCTAssertNil(meeting.plannableAppointment)
+
+        let project = InsightDetailModel(api: api(host: "project.example"), id: "meeting", scope: .init(projectId: "p"))
+        await project.load()
+        XCTAssertEqual(project.item?.id, "meeting")
+        XCTAssertNil(project.plannableAppointment)
+    }
+
+    @MainActor
+    func testDelegationRequiresCurrentRemainingMilestones() async throws {
+        let model = InsightContinuityModel(api: api(host: "goals.example"), scope: .personal)
+        await model.load()
+        let goal = try XCTUnwrap(model.page?.goals.first)
+        XCTAssertTrue(model.allowsDelegation(of: goal))
+        let changed = try JSONDecoder().decode(InsightGoal.self, from: Data(#"""
+        {"id":"goal","title":"Launch","state":"active","matches":[],
+         "steps":[{"label":"Release","done":true,"detail":""}]}
+        """#.utf8))
+        XCTAssertFalse(model.allowsDelegation(of: changed))
+        model.clear()
+        XCTAssertFalse(model.allowsDelegation(of: goal))
+    }
+
+    @MainActor
+    func testFailedQuietComparisonRemainsRetryableAndEditingClearsNotice() async {
+        let model = InsightReviewModel(api: api(), scope: .personal, kind: .quiet)
+        await model.load()
+        model.draft?.dailyLimit = 1
+        XCTAssertTrue(model.canCompare)
+        await model.compare() // The fixture omits the requested preview.
+        XCTAssertNotNil(model.notice)
+        XCTAssertTrue(model.canCompare)
+        model.draft = model.saved
+        XCTAssertNil(model.notice)
+        XCTAssertFalse(model.canCompare)
+    }
+
+    @MainActor
+    func testPreferencesAreEditableBeforeDiagnosticsAppear() async {
+        let model = InsightPreferencesModel(api: api())
+        var formWasReady = false
+        let observer = model.$diagnostics.sink { report in
+            if report != nil { formWasReady = !model.busy && model.draft != nil && !model.sources.isEmpty }
+        }
+        defer { observer.cancel() }
+        await model.load()
+        XCTAssertTrue(formWasReady)
+        XCTAssertFalse(model.loadingDiagnostics)
+        XCTAssertEqual(model.sources.map(\.id), ["project:p", "project:ungranted", "assistant:a"])
+        XCTAssertEqual(model.diagnostics?.pending, 1)
+        XCTAssertNil(model.error)
+    }
+
+    @MainActor
+    func testMissingCatalogKeepsGrantsAndRetryPreservesUnsavedChanges() async {
+        let model = InsightPreferencesModel(api: api(host: "missing-catalog.example"))
+        await model.load()
+        XCTAssertTrue(model.sourcesUnavailable)
+        XCTAssertNil(model.error)
+        XCTAssertEqual(model.original?.sources, ["memory", "project:p", "assistant:a"])
+        model.draft?.dailyLimit = 2
+        await model.retrySources()
+        XCTAssertTrue(model.sourcesUnavailable)
+        XCTAssertFalse(model.loadingSources)
+        XCTAssertEqual(model.draft?.dailyLimit, 2)
+        XCTAssertEqual(model.draft?.sources, model.original?.sources)
+        model.clear()
+        XCTAssertFalse(model.sourcesUnavailable)
+    }
+
+    @MainActor
+    func testGoalsAreUsableBeforeLabelsArriveAndHideExpiredOrOutOfScopeLabels() async {
+        let model = InsightContinuityModel(api: api(), scope: .personal)
+        var pageWasReady = false
+        let observer = model.$titles.sink { labels in
+            if !labels.isEmpty { pageWasReady = !model.busy && model.page?.revision == 2 }
+        }
+        defer { observer.cancel() }
+        await model.load()
+        XCTAssertTrue(pageWasReady)
+        XCTAssertEqual(model.titles, ["first": "Check deadline"])
+    }
+}
+
+private final class InboxTransport: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let url = request.url else { return XCTFail("Missing URL") }
+        let output: String
+        switch url.lastPathComponent {
+        case "status":
+            output = #"""
+            {"available":true,"running":true,"shadow":false,"actionsEnabled":true,"timedReminders":true,"continuityEnabled":true,
+            "modelEnabled":false,"reviewEnabled":true,"serverTime":"2026-12-14T00:00:00Z"}
+            """#
+        case "preferences":
+            output = #"""
+            {"revision":1,"enabled":true,"paused":false,"level":"balanced","categories":["commitment"],
+            "sources":["memory","project:p","assistant:a"],"timeZone":"UTC","quietStart":"22:00","quietEnd":"08:00",
+            "dailyLimit":3,"voice":false,"personalize":false,"model":false,"investigate":false,"toast":false,"push":false}
+            """#
+        case "quiet":
+            output = #"{"eligible":0,"asOf":"2026-12-14T00:00:00Z","reasons":[]}"#
+        case "meeting":
+            output = card("meeting", project: url.host == "project.example", kind: "meeting")
+        case "continuity" where url.host == "goals.example":
+            output = #"""
+            {"revision":2,"rememberFeedback":false,"smartCatchUp":false,"backgroundInvestigations":false,
+            "reviewBehavior":false,"signals":[],"reflections":[],"groups":[],
+            "goals":[{"id":"goal","title":"Launch","state":"active","matches":[],
+                      "steps":[{"label":"Release","done":false,"detail":""}]}]}
+            """#
+        case "continuity":
+            output = #"""
+            {"revision":2,"rememberFeedback":false,"smartCatchUp":true,"backgroundInvestigations":false,
+            "reviewBehavior":false,"goals":[],"signals":[],"reflections":[],
+            "groups":[{"title":"Today","summary":"Updates","urgent":false,"itemIds":["first","project","expired"]}]}
+            """#
+        case "reminder":
+            output = card("reminder")
+        case "diagnostics":
+            output = #"{"pending":1,"staleLease":false,"modelRequests":0,"interruptions":0,"sources":[]}"#
+        case "sources" where url.host == "missing-catalog.example":
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        case "sources":
+            output = #"""
+            {"sources":[{"id":"project:p","kind":"project","label":"Orchid","description":""},
+            {"id":"project:p","kind":"project","label":"Duplicate","description":""},
+            {"id":"project:ungranted","kind":"project","label":"Not shared","description":""},
+            {"id":"assistant:a","kind":"assistant","label":"Research","description":""}]}
+            """#
+        case "insights":
+            let query = url.query ?? ""
+            XCTAssertFalse(query.contains("ungranted"))
+            let id = query.contains("history=true") ? "history" : query.contains("after=page2") ? "second" : "first"
+            var cards = [card(id), card("project", project: true)]
+            if !query.contains("history=true") { cards.append(card("expired")) }
+            output = #"{"items":[\#(cards.joined(separator: ","))],"nextCursor":"page2"}"#
+        default:
+            XCTFail("Unexpected request")
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let status = url.host == "revoked.example" && url.lastPathComponent == "preferences" ? 403 : 200
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!,
+                            cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(output.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    private func card(_ id: String, project: Bool = false, kind: String = "commitment") -> String {
+        let scope = project ? #""projectId":"p","# : ""
+        let expiry = id == "expired" ? "2026-12-13T00:00:00Z" : "2026-12-15T00:00:00Z"
+        return #"""
+        {\#(scope)"id":"\#(id)","revision":3,"title":"Check deadline","summary":"Tomorrow","why":"Deadline approaching",
+        "kind":"\#(kind)","classification":"verified","state":"active","urgent":false,"read":false,
+        "createdAt":"2026-12-14T00:00:00Z","verifiedAt":"2026-12-14T00:00:00Z",
+        "expiresAt":"\#(expiry)","actions":["create_reminder"],"evidence":[]}
+        """#
     }
 }

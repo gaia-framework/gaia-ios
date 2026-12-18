@@ -109,17 +109,20 @@ struct ActivityPlanningSheet: View {
         }
     }
 
-    var body: some View {
-        NavigationStack {
+    @ScaledMetric(relativeTo: .body) private var linesHeight: CGFloat = 100
+
+    private var planningForm: some View {
+        ScrollViewReader { proxy in
             Form {
                 if phase == .active, model.current, let state = model.state {
                     Section {
                         Label(destination, systemImage: "person.crop.circle")
                             .font(.subheadline).foregroundStyle(.secondary)
-                        if model.busy { ProgressView("Checking activity…") }
+                            .id("planning.destination")
                         if let issue = model.issue {
                             Label(issue, systemImage: "exclamationmark.triangle")
                             Button("Refresh") { Task { await model.load() } }
+                                .disabled(model.busy)
                         } else if let notice {
                             Label(notice.rawValue, systemImage: notice == .stale ? "arrow.clockwise.circle" : "checkmark.circle")
                                 .foregroundStyle(.secondary)
@@ -151,13 +154,38 @@ struct ActivityPlanningSheet: View {
                 }
             }
             .id(page)
+            .onChange(of: notice) {
+                guard phase == .active, let notice else { return }
+                // Keep the draft in view when adding a check. Saved settings and stale
+                // decisions need visible feedback even at the bottom of a long form.
+                if notice != .added {
+                    proxy.scrollTo("planning.destination", anchor: .top)
+                }
+                AccessibilityNotification.Announcement(notice.rawValue).post()
+            }
+            .onChange(of: model.issue) {
+                guard phase == .active, model.current, let issue = model.issue else { return }
+                editing = nil
+                proxy.scrollTo("planning.destination", anchor: .top)
+                AccessibilityNotification.Announcement(issue).post()
+            }
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            planningForm
             .gaiaReadableListContent()
             .scrollDismissesKeyboard(.interactively)
             .privacySensitive()
             .navigationTitle(page.rawValue)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if editing != nil {
+                if model.busy {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        ProgressView().controlSize(.small).accessibilityLabel("Checking activity…")
+                    }
+                } else if editing != nil {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Hide keyboard", systemImage: "keyboard.chevron.compact.down") { editing = nil }
                             .accessibilityIdentifier("activity.planning.dismissKeyboard")
@@ -194,9 +222,6 @@ struct ActivityPlanningSheet: View {
                     decision = nil
                     notice = .stale
                 }
-            }
-            .onChange(of: notice) {
-                if let notice { AccessibilityNotification.Announcement(notice.rawValue).post() }
             }
             .onChange(of: alerts) { notice = nil }
             .onChange(of: planning) { notice = nil }
@@ -292,7 +317,8 @@ struct ActivityPlanningSheet: View {
                 .focused($editing, equals: .lines)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
-                .frame(minHeight: 100)
+                .scrollContentBackground(.hidden)
+                .frame(minHeight: min(linesHeight, 220))
                 .accessibilityLabel(prompt)
                 .accessibilityIdentifier("activity.planning.lines")
         }
@@ -323,7 +349,7 @@ struct ActivityPlanningSheet: View {
             } else {
                 dependencyHelp
             }
-            if let issue { Text(issue).foregroundStyle(.secondary) }
+            if let issue { Label(issue, systemImage: "info.circle").font(.subheadline) }
             if ongoing {
                 Button("Save objective") {
                     send(.objective(title: name, milestones: steps, targetAt: deadline ? target : nil,
@@ -338,7 +364,7 @@ struct ActivityPlanningSheet: View {
             }
         } footer: {
             Text(ongoing
-                 ? "Track up to 50 milestones across assignments. Each assignment has its own review and expiry."
+                 ? "Add 1 to 50 milestones to track across assignments. Each assignment has its own review and expiry."
                  : "GAIA prepares an editable draft. You’ll decide whether to start it in Activity.")
         }
     }
@@ -375,7 +401,11 @@ struct ActivityPlanningSheet: View {
             Section {
                 stepEditor("Edit steps, one per line")
                 dependencyHelp
-                if let issue { Text(issue).foregroundStyle(.secondary) }
+                if let issue {
+                    Label(issue, systemImage: "info.circle").font(.subheadline)
+                } else if name.isEmpty || steps.isEmpty {
+                    Text("Enter a plan title and at least one step to continue.").font(.subheadline)
+                }
                 let permitted = access?.permissions.contains(draft.permission) == true
                 if !permitted { Text("This permission is unavailable. Check Activity controls before continuing.") }
                 Button("Create proposal for review") {
@@ -428,7 +458,7 @@ struct ActivityPlanningSheet: View {
             ForEach(Array(value.steps.enumerated()), id: \.offset) { index, step in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: "\(index + 1). " + step.readableLabel)
-                    Text(verbatim: step.status.capitalized).font(.footnote).foregroundStyle(.secondary)
+                    Text(verbatim: ActivityItem.displayStatus(step.status)).font(.footnote).foregroundStyle(.secondary)
                 }
             }
         } header: { Text("Original assignment") }
@@ -501,6 +531,7 @@ private extension ActivityPlanningSheet {
                 DisclosureGroup("Milestones") {
                     ForEach(Array(goal.milestones.enumerated()), id: \.offset) { index, value in
                         Label(value, systemImage: index < goal.completed ? "checkmark.circle.fill" : "circle")
+                            .accessibilityValue(index < goal.completed ? "Completed" : "Pending")
                     }
                 }
                 if !goal.assignmentIds.isEmpty {

@@ -21,6 +21,11 @@ struct InsightDetailView: View {
         _model = StateObject(wrappedValue: .init(api: services.insights, id: id, scope: scope))
     }
 
+    private struct Refresh: Equatable {
+        let items: UUID
+        let policy: UUID
+    }
+
     var body: some View {
         List {
             if phase == .active, model.isCurrent {
@@ -57,20 +62,24 @@ struct InsightDetailView: View {
                     controls(item)
                     activity(item)
                 }
-                if model.busy { ProgressView("Verifying…") }
+                if model.busy && model.item == nil {
+                    ProgressView("Verifying…").frame(maxWidth: .infinity, minHeight: 88)
+                }
             }
         }
         .gaiaReadableListContent()
         .privacySensitive()
         .task(id: phase) {
-            guard phase == .active else { model.invalidate(); return }
+            guard phase == .active else { withdraw(); return }
             await model.load()
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(30)) } catch { return }
                 if !model.busy { await model.load() }
             }
         }
-        .onChange(of: session.insightsRefreshID) {
+        .onChange(of: Refresh(items: session.insightsRefreshID, policy: session.insightPolicyRefreshID)) { old, new in
+            // Consent and content changes can arrive together. Withdraw first, then verify once.
+            if old.policy != new.policy { withdraw() }
             guard phase == .active else { return }
             // A change event can arrive before the POST receipt on this same device.
             if model.busy { refreshQueued = true; return }
@@ -82,20 +91,21 @@ struct InsightDetailView: View {
                 Task { await model.load() }
             }
         }
-        .onChange(of: session.insightPolicyRefreshID) {
-            // Withdraw private content immediately, including a review sheet already on screen.
-            model.invalidate()
-        }
         .refreshable { if !model.busy { await model.load() } }
         .navigationDestination(item: $submittedChat) { chat in
             ProjectChatDestination(services: services, chatID: chat.id, authority: model.authority,
                                    pendingRunID: chat.runId)
         }
-        .task(id: model.item?.kind) {
-            if model.item?.kind == "meeting" { access = try? await services.activity.capabilities() }
+        .onChange(of: model.plannableAppointment?.revision) { appointment = nil }
+        .task(id: model.plannableAppointment?.revision) {
+            access = nil
+            guard let revision = model.plannableAppointment?.revision else { return }
+            let result = try? await services.activity.capabilities()
+            guard !Task.isCancelled, phase == .active, model.plannableAppointment?.revision == revision else { return }
+            access = result
         }
         .sheet(item: $appointment) { value in
-            if model.isCurrent, let access {
+            if model.plannableAppointment?.revision == value.revision, let access {
                 NavigationStack {
                     DelegationEditor(services: services, capabilities: access, scope: .personal, sources: [],
                                      destination: "Personal", appointment: value) { id in
@@ -188,6 +198,14 @@ struct InsightDetailView: View {
         }
     }
 
+    private func withdraw() {
+        refreshQueued = false
+        appointment = nil
+        access = nil
+        muting = false
+        model.invalidate()
+    }
+
     @ViewBuilder private func explanation(_ item: Insight) -> some View {
         Section(item.kindLabel) {
             if let label = item.highlightedPriority {
@@ -195,8 +213,15 @@ struct InsightDetailView: View {
             } else if let priority = item.priority {
                 LabeledContent("Priority", value: priority.capitalized)
             }
-            Text(item.title).font(.title3.bold()).accessibilityIdentifier("insights.detail.title")
-            Text(item.summary)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(verbatim: item.title).font(.title3.bold())
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("insights.detail.title")
+                if !item.summary.isEmpty && item.summary != item.title {
+                    Text(verbatim: item.summary).textSelection(.enabled)
+                }
+            }
+            .padding(.vertical, 4)
             if item.state == "active" {
                 Button {
                     Task { await model.prepareDiscussion(model: settings.selectedModel) }
@@ -207,9 +232,8 @@ struct InsightDetailView: View {
                 .accessibilityHint("Review an editable message. A new chat is created only if you send.")
                 .disabled(model.busy)
             }
-            if item.kind == "meeting", item.classification == "verified", item.state == "active",
-               item.assistantId == nil, item.projectId == nil, access?.permissions.isEmpty == false {
-                Button("Plan around this appointment", systemImage: "calendar.badge.clock") { appointment = item }
+            if let meeting = model.plannableAppointment, access?.permissions.isEmpty == false {
+                Button("Plan around this appointment", systemImage: "calendar.badge.clock") { appointment = meeting }
                     .accessibilityIdentifier("activity.appointment")
                     .disabled(model.busy)
             }
@@ -452,6 +476,8 @@ private struct InsightDiscussionEditor: View {
     let sent: (CreateRunResponse) -> Void
     @State private var message: String
     @State private var confirmed = false
+    @FocusState private var editing: Bool
+    @ScaledMetric(relativeTo: .body) private var messageHeight: CGFloat = 176
     @State private var submission: Task<Void, Never>?
 
     init(review: InsightDiscussion, model: InsightDetailModel, sent: @escaping (CreateRunResponse) -> Void) {
@@ -467,13 +493,15 @@ private struct InsightDiscussionEditor: View {
                 if phase == .active && model.isCurrent && model.discussion?.id == review.id {
                     Section {
                         Label(review.destination, systemImage: "person.crop.circle").font(.headline)
-                        LabeledContent("Model", value: review.model)
+                        GaiaDetailLabel(title: "Model", value: review.model)
                     } footer: {
                         Text("Send shares the message below with this model in a new regular chat. Your existing chats and drafts stay unchanged.")
                     }
                     Section("Review your message") {
                         TextEditor(text: $message)
-                            .frame(minHeight: 176)
+                            .scrollContentBackground(.hidden)
+                            .frame(minHeight: min(messageHeight, 260))
+                            .focused($editing)
                             .accessibilityLabel("Message to GAIA")
                             .accessibilityIdentifier("insights.discussion.message")
                     }
@@ -486,16 +514,22 @@ private struct InsightDiscussionEditor: View {
                 }
             }
             .gaiaReadableListContent()
+            .scrollDismissesKeyboard(.interactively)
             .disabled(submission != nil)
             .navigationTitle("Discuss with GAIA")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { editing = false }
+                }
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { model.discussion = nil }.disabled(submission != nil)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(submission == nil ? "Send" : "Sending…") {
                         guard submission == nil, confirmed, phase == .active else { return }
+                        editing = false
                         submission = Task {
                             let result = await model.submitDiscussion(review, message: message, confirmed: confirmed,
                                                                       streaming: settings.providerStreamingEnabled)

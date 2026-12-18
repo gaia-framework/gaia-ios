@@ -22,6 +22,11 @@ struct ActivityHandoffView: View {
     }
     private var code: String { entry.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    private var progressLabel: String {
+        if assignment == nil { return "Opening assignment…" }
+        return ticket == nil ? "Creating code…" : "Revoking code…"
+    }
+
     var body: some View {
         Form {
             if current {
@@ -35,12 +40,14 @@ struct ActivityHandoffView: View {
                         if let ticket, let expiry {
                             Text(verbatim: ticket.code)
                                 .font(.title.monospaced().bold())
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: .infinity)
                                 .accessibilityLabel(ticket.code.map(String.init).joined(separator: " "))
                                 .accessibilityIdentifier("activity.handoff.code")
-                            HStack {
-                                Text("Expires in")
+                            LabeledContent("Expires in") {
                                 Text(timerInterval: min(Date(), expiry)...expiry, countsDown: true)
                                     .monospacedDigit()
+                                    .multilineTextAlignment(.trailing)
                             }
                             Button("Revoke code", role: .destructive) { Task { await revoke(ticket) } }
                                 .accessibilityIdentifier("activity.revoke")
@@ -57,6 +64,7 @@ struct ActivityHandoffView: View {
                             .font(.body.monospaced())
                             .textInputAutocapitalization(.characters)
                             .autocorrectionDisabled()
+                            .submitLabel(.done)
                             .accessibilityIdentifier("activity.code")
                         Button("Open assignment") { Task { await claim() } }
                             .disabled(!(6...80).contains(code.utf8.count))
@@ -65,10 +73,11 @@ struct ActivityHandoffView: View {
                         Text("Use the code on your other device. Opening the assignment does not start or approve any work.")
                     }
                 }
-                if busy { ProgressView() }
+                if busy { ProgressView(progressLabel) }
             }
         }
         .privacySensitive()
+        .scrollDismissesKeyboard(.interactively)
         .gaiaReadableListContent()
         .disabled(busy)
         .interactiveDismissDisabled(busy)

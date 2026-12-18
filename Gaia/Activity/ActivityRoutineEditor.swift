@@ -116,13 +116,14 @@ private struct ActivityRoutineTime: View {
 struct ActivityRoutineEditor: View {
     @Bindable var draft: ActivityRoutineDraft
     let clock: InsightClock?
-    @FocusState private var focused: String?
+    private enum Field: Hashable { case name, parameter(String) }
+    @FocusState private var focused: Field?
 
     var body: some View {
         Section {
             if draft.editing {
                 TextField("Routine name", text: $draft.title)
-                    .focused($focused, equals: "name")
+                    .focused($focused, equals: .name)
                     .submitLabel(.done)
                     .onSubmit { focused = nil }
                     .accessibilityIdentifier("activity.routine.name")
@@ -155,7 +156,7 @@ struct ActivityRoutineEditor: View {
                             set: { draft.values[field.key] = $0 }
                         )
                         TextField(Self.placeholder(for: field.kind), text: value)
-                            .focused($focused, equals: field.key)
+                            .focused($focused, equals: .parameter(field.key))
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .submitLabel(.done)

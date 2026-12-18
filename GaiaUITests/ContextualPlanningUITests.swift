@@ -110,6 +110,53 @@ final class ContextualPlanningUITests: XCTestCase {
         XCTAssertEqual(server.posts, ["/me/insights/planning/next", "/me/insights/planning/scenario"])
     }
 
+    func testRetryRestoresActivityAndPlanningWithoutStartingWork() throws {
+        let server = try ContextServer(failFirstActivity: true)
+        defer { app.terminate(); server.stop() }
+        try launch(server, activity: true)
+        let retry = element("activity.retry")
+        XCTAssertTrue(retry.waitForExistence(timeout: 8))
+        retry.tap()
+        let assignment = element("activity.assignment")
+        XCTAssertTrue(assignment.waitForExistence(timeout: 6))
+        XCTAssertTrue(assignment.label.contains("Review release notes"))
+        let plan = element("activity.reviewDraft")
+        reveal(plan)
+        capture("Activity after retry")
+        XCTAssertFalse(retry.exists)
+        tap(element("activity.plan"))
+        XCTAssertTrue(element("activity.planning.lines").waitForExistence(timeout: 4))
+        tap(element("activity.planning.done"))
+        reveal(element("activity.routines"))
+        XCTAssertTrue(server.posts.isEmpty)
+    }
+
+    func testPendingFreezeKeepsHistoryShortcutsFromLosingAnUnconfirmedChange() throws {
+        let server = try ContextServer(delayPolicyFailure: true)
+        defer { app.terminate(); server.stop() }
+        try launch(server, activity: true)
+        let tabs = app.segmentedControls.firstMatch
+        XCTAssertTrue(tabs.waitForExistence(timeout: 6))
+        XCTAssertTrue(element("activity.reviewDraft").waitForExistence(timeout: 6))
+        tap(element("activity.options"))
+        tap(app.buttons["Freeze changes"].firstMatch)
+        let sent = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            server.posts == ["/me/delegations/policy"]
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [sent], timeout: 6), .completed)
+        XCTAssertFalse(tabs.isEnabled)
+        let shortcut = element("activity.recentWork")
+        for _ in 0..<5 where !shortcut.exists { app.swipeUp() }
+        XCTAssertTrue(shortcut.exists)
+        XCTAssertFalse(shortcut.isEnabled)
+
+        server.rejectPolicyChange()
+        XCTAssertTrue(element("activity.retry").waitForExistence(timeout: 6))
+        XCTAssertTrue(tabs.isEnabled)
+        XCTAssertTrue(tabs.buttons["Now"].firstMatch.isSelected)
+        XCTAssertEqual(server.posts, ["/me/delegations/policy"])
+    }
+
     func testReviewEvidenceAndAddReadCheckWithoutCreatingAProposal() throws {
         let server = try ContextServer()
         defer { app.terminate(); server.stop() }
@@ -159,7 +206,15 @@ private final class ContextServer: @unchecked Sendable {
     private var writes = [String]()
     var posts: [String] { lock.withLock { writes } }
 
-    init() throws {
+    private let failFirstActivity: Bool
+    private var receivedActivity = false
+
+    private let delayPolicyFailure: Bool
+    private var pendingPolicy: NWConnection?
+
+    init(failFirstActivity: Bool = false, delayPolicyFailure: Bool = false) throws {
+        self.failFirstActivity = failFirstActivity
+        self.delayPolicyFailure = delayPolicyFailure
         let options = NWParameters.tcp
         options.requiredInterfaceType = .loopback
         listener = try NWListener(using: options, on: .any)
@@ -179,7 +234,27 @@ private final class ContextServer: @unchecked Sendable {
         return port.rawValue
     }
 
-    func stop() { listener.cancel() }
+    func stop() {
+        listener.cancel()
+        queue.async {
+            self.pendingPolicy?.cancel()
+            self.pendingPolicy = nil
+        }
+    }
+
+    // Hold only the synthetic policy response. Other fixture reads can still complete.
+    func rejectPolicyChange() {
+        queue.async {
+            guard let connection = self.pendingPolicy else { return }
+            self.pendingPolicy = nil
+            self.reply(connection, status: "409 Conflict", json: "{}")
+        }
+    }
+
+    private func reply(_ connection: NWConnection, status: String, json: String) {
+        let packet = "HTTP/1.1 \(status)\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: \(json.utf8.count)\r\n\r\n" + json
+        connection.send(content: Data(packet.utf8), completion: .contentProcessed { _ in connection.cancel() })
+    }
 
     private func receive(_ connection: NWConnection, _ buffer: Data) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { [weak self] bytes, _, _, error in
@@ -205,11 +280,12 @@ private final class ContextServer: @unchecked Sendable {
                     }
                 }
             }
+            if delayPolicyFailure && path == "/me/delegations/policy" {
+                pendingPolicy = connection
+                return
+            }
             let body = response(path.removingPercentEncoding ?? path)
-            let status = body == nil ? "404 Not Found" : "200 OK"
-            let json = body ?? "{}"
-            let packet = "HTTP/1.1 \(status)\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: \(json.utf8.count)\r\n\r\n" + json
-            connection.send(content: Data(packet.utf8), completion: .contentProcessed { _ in connection.cancel() })
+            reply(connection, status: body == nil ? "404 Not Found" : "200 OK", json: body ?? "{}")
         }
     }
 
@@ -263,7 +339,18 @@ private final class ContextServer: @unchecked Sendable {
              "proposed":{"status":"at_risk","summary":"Only 30 minutes remain for testing.","milestones":[],"facts":[],"risks":[],"next":"","evidenceIds":["\#(assignment)"]},
              "limitations":["The build finish time is an estimate."]}
             """#
+        case "/me/delegations/capabilities" where delayPolicyFailure:
+            return #"{"enabled":true,"mode":"execute","context":true,"maxSteps":16,"policyRevision":1,"frozen":false}"#
         case "/me/delegations/capabilities": return #"{"enabled":true,"mode":"prepare","context":true,"maxSteps":16}"#
+        case "/me/activity" where failFirstActivity:
+            // The loopback server handles responses serially. The first read fails, then a decision is available.
+            if !receivedActivity { receivedActivity = true; return nil }
+            return #"""
+            {"items":[{"id":"\#(assignment)","source":"delegation","sourceId":"\#(assignment)",
+              "title":"Review release notes","status":"proposed","needsYou":true,"done":1,"total":3,
+              "actions":[],"detail":"Check the draft before publishing.","updatedAt":"\#(now)","revision":1}],
+             "asOf":"\#(now)","needsYou":1,"active":1,"partial":[]}
+            """#
         case "/me/activity": return #"{"items":[],"asOf":"\#(now)","needsYou":0,"active":0,"partial":[]}"#
         case "/assistants": return #"{"assistants":[]}"#
         case "/projects": return "[]"

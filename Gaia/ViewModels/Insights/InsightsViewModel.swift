@@ -73,7 +73,9 @@ final class InsightsViewModel: ObservableObject {
 
     @Published var query: Query {
         didSet {
-            if query != oldValue { invalidate() }
+            guard query != oldValue else { return }
+            // The owner's destinations are independent of the tab or selected scope.
+            if isCurrent { resetResults() } else { invalidate() }
         }
     }
 
@@ -93,11 +95,17 @@ final class InsightsViewModel: ObservableObject {
     private(set) var historyClock: InsightClock?
     private let authority = OAuthCredentialState.shared.currentAuthority
     private let profile = ServerProfile.current
-    private let services: ServiceBundle
+    private let api: InsightsClient
     private var generation = UUID()
+    private var catalogGeneration = UUID()
+    private var refreshGeneration = UUID()
 
-    init(services: ServiceBundle, scope: InsightScope, briefing: Bool = false) {
-        self.services = services
+    convenience init(services: ServiceBundle, scope: InsightScope, briefing: Bool = false) {
+        self.init(api: services.insights, scope: scope, briefing: briefing)
+    }
+
+    init(api: InsightsClient, scope: InsightScope, briefing: Bool = false) {
+        self.api = api
         query = Query(scope: scope, tab: briefing ? .briefing : .inbox)
     }
 
@@ -110,7 +118,7 @@ final class InsightsViewModel: ObservableObject {
 
     var mayOpenDetail: Bool {
         isCurrent && scopeGranted && status?.available == true && status?.shadow == false && preferences?.enabled == true &&
-            preferences?.paused == false && preferences?.sources.isEmpty == false
+            preferences?.paused == false && preferences?.shadow != true && preferences?.sources.isEmpty == false
     }
 
     var mayOpenGoals: Bool {
@@ -123,15 +131,13 @@ final class InsightsViewModel: ObservableObject {
     }
 
     var canRefresh: Bool {
-        mayOpenDetail && status?.running == true && !refreshing
+        mayOpenDetail && status?.running == true && historyClock != nil && !loading && !reviewingHistory && !refreshing
     }
 
     var canReviewHistory: Bool {
-        guard let preferences, preferences.enabled, !preferences.paused, !loading, !reviewingHistory,
-              status?.available == true, status?.shadow == false,
-              preferences.categories.contains("commitment"),
-              preferences.sources.contains("memory") || preferences.sources.contains("learned") else { return false }
-        return scopeGranted
+        guard mayOpenDetail, let preferences, historyClock != nil, !loading, !reviewingHistory, !refreshing,
+              preferences.categories.contains("commitment") else { return false }
+        return preferences.sources.contains("memory") || preferences.sources.contains("learned")
     }
 
     func previewHistory() async {
@@ -141,7 +147,7 @@ final class InsightsViewModel: ObservableObject {
         notice = nil
         defer { if generation == token { reviewingHistory = false } }
         do {
-            let preview = try await services.insights.previewHistory(revision: preferences.revision, scope: query.scope)
+            let preview = try await api.previewHistory(revision: preferences.revision, scope: query.scope)
             guard accepts(token) else { return }
             guard historyClock?.isCurrent(preview.expiresAt) == true else { throw NetworkError.invalidResponse }
             if preview.items.isEmpty {
@@ -167,7 +173,7 @@ final class InsightsViewModel: ObservableObject {
         historyPreview = nil
         defer { if generation == token { reviewingHistory = false } }
         do {
-            let count = try await services.insights.importHistory(preview, selected: selected)
+            let count = try await api.importHistory(preview, selected: selected)
             guard accepts(token) else { return }
             notice = "Added to this inbox: \(count)."
             reviewingHistory = false
@@ -178,16 +184,27 @@ final class InsightsViewModel: ObservableObject {
     }
 
     func invalidate() {
-        generation = UUID()
+        resetResults()
+        resetCatalog()
+        preferences = nil
+        status = nil
+    }
+
+    private func resetCatalog() {
+        catalogGeneration = UUID()
         projects = []
         assistants = []
+        catalogUnavailable = false
+    }
+
+    private func resetResults() {
+        generation = UUID()
+        refreshGeneration = UUID()
         historyPreview = nil
         historyClock = nil
         reviewingHistory = false
         items.removeAll()
         next = nil
-        preferences = nil
-        status = nil
         notice = nil
         error = nil
         loading = false
@@ -199,51 +216,58 @@ final class InsightsViewModel: ObservableObject {
     }
 
     func loadScopes() async {
-        projects = []
-        assistants = []
-        catalogUnavailable = false
-        guard isCurrent, let settings = preferences, settings.enabled, !settings.paused,
-              settings.sources.contains(where: { $0.hasPrefix("project:") || $0.hasPrefix("assistant:") }) else { return }
-        let catalog = try? await services.insights.destinations(for: settings)
-        guard isCurrent, !Task.isCancelled, settings.revision == preferences?.revision else { return }
-        catalogUnavailable = catalog == nil
-        for source in catalog ?? [] {
-            let entry = Destination(id: String(source.id.dropFirst(source.kind.count + 1)), name: source.label)
-            if source.kind == "project" { projects.append(entry) }
-            else { assistants.append(entry) }
+        guard !Task.isCancelled else { return }
+        guard isCurrent, let settings = preferences, settings.enabled, !settings.paused, settings.shadow != true,
+              settings.sources.contains(where: { $0.hasPrefix("project:") || $0.hasPrefix("assistant:") }) else {
+            resetCatalog()
+            return
         }
+        // A pull-to-refresh and a policy update can both request the same catalog.
+        let token = UUID()
+        catalogGeneration = token
+        let catalog = try? await api.destinations(for: settings)
+        guard isCurrent, !Task.isCancelled, catalogGeneration == token, settings == preferences else { return }
+        var seen = Set<String>()
+        var newProjects = [Destination]()
+        var newAssistants = [Destination]()
+        for source in catalog ?? [] where seen.insert(source.id).inserted {
+            let entry = Destination(id: String(source.id.dropFirst(source.kind.count + 1)), name: source.label)
+            if source.kind == "project" { newProjects.append(entry) }
+            else { newAssistants.append(entry) }
+        }
+        projects = newProjects
+        assistants = newAssistants
+        catalogUnavailable = catalog == nil
     }
 
     func load(more: Bool = false) async {
         guard isCurrent else { clear(); return }
-        guard !reviewingHistory else { return }
+        guard !Task.isCancelled, !reviewingHistory, !more || (!loading && next != nil) else { return }
         let token = UUID()
         generation = token
         loading = true
         defer { if generation == token { loading = false } }
         do {
-            let api = services.insights
             let health = try await api.status()
             guard accepts(token) else { return }
-            status = health
-            historyClock = try InsightClock(serverTime: health.serverTime)
+            let clock = try InsightClock(serverTime: health.serverTime)
             guard health.available, !health.shadow else {
-                historyPreview = nil
-                preferences = nil
-                items.removeAll()
-                next = nil
-                error = nil
+                invalidate()
+                status = health
                 return
             }
             let prefs = try await api.preferences()
             guard accepts(token) else { return }
-            if prefs.revision != preferences?.revision {
+            if prefs != preferences {
+                resetCatalog()
                 historyPreview = nil
                 items.removeAll()
                 next = nil
             }
+            status = health
+            historyClock = clock
             preferences = prefs
-            guard prefs.enabled && !prefs.paused && !prefs.sources.isEmpty && scopeGranted else {
+            guard mayOpenDetail else {
                 items.removeAll()
                 next = nil
                 error = nil
@@ -252,7 +276,6 @@ final class InsightsViewModel: ObservableObject {
             let cursor = more ? next : nil
             let page = try await api.list(query.tab, scope: query.scope, after: cursor)
             guard accepts(token) else { return }
-            let clock = try InsightClock(serverTime: health.serverTime)
             var seen = Set<String>()
             let entries = (cursor == nil ? [] : items) + page.items
             items = entries.filter {
@@ -272,16 +295,18 @@ final class InsightsViewModel: ObservableObject {
 
     func refresh() async {
         guard canRefresh, isCurrent else { return }
-        let current = query
+        let token = UUID()
+        refreshGeneration = token
         refreshing = true
-        defer { refreshing = false }
+        defer { if refreshGeneration == token { refreshing = false } }
         do {
-            let count = try await services.insights.refresh(scope: query.scope)
-            guard current == query, isCurrent, !Task.isCancelled else { return }
+            let count = try await api.refresh(scope: query.scope)
+            guard refreshGeneration == token, isCurrent, !Task.isCancelled else { return }
             notice = count == 0 ? "No new checks were queued." : "Checking your selected sources in the background."
             await load()
         } catch {
-            if current == query && isCurrent { notice = "Couldn’t request a new check. Try again later." }
+            guard refreshGeneration == token, isCurrent, !Task.isCancelled else { return }
+            notice = "Couldn’t request a new check. Try again later."
         }
     }
 

@@ -14,23 +14,40 @@ struct ActivityDiscussionView: View {
     @State private var consent = false
     @State private var issue: String?
     @State private var sending = false
+    @State private var refresh = UUID()
+    @State private var unconfirmed = false
+    @FocusState private var editing: Bool
+    @ScaledMetric(relativeTo: .body) private var questionHeight: CGFloat = 112
 
     var body: some View {
         NavigationStack {
             Form {
                 if phase == .active {
                     if let issue {
-                        Label(issue, systemImage: "exclamationmark.triangle")
+                        Section {
+                            Label(issue, systemImage: "exclamationmark.triangle")
+                            if !unconfirmed {
+                                Button("Try again", systemImage: "arrow.clockwise") { refresh = UUID() }
+                            }
+                        }
+                        if unconfirmed {
+                            Section("Question") {
+                                Text(verbatim: question).textSelection(.enabled)
+                            }
+                        }
                     } else if let review {
                         Section("Using this assignment · one turn") {
                             Text(verbatim: assignment.objective).font(.headline)
                             Text(verbatim: review.reference).font(.footnote).foregroundStyle(.secondary)
-                            LabeledContent("Destination", value: destination)
-                            LabeledContent("Model", value: review.model)
+                            GaiaDetailLabel(title: "Destination", value: destination)
+                            GaiaDetailLabel(title: "Model", value: review.model)
                             Button("Remove reference and cancel", role: .cancel) { dismiss() }
                         }
                         Section("Question") {
-                            TextEditor(text: $question).frame(minHeight: 112)
+                            TextEditor(text: $question)
+                                .scrollContentBackground(.hidden)
+                                .frame(minHeight: min(questionHeight, 220))
+                                .focused($editing)
                                 .accessibilityLabel("Question for GAIA")
                         }
                         Section {
@@ -44,11 +61,17 @@ struct ActivityDiscussionView: View {
                 }
             }
             .privacySensitive()
+            .gaiaReadableListContent()
+            .scrollDismissesKeyboard(.interactively)
             .disabled(sending)
             .interactiveDismissDisabled(sending)
             .navigationTitle("Discuss with GAIA")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { editing = false }
+                }
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(sending) }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(sending ? "Sending…" : "Send") { Task { await submit() } }
@@ -56,10 +79,11 @@ struct ActivityDiscussionView: View {
                                   question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-            .task(id: phase) {
+            .task(id: phase == .active ? refresh : nil) {
                 consent = false
                 review = nil
-                guard phase == .active, !sending else { return }
+                guard phase == .active, !sending, !unconfirmed else { return }
+                issue = nil
                 do {
                     let value = try await api.prepareDiscussion(assignment, preferredModel: settings.selectedModel)
                     if !Task.isCancelled { review = value }
@@ -71,7 +95,8 @@ struct ActivityDiscussionView: View {
     }
 
     private func submit() async {
-        guard consent, let review, !sending, phase == .active else { return }
+        guard consent, let review, !sending, !unconfirmed, phase == .active else { return }
+        editing = false
         sending = true
         defer { sending = false }
         do {
@@ -79,6 +104,8 @@ struct ActivityDiscussionView: View {
                                             streaming: settings.providerStreamingEnabled)
             if phase == .active { onSend(run) }
         } catch {
+            // A chat may have been created. Keep the draft readable but never offer to replay this write.
+            unconfirmed = true
             consent = false
             issue = "Couldn’t confirm the discussion. Check Chats and refresh Activity before trying again."
         }

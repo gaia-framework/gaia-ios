@@ -37,11 +37,12 @@ struct DelegationDetail: View {
                     Section {
                         Label(issue, systemImage: "exclamationmark.triangle")
                         Button("Refresh") { Task { await model.load() } }
+                            .disabled(model.loading || model.saving)
                     }
                 }
                 if let notice = model.notice { Text(notice).foregroundStyle(.secondary) }
-                if model.loading || model.saving {
-                    ProgressView(model.saving ? "Waiting for confirmation…" : "Checking assignment…")
+                if model.assignment == nil, model.loading {
+                    ProgressView("Checking assignment…")
                 }
                 if let value = model.assignment {
                     summary(value)
@@ -56,7 +57,7 @@ struct DelegationDetail: View {
                             .disabled(!model.canAct)
                     }
                     controls(value)
-                    audit(value)
+                    if !value.events.isEmpty { audit(value) }
                 }
             }
         }
@@ -65,6 +66,16 @@ struct DelegationDetail: View {
         .privacySensitive()
         .gaiaReadableListContent()
         .refreshable { await model.load() }
+        .toolbar {
+            // Polling should never shift the rows beneath a reader’s finger.
+            if phase == .active, model.current, model.assignment != nil, model.loading || model.saving {
+                ToolbarItem(placement: .topBarTrailing) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityLabel(model.saving ? "Waiting for confirmation…" : "Checking assignment…")
+                }
+            }
+        }
         .onChange(of: phase) {
             if phase != .active {
                 model.clear()
@@ -73,6 +84,21 @@ struct DelegationDetail: View {
                 discussion = nil
                 if draft?.patch != nil { draft = nil }
             }
+        }
+        .onChange(of: model.access?.context) { _, allowed in
+            guard allowed == false else { return }
+            // The assignment can remain readable after context sharing is revoked.
+            sharing = false
+            discussion = nil
+            if draft?.copy != nil { draft = nil }
+        }
+        .onChange(of: model.assignment == nil && model.issue != nil) { _, unavailable in
+            guard unavailable else { return }
+            // Retract every private presentation when a detail refresh withdraws access.
+            continuity.clear()
+            draft = nil
+            sharing = false
+            discussion = nil
         }
         .task(id: ActivityInvalidation(phase, session)) {
             guard phase == .active else { return }
@@ -113,7 +139,8 @@ struct DelegationDetail: View {
         }
         .sheet(item: pendingDecision(release: true)) { decision in
             if model.current, phase == .active, model.assignment?.item.revision == decision.value.item.revision {
-                ReleaseReview(decision: decision, destination: decision.value.item.destination(sources)) {
+                ReleaseReview(decision: decision, destination: decision.value.item.destination(sources),
+                              checking: model.loading, canConfirm: model.available(decision.command)) {
                     guard model.available(decision.command), phase == .active else { return }
                     model.pending = nil
                     Task { @MainActor in
@@ -121,7 +148,6 @@ struct DelegationDetail: View {
                         session.invalidateActivity()
                     }
                 }
-                .disabled(!model.available(decision.command))
             }
         }
         .alert(item: pendingDecision(release: false)) { decision in
@@ -162,10 +188,15 @@ struct DelegationDetail: View {
 
     @ViewBuilder private func summary(_ value: Delegation) -> some View {
         Section {
-            Text(verbatim: value.objective).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
-            Label(value.item.stateLabel, systemImage: value.item.needsYou ? "person.crop.circle.badge.clock" : "list.bullet")
-                .font(.headline)
-            Text(verbatim: value.item.readableDetail)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(verbatim: value.objective).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Label(value.item.stateLabel, systemImage: value.item.needsYou ? "person.crop.circle.badge.clock" : "list.bullet")
+                    .font(.subheadline.weight(.semibold))
+                if !value.item.readableDetail.isEmpty {
+                    Text(verbatim: value.item.readableDetail).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.vertical, 4)
             if let done = value.item.done, let total = value.item.total, total > 1, (0...total).contains(done) {
                 ProgressView(value: Double(done), total: Double(total)) {
                     Text("\(done) of \(total) steps complete").font(.subheadline)
@@ -196,7 +227,7 @@ struct DelegationDetail: View {
             } else {
                 Text("This version of the app can’t manage this permission.")
             }
-            LabeledContent("Expires", value: InsightClock.display(value.expiresAt))
+            GaiaDetailLabel(title: "Expires", value: InsightClock.display(value.expiresAt))
             if let limit = value.changeLimit, limit > 0 || value.steps.contains(where: {
                 $0.changesRepository || ["workflow", "remind"].contains($0.kind)
             }) {
@@ -253,7 +284,7 @@ struct DelegationDetail: View {
             ForEach(Array(value.steps.enumerated()), id: \.offset) { index, step in
                 VStack(alignment: .leading, spacing: 6) {
                     Text(verbatim: "\(index + 1). " + step.readableLabel).font(.headline)
-                    Label(step.status.capitalized, systemImage: icon(step.status))
+                    Label(ActivityItem.displayStatus(step.status), systemImage: icon(step.status))
                         .font(.subheadline.weight(.medium))
                     stepEvidence(step)
                     if model.canAct, let patch = step.verifiedPatch ?? step.proposedPatch {

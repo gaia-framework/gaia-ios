@@ -109,7 +109,7 @@ final class DelegationReviewModel: ObservableObject {
     }
 
     func load() async {
-        guard current, !saving else { return }
+        guard current, !saving, !Task.isCancelled else { return }
         let token = UUID()
         generation = token
         stale = true
@@ -117,6 +117,7 @@ final class DelegationReviewModel: ObservableObject {
         defer { if token == generation { loading = false } }
         do {
             let access = try await api.capabilities()
+            guard current, !Task.isCancelled, generation == token else { return }
             guard access.enabled else { throw NetworkError.httpError(statusCode: 403, message: "") }
             let value = try await api.detail(id)
             guard current, !Task.isCancelled, generation == token else { return }

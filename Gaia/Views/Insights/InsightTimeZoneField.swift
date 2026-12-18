@@ -10,7 +10,7 @@ struct InsightTimeZoneField: View {
         NavigationLink {
             InsightTimeZonePicker(selection: $selection)
         } label: {
-            LabeledContent("Time zone", value: selection)
+            GaiaDetailLabel(title: "Time zone", value: selection)
         }
         .accessibilityIdentifier("insights.zone.choose")
 
@@ -107,6 +107,7 @@ private struct InsightTimeZonePicker: View {
             }
         }
         .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "City or time zone")
+        .scrollDismissesKeyboard(.interactively)
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
         .navigationTitle("Time zone")

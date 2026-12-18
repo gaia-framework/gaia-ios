@@ -92,7 +92,8 @@ struct ActivityBriefingSection: View {
                     scopePicker("assistant", options: available.filter { $0.kind == "assistant" })
                 } label: {
                     HStack(spacing: 12) {
-                        Image(systemName: "person.crop.circle").accessibilityHidden(true)
+                        Image(systemName: model.scope.projectId == nil ? "person.crop.circle" : "folder")
+                            .accessibilityHidden(true)
                         Text(verbatim: name)
                             .fixedSize(horizontal: false, vertical: true)
                             .multilineTextAlignment(.leading)
@@ -104,6 +105,7 @@ struct ActivityBriefingSection: View {
                     .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Briefing for " + name)
+                .accessibilityHint("Choose a project or assistant for this briefing")
                 .accessibilityIdentifier("activity.briefing.destination")
             } else {
                 Label(name, systemImage: "person.crop.circle").foregroundStyle(.secondary)
@@ -125,6 +127,9 @@ struct ActivityBriefingSection: View {
             ForEach(options) { option in
                 Text(verbatim: option.label).tag(Optional(String(option.id.dropFirst(kind.count + 1))))
             }
+            if let id = selected.wrappedValue, !options.contains(where: { $0.id == kind + ":" + id }) {
+                Text(project ? "Selected project" : "Selected assistant").tag(Optional(id))
+            }
         }
     }
 
@@ -134,9 +139,12 @@ struct ActivityBriefingSection: View {
         if !value.partial.isEmpty {
             Label("Couldn’t check " + value.partial.joined(separator: ", ") + ". Refresh before marking this reviewed.",
                   systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
-            Button("Refresh briefing") { Task { await model.load() } }
+            if model.issue == nil {
+                Button("Refresh briefing") { Task { await model.load() } }
+            }
         }
-        if value.items.isEmpty {
+        // A failed refresh cannot prove that this destination is caught up.
+        if value.items.isEmpty && model.issue == nil {
             if !value.partial.isEmpty {
                 Text("No updates from the available sources.").foregroundStyle(.secondary)
             } else if value.plan == nil && value.recommendations?.isEmpty != false {
@@ -153,7 +161,7 @@ struct ActivityBriefingSection: View {
                     .accessibilityElement(children: .combine)
                 }
             }
-        } else {
+        } else if !value.items.isEmpty {
             ForEach(value.items) { item in briefingItem(item, scope: state.scope) }
             if value.total > value.items.count {
                 Text("Showing the top \(value.items.count) of \(value.total) updates. Check Activity and Insights for the rest.")

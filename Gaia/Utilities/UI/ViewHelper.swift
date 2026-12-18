@@ -136,3 +136,22 @@ struct GaiaDisclosureButton: View {
         .listRowInsets(EdgeInsets(top: 5, leading: 20, bottom: 5, trailing: 20))
     }
 }
+
+/// A compact empty state for one section within a larger list.
+struct GaiaListEmptyState: View {
+    let title: String
+    let icon: String
+    let description: String
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Image(systemName: icon).font(.title).foregroundStyle(.secondary).accessibilityHidden(true)
+            Text(title).font(.headline)
+            Text(description).font(.subheadline).foregroundStyle(Color.primary.opacity(0.72))
+        }
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, minHeight: 130)
+        .accessibilityElement(children: .combine)
+    }
+}

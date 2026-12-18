@@ -68,6 +68,12 @@ final class InsightDetailModel: ObservableObject {
 
     var isCurrent: Bool { authority == OAuthCredentialState.shared.currentAuthority && profile == ServerProfile.current }
 
+    var plannableAppointment: Insight? {
+        guard isCurrent, let item, item.kind == "meeting", item.classification == "verified",
+              item.state == "active", item.assistantId == nil, item.projectId == nil else { return nil }
+        return item
+    }
+
     func invalidate() {
         generation = UUID()
         item = nil

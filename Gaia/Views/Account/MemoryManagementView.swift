@@ -15,8 +15,8 @@ struct MemoryManagementView: View {
 
     var body: some View {
         Form {
-            preferences
             collections
+            preferences
             if let error = viewModel.learningError {
                 Section {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
@@ -31,7 +31,7 @@ struct MemoryManagementView: View {
         .formStyle(.grouped)
         .gaiaReadableListContent(maxWidth: 720)
         .navigationTitle("Memory")
-        .navigationBarTitleDisplayMode(.inline)
+        .gaiaLibraryTitleDisplayMode()
         .task { await viewModel.loadIfNeeded() }
         .refreshable { await viewModel.refresh() }
         .toolbar {
@@ -83,42 +83,48 @@ struct MemoryManagementView: View {
 
     private var collections: some View {
         Section("Your memories") {
-            if viewModel.hasLoadedLearning {
-                NavigationLink {
-                    LearnedMemoriesView(viewModel: viewModel)
-                } label: {
-                    collection("Review learned memories", icon: "brain.head.profile",
-                               detail: "What GAIA learned from your chats.",
-                               count: viewModel.learnedCursor == nil ? viewModel.learned.count : nil)
-                }
-                .accessibilityLabel("Review learned memories")
-                .accessibilityHint("Review evidence, pin or correct memories learned from chats")
+            NavigationLink {
+                LearnedMemoriesView(viewModel: viewModel)
+            } label: {
+                collection("Learned memories", icon: "brain.head.profile",
+                           detail: "What GAIA learned from your chats.",
+                           count: viewModel.learnedCursor == nil ? viewModel.learned.count : nil,
+                           loaded: viewModel.hasLoadedLearning, failed: viewModel.learnedError != nil)
             }
+            .accessibilityLabel("Review learned memories")
+            .accessibilityHint("Review evidence, pin or correct memories learned from chats")
             NavigationLink {
                 SavedMemoriesView(viewModel: viewModel)
             } label: {
                 collection("Saved memories", icon: "bookmark",
                            detail: "Things you asked GAIA to remember.",
-                           count: viewModel.isLoading || viewModel.pageErrorMessage != nil ? nil : viewModel.allTotal)
+                           count: viewModel.allTotal, loaded: viewModel.hasLoadedSaved,
+                           failed: viewModel.pageErrorMessage != nil)
             }
             .accessibilityLabel("Saved memories")
             .accessibilityHint("Search, edit or delete memories you asked GAIA to save")
         }
     }
 
-    private func collection(_ title: String, icon: String, detail: String, count: Int?) -> some View {
-        Label {
+    private func collection(_ title: String, icon: String, detail: String, count: Int?,
+                            loaded: Bool, failed: Bool) -> some View {
+        let number = loaded && !failed ? count : nil
+        return Label {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
-                Text(detail).font(.footnote).foregroundStyle(.secondary)
+                if failed {
+                    Text("Couldn’t refresh. Open to try again.").font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    Text(detail).font(.footnote).foregroundStyle(.secondary)
+                }
             }
             .fixedSize(horizontal: false, vertical: true)
             .padding(.vertical, 5)
         } icon: {
             Image(systemName: icon).foregroundStyle(.tint)
         }
-        .badge(count ?? 0)
-        .accessibilityValue(count.map { $0.formatted() } ?? "")
+        .badge(number ?? 0)
+        .accessibilityValue(failed ? "Couldn’t refresh" : number?.formatted() ?? "")
     }
 
     private var organization: some View {
@@ -240,18 +246,24 @@ private struct LearnedMemoriesView: View {
     var body: some View {
         let results = matches
         List {
-            if let error = viewModel.learningError {
-                Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
+            if let error = viewModel.learnedError {
+                Section {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                    Button("Try again") { Task { await viewModel.refresh() } }
+                        .disabled(viewModel.learningBusy || viewModel.isLoading)
+                }
             }
-            if results.isEmpty {
-                if !query.isEmpty {
+            if !viewModel.hasLoadedLearning && viewModel.learnedError == nil {
+                ProgressView("Loading learned memories…")
+            } else if results.isEmpty {
+                if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && viewModel.hasLoadedLearning {
                     ContentUnavailableView.search(text: query)
-                } else if pinnedOnly {
-                    ContentUnavailableView("No pinned memories", systemImage: "pin",
-                        description: Text("Use a memory’s actions menu to pin it."))
-                } else {
-                    ContentUnavailableView("No learned memories yet", systemImage: "brain.head.profile",
-                        description: Text("Memories GAIA learns from regular chats appear here."))
+                } else if pinnedOnly && viewModel.hasLoadedLearning {
+                    GaiaListEmptyState(title: "No pinned memories", icon: "pin",
+                                       description: "Use a memory’s actions menu to pin it.")
+                } else if viewModel.learnedError == nil {
+                    GaiaListEmptyState(title: "No learned memories yet", icon: "brain.head.profile",
+                                       description: "Memories GAIA learns from regular chats appear here.")
                 }
             } else {
                 Section {
@@ -262,14 +274,20 @@ private struct LearnedMemoriesView: View {
             }
             if viewModel.learnedCursor != nil {
                 Section {
-                    Button("Load older learned memories") { Task { await viewModel.loadOlderLearning() } }
-                        .disabled(viewModel.learningBusy)
+                    Button {
+                        Task { await viewModel.loadOlderLearning() }
+                    } label: {
+                        if viewModel.loadingOlder { ProgressView("Loading older memories…") }
+                        else { Text("Load older learned memories") }
+                    }
+                    .disabled(viewModel.learningBusy)
                 } footer: {
                     Text("Search and filters include only the memories you’ve loaded.")
                 }
             }
         }
         .gaiaReadableListContent(maxWidth: 720)
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle("Learned memories")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, placement: .memory(sizeClass),
@@ -366,18 +384,20 @@ private struct SavedMemoriesView: View {
 
     var body: some View {
         List {
-            if viewModel.searchPending || viewModel.isLoading {
+            if viewModel.searchPending || (!viewModel.hasLoadedSaved && viewModel.pageErrorMessage == nil) ||
+                (viewModel.isLoading && !viewModel.hasSavedResults) {
                 ProgressView("Loading saved memories…")
             } else {
                 if let error = viewModel.pageErrorMessage {
                     Section {
                         Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
                         Button("Try again") { Task { await viewModel.loadFirstPage() } }
+                            .disabled(viewModel.isLoading)
                     }
                 } else if !viewModel.hasSavedResults {
                     if viewModel.trimmedSearchText.isEmpty {
-                        ContentUnavailableView("No saved memories yet", systemImage: "bookmark",
-                            description: Text("Ask GAIA to remember something in a regular chat."))
+                        GaiaListEmptyState(title: "No saved memories yet", icon: "bookmark",
+                                           description: "Ask GAIA to remember something in a regular chat.")
                     } else {
                         ContentUnavailableView.search(text: viewModel.trimmedSearchText)
                     }
@@ -394,7 +414,7 @@ private struct SavedMemoriesView: View {
                                 if viewModel.isLoadingMore { ProgressView("Loading more…") }
                                 else { Text("Load more saved memories") }
                             }
-                            .disabled(viewModel.isLoadingMore)
+                            .disabled(viewModel.isLoadingMore || viewModel.isLoading)
                         }
                     } header: {
                         Text(viewModel.trimmedSearchText.isEmpty
@@ -470,6 +490,7 @@ private struct SavedMemoriesView: View {
             .help("Memory actions")
             .accessibilityLabel("Actions for \(memory.content)")
             .accessibilityIdentifier("memory.saved.actions")
+            .disabled(viewModel.isLoading)
         }
         .padding(.vertical, 6)
     }
@@ -512,6 +533,26 @@ private struct MemoryEvidenceView: View {
     let projectName: String?
     @Environment(\.dismiss) private var dismiss
 
+    private func memoryLabel(_ raw: String) -> String {
+        let words = raw.replacingOccurrences(of: "_", with: " ")
+        return words.prefix(1).uppercased() + words.dropFirst()
+    }
+
+    private func receiptDate(_ raw: String) -> String {
+        accountTimestamp(raw)?.formatted(date: .abbreviated, time: .shortened) ?? raw
+    }
+
+    private func receipt(_ title: String, status: String, date: String?) -> some View {
+        LabeledContent(title) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(memoryLabel(status))
+                if let date { Text(receiptDate(date)).foregroundStyle(.secondary) }
+            }
+        }
+        .font(.footnote)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -524,7 +565,7 @@ private struct MemoryEvidenceView: View {
                     .padding(.vertical, 4)
                 } header: { Label(item.displayKind, systemImage: item.symbol) }
                 if !item.verification.isEmpty {
-                    Section("Verification") { Text(item.verification) }
+                    Section("Verification") { Text(memoryLabel(item.verification)) }
                 }
                 if let support = item.support, !support.isEmpty {
                     Section("Evidence") {
@@ -547,11 +588,14 @@ private struct MemoryEvidenceView: View {
                     Section("Related actions") {
                         ForEach(Array(item.actions.enumerated()), id: \.offset) { _, action in
                             VStack(alignment: .leading, spacing: 6) {
-                                Text(action.kind.replacingOccurrences(of: "_", with: " ").capitalized)
-                                Text([action.status, action.deliveryStatus, action.deliveryReceipt?.at,
-                                      action.executionReceipt?.status, action.executionReceipt?.at]
-                                    .compactMap { $0 }.joined(separator: " · "))
-                                    .font(.footnote).foregroundStyle(.secondary)
+                                Text(memoryLabel(action.kind)).font(.body.weight(.medium))
+                                Text(memoryLabel(action.status)).font(.subheadline).foregroundStyle(.secondary)
+                                if let status = action.deliveryStatus ?? action.deliveryReceipt?.status {
+                                    receipt("Delivery", status: status, date: action.deliveryReceipt?.at)
+                                }
+                                if let execution = action.executionReceipt {
+                                    receipt("Execution", status: execution.status, date: execution.at)
+                                }
                             }
                         }
                     }
@@ -639,6 +683,7 @@ private struct MemoryEditor: View {
                 }
             }
             .onAppear { focused = true }
+            .gaiaReadableListContent(maxWidth: 720)
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle(correcting ? "Correct memory" : "Edit saved memory")
             .navigationBarTitleDisplayMode(.inline)

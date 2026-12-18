@@ -96,15 +96,16 @@ struct InsightDetailView: View {
             ProjectChatDestination(services: services, chatID: chat.id, authority: model.authority,
                                    pendingRunID: chat.runId)
         }
-        .task(id: model.item?.kind) {
+        .onChange(of: model.plannableAppointment?.revision) { appointment = nil }
+        .task(id: model.plannableAppointment?.revision) {
             access = nil
-            guard model.item?.kind == "meeting" else { return }
+            guard let revision = model.plannableAppointment?.revision else { return }
             let result = try? await services.activity.capabilities()
-            guard !Task.isCancelled, model.isCurrent, phase == .active else { return }
+            guard !Task.isCancelled, phase == .active, model.plannableAppointment?.revision == revision else { return }
             access = result
         }
         .sheet(item: $appointment) { value in
-            if model.isCurrent, let access {
+            if model.plannableAppointment?.revision == value.revision, let access {
                 NavigationStack {
                     DelegationEditor(services: services, capabilities: access, scope: .personal, sources: [],
                                      destination: "Personal", appointment: value) { id in
@@ -231,9 +232,8 @@ struct InsightDetailView: View {
                 .accessibilityHint("Review an editable message. A new chat is created only if you send.")
                 .disabled(model.busy)
             }
-            if item.kind == "meeting", item.classification == "verified", item.state == "active",
-               item.assistantId == nil, item.projectId == nil, access?.permissions.isEmpty == false {
-                Button("Plan around this appointment", systemImage: "calendar.badge.clock") { appointment = item }
+            if let meeting = model.plannableAppointment, access?.permissions.isEmpty == false {
+                Button("Plan around this appointment", systemImage: "calendar.badge.clock") { appointment = meeting }
                     .accessibilityIdentifier("activity.appointment")
                     .disabled(model.busy)
             }
@@ -476,6 +476,8 @@ private struct InsightDiscussionEditor: View {
     let sent: (CreateRunResponse) -> Void
     @State private var message: String
     @State private var confirmed = false
+    @FocusState private var editing: Bool
+    @ScaledMetric(relativeTo: .body) private var messageHeight: CGFloat = 176
     @State private var submission: Task<Void, Never>?
 
     init(review: InsightDiscussion, model: InsightDetailModel, sent: @escaping (CreateRunResponse) -> Void) {
@@ -491,13 +493,15 @@ private struct InsightDiscussionEditor: View {
                 if phase == .active && model.isCurrent && model.discussion?.id == review.id {
                     Section {
                         Label(review.destination, systemImage: "person.crop.circle").font(.headline)
-                        LabeledContent("Model", value: review.model)
+                        GaiaDetailLabel(title: "Model", value: review.model)
                     } footer: {
                         Text("Send shares the message below with this model in a new regular chat. Your existing chats and drafts stay unchanged.")
                     }
                     Section("Review your message") {
                         TextEditor(text: $message)
-                            .frame(minHeight: 176)
+                            .scrollContentBackground(.hidden)
+                            .frame(minHeight: min(messageHeight, 260))
+                            .focused($editing)
                             .accessibilityLabel("Message to GAIA")
                             .accessibilityIdentifier("insights.discussion.message")
                     }
@@ -510,16 +514,22 @@ private struct InsightDiscussionEditor: View {
                 }
             }
             .gaiaReadableListContent()
+            .scrollDismissesKeyboard(.interactively)
             .disabled(submission != nil)
             .navigationTitle("Discuss with GAIA")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { editing = false }
+                }
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { model.discussion = nil }.disabled(submission != nil)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(submission == nil ? "Send" : "Sending…") {
                         guard submission == nil, confirmed, phase == .active else { return }
+                        editing = false
                         submission = Task {
                             let result = await model.submitDiscussion(review, message: message, confirmed: confirmed,
                                                                       streaming: settings.providerStreamingEnabled)

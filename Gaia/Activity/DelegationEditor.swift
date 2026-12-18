@@ -211,9 +211,10 @@ struct DelegationEditor: View {
                         Label(issue, systemImage: "exclamationmark.circle")
                             .accessibilityIdentifier("activity.editor.issue")
                     }
-                    if let problem { Label(problem, systemImage: "info.circle").font(.subheadline) }
+                    let feedback = reviewHint
+                    if let feedback { Label(feedback, systemImage: "info.circle").font(.subheadline) }
                     Button("Review plan") { Task { await submit() } }
-                        .disabled(problem != nil || title.isEmpty || !permissions.contains(permission))
+                        .disabled(feedback != nil)
                         .accessibilityIdentifier("activity.propose")
                     if saving { ProgressView("Preparing plan…") }
                 } footer: {
@@ -243,6 +244,12 @@ struct DelegationEditor: View {
         .onChange(of: permissions) {
             if !permissions.contains(permission) { permission = .track }
         }
+    }
+
+    private var reviewHint: String? {
+        if let problem { return problem }
+        if !permissions.contains(permission) { return "Choose an available permission for this assignment." }
+        return title.isEmpty ? "Enter an objective to review your plan." : nil
     }
 
     private var changeBudget: some View {
@@ -444,7 +451,9 @@ struct DelegationEditor: View {
 
     private var reminderPicker: some View {
         let text = reminder.trimmingCharacters(in: .whitespacesAndNewlines)
-        let line = "remind \(remindAt.ISO8601Format()) \(text)"
+        let prefix = "remind \(remindAt.ISO8601Format()) "
+        let line = prefix + text
+        let tooLate = remindAt <= Date()
         return DisclosureGroup("Add a personal reminder") {
             DatePicker("Remind me", selection: $remindAt)
             TextField("Reminder message", text: $reminder)
@@ -454,12 +463,18 @@ struct DelegationEditor: View {
                 .accessibilityIdentifier("activity.reminder")
             Text("After approval, GAIA schedules one reminder in a dedicated conversation. Scheduling doesn’t confirm delivery.")
                 .font(.footnote).foregroundStyle(.secondary)
+            if tooLate {
+                Label("Choose a future reminder time.", systemImage: "clock.badge.exclamationmark").font(.footnote)
+            } else if line.utf16.count > 512 {
+                Label("Shorten the reminder to \(512 - prefix.utf16.count) characters.", systemImage: "info.circle")
+                    .font(.footnote)
+            }
             Button("Add reminder") {
                 append(line)
                 reminder = ""
             }
             .accessibilityIdentifier("activity.addReminder")
-            .disabled(text.isEmpty || line.utf16.count > 512 || remindAt <= Date() || steps.count >= capabilities.maxSteps)
+            .disabled(text.isEmpty || line.utf16.count > 512 || tooLate || steps.count >= capabilities.maxSteps)
         }
     }
 
@@ -469,7 +484,7 @@ struct DelegationEditor: View {
     }
 
     private func submit() async {
-        guard !saving, current, phase == .active, problem == nil, permissions.contains(permission), !title.isEmpty else { return }
+        guard !saving, current, phase == .active, reviewHint == nil else { return }
         editing = nil
         issue = nil
         saving = true

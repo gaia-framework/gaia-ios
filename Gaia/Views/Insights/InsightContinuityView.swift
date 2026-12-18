@@ -125,11 +125,15 @@ struct InsightContinuityView: View {
                 ToolbarItem(placement: .primaryAction) { ProgressView() }
             }
         }
-        .task(id: phase) {
-            if phase == .active { capabilities = try? await services.activity.capabilities() }
+        .task(id: canDelegate) {
+            capabilities = nil
+            guard canDelegate else { return }
+            let result = try? await services.activity.capabilities()
+            guard !Task.isCancelled, canDelegate else { return }
+            capabilities = result
         }
         .sheet(item: $delegation) { goal in
-            if let capabilities, model.isCurrent {
+            if let capabilities, canDelegate, model.allowsDelegation(of: goal) {
                 NavigationStack {
                     DelegationEditor(services: services, capabilities: capabilities, scope: model.scope,
                                      sources: [], goal: goal, destination: destination) { id in
@@ -171,6 +175,9 @@ struct InsightContinuityView: View {
         .onChange(of: model.linkedIDs) {
             if let selected, !model.linkedIDs.contains(selected) { self.selected = nil }
         }
+        .onChange(of: delegation.map { model.allowsDelegation(of: $0) }) { _, allowed in
+            if allowed == false { delegation = nil }
+        }
         .onChange(of: model.page?.revision) {
             if let hours, model.page?.revision != hours.revision {
                 editorInvalidated = model.page != nil
@@ -185,7 +192,13 @@ struct InsightContinuityView: View {
         .modifier(InsightContinuityRefresh(model: model, clear: clear))
     }
 
+    private var canDelegate: Bool {
+        phase == .active && model.isCurrent && model.page?.goals.contains(where: { $0.state == .active }) == true
+    }
+
     private func clear() {
+        delegation = nil
+        capabilities = nil
         hours = nil
         editor = nil
         editorInvalidated = false
@@ -773,10 +786,11 @@ private struct InsightGoalEditor: View {
                 if !entry.automatic {
                     Button { step.wrappedValue.done.toggle() } label: {
                         Image(systemName: entry.done ? "checkmark.circle.fill" : "circle")
-                            .frame(width: 32, height: 44)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
-                    .accessibilityLabel("Milestone completed")
+                    .accessibilityLabel(entry.trimmed.isEmpty ? "Milestone completed" : "Completed, " + entry.trimmed)
                     .accessibilityValue(entry.done ? "Yes" : "No")
                 }
                 TextField("Milestone", text: step.label, axis: .vertical)
@@ -793,7 +807,9 @@ private struct InsightGoalEditor: View {
                     Button(role: .destructive) {
                         draft.steps.removeAll { $0.id == entry.id }
                     } label: {
-                        Image(systemName: "minus.circle").frame(width: 30, height: 44)
+                        Image(systemName: "minus.circle")
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Remove milestone " + entry.trimmed)

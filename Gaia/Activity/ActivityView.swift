@@ -69,7 +69,14 @@ struct ActivityView: View {
         .gaiaLibraryTitleDisplayMode()
         .toolbar {
             if let access = model.capabilities, model.current, phase == .active {
-                if access.canManagePolicy || access.metrics != nil || access.canSetLimits {
+                if model.changingPolicy {
+                    ToolbarItem(placement: .primaryAction) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .accessibilityLabel("Updating activity controls…")
+                            .accessibilityIdentifier("activity.policyProgress")
+                    }
+                } else if access.canManagePolicy || access.metrics != nil || access.canSetLimits {
                     ToolbarItem(placement: .primaryAction) {
                         Menu {
                             if access.metrics != nil || access.canSetLimits {
@@ -112,6 +119,9 @@ struct ActivityView: View {
                     }
                 }
             }
+        }
+        .onChange(of: model.capabilities?.context) { _, allowed in
+            if allowed == false && presenting == .claim { presenting = nil }
         }
         .onChange(of: model.capabilities == nil && model.issue != nil) { _, lostAccess in
             // A denied refresh must withdraw private sheets along with the list.
@@ -254,6 +264,8 @@ struct ActivityView: View {
                     Section {
                         if shortcuts {
                             GaiaDisclosureButton("View recent work", icon: "clock.arrow.circlepath") { section = .history }
+                                .disabled(model.changingPolicy)
+                                .accessibilityIdentifier("activity.recentWork")
                             NavigationLink(value: GaiaTabShellView.MoreRoute.watchers()) {
                                 Label("Set up a Watcher", systemImage: "eye")
                             }
@@ -387,6 +399,8 @@ struct ActivityView: View {
             Text("Monitoring").tag(ActivitySection.monitoring)
             Text("History").tag(ActivitySection.history)
         }
+        // Switching sections clears the observation that owns the pending policy result.
+        .disabled(model.changingPolicy)
     }
 
     private var destinationPicker: some View {
@@ -408,7 +422,7 @@ struct ActivityView: View {
     }
 
     @ViewBuilder private func empty(_ page: ActivityPage) -> some View {
-        if filter != nil {
+        if filter != nil && (section != .now || !model.items.isEmpty) {
             Section {
                 Text("No loaded activity matches this destination.").foregroundStyle(.secondary)
                 Button("Show all destinations") { filter = nil }
@@ -421,10 +435,12 @@ struct ActivityView: View {
                         Label("Nothing needs you right now.", systemImage: "checkmark.circle")
                     }
                 case .monitoring:
-                    Text("No standing checks. Open Watchers to set up monitoring.")
+                    GaiaListEmptyState(title: "No standing checks", icon: "eye",
+                                       description: "Set up a Watcher to monitor changes.")
                     NavigationLink("Open Watchers", value: GaiaTabShellView.MoreRoute.watchers())
                 case .history:
-                    Text("Completed and stopped work will appear here.")
+                    GaiaListEmptyState(title: "No past activity", icon: "clock.arrow.circlepath",
+                                       description: "Completed and stopped work will appear here.")
                 }
             }
         }

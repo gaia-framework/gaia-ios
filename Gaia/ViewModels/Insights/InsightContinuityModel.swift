@@ -57,6 +57,14 @@ final class InsightContinuityModel: ObservableObject {
         return Set(standalone.flatMap(\.matches) + grouped)
     }
 
+    // Automatic checks can finish without a revision bump. Delegation pre-fills
+    // the objective and unfinished steps, so both must still match the editor.
+    func allowsDelegation(of goal: InsightGoal) -> Bool {
+        guard isCurrent, let current = page?.goals.first(where: { $0.id == goal.id }),
+              current.state == .active, current.title == goal.title else { return false }
+        return current.steps.filter { !$0.done }.map(\.label) == goal.steps.filter { !$0.done }.map(\.label)
+    }
+
     func clear() {
         generation = UUID()
         page = nil

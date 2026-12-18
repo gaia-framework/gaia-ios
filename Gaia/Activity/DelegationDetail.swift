@@ -85,6 +85,21 @@ struct DelegationDetail: View {
                 if draft?.patch != nil { draft = nil }
             }
         }
+        .onChange(of: model.access?.context) { _, allowed in
+            guard allowed == false else { return }
+            // The assignment can remain readable after context sharing is revoked.
+            sharing = false
+            discussion = nil
+            if draft?.copy != nil { draft = nil }
+        }
+        .onChange(of: model.assignment == nil && model.issue != nil) { _, unavailable in
+            guard unavailable else { return }
+            // Retract every private presentation when a detail refresh withdraws access.
+            continuity.clear()
+            draft = nil
+            sharing = false
+            discussion = nil
+        }
         .task(id: ActivityInvalidation(phase, session)) {
             guard phase == .active else { return }
             await model.load()
@@ -124,7 +139,8 @@ struct DelegationDetail: View {
         }
         .sheet(item: pendingDecision(release: true)) { decision in
             if model.current, phase == .active, model.assignment?.item.revision == decision.value.item.revision {
-                ReleaseReview(decision: decision, destination: decision.value.item.destination(sources)) {
+                ReleaseReview(decision: decision, destination: decision.value.item.destination(sources),
+                              checking: model.loading, canConfirm: model.available(decision.command)) {
                     guard model.available(decision.command), phase == .active else { return }
                     model.pending = nil
                     Task { @MainActor in
@@ -132,7 +148,6 @@ struct DelegationDetail: View {
                         session.invalidateActivity()
                     }
                 }
-                .disabled(!model.available(decision.command))
             }
         }
         .alert(item: pendingDecision(release: false)) { decision in

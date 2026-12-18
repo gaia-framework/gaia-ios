@@ -392,6 +392,49 @@ final class InsightsLoadingTests: XCTestCase {
     }
 
     @MainActor
+    func testPlanningWithdrawsMeetingWhenAccessIsLostOrItemIsNotPersonal() async {
+        let meeting = InsightDetailModel(api: api(), id: "meeting", scope: .personal)
+        await meeting.load()
+        XCTAssertEqual(meeting.plannableAppointment?.revision, 3)
+        meeting.invalidate()
+        XCTAssertNil(meeting.plannableAppointment)
+
+        let project = InsightDetailModel(api: api(host: "project.example"), id: "meeting", scope: .init(projectId: "p"))
+        await project.load()
+        XCTAssertEqual(project.item?.id, "meeting")
+        XCTAssertNil(project.plannableAppointment)
+    }
+
+    @MainActor
+    func testDelegationRequiresCurrentRemainingMilestones() async throws {
+        let model = InsightContinuityModel(api: api(host: "goals.example"), scope: .personal)
+        await model.load()
+        let goal = try XCTUnwrap(model.page?.goals.first)
+        XCTAssertTrue(model.allowsDelegation(of: goal))
+        let changed = try JSONDecoder().decode(InsightGoal.self, from: Data(#"""
+        {"id":"goal","title":"Launch","state":"active","matches":[],
+         "steps":[{"label":"Release","done":true,"detail":""}]}
+        """#.utf8))
+        XCTAssertFalse(model.allowsDelegation(of: changed))
+        model.clear()
+        XCTAssertFalse(model.allowsDelegation(of: goal))
+    }
+
+    @MainActor
+    func testFailedQuietComparisonRemainsRetryableAndEditingClearsNotice() async {
+        let model = InsightReviewModel(api: api(), scope: .personal, kind: .quiet)
+        await model.load()
+        model.draft?.dailyLimit = 1
+        XCTAssertTrue(model.canCompare)
+        await model.compare() // The fixture omits the requested preview.
+        XCTAssertNotNil(model.notice)
+        XCTAssertTrue(model.canCompare)
+        model.draft = model.saved
+        XCTAssertNil(model.notice)
+        XCTAssertFalse(model.canCompare)
+    }
+
+    @MainActor
     func testPreferencesAreEditableBeforeDiagnosticsAppear() async {
         let model = InsightPreferencesModel(api: api())
         var formWasReady = false
@@ -449,13 +492,24 @@ private final class InboxTransport: URLProtocol, @unchecked Sendable {
         case "status":
             output = #"""
             {"available":true,"running":true,"shadow":false,"actionsEnabled":true,"timedReminders":true,"continuityEnabled":true,
-            "modelEnabled":false,"serverTime":"2026-12-14T00:00:00Z"}
+            "modelEnabled":false,"reviewEnabled":true,"serverTime":"2026-12-14T00:00:00Z"}
             """#
         case "preferences":
             output = #"""
             {"revision":1,"enabled":true,"paused":false,"level":"balanced","categories":["commitment"],
             "sources":["memory","project:p","assistant:a"],"timeZone":"UTC","quietStart":"22:00","quietEnd":"08:00",
             "dailyLimit":3,"voice":false,"personalize":false,"model":false,"investigate":false,"toast":false,"push":false}
+            """#
+        case "quiet":
+            output = #"{"eligible":0,"asOf":"2026-12-14T00:00:00Z","reasons":[]}"#
+        case "meeting":
+            output = card("meeting", project: url.host == "project.example", kind: "meeting")
+        case "continuity" where url.host == "goals.example":
+            output = #"""
+            {"revision":2,"rememberFeedback":false,"smartCatchUp":false,"backgroundInvestigations":false,
+            "reviewBehavior":false,"signals":[],"reflections":[],"groups":[],
+            "goals":[{"id":"goal","title":"Launch","state":"active","matches":[],
+                      "steps":[{"label":"Release","done":false,"detail":""}]}]}
             """#
         case "continuity":
             output = #"""
@@ -496,12 +550,12 @@ private final class InboxTransport: URLProtocol, @unchecked Sendable {
         client?.urlProtocolDidFinishLoading(self)
     }
 
-    private func card(_ id: String, project: Bool = false) -> String {
+    private func card(_ id: String, project: Bool = false, kind: String = "commitment") -> String {
         let scope = project ? #""projectId":"p","# : ""
         let expiry = id == "expired" ? "2026-12-13T00:00:00Z" : "2026-12-15T00:00:00Z"
         return #"""
         {\#(scope)"id":"\#(id)","revision":3,"title":"Check deadline","summary":"Tomorrow","why":"Deadline approaching",
-        "kind":"commitment","classification":"verified","state":"active","urgent":false,"read":false,
+        "kind":"\#(kind)","classification":"verified","state":"active","urgent":false,"read":false,
         "createdAt":"2026-12-14T00:00:00Z","verifiedAt":"2026-12-14T00:00:00Z",
         "expiresAt":"\#(expiry)","actions":["create_reminder"],"evidence":[]}
         """#

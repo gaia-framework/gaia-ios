@@ -29,6 +29,7 @@ struct InsightPreferencesView: View {
         case sources = "Sources and access"
         case delivery = "Delivery"
         case schedule = "Schedule and limits"
+        case rules = "Priorities and reminders"
         case learning = "Personalization"
         case service = "Recent checks"
     }
@@ -89,6 +90,7 @@ struct InsightPreferencesView: View {
                             schedule(draft, status).id(Location.schedule)
                             if status.reliabilityEnabled == true, let rules = Binding(draft.reliability) {
                                 InsightReliabilityView(rules: rules, settings: current, status: status, sources: model.sources)
+                                    .id(Location.rules)
                             }
                             personalization(draft, status).id(Location.learning)
                             if let limit = current.effectiveModelLimit(on: status), let ceiling = status.modelRequestCeiling {
@@ -124,6 +126,7 @@ struct InsightPreferencesView: View {
                 }
             }
         }
+        .scrollDismissesKeyboard(.interactively)
         .activityPlanning(continuity, sources: model.sources)
         .privacySensitive()
         .gaiaReadableListContent()
@@ -203,7 +206,7 @@ struct InsightPreferencesView: View {
                     .accessibilityIdentifier("insights.pause")
                 Menu {
                     ForEach(Location.allCases, id: \.self) { location in
-                        if location != .service || model.original?.enabled == true || !status.running {
+                        if location != .rules || (status.reliabilityEnabled == true && prefs.wrappedValue.reliability != nil) {
                             Button(location.rawValue) {
                                 withAnimation(reduceMotion ? nil : .default) {
                                     proxy.scrollTo(location, anchor: .top)
@@ -619,7 +622,7 @@ struct InsightPreferencesView: View {
     private var diagnostics: some View {
         Section("Recent checks") {
             if let report = model.diagnostics {
-                LabeledContent("Last check", value: report.lastSweepAt.map(InsightClock.display) ?? "No check recorded")
+                GaiaDetailLabel(title: "Last check", value: report.lastSweepAt.map(InsightClock.display) ?? "No check recorded")
                 if report.staleLease {
                     Label("A check stalled. The worker will retry.", systemImage: "clock.badge.exclamationmark")
                 }

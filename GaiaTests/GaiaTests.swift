@@ -2361,6 +2361,53 @@ final class MemoryManagementTests: XCTestCase {
         XCTAssertTrue(model.canClearSaved)
     }
 
+    func testLearnedFailureDoesNotHideSavedMemoriesOrInvalidatePreferences() async throws {
+        let model = try model()
+        let loads = RequestCounter()
+        defer { StubDeviceURLProtocol.handler = nil }
+        StubDeviceURLProtocol.handler = { request in
+            let body: String
+            switch request.url?.lastPathComponent {
+            case "chat-default": body = #"{"fresh":true}"#
+            case "learning": body = #"{"enabled":false,"available":true}"#
+            case "memories": body = #"{"memories":[{"id":"a","content":"Example","userId":"qa"}],"total":1}"#
+            case "learned":
+                loads.increment()
+                if loads.value == 1 { return (400, Data()) }
+                body = #"{"memories":[],"nextCursor":""}"#
+            default: return (404, Data())
+            }
+            return (200, Data(body.utf8))
+        }
+        await model.loadIfNeeded()
+        XCTAssertNotNil(model.learnedError)
+        XCTAssertFalse(model.hasLoadedLearning)
+        XCTAssertNil(model.learningError)
+        XCTAssertEqual(model.freshDefault, true)
+        XCTAssertTrue(model.hasLoadedSaved)
+        XCTAssertEqual(model.allTotal, 1)
+        await model.refresh()
+        XCTAssertNil(model.learnedError)
+        XCTAssertTrue(model.hasLoadedLearning)
+        XCTAssertNil(model.learnedCursor)
+        XCTAssertEqual(model.memories.map(\.id), ["a"])
+    }
+
+    func testOverlappingSavedPagesDoNotRepeatRowsOrOfferAStuckCursor() async throws {
+        let model = try model()
+        defer { StubDeviceURLProtocol.handler = nil }
+        StubDeviceURLProtocol.handler = { request in
+            let first = #"{"id":"a","content":"Latest","userId":"qa"}"#
+            let older = #"{"id":"b","content":"Older","userId":"qa"}"#
+            let rows = request.url?.query?.contains("cursor=more") == true ? [first, older, older] : [first]
+            return (200, Data(#"{"memories":[\#(rows.joined(separator: ","))],"total":2,"nextCursor":"more"}"#.utf8))
+        }
+        await model.loadFirstPage()
+        await model.loadMore()
+        XCTAssertEqual(model.memories.map(\.id), ["a", "b"])
+        XCTAssertFalse(model.hasMoreSaved)
+    }
+
     func testOrganizingScopeOnlyAffectsItsOwnReceipt() async throws {
         let model = try model()
         defer { StubDeviceURLProtocol.handler = nil }

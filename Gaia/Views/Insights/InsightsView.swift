@@ -329,15 +329,7 @@ struct InsightsView: View {
         case .history:
             message = ("No past updates", "clock.arrow.circlepath", "Previous updates will appear here.")
         }
-        return VStack(spacing: 8) {
-            Image(systemName: message.icon).font(.title).foregroundStyle(.secondary).accessibilityHidden(true)
-            Text(message.title).font(.headline)
-            Text(message.detail).font(.subheadline).foregroundStyle(Color.primary.opacity(0.72))
-        }
-        .multilineTextAlignment(.center)
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, minHeight: 130)
-        .accessibilityElement(children: .combine)
+        return GaiaListEmptyState(title: message.title, icon: message.icon, description: message.detail)
     }
 }
 

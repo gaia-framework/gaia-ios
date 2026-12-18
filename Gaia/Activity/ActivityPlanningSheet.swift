@@ -154,6 +154,15 @@ struct ActivityPlanningSheet: View {
                 }
             }
             .id(page)
+            .onChange(of: notice) {
+                guard phase == .active, let notice else { return }
+                // Keep the draft in view when adding a check. Saved settings and stale
+                // decisions need visible feedback even at the bottom of a long form.
+                if notice != .added {
+                    proxy.scrollTo("planning.destination", anchor: .top)
+                }
+                AccessibilityNotification.Announcement(notice.rawValue).post()
+            }
             .onChange(of: model.issue) {
                 guard phase == .active, model.current, let issue = model.issue else { return }
                 editing = nil
@@ -213,9 +222,6 @@ struct ActivityPlanningSheet: View {
                     decision = nil
                     notice = .stale
                 }
-            }
-            .onChange(of: notice) {
-                if let notice { AccessibilityNotification.Announcement(notice.rawValue).post() }
             }
             .onChange(of: alerts) { notice = nil }
             .onChange(of: planning) { notice = nil }
@@ -452,7 +458,7 @@ struct ActivityPlanningSheet: View {
             ForEach(Array(value.steps.enumerated()), id: \.offset) { index, step in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: "\(index + 1). " + step.readableLabel)
-                    Text(verbatim: step.status.capitalized).font(.footnote).foregroundStyle(.secondary)
+                    Text(verbatim: ActivityItem.displayStatus(step.status)).font(.footnote).foregroundStyle(.secondary)
                 }
             }
         } header: { Text("Original assignment") }
@@ -525,6 +531,7 @@ private extension ActivityPlanningSheet {
                 DisclosureGroup("Milestones") {
                     ForEach(Array(goal.milestones.enumerated()), id: \.offset) { index, value in
                         Label(value, systemImage: index < goal.completed ? "checkmark.circle.fill" : "circle")
+                            .accessibilityValue(index < goal.completed ? "Completed" : "Pending")
                     }
                 }
                 if !goal.assignmentIds.isEmpty {

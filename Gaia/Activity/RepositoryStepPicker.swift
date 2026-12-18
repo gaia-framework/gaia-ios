@@ -227,9 +227,7 @@ private struct RepositoryStepForm: View {
             guard let pins = DependencyPins.parse(value(.pins), fullResolver: fullResolver) else { return nil }
             args.append(pins)
         }
-        let command = ([operation?.rawValue ?? check?.rawValue ?? "patch", target] + args).joined(separator: " ")
-        guard command.utf16.count <= (check == nil ? 512 : 240) else { return nil }
-        return command
+        return ([operation?.rawValue ?? check?.rawValue ?? "patch", target] + args).joined(separator: " ")
     }
 
     private func title(_ field: RepositoryField) -> String {
@@ -255,7 +253,13 @@ private struct RepositoryStepForm: View {
 
     var body: some View {
         let proposed = candidate
-        let problem = proposed.flatMap { ReleasePlan(steps + [$0]).problem }
+        let problem = proposed.flatMap { command -> String? in
+            let limit = check == nil ? 512 : 240
+            if command.utf16.count > limit {
+                return "Shorten this step to \(limit) characters including the repository and command."
+            }
+            return ReleasePlan(steps + [command]).problem
+        }
         let command = problem == nil ? proposed : nil
         Form {
             linkedStep

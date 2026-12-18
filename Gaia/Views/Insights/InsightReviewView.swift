@@ -75,7 +75,7 @@ struct InsightReviewView: View {
             ProgressView("Checking updates…")
         }
         if let notice = model.notice {
-            Text(notice).font(.subheadline).accessibilityIdentifier("insights.review.notice")
+            Text(notice).font(.subheadline).accessibilityIdentifier("insights.review.notice").id("notice")
         }
     }
 
@@ -96,8 +96,8 @@ struct InsightReviewView: View {
             .padding(.vertical, 4)
         }
         if page.items.isEmpty {
-            ContentUnavailableView("You’re caught up", systemImage: "checkmark.circle",
-                                   description: Text("Nothing new or changed here. Your inbox is still available."))
+            GaiaListEmptyState(title: "You’re caught up", icon: "checkmark.circle",
+                               description: "Nothing new or changed here. Your inbox is still available.")
                 .accessibilityIdentifier("insights.catchUp.empty")
         } else {
             ForEach(InsightReviewGroup.allCases, id: \.self) { group in
@@ -145,12 +145,20 @@ struct InsightReviewView: View {
                         let draft = Binding(get: { model.draft ?? current }, set: { model.draft = $0 })
                         simulator(draft, scroll: scroll)
                     } else if !model.busy {
-                        Text("Connect to your settings to preview changes.").foregroundStyle(.secondary)
+                        Section {
+                            Label("Couldn’t load your delivery settings for the preview.", systemImage: "exclamationmark.circle")
+                            Button("Try again", systemImage: "arrow.clockwise") { Task { await model.load() } }
+                        }
                     }
                 }
             }
             .gaiaReadableListContent()
             .refreshable { if !model.busy { await model.load() } }
+            .onChange(of: model.notice) { _, notice in
+                guard let notice else { return }
+                scroll.scrollTo("notice", anchor: .top)
+                AccessibilityNotification.Announcement(notice).post()
+            }
         }
     }
 
@@ -247,10 +255,10 @@ struct InsightReviewView: View {
         let ceiling = model.status?.alertLimit ?? 100
         Section {
             if ceiling > 0 {
-            Button(draft.wrappedValue.dailyLimit == 0 ? "Try one alert per day" : "Try inbox only") {
-                draft.dailyLimit.wrappedValue = draft.wrappedValue.dailyLimit == 0 ? 1 : 0
-            }
-            .accessibilityIdentifier("insights.quiet.preset")
+                Button(draft.wrappedValue.dailyLimit == 0 ? "Try one alert per day" : "Try inbox only") {
+                    draft.dailyLimit.wrappedValue = draft.wrappedValue.dailyLimit == 0 ? 1 : 0
+                }
+                .accessibilityIdentifier("insights.quiet.preset")
             }
             Stepper("Daily interruption limit: \(draft.wrappedValue.dailyLimit)", value: draft.dailyLimit, in: 0...ceiling)
                 .disabled(ceiling == 0)

@@ -77,7 +77,12 @@ final class InsightReviewModel: ObservableObject {
     @Published private(set) var error: String?
     @Published private(set) var simulated: InsightDeliveryDraft?
     @Published var draft: InsightDeliveryDraft? {
-        didSet { if oldValue != draft { simulated = nil } }
+        didSet {
+            if oldValue != draft {
+                simulated = nil
+                if kind == .quiet { notice = nil }
+            }
+        }
     }
 
     init(api: InsightsClient, scope: InsightScope, kind: InsightReviewKind) {

@@ -435,10 +435,10 @@ struct VoiceCallConfiguration {
         if !accepted { discardedAudio += pcm.count / 2 }
     }
 
-    func shareCamera(front: Bool = false) {
+    func shareCamera(position: AVCaptureDevice.Position) {
         guard wanted, state.connection == .active, state.cameraAvailable, let socket else { return }
         let codec = wire
-        camera.start(front: front) { jpeg, grant in
+        camera.start(position: position) { jpeg, grant in
             try await socket.sendVideo(jpeg, codec: codec, grant: grant)
         }
     }

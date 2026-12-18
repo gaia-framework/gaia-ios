@@ -12,6 +12,7 @@ struct MessageInput: View {
     var onVoiceCall: () -> Void = {}
     var voiceInput: ((String, [String], [String]) async throws -> Void)? = nil
     var voiceOnly = false
+    var onPresentSheet: () -> Void = {}
     @State private var voiceInputPending = false
     @State private var voiceInputError: String?
     @State private var voiceInputTask: Task<Void, Never>?
@@ -60,6 +61,11 @@ struct MessageInput: View {
         voiceInput != nil || isAwaitingApproval ? nil : viewModel.activeRunId
     }
 
+    private var presentsSheet: Bool {
+        isShowingExpandedComposer || choosingMedia || recordingAudio || choosingModel || choosingComputer ||
+        textDraft != nil || isShowingAssistantPicker || isShowingImageToolSettings || selectedAssistantDetails != nil
+    }
+
     var body: some View {
         if voiceOnly {
             Label("Speak during this call. Typing returns when it ends.", systemImage: "waveform")
@@ -69,6 +75,9 @@ struct MessageInput: View {
                 .padding(.bottom, 8)
         } else {
             composer
+                .onChange(of: presentsSheet) { _, presented in
+                    if presented { onPresentSheet() }
+                }
         }
     }
 

@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreImage
 import GaiaSDK
 import UIKit
@@ -158,7 +159,7 @@ import XCTest
     func testCameraPermissionDenialDoesNotOpenDevice() async throws {
         let source = FakeLiveCamera()
         let camera = LiveCamera(makeSource: { source }, permission: { false })
-        camera.start(front: false) { _, _ in XCTFail("Denied access"); return false }
+        camera.start(position: .back) { _, _ in XCTFail("Denied access"); return false }
         try await waitFor { camera.denied }
         XCTAssertNil(source.token)
         XCTAssertFalse(camera.running)
@@ -171,7 +172,7 @@ import XCTest
         let camera = LiveCamera(makeSource: { source }, permission: {
             await withCheckedContinuation { response = $0 }
         })
-        camera.start(front: false) { _, _ in XCTFail("Stopped"); return false }
+        camera.start(position: .back) { _, _ in XCTFail("Stopped"); return false }
         try await waitFor { response != nil }
         camera.stop()
         response?.resume(returning: true)
@@ -188,20 +189,22 @@ import XCTest
         let camera = LiveCamera(makeSource: { devices.removeFirst() }, permission: { true })
         defer { camera.stop() }
 
-        camera.start(front: false) { _, _ in XCTFail("A stale frame left the old camera"); return false }
+        camera.start(position: .back) { _, _ in XCTFail("A stale frame left the old camera"); return false }
         try await waitFor { rear.token != nil }
+        XCTAssertEqual(rear.position, .back)
         let oldToken = try XCTUnwrap(rear.token)
-        camera.start(front: true) { _, token in token.valid }
+        camera.start(position: .front) { _, token in token.valid }
         XCTAssertFalse(oldToken.valid)
         XCTAssertTrue(rear.stopped)
         XCTAssertNil(camera.preview)
 
         try await waitFor { front.token != nil }
+        XCTAssertEqual(front.position, .front)
         let jpeg = try syntheticJPEG()
         rear.emit(jpeg)
         front.emit(jpeg)
         try await waitFor { camera.preview != nil }
-        XCTAssertTrue(camera.front)
+        XCTAssertEqual(camera.position, .front)
         camera.stop()
         XCTAssertNil(camera.preview)
         XCTAssertTrue(front.stopped)
@@ -218,10 +221,12 @@ import XCTest
         let source = FakeLiveCamera()
         let camera = LiveCamera(makeSource: { source }, permission: { true })
         defer { camera.stop() }
-        camera.start(front: false) { data, grant in
+        camera.start(position: .unspecified) { data, grant in
             try await socket.sendVideo(data, codec: wire, grant: grant)
         }
         try await waitFor { source.token != nil }
+        XCTAssertEqual(source.position, .unspecified)
+        XCTAssertFalse(camera.canSwitch)
         let token = try XCTUnwrap(source.token)
         source.emit(frame)
         try await waitFor { server.videoFrames.count == 1 && camera.preview != nil }
@@ -244,11 +249,13 @@ import XCTest
 }
 
 private final class FakeLiveCamera: LiveCameraSource {
+    private(set) var position: AVCaptureDevice.Position?
     private(set) var token: LiveCameraGrant?
     private(set) var stopped = false
     private var receive: (@Sendable (Result<Data, LiveCameraFailure>) -> Void)?
 
-    func start(front: Bool, grant: LiveCameraGrant, receive: @escaping @Sendable (Result<Data, LiveCameraFailure>) -> Void) {
+    func start(position: AVCaptureDevice.Position, grant: LiveCameraGrant, receive: @escaping @Sendable (Result<Data, LiveCameraFailure>) -> Void) {
+        self.position = position
         token = grant
         self.receive = receive
     }

@@ -177,6 +177,9 @@ struct InlineVoiceCallPanel: View {
                                 isDisabled: false,
                                 action: onClose
                             )
+                        } else if showsVideoControls && companion.prefs.enabled {
+                            VoiceCompanionToggle(manager: manager, compact: true)
+                                .frame(minWidth: 44, minHeight: 44)
                         }
                     }
 

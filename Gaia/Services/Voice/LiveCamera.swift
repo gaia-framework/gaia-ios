@@ -39,7 +39,7 @@ enum LiveCameraFailure: Error {
 }
 
 protocol LiveCameraSource: AnyObject {
-    func start(front: Bool, grant: LiveCameraGrant, receive: @escaping @Sendable (Result<Data, LiveCameraFailure>) -> Void)
+    func start(position: AVCaptureDevice.Position, grant: LiveCameraGrant, receive: @escaping @Sendable (Result<Data, LiveCameraFailure>) -> Void)
     func stop()
 }
 
@@ -54,14 +54,16 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
     private var grant: LiveCameraGrant?
     private var receive: (@Sendable (Result<Data, LiveCameraFailure>) -> Void)?
 
-    static func camera(front: Bool) -> AVCaptureDevice? {
-        AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: front ? .front : .back)
+    static func camera(at position: AVCaptureDevice.Position) -> AVCaptureDevice? {
+        // An explicit lens choice must never silently fall back to a different camera.
+        if position == .unspecified { return AVCaptureDevice.default(for: .video) }
+        return AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position)
     }
 
-    func start(front: Bool, grant: LiveCameraGrant, receive: @escaping @Sendable (Result<Data, LiveCameraFailure>) -> Void) {
+    func start(position: AVCaptureDevice.Position, grant: LiveCameraGrant, receive: @escaping @Sendable (Result<Data, LiveCameraFailure>) -> Void) {
         Self.queue.async { [self] in
             guard grant.valid else { return }
-            guard let device = Self.camera(front: front) ?? AVCaptureDevice.default(for: .video),
+            guard let device = Self.camera(at: position),
                   let input = try? AVCaptureDeviceInput(device: device) else {
                 receive(.failure(.unavailable))
                 return
@@ -149,10 +151,10 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
     @Published private(set) var preview: UIImage?
     @Published private(set) var message: String?
     @Published private(set) var denied = false
-    private(set) var front = false
+    private(set) var position: AVCaptureDevice.Position = .unspecified
     private(set) var canSwitch = false
     var hasTwoCameras: Bool {
-        LiveCameraCapture.camera(front: true) != nil && LiveCameraCapture.camera(front: false) != nil
+        LiveCameraCapture.camera(at: .front) != nil && LiveCameraCapture.camera(at: .back) != nil
     }
     var capturing: Bool { source != nil }
 
@@ -178,9 +180,9 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
         source?.stop()
     }
 
-    func start(front: Bool, send: @escaping SendFrame) {
+    func start(position: AVCaptureDevice.Position, send: @escaping SendFrame) {
         stop()
-        self.front = front
+        self.position = position
         let token = LiveCameraGrant()
         grant = token
         running = true
@@ -200,10 +202,10 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
                 return
             }
             guard UIApplication.shared.applicationState == .active else { stop(); return }
-            canSwitch = hasTwoCameras
+            canSwitch = position != .unspecified && hasTwoCameras
             let device = makeSource()
             source = device
-            device.start(front: front, grant: token) { [weak self] result in
+            device.start(position: position, grant: token) { [weak self] result in
                 Task { @MainActor in
                     guard let self, self.grant === token else { return }
                     await self.receive(result, token: token, send: send)

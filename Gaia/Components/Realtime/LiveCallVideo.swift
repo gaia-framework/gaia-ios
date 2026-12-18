@@ -1,3 +1,4 @@
+import AVFoundation
 import GaiaSDK
 import SwiftUI
 
@@ -31,7 +32,7 @@ struct LiveCallVideo: View {
     let state: LiveVoiceState
     let modelName: String
     let compact: Bool
-    let start: (Bool) -> Void
+    let start: (AVCaptureDevice.Position) -> Void
     var companion: VoiceSessionManager?
 
     @State private var confirming = false
@@ -65,10 +66,10 @@ struct LiveCallVideo: View {
         .alert("Share your camera?", isPresented: $confirming) {
             Button("Cancel", role: .cancel) {}
             if chooseCamera {
-                Button("Share back camera") { if scenePhase == .active { start(false) } }
-                Button("Share front camera") { if scenePhase == .active { start(true) } }
+                Button("Share back camera") { if scenePhase == .active { start(.back) } }
+                Button("Share front camera") { if scenePhase == .active { start(.front) } }
             } else {
-                Button("Share camera") { if scenePhase == .active { start(false) } }
+                Button("Share camera") { if scenePhase == .active { start(.unspecified) } }
             }
         } message: {
             Text("GAIA sends up to one frame per second to \(modelName) while you share. Muting your microphone doesn’t stop the camera.")
@@ -137,8 +138,8 @@ struct LiveCallVideo: View {
     }
 
     private var sharingStatus: String {
-        guard camera.canSwitch else { return "Sharing" }
-        return camera.front ? "Sharing front camera" : "Sharing back camera"
+        guard camera.position != .unspecified else { return "Sharing" }
+        return camera.position == .front ? "Sharing front camera" : "Sharing back camera"
     }
 
     private var controls: some View {
@@ -176,11 +177,11 @@ struct LiveCallVideo: View {
                     .accessibilityIdentifier("voice.camera.toggle")
                     .accessibilityHint(camera.running ? "Keeps the voice call connected." : "Review sharing before the camera starts.")
                     if camera.running && camera.canSwitch {
-                        Button { start(!camera.front) } label: {
+                        Button { start(camera.position == .front ? .back : .front) } label: {
                             Label("Flip camera", systemImage: "arrow.triangle.2.circlepath.camera")
                                 .labelStyle(.iconOnly).frame(minWidth: 36, minHeight: 36)
                         }
-                        .accessibilityLabel(camera.front ? "Switch to back camera" : "Switch to front camera")
+                        .accessibilityLabel(camera.position == .front ? "Switch to back camera" : "Switch to front camera")
                         .accessibilityIdentifier("voice.camera.flip")
                     }
                 }

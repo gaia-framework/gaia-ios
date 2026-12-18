@@ -892,7 +892,8 @@ struct ChatView: View {
                 },
                 voiceInput: liveComposerInput,
                 voiceOnly: inlineVoiceCallManager.usesLive && inlineVoiceCallManager.isConnected &&
-                    !inlineVoiceCallManager.liveState.textContext
+                    !inlineVoiceCallManager.liveState.textContext,
+                onPresentSheet: { inlineVoiceCallManager.liveSession?.camera.stop() }
             )
             .disabled(!viewModel.delegationPolicyReady)
         }

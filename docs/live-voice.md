@@ -29,6 +29,8 @@ When the server advertises camera sharing, choose **Share camera** during an act
 
 Each call starts with the camera off. Closing the preview, leaving the app, reconnecting or ending the call stops sharing. Restart it explicitly if needed. The app sends the visible camera crop, skips frames under load and does not add them to the Media Library. Avoid sharing sensitive scenes. Descriptions of what the model sees may appear in the transcript.
 
+If a task needs approval or other input during camera sharing, choose **Stop sharing to review**. The voice call stays connected while Activity opens. You can restart sharing after reviewing the task.
+
 ## Activity in a regular call
 
 Ask “What changed since my last check?” or “How’s the launch checklist from yesterday’s chat going?” When choosing tools manually, select `get_briefing` for the latest updates and `find_work` for a specific assignment in the same destination. If several items match, name the one you mean. Fresh calls and chats exclude personal Activity tools.

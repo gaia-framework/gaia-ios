@@ -110,7 +110,11 @@ struct CallView: View {
         }
         .background {
             if let session = webSocketManager.liveSession {
-                LiveCameraPresenter(camera: session.camera, manager: webSocketManager, onEnd: endCall)
+                LiveCameraPresenter(camera: session.camera, manager: webSocketManager,
+                                    tasks: session.tasks, onEnd: endCall) {
+                    showActivity = true
+                    showLiveDetails = true
+                }
             }
         }
         .toolbar(.hidden, for: .tabBar)

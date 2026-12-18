@@ -200,7 +200,11 @@ struct ChatView: View {
         navigationContent
             .background {
                 if let session = inlineVoiceCallManager.liveSession {
-                    LiveCameraPresenter(camera: session.camera, manager: inlineVoiceCallManager, onEnd: endInlineVoiceCall)
+                    LiveCameraPresenter(camera: session.camera, manager: inlineVoiceCallManager,
+                                        tasks: session.tasks, onEnd: endInlineVoiceCall) {
+                        showActivity = true
+                        showLiveDetails = true
+                    }
                 }
             }
             .onPreferenceChange(InlineCallCoverKey.self) { covered in

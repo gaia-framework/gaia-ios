@@ -205,16 +205,30 @@ struct LiveCallVideo: View {
 struct LiveCameraPresenter: View {
     @ObservedObject var camera: LiveCamera
     let manager: VoiceSessionManager
+    let tasks: VoiceTaskReview
     let onEnd: () -> Void
+    let onReview: () -> Void
+    @State private var reviewRequested = false
+
+    private func dismissed() {
+        camera.previewPresented = false
+        defer { reviewRequested = false }
+        guard reviewRequested, manager.liveSession?.camera === camera,
+              manager.liveState.connection == .active, tasks.needsAttention else { return }
+        onReview()
+    }
 
     var body: some View {
         Color.clear.frame(width: 0, height: 0)
             .fullScreenCover(isPresented: Binding(
                 get: { camera.running },
                 set: { if !$0, camera.running { camera.stop() } }
-            ), onDismiss: { camera.previewPresented = false }) {
-                LiveCameraScreen(camera: camera, manager: manager, onEnd: onEnd)
-                    .onAppear { camera.previewPresented = true }
+            ), onDismiss: dismissed) {
+                LiveCameraScreen(camera: camera, manager: manager, tasks: tasks, onEnd: onEnd) {
+                    reviewRequested = true
+                    camera.stop()
+                }
+                .onAppear { camera.previewPresented = true }
             }
     }
 }
@@ -301,7 +315,9 @@ private struct LiveCameraPreview: UIViewRepresentable {
 private struct LiveCameraScreen: View {
     @ObservedObject var camera: LiveCamera
     @ObservedObject var manager: VoiceSessionManager
+    @ObservedObject var tasks: VoiceTaskReview
     let onEnd: () -> Void
+    let onReview: () -> Void
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -326,7 +342,12 @@ private struct LiveCameraScreen: View {
                     VStack(spacing: 12) {
                         header
                         Spacer(minLength: 0)
-                        caption
+                        if typeSize.isAccessibilitySize || bounds.size.height < 360 {
+                            ScrollView { VStack(spacing: 8) { callUpdates } }
+                                .scrollBounceBehavior(.basedOnSize)
+                        } else {
+                            callUpdates
+                        }
                         Spacer(minLength: 0)
                         controls
                     }
@@ -337,7 +358,7 @@ private struct LiveCameraScreen: View {
                 VStack(spacing: 12) {
                     header
                     viewfinder
-                    caption
+                    callUpdates
                     controls
                 }
                 .padding(.vertical, 8)
@@ -456,6 +477,33 @@ private struct LiveCameraScreen: View {
         .allowsHitTesting(false)
     }
 
+    @ViewBuilder private var callUpdates: some View {
+        if let notice = tasks.cameraAttentionLabel {
+            Button(action: onReview) {
+                VStack(spacing: 2) {
+                    Label(notice, systemImage: "exclamationmark.circle.fill")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Stop sharing to review").font(.caption)
+                }
+                .foregroundStyle(.yellow)
+                .frame(minHeight: 44)
+                .padding(.horizontal, 16)
+                .background(Color.yellow.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(notice). Stop sharing to review.")
+            .accessibilityHint("Opens Activity and keeps your voice call connected.")
+            .accessibilityIdentifier("voice.camera.review")
+            .onAppear { UIAccessibility.post(notification: .announcement, argument: notice) }
+        }
+        caption
+    }
+
+    private var captionLineLimit: Int {
+        if tasks.needsAttention { return 1 }
+        return typeSize.isAccessibilitySize ? 2 : 3
+    }
+
     private var caption: some View {
         Group {
             if let line = state.currentCameraCaption {
@@ -464,7 +512,7 @@ private struct LiveCameraScreen: View {
                     Text(speaker).font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.75))
                     Text(line.text)
                         .font(.body)
-                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 3, reservesSpace: true)
+                        .lineLimit(captionLineLimit, reservesSpace: true)
                         .truncationMode(.head)
                 }
                 .accessibilityElement(children: .combine)

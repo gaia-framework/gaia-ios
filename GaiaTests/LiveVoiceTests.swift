@@ -129,6 +129,23 @@ private actor VoiceIdentityReceiver {
 #endif
 
 final class LiveVoiceTests: XCTestCase {
+    func testH264ConvertsLengthPrefixedSamplesAndRestoresParametersOnlyOnKeyFrames() throws {
+        let sps = Data([0x67, 66, 0xc0, 31, 0x80])
+        let pps = Data([0x68, 0x80])
+        let prefix = Data([0, 0, 0, 1])
+        func convert(_ sample: [UInt8], requireIDR: Bool = false) throws -> Data {
+            try LiveH264AccessUnit.annexB(Data(sample), lengthSize: 4, sps: sps, pps: pps, requireIDR: requireIDR)
+        }
+        let key = try convert([0, 0, 0, 2, 0x65, 0x80], requireIDR: true)
+        XCTAssertEqual(key, prefix + sps + prefix + pps + prefix + Data([0x65, 0x80]))
+        let delta: [UInt8] = [0, 0, 0, 2, 0x41, 0x80]
+        XCTAssertEqual(try convert(delta), prefix + Data([0x41, 0x80]))
+        XCTAssertThrowsError(try convert(delta, requireIDR: true))
+        XCTAssertThrowsError(try convert([0, 0, 0, 3, 0x41, 0x80]))
+        XCTAssertThrowsError(try convert([0, 0, 0, 2, 0x7f, 0x80]))
+        XCTAssertThrowsError(try convert([0, 0, 0, 2, 0x65, 0x80] + delta))
+    }
+
     func testCompanionCaptionDelayTracksLateCorrectionsAndReply() {
         func line(_ index: Int, _ speaker: String, partial: Bool = false) -> VoiceCaption {
             VoiceCaption(id: String(index), messageId: "message", sessionId: "call", epoch: 1,

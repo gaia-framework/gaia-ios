@@ -7,13 +7,19 @@ import UniformTypeIdentifiers
 
 /// Scoped to one explicit camera start. Revocation also fences work already on the capture queue.
 final class LiveCameraGrant: @unchecked Sendable {
+    let streamFps: Int?
     private let lock = NSLock()
     private var active = true
     private var processing = false
     private var frameVisible = false
     private var previewID: UUID?
     private var lastCapture: UInt64?
+    private var needsKeyFrame = true
     private var region: CGRect?
+
+    init(streamFps: Int? = nil) {
+        self.streamFps = streamFps
+    }
 
     // Normalized, unrotated sensor coordinates from the current viewfinder.
     // Don't transmit before SwiftUI has actually shown a nonempty preview.
@@ -22,6 +28,7 @@ final class LiveCameraGrant: @unchecked Sendable {
             previewID = id
             region = nil
             frameVisible = false
+            needsKeyFrame = true
         }
     }
 
@@ -29,6 +36,7 @@ final class LiveCameraGrant: @unchecked Sendable {
         lock.withLock {
             guard active, previewID == id, region != value else { return }
             region = value
+            needsKeyFrame = true
             // A change during encoding or a queued write invalidates this frame,
             // even if the preview later returns to the same crop.
             frameVisible = false
@@ -36,6 +44,7 @@ final class LiveCameraGrant: @unchecked Sendable {
     }
 
     var canSendFrame: Bool { lock.withLock { active && frameVisible } }
+    var forceKeyFrame: Bool { lock.withLock { needsKeyFrame } }
 
     var valid: Bool { lock.withLock { active } }
 
@@ -44,19 +53,33 @@ final class LiveCameraGrant: @unchecked Sendable {
     func begin(at time: UInt64) -> CGRect? {
         lock.withLock {
             guard active, !processing, let region else { return nil }
-            if let lastCapture, time < lastCapture || time - lastCapture < 1_000_000_000 { return nil }
+            if let streamFps {
+                guard (1...60).contains(streamFps) else { return nil }
+                // Allow capture-queue jitter without accumulating a burst budget.
+                let interval = 1_000_000_000 / UInt64(streamFps)
+                if let previous = lastCapture {
+                    guard time >= previous, time - previous >= interval - interval / 4 else { return nil }
+                    if time - previous > 500_000_000 { needsKeyFrame = true }
+                    lastCapture = max(previous + interval, time - min(time, interval / 4))
+                } else {
+                    lastCapture = time
+                }
+            } else {
+                if let lastCapture, time < lastCapture || time - lastCapture < 1_000_000_000 { return nil }
+                lastCapture = time
+            }
             processing = true
             frameVisible = true
-            lastCapture = time
             return region
         }
     }
 
-    func finish(at time: UInt64? = nil) {
+    func finish(at time: UInt64? = nil, delivered: Bool = false) {
         lock.withLock {
             processing = false
+            needsKeyFrame = !delivered || !frameVisible
             frameVisible = false
-            if let time { lastCapture = time }
+            if streamFps == nil, let time { lastCapture = time }
         }
     }
 }
@@ -167,7 +190,7 @@ final class LiveCameraFeed: @unchecked Sendable {
 protocol LiveCameraSource: AnyObject {
     func start(position: AVCaptureDevice.Position, grant: LiveCameraGrant, rate: LivePreviewRate,
                preview: @escaping @MainActor @Sendable (LiveCameraFeed) -> Void,
-               receive: @escaping @Sendable (Result<Data, LiveCameraFailure>) -> Void)
+               receive: @escaping @Sendable (Result<LiveCameraFrame, LiveCameraFailure>) -> Void)
     func stop()
 }
 
@@ -180,7 +203,8 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
     private var rotation: AVCaptureDevice.RotationCoordinator?
     private var tokens: [NSObjectProtocol] = []
     private var grant: LiveCameraGrant?
-    private var receive: (@Sendable (Result<Data, LiveCameraFailure>) -> Void)?
+    private var receive: (@Sendable (Result<LiveCameraFrame, LiveCameraFailure>) -> Void)?
+    private var encoder: LiveCameraH264?
 
     static func camera(at position: AVCaptureDevice.Position) -> AVCaptureDevice? {
         // An explicit lens choice must never silently fall back to a different camera.
@@ -190,7 +214,7 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
 
     func start(position: AVCaptureDevice.Position, grant: LiveCameraGrant, rate: LivePreviewRate,
                preview: @escaping @MainActor @Sendable (LiveCameraFeed) -> Void,
-               receive: @escaping @Sendable (Result<Data, LiveCameraFailure>) -> Void) {
+               receive: @escaping @Sendable (Result<LiveCameraFrame, LiveCameraFailure>) -> Void) {
         Self.queue.async { [self] in
             guard grant.valid else { return }
             guard let device = Self.camera(at: position),
@@ -224,6 +248,7 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
             }
             self.grant = grant
             self.receive = receive
+            if let fps = grant.streamFps { encoder = LiveCameraH264(fps: fps, context: context) }
             session = capture
             guard grant.valid else { return }
             capture.startRunning()
@@ -242,6 +267,7 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
             grant = nil
             session?.stopRunning()
             session = nil
+            encoder = nil
             rotation = nil
         }
     }
@@ -258,17 +284,29 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
+        let now = DispatchTime.now().uptimeNanoseconds
         guard let grant, let receive, let buffer = CMSampleBufferGetImageBuffer(sample),
-              let region = grant.begin(at: DispatchTime.now().uptimeNanoseconds) else { return }
+              let region = grant.begin(at: now) else { return }
         let angle = rotation?.videoRotationAngleForHorizonLevelCapture ?? 0
         let image = CIImage(cvPixelBuffer: buffer)
         guard let bounds = Self.visibleBounds(of: image.extent, region: region) else { grant.finish(); return }
-        guard let jpeg = Self.encode(image.cropped(to: bounds), degrees: angle, context: context) else {
+        let cropped = image.cropped(to: bounds)
+        if let encoder {
+            do {
+                try encoder.encode(cropped, degrees: angle, timestampMs: Int(now / 1_000_000),
+                                   forceKeyFrame: grant.forceKeyFrame) { result in
+                    guard grant.canSendFrame, let result else { grant.finish(); return }
+                    receive(result)
+                }
+            } catch { receive(.failure(.encoding)) }
+            return
+        }
+        guard grant.streamFps == nil, let jpeg = Self.encode(cropped, degrees: angle, context: context) else {
             receive(.failure(.encoding))
             return
         }
         guard grant.canSendFrame else { grant.finish(); return }
-        receive(.success(jpeg))
+        receive(.success(.jpeg(jpeg)))
     }
 
     /// AVFoundation's normalized origin is top left. Core Image's is bottom left.
@@ -315,7 +353,7 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
 }
 
 @MainActor final class LiveCamera: ObservableObject {
-    typealias SendFrame = @Sendable (Data, LiveCameraGrant) async throws -> Bool
+    typealias SendFrame = @Sendable (LiveCameraFrame, LiveCameraGrant) async throws -> Bool
 
     // Capture can stop during the full-screen transition, e.g. if access
     // is denied. Keep ownership of the underlying call until dismissal.
@@ -366,11 +404,11 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
         source?.stop()
     }
 
-    func start(position: AVCaptureDevice.Position, send: @escaping SendFrame) {
+    func start(position: AVCaptureDevice.Position, streamFps: Int? = nil, send: @escaping SendFrame) {
         // A flip replaces the grant but keeps the same full-screen presentation.
         resetCapture()
         self.position = position
-        let token = LiveCameraGrant()
+        let token = LiveCameraGrant(streamFps: streamFps)
         grant = token
         if !running { running = true }
         captureTask = Task { [weak self, permission, sleepUntil] in
@@ -422,16 +460,21 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
         }
     }
 
-    private func receive(_ result: Result<Data, LiveCameraFailure>, token: LiveCameraGrant, send: SendFrame) async {
-        // Pace from the completed send, so an expensive first encode cannot create a burst.
-        defer { token.finish(at: DispatchTime.now().uptimeNanoseconds) }
-        guard case .success(let jpeg) = result else {
+    private func receive(_ result: Result<LiveCameraFrame, LiveCameraFailure>, token: LiveCameraGrant, send: SendFrame) async {
+        var delivered = false
+        defer { token.finish(at: DispatchTime.now().uptimeNanoseconds, delivered: delivered) }
+        guard case .success(let frame) = result else {
+            if case .failure(.encoding) = result {
+                fail("Camera encoding failed. Your voice call is still connected.")
+                return
+            }
             fail("Camera unavailable or interrupted. Your voice call is still connected.")
             return
         }
         guard token.canSendFrame, UIApplication.shared.applicationState == .active else { return }
         do {
-            guard try await send(jpeg, token), token.valid else { return }
+            guard try await send(frame, token), token.valid else { return }
+            delivered = true
             frameDeadline = ContinuousClock.now.advanced(by: Self.deliveryTimeout)
             if !hasSentFrame { hasSentFrame = true }
         } catch {

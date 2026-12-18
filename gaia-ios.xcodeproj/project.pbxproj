@@ -44,6 +44,7 @@
 		D290ACFBDE7A21E85B6A62B9 /* LiveVoiceProjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E072EFE4C4BAD2750A0B70C /* LiveVoiceProjection.swift */; };
 		B168ED02589EA7F2DB7495D9 /* LiveVoiceSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9ABC4CA4B439D0D6A8AABEC1 /* LiveVoiceSession.swift */; };
 		AD17F1CD3810EDDB88452301 /* LiveCamera.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD17F1CD3810EDDB88452302 /* LiveCamera.swift */; };
+		2C01BBB4403F470E8595A001 /* LiveCameraH264.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C01BBB4403F470E8595A002 /* LiveCameraH264.swift */; };
 		74332B3145C64CFCF5DDA63E /* LiveVoiceAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FC32954938C69002AA75548 /* LiveVoiceAudio.swift */; };
 		69BDB7948084D36B66EB0C48 /* LiveMicrophoneBuffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5ADAE0E9C4CAB12A389B5A13 /* LiveMicrophoneBuffer.swift */; };
 		970AE3B315E295A2BD24CB74 /* LivePlaybackAdmission.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDA97E23CF3571870C2BC55E /* LivePlaybackAdmission.swift */; };
@@ -361,6 +362,7 @@
 		4E072EFE4C4BAD2750A0B70C /* LiveVoiceProjection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Gaia/Services/Voice/LiveVoiceProjection.swift"; sourceTree = SOURCE_ROOT; };
 		9ABC4CA4B439D0D6A8AABEC1 /* LiveVoiceSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Gaia/Services/Voice/LiveVoiceSession.swift"; sourceTree = SOURCE_ROOT; };
 		AD17F1CD3810EDDB88452302 /* LiveCamera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Gaia/Services/Voice/LiveCamera.swift"; sourceTree = SOURCE_ROOT; };
+		2C01BBB4403F470E8595A002 /* LiveCameraH264.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Gaia/Services/Voice/LiveCameraH264.swift"; sourceTree = SOURCE_ROOT; };
 		5FC32954938C69002AA75548 /* LiveVoiceAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Gaia/Services/Voice/LiveVoiceAudio.swift"; sourceTree = SOURCE_ROOT; };
 		5ADAE0E9C4CAB12A389B5A13 /* LiveMicrophoneBuffer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Gaia/Services/Voice/LiveMicrophoneBuffer.swift"; sourceTree = SOURCE_ROOT; };
 		DDA97E23CF3571870C2BC55E /* LivePlaybackAdmission.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Gaia/Services/Voice/LivePlaybackAdmission.swift"; sourceTree = SOURCE_ROOT; };
@@ -742,6 +744,7 @@
 				ADEC1206121300000000000C /* InsightVoiceOffer.swift */,
 				9ABC4CA4B439D0D6A8AABEC1 /* LiveVoiceSession.swift */,
 				AD17F1CD3810EDDB88452302 /* LiveCamera.swift */,
+				2C01BBB4403F470E8595A002 /* LiveCameraH264.swift */,
 				5FC32954938C69002AA75548 /* LiveVoiceAudio.swift */,
 				5ADAE0E9C4CAB12A389B5A13 /* LiveMicrophoneBuffer.swift */,
 				DDA97E23CF3571870C2BC55E /* LivePlaybackAdmission.swift */,
@@ -1606,6 +1609,7 @@
 				F489EAD2B0D94F50A0000001 /* LiveKitVoiceAudio.swift in Sources */,
 				B168ED02589EA7F2DB7495D9 /* LiveVoiceSession.swift in Sources */,
 				AD17F1CD3810EDDB88452301 /* LiveCamera.swift in Sources */,
+				2C01BBB4403F470E8595A001 /* LiveCameraH264.swift in Sources */,
 				74332B3145C64CFCF5DDA63E /* LiveVoiceAudio.swift in Sources */,
 				69BDB7948084D36B66EB0C48 /* LiveMicrophoneBuffer.swift in Sources */,
 				970AE3B315E295A2BD24CB74 /* LivePlaybackAdmission.swift in Sources */,

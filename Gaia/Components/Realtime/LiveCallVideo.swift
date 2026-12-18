@@ -45,7 +45,9 @@ struct LiveCallVideo: View {
     private var modelName: String { model?.displayName ?? "Live voice" }
 
     private var sharingNotice: String {
-        var notice = "GAIA sends up to one frame per second to \(modelName)."
+        let fps = manager.liveSession?.videoStreamFps
+        var notice = fps.map { "GAIA streams video to \(modelName) at up to \($0) fps." }
+            ?? "GAIA sends up to one frame per second to \(modelName)."
         if let model, model.toolHandlingModes.contains(.responses) {
             switch model.delegationMode(for: manager.toolHandling) {
             case "client": break
@@ -385,7 +387,11 @@ private struct LiveCameraScreen: View {
                         }
                     }
                 }
-                Text("GAIA receives up to one frame per second.")
+                if let fps = manager.liveSession?.videoStreamFps {
+                    Text("Video stream up to \(fps) fps, limited by the preview speed and connection.")
+                } else {
+                    Text("GAIA receives up to one frame per second.")
+                }
             } label: {
                 statusLabel(rate: rate, adjustable: true)
             }
@@ -394,7 +400,7 @@ private struct LiveCameraScreen: View {
             .disabled(camera.changingRate)
             .accessibilityLabel("\(status), preview frame rate")
             .accessibilityValue("\(rate.rawValue) frames per second")
-            .accessibilityHint("Changes only the preview on this device.")
+            .accessibilityHint("Sets the camera capture speed. Sharing stays within the call’s frame rate limit.")
             .accessibilityIdentifier("voice.camera.rate")
         } else {
             statusLabel(rate: camera.previewRate, adjustable: false)

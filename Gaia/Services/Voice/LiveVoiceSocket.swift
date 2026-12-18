@@ -86,12 +86,13 @@ actor LiveVoiceSocket {
     }
 
     /// Video has no backlog. Only use an idle writer and reserve its queue for voice and controls.
-    func sendVideo(_ jpeg: Data, codec: LiveVoiceProtocol, grant: LiveCameraGrant) async throws -> Bool {
+    func sendVideo(_ frame: LiveCameraFrame, codec: LiveVoiceProtocol, grant: LiveCameraGrant) async throws -> Bool {
         let now = DispatchTime.now().uptimeNanoseconds
         guard let socket, writer == nil, pending.isEmpty, grant.canSendFrame else { return false }
-        if let lastVideoAt, now - lastVideoAt < 1_000_000_000 { return false }
+        guard grant.streamFps == codec.videoStreamFps else { return false }
+        if case .jpeg = frame, let lastVideoAt, now - lastVideoAt < 1_000_000_000 { return false }
 
-        let data = try codec.video(jpeg)
+        let data = try codec.video(frame)
         let text = String(decoding: data, as: UTF8.self)
         guard grant.canSendFrame else { return false }
         lastVideoAt = now

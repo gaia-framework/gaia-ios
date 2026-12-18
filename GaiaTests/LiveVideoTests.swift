@@ -25,7 +25,7 @@ import XCTest
         return try JSONDecoder().decode(VoiceModel.self, from: Data(json.utf8))
     }
 
-    private func gptLive(_ name: String, video: Bool?, configured: Bool = true) throws -> VoiceModel {
+    private func gptLive(_ name: String, video: Bool?, configured: Bool = true, fps: Int? = 30) throws -> VoiceModel {
         let json = """
         {
           "id":"openai:\(name)", "displayName":"\(name)", "provider":"openai", "providerModel":"\(name)",
@@ -34,6 +34,7 @@ import XCTest
           "audio":{"encoding":"pcm16le","sampleRate":24000,"channels":1},
           "capabilities":{
             "continuousAudio":true, "continuousVideo":\(video.map(String.init) ?? "null"),
+            "videoStreamFps":\(fps.map(String.init) ?? "null"),
             "delegatedWork":true, "textContext":true, "delegationModes":["client","responses"],
             "assistantRecording":true, "fullCallRecording":false
           },
@@ -174,6 +175,8 @@ import XCTest
     func testGPTLive12CameraWorksWithBothToolHandlingModes() throws {
         let selected = try gptLive("gpt-live-1.2", video: true)
         let image = try syntheticJPEG()
+        let bytes = Data([0, 0, 0, 1, 0x41, 0x80])
+        let frame = LiveCameraFrame.h264(bytes, timestampMs: 90_005, sequence: 7)
 
         for mode in [LiveToolHandling.client, .responses] {
             var wire = LiveVoiceProtocol(conversationId: "chat", selectedModel: selected)
@@ -184,12 +187,98 @@ import XCTest
             XCTAssertEqual(request.payload["modelId"]?.stringValue, "openai:gpt-live-1.2")
             XCTAssertEqual(request.payload["delegationMode"]?.stringValue, mode.rawValue)
             XCTAssertThrowsError(try wire.video(image))
+            XCTAssertThrowsError(try wire.video(frame))
 
             _ = try wire.accept(readyEvent(selected))
             XCTAssertTrue(wire.cameraEnabled)
-            let command = try JSONDecoder().decode(LiveVoiceEnvelope.self, from: wire.video(image))
+            XCTAssertEqual(wire.videoStreamFps, 30)
+            XCTAssertThrowsError(try wire.video(image))
+            let command = try JSONDecoder().decode(LiveVoiceEnvelope.self, from: wire.video(frame))
             XCTAssertEqual(command.type, "voice.input.video")
-            XCTAssertEqual(command.payload["jpeg"]?.stringValue, image.base64EncodedString())
+            XCTAssertNil(command.payload["jpeg"])
+            XCTAssertEqual(command.payload["h264"]?.stringValue, bytes.base64EncodedString())
+            XCTAssertEqual(command.payload["timestampMs"]?.voiceNumber, 90_005)
+            XCTAssertEqual(command.payload["sequence"]?.voiceNumber, 7)
+        }
+    }
+
+    func testStreamingRequiresAgreementAndCannotFallBackToPictures() throws {
+        let fast = try gptLive("gpt-live-1.2", video: true, fps: 60)
+        let slow = try gptLive("gpt-live-1.2", video: true, fps: 15)
+        var session = LiveVoiceProtocol(conversationId: "chat", selectedModel: fast)
+        _ = try session.accept(readyEvent(slow))
+        XCTAssertEqual(session.videoStreamFps, 15)
+        XCTAssertThrowsError(try session.video(.h264(Data([1, 2]), timestampMs: 10, sequence: 0)))
+        XCTAssertThrowsError(try session.video(.h264(Data(repeating: 0, count: 131_073), timestampMs: 10, sequence: 0)))
+        let picture = Data([0, 0, 0, 1, 0x41, 0x80])
+        XCTAssertThrowsError(try session.video(.h264(picture, timestampMs: -1, sequence: 0)))
+        XCTAssertThrowsError(try session.video(.h264(picture, timestampMs: 0, sequence: -1)))
+        XCTAssertThrowsError(try ready(model()).video(.h264(picture, timestampMs: 10, sequence: 0)))
+        XCTAssertFalse(try gptLive("gpt-live-1.1", video: true).supportsCamera)
+        for fps: Int? in [nil, 0, 61] {
+            let unsupported = try gptLive("gpt-live-1.2", video: true, fps: fps)
+            XCTAssertFalse(unsupported.supportsCamera)
+            for (selected, resolved) in [(unsupported, fast), (fast, unsupported)] {
+                var wire = LiveVoiceProtocol(conversationId: "chat", selectedModel: selected)
+                _ = try wire.accept(readyEvent(resolved))
+                XCTAssertFalse(wire.cameraEnabled)
+                XCTAssertThrowsError(try wire.video(.h264(picture, timestampMs: 10, sequence: 0)))
+            }
+        }
+    }
+
+    func testStreamPacingDropsBusyFramesAndRequestsNewKeyAfterLoss() {
+        let grant = LiveCameraGrant(streamFps: 30)
+        let preview = UUID()
+        grant.attachPreview(preview)
+        grant.setVisibleRegion(CGRect(x: 0, y: 0, width: 1, height: 1), for: preview)
+        XCTAssertNotNil(grant.begin(at: 0))
+        XCTAssertTrue(grant.forceKeyFrame)
+        XCTAssertNil(grant.begin(at: 40_000_000))
+        grant.finish(delivered: true)
+        XCTAssertNil(grant.begin(at: 16_666_666))
+        XCTAssertNotNil(grant.begin(at: 33_333_333))
+        XCTAssertFalse(grant.forceKeyFrame)
+        grant.finish(delivered: false)
+        XCTAssertNotNil(grant.begin(at: 66_666_666))
+        XCTAssertTrue(grant.forceKeyFrame)
+        grant.revoke()
+        XCTAssertFalse(grant.canSendFrame)
+    }
+
+    func testVideoToolboxProducesBoundedStreamAndRestartsWithInlineParameters() async throws {
+        let encoder = LiveCameraH264(fps: 30, context: CIContext())
+        let crop = CIImage(color: .blue).cropped(to: CGRect(x: 150, y: 70, width: 720, height: 480))
+        for index in 0...2 {
+            let timestamp = 2_000 + index * 34
+            let frame: LiveCameraFrame
+            do {
+                frame = try await withCheckedThrowingContinuation { continuation in
+                    do {
+                        try encoder.encode(crop, degrees: 90, timestampMs: timestamp, forceKeyFrame: index != 1) { result in
+                            switch result {
+                            case .success(let picture): continuation.resume(returning: picture)
+                            case .failure(let error): continuation.resume(throwing: error)
+                            case nil: continuation.resume(throwing: LiveCameraFailure.encoding)
+                            }
+                        }
+                    } catch { continuation.resume(throwing: error) }
+                }
+            } catch LiveCameraFailure.unavailable {
+                throw XCTSkip("This simulator has no H.264 encoder.")
+            }
+            guard case .h264(let bytes, let time, let sequence) = frame else {
+                return XCTFail("A streaming session must never fall back to JPEG")
+            }
+            XCTAssertEqual(sequence, index)
+            XCTAssertEqual(time, timestamp)
+            XCTAssertLessThanOrEqual(bytes.count, 131_072)
+            XCTAssertTrue(bytes.starts(with: [0, 0, 0, 1]))
+            if index != 1 {
+                XCTAssertEqual(bytes[4] & 31, 7)
+                XCTAssertEqual(bytes[5], 66)
+                XCTAssertLessThanOrEqual(bytes[7], 31)
+            }
         }
     }
 
@@ -495,7 +584,7 @@ import XCTest
         defer { camera.stop(); deadlines.resumeAll() }
         let skipped = expectation(description: "Writer was busy")
         camera.start(position: .back) { data, _ in
-            if data.isEmpty { skipped.fulfill(); return false }
+            if case .jpeg(let bytes) = data, bytes.isEmpty { skipped.fulfill(); return false }
             return true
         }
         try await waitFor { deadlines.waiting == 1 }
@@ -558,7 +647,7 @@ import XCTest
         try await waitFor { server.videoFrames.count == 1 && camera.hasSentFrame }
         // Simulate a second encoder completion so the socket's own limit is tested.
         XCTAssertNotNil(token.begin(at: .max))
-        let burst = try await socket.sendVideo(frame, codec: wire, grant: token)
+        let burst = try await socket.sendVideo(.jpeg(frame), codec: wire, grant: token)
         token.finish(at: DispatchTime.now().uptimeNanoseconds)
         XCTAssertFalse(burst)
         try await Task.sleep(for: .milliseconds(1_050))
@@ -571,7 +660,7 @@ import XCTest
         XCTAssertFalse(camera.hasSentFrame)
         source.emit(frame)
         try await Task.sleep(for: .milliseconds(1_050))
-        let stale = try await socket.sendVideo(frame, codec: wire, grant: token)
+        let stale = try await socket.sendVideo(.jpeg(frame), codec: wire, grant: token)
         XCTAssertFalse(stale)
         XCTAssertEqual(server.videoFrames.count, 2)
         await socket.close()
@@ -603,11 +692,11 @@ private final class FakeLiveCamera: LiveCameraSource {
     private(set) var position: AVCaptureDevice.Position?
     private(set) var token: LiveCameraGrant?
     private(set) var stopped = false
-    private var receive: (@Sendable (Result<Data, LiveCameraFailure>) -> Void)?
+    private var receive: (@Sendable (Result<LiveCameraFrame, LiveCameraFailure>) -> Void)?
 
     func start(position: AVCaptureDevice.Position, grant: LiveCameraGrant, rate: LivePreviewRate,
                preview: @escaping @MainActor @Sendable (LiveCameraFeed) -> Void,
-               receive: @escaping @Sendable (Result<Data, LiveCameraFailure>) -> Void) {
+               receive: @escaping @Sendable (Result<LiveCameraFrame, LiveCameraFailure>) -> Void) {
         self.position = position
         token = grant
         let id = UUID()
@@ -619,7 +708,7 @@ private final class FakeLiveCamera: LiveCameraSource {
     func emit(_ data: Data) {
         // Let tests exercise back-to-back captures independently of wall time.
         guard token?.begin(at: .max) != nil else { return }
-        receive?(.success(data))
+        receive?(.success(.jpeg(data)))
     }
     func stop() { stopped = true }
 }

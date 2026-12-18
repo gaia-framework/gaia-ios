@@ -30,6 +30,11 @@ struct LiveVoiceEnvelope: Codable, Sendable {
     }
 }
 
+enum LiveCameraFrame: Sendable {
+    case jpeg(Data)
+    case h264(Data, timestampMs: Int, sequence: Int)
+}
+
 /// A fresh value per socket. Identity and ordering cannot migrate across replacement connections.
 struct LiveVoiceProtocol: Sendable {
     private(set) var sessionId: String?
@@ -38,7 +43,9 @@ struct LiveVoiceProtocol: Sendable {
     private(set) var mediaGeneration = 0
     private var established = false
     private(set) var cameraEnabled = false
+    private(set) var videoStreamFps: Int?
     private let selectedCameraModelID: String?
+    private let selectedStreamFps: Int?
     private var textContext = true
     private let expectedConversation: String?
     private let expectedSession: String?
@@ -55,6 +62,7 @@ struct LiveVoiceProtocol: Sendable {
         expectedConversation = conversationId
         expectedSession = recoverSessionId
         selectedCameraModelID = selectedModel.flatMap { $0.canStartCall && $0.supportsCamera ? $0.id : nil }
+        selectedStreamFps = selectedModel?.capabilities.videoStreamFps
         self.supportsRtc = supportsRtc
         self.supportsSubagents = supportsSubagents
     }
@@ -92,8 +100,9 @@ struct LiveVoiceProtocol: Sendable {
             let model = event.payload["model"]?.objectValue
             let capabilities = model?["capabilities"]?.objectValue
             // A stale catalog or a different model on recovery must never enable frame delivery.
-            if let selectedCameraModelID, model?["id"]?.stringValue == selectedCameraModelID {
-                cameraEnabled = capabilities?["continuousVideo"]?.boolValue == true
+            if let selectedCameraModelID, model?["id"]?.stringValue == selectedCameraModelID,
+               capabilities?["continuousVideo"]?.boolValue == true {
+                admitCamera(rate: capabilities?["videoStreamFps"])
             }
             textContext = capabilities?["textContext"]?.boolValue ?? true
         } else if event.type == "voice.audio.delta" && (!established || mediaGeneration > 0) { return nil }
@@ -145,10 +154,38 @@ struct LiveVoiceProtocol: Sendable {
         return try encodeCommand(type, payload: payload, id: id)
     }
 
+    private mutating func admitCamera(rate: JSONValue?) {
+        if let selectedStreamFps {
+            guard let value = rate?.voiceNumber, let fps = Int(exactly: value), (1...60).contains(fps) else { return }
+            videoStreamFps = min(selectedStreamFps, fps)
+            cameraEnabled = true
+        } else {
+            cameraEnabled = rate == nil
+        }
+    }
+
     static let maxVideoBytes = 131_072
 
+    func video(_ frame: LiveCameraFrame) throws -> Data {
+        switch frame {
+        case .jpeg(let jpeg):
+            return try video(jpeg)
+        case .h264(let bytes, let timestampMs, let sequence):
+            guard established, cameraEnabled, videoStreamFps != nil else { throw VoiceProtocolError.notReady }
+            guard bytes.count <= Self.maxVideoBytes else { throw VoiceProtocolError.overloaded }
+            guard bytes.count >= 6, bytes.starts(with: [0, 0, 0, 1]),
+                  (0...9_007_199_254_740_991).contains(timestampMs),
+                  (0...Int(Int32.max)).contains(sequence) else { throw VoiceProtocolError.malformed }
+            return try encodeCommand("voice.input.video", payload: [
+                "h264": .string(bytes.base64EncodedString()),
+                "timestampMs": .number(Double(timestampMs)),
+                "sequence": .number(Double(sequence))
+            ], id: UUID().uuidString)
+        }
+    }
+
     func video(_ jpeg: Data) throws -> Data {
-        guard established, cameraEnabled else { throw VoiceProtocolError.notReady }
+        guard established, cameraEnabled, videoStreamFps == nil else { throw VoiceProtocolError.notReady }
         guard jpeg.count <= Self.maxVideoBytes else { throw VoiceProtocolError.overloaded }
         guard jpeg.starts(with: [0xff, 0xd8, 0xff]), jpeg.suffix(2).elementsEqual([0xff, 0xd9]) else {
             throw VoiceProtocolError.malformed

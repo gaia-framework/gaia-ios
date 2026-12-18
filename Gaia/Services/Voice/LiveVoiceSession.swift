@@ -107,6 +107,7 @@ extension LiveVoiceState {
     private let insightOffer = InsightVoiceOffer()
     private(set) var conversationPolicy: VoiceConversationPolicy?
     let camera = LiveCamera()
+    var videoStreamFps: Int? { wire.videoStreamFps }
     private var audio = LiveVoiceAudio()
     private var roomAudio: LiveKitVoiceAudio?
     private var mediaTask: Task<Void, Never>?
@@ -463,8 +464,8 @@ extension LiveVoiceState {
     func shareCamera(position: AVCaptureDevice.Position) {
         guard wanted, state.connection == .active, state.cameraAvailable, let socket else { return }
         let codec = wire
-        camera.start(position: position) { jpeg, grant in
-            try await socket.sendVideo(jpeg, codec: codec, grant: grant)
+        camera.start(position: position, streamFps: codec.videoStreamFps) { frame, grant in
+            try await socket.sendVideo(frame, codec: codec, grant: grant)
         }
     }
 

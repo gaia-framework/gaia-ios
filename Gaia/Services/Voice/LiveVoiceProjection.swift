@@ -9,10 +9,18 @@ enum LiveVoiceProjection {
         case "conversation.entry.added", "conversation.entry.updated":
             struct Payload: Decodable { let entry: VoiceCaption }
             let caption = try event.decodePayload(Payload.self).entry
+            guard caption.sessionId == state.sessionId, caption.sessionId == event.sessionId,
+                  caption.epoch == event.epoch, state.epoch == 0 || caption.epoch == state.epoch,
+                  state.generation == 0 || event.generation == state.generation,
+                  !caption.id.isEmpty, !caption.messageId.isEmpty else { return nil }
             let previous = state.captions.last { $0.id == caption.id }
+            if let previous, previous.messageId != caption.messageId || previous.speaker != caption.speaker ||
+                previous.index != caption.index || previous.epoch != caption.epoch { return nil }
             guard caption.revision > (previous?.revision ?? -1) else { return nil }
             state.captions = VoiceCaption.merge(state.captions, [caption])
             return caption
+        case "voice.caption.preview":
+            applyPreview(event, to: &state)
         case "message.persisted":
             applyTypedMessage(event, to: &state)
         case "voice.recording.updated":
@@ -32,6 +40,26 @@ enum LiveVoiceProjection {
         default: break
         }
         return nil
+    }
+
+    private static func applyPreview(_ event: LiveVoiceEnvelope, to state: inout LiveVoiceState) {
+        guard state.connection == .active, let sessionId = state.sessionId, event.sessionId == sessionId,
+              event.conversationId == nil || event.conversationId == state.conversationId,
+              event.epoch == state.epoch, event.generation == state.generation,
+              let id = event.payload["id"]?.stringValue, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let speaker = event.payload["speaker"]?.stringValue, speaker == "user" || speaker == "assistant",
+              let text = event.payload["text"]?.stringValue else { return }
+
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            state.captionPreviews.removeAll { $0.id == id && $0.speaker == speaker }
+        } else {
+            let preview = VoiceCaptionPreview(id: id, speaker: speaker, text: text)
+            if let index = state.captionPreviews.firstIndex(where: { $0.speaker == speaker }) {
+                state.captionPreviews[index] = preview
+            } else {
+                state.captionPreviews.append(preview)
+            }
+        }
     }
 
     private static func applyTypedMessage(_ event: LiveVoiceEnvelope, to state: inout LiveVoiceState) {
@@ -62,8 +90,9 @@ enum LiveVoiceProjection {
     }
 
     static func restore(_ snapshot: VoiceSessionSnapshot, recordings: [VoiceRecording], to state: inout LiveVoiceState) {
-        guard snapshot.session.sessionId == state.sessionId else { return }
-        state.captions = VoiceCaption.merge(state.captions, snapshot.entries)
+        guard snapshot.session.sessionId == state.sessionId,
+              state.conversationId == nil || snapshot.session.conversationId == state.conversationId else { return }
+        state.captions = VoiceCaption.merge(state.captions, snapshot.entries.filter { $0.sessionId == state.sessionId })
         state.recordings = recordings
         state.usageSeconds = snapshot.session.usageSeconds
         state.usageComplete = snapshot.session.usageComplete

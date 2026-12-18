@@ -71,6 +71,28 @@ final class ActivityContinuityModel: ObservableObject {
         }
     }
 
+    func advice(for source: ActivityAdviceSource, on reviewed: ActivityContinuity) async throws -> ActivityAdvice? {
+        guard canEdit, reviewed.scope == scope, state?.briefing.revision == reviewed.briefing.revision else {
+            throw CancellationError()
+        }
+        let token = generation
+        let answer = try await api.advice(for: source, on: reviewed)
+        guard canEdit, token == generation, state?.briefing.revision == reviewed.briefing.revision,
+              !Task.isCancelled else { throw CancellationError() }
+        return answer
+    }
+
+    func evidence(for example: ActivityAdvice.Example, on reviewed: ActivityContinuity) async throws -> Delegation {
+        guard canEdit, reviewed.scope == scope, state?.briefing.revision == reviewed.briefing.revision else {
+            throw CancellationError()
+        }
+        let token = generation
+        let result = try await api.detail(example.id)
+        guard canEdit, current, token == generation, result.item.scope == scope, !Task.isCancelled,
+              state?.briefing.revision == reviewed.briefing.revision else { throw CancellationError() }
+        return result
+    }
+
     /// Resolve a suggestion to fresh, completed work before asking to save its steps.
     func completedAssignment(_ id: String) async -> Delegation? {
         guard canEdit else { return nil }

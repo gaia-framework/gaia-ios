@@ -184,6 +184,7 @@ struct InsightFeedbackReview: View {
 
 struct InsightEffortEditor: View {
     @Binding var minutes: Int?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     static func duration(_ minutes: Int) -> String {
         guard InsightGoalDraft.effortRange.contains(minutes) else { return "Set effort" }
@@ -191,7 +192,10 @@ struct InsightEffortEditor: View {
     }
 
     var body: some View {
-        HStack {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 8))
+        layout {
             Menu {
                 Button("Use default") { minutes = nil }
                 ForEach([15, 30, 60, 120, 240, 480, 960, 2400, 4800], id: \.self) { preset in
@@ -205,13 +209,13 @@ struct InsightEffortEditor: View {
             .accessibilityLabel("Estimated effort")
             .accessibilityValue(minutes.map(Self.duration) ?? "Default")
             .accessibilityIdentifier("insights.goal.effort")
-            Spacer(minLength: 8)
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
             TextField("Minutes", text: Binding(get: { minutes.map(String.init) ?? "" }, set: { value in
                 minutes = value.isEmpty ? nil : (Int(value) ?? 0)
             }))
             .keyboardType(.numberPad)
-            .multilineTextAlignment(.trailing)
-            .frame(maxWidth: 90, minHeight: 44)
+            .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
+            .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : 90, minHeight: 44)
             .accessibilityLabel("Custom working minutes")
             .accessibilityIdentifier("insights.goal.minutes")
         }

@@ -25,11 +25,51 @@ enum VoiceModelCatalog {
     }
 }
 
+enum LiveToolHandling: String, CaseIterable {
+    case automatic, client, responses
+
+    var label: String {
+        switch self {
+        case .automatic: "Use default"
+        case .client: "GAIA (client)"
+        case .responses: "Provider (Responses)"
+        }
+    }
+}
+
 extension VoiceModel {
+    var toolHandlingModes: [LiveToolHandling] {
+        guard isLive, capabilities.delegatedWork else { return [] }
+        let known: [LiveToolHandling] = [.client, .responses]
+        guard let modes = capabilities.delegationModes else {
+            // Older servers list only the deployment default for multi-mode models.
+            return known.contains { $0.rawValue == defaultDelegationMode } ? known : []
+        }
+        return known.filter { modes.contains($0.rawValue) }
+    }
+
+    func delegationMode(for choice: LiveToolHandling) -> String? {
+        let modes = toolHandlingModes
+        if modes.count == 1 { return modes.first?.rawValue }
+        return modes.contains(choice) ? choice.rawValue : nil
+    }
+
+    var needsVoiceSearch: Bool { voices.count > 30 }
+
+    func matchingVoices(_ search: String) -> [RealtimeVoiceInfo] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return voices }
+
+        return voices.filter { voice in
+            [voice.displayName, voice.tone, voice.type].contains { $0?.localizedCaseInsensitiveContains(query) == true }
+        }
+    }
+
     var callLabel: String {
         let name: String = switch provider.lowercased() {
         case "azure": "Azure"
         case "google": "Google"
+        case "meta": "Meta"
         case "openai": "OpenAI"
         case "xai": "xAI"
         default: provider
@@ -45,10 +85,14 @@ extension VoiceModel {
     /// A refresh must never move an explicit choice to another provider.
     /// Keep the existing Realtime preference for mixed catalogs.
     static func selectedForCall(
-        in models: [VoiceModel], retaining id: String, provider: String, legacyModel: String?
+        in models: [VoiceModel], retaining id: String, provider: String, legacyModel: String?,
+        preferredLive: String = ""
     ) -> VoiceModel? {
         let usable = models.filter(\.canStartCall)
         if !id.isEmpty { return usable.first { $0.id == id } }
+        if !preferredLive.isEmpty {
+            return usable.first { $0.id == preferredLive && $0.isLive }
+        }
         let realtime = usable.filter { !$0.isLive }
         if let preferred = realtime.first(where: { $0.provider == provider && $0.providerModel == legacyModel }) {
             return preferred
@@ -83,16 +127,34 @@ struct VoiceTypedInput: Sendable, Equatable {
     let afterCaptionId: String?
 }
 
+/// Display-only speech in progress. Never a transcript entry or evidence for an action.
+struct VoiceCaptionPreview: Equatable, Sendable {
+    let id: String
+    let speaker: String
+    let text: String
+}
+
 struct VoiceCaptionRow: Identifiable, Sendable {
     let id: String
     let speaker: String
     let text: String
 
+    let isPreview: Bool
+
+    init(_ preview: VoiceCaptionPreview) {
+        id = "preview:\(preview.speaker):\(preview.id)"
+        speaker = preview.speaker
+        text = preview.text
+        isPreview = true
+    }
+
     init(_ caption: VoiceCaption) {
+        isPreview = false
         id = caption.id; speaker = caption.speaker; text = caption.text
     }
 
     init(_ input: VoiceTypedInput) {
+        isPreview = false
         id = "typed:\(input.messageId)"; speaker = "user"
         let images = input.imageMediaIds.count
         let label = images == 1 ? "1 image attached" : "\(images) images attached"
@@ -101,7 +163,11 @@ struct VoiceCaptionRow: Identifiable, Sendable {
 }
 
 struct LiveVoiceState: Sendable {
-    var connection: VoiceConnectionState = .idle
+    var connection: VoiceConnectionState = .idle {
+        didSet {
+            if connection != .active { captionPreviews.removeAll() }
+        }
+    }
     /// Recovery keeps the established call owner. An initial connection has no owner to restore.
     var canMinimize: Bool {
         connection == .active || (connection == .recovering && sessionId != nil)
@@ -110,6 +176,8 @@ struct LiveVoiceState: Sendable {
     var conversationId: String?
     var epoch = 0
     var generation = 0
+    var cameraAvailable = false
+    var textContext = true
     var muted = false
     var outputMuted = false
     var offeredInsight = false
@@ -121,6 +189,7 @@ struct LiveVoiceState: Sendable {
     var restoredContext = false
     var duration: TimeInterval = 0
     var captions: [VoiceCaption] = []
+    var captionPreviews: [VoiceCaptionPreview] = []
     var typedInputs: [VoiceTypedInput] = []
     var recordings: [VoiceRecording] = []
     var taskRunIds: [String] = []
@@ -155,6 +224,20 @@ extension LiveVoiceState {
         return next?.speaker == "assistant" ? 0 : 350
     }
 
+    /// With overlapping speech both speakers can have a partial line at once.
+    /// Replace the line as its revision advances, keeping the other speaker visible.
+    var rollingCaptions: [VoiceCaptionRow] {
+        ["user", "assistant"].compactMap { speaker in
+            if let preview = captionPreviews.first(where: { $0.speaker == speaker }) {
+                return VoiceCaptionRow(preview)
+            }
+            return captions.last {
+                $0.speaker == speaker && $0.sessionId == sessionId && $0.epoch == epoch &&
+                !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }.map(VoiceCaptionRow.init)
+        }
+    }
+
     var captionRows: [VoiceCaptionRow] {
         let anchored = Dictionary(grouping: typedInputs, by: \.afterCaptionId)
         var rows = (anchored[nil] ?? []).map(VoiceCaptionRow.init)
@@ -167,6 +250,7 @@ extension LiveVoiceState {
             guard let anchor = $0.afterCaptionId else { return false }
             return !ids.contains(anchor)
         }.map(VoiceCaptionRow.init))
+        rows.append(contentsOf: captionPreviews.map(VoiceCaptionRow.init))
         return rows
     }
 }

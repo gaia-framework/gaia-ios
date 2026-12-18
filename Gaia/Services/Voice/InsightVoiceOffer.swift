@@ -179,7 +179,7 @@ final class InsightVoiceOffer {
 
     func prepare(for chat: Chat) {
         stop()
-        guard chat.fresh == false, chat.assistantId == nil else { return }
+        guard chat.allowsWorkOffers, chat.assistantId == nil else { return }
         authority = OAuthCredentialState.shared.currentAuthority
         attempted = false
     }
@@ -246,7 +246,7 @@ final class InsightVoiceOffer {
         let call = Call(conversation: chatID, session: sessionID, revision: prefs.revision,
                         expires: now().advanced(by: .seconds(60)), services: services)
         let chat = try await services.conversationService.fetchChat(chatId: chatID)
-        guard chat.id == chatID, chat.fresh == false, chat.assistantId == nil, epoch == token else { return }
+        guard chat.id == chatID, chat.allowsWorkOffers, chat.assistantId == nil, epoch == token else { return }
         guard active(call), epoch == token, !Task.isCancelled else { return }
         let offer = try await services.insights.callOffer(conversationId: chatID, sessionId: sessionID, spokenBriefings: true)
         guard let offer, try await authorized(call), epoch == token else { return }
@@ -269,7 +269,7 @@ final class InsightVoiceOffer {
         let (status, prefs, latest) = try await (health, settings, conversation)
         guard status.allowsVoice, prefs.revision == call.revision, prefs.enabled, prefs.voice,
               !prefs.paused, prefs.shadow != true, latest.id == call.conversation,
-              latest.fresh == false, latest.assistantId == nil else { return false }
+              latest.allowsWorkOffers, latest.assistantId == nil else { return false }
         return active(call) && !Task.isCancelled
     }
 

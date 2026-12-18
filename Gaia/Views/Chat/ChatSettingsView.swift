@@ -89,6 +89,14 @@ struct ChatSettingsView: View {
                     Text("Fresh chats keep their history and the personality you set. GAIA won’t use memories or a learned identity, save new memories, or add journal entries. Turn Fresh off to allow recall again.")
                 }
 
+                if let updates = viewModel.workUpdates {
+                    WorkUpdatesSection(fresh: viewModel.fresh, selection: Binding(
+                        get: { updates },
+                        set: { value in Task { await viewModel.saveWorkUpdates(value) } }
+                    ))
+                    .disabled(!viewModel.canEditMemory)
+                }
+
                 Section("Subagents") {
                     if let openSubagents {
                         Button(action: openSubagents) {
@@ -187,6 +195,78 @@ struct ChatSettingsView: View {
 //    }
 //}
 
+
+struct WorkUpdatesSection: View {
+    let fresh: Bool?
+    @Binding var selection: WorkUpdates
+
+    var body: some View {
+        Section {
+            Picker("Work updates", selection: $selection) {
+                if fresh == true {
+                    Text("Off").tag(selection)
+                } else {
+                    Text("Follow my settings").tag(WorkUpdates.inherit)
+                    Text("Only when I ask").tag(WorkUpdates.onRequest)
+                }
+            }
+            .accessibilityIdentifier("chat.workUpdates")
+            .disabled(fresh != false)
+        } footer: {
+            if fresh == true {
+                Text("Fresh chats use only the details you share here. Turn off Fresh to allow work updates.")
+            } else if fresh == nil {
+                Text("Check this chat’s memory setting before changing work updates.")
+            } else if selection == .onRequest {
+                Text("GAIA can still use memory. It won’t bring up your work or offer spoken updates unless you ask.")
+            } else {
+                Text("GAIA follows your Insights and Activity settings for work updates in this chat and its calls.")
+            }
+        }
+    }
+}
+
+struct DraftMemorySettings: View {
+    let service: MemoryService
+    @Binding var fresh: Bool?
+    @Binding var selection: WorkUpdates
+    @State private var defaults: FreshChatDefault?
+
+    var body: some View {
+        Group {
+            Section {
+                Picker("Memory", selection: $fresh) {
+                    Text("Use account default").tag(nil as Bool?)
+                    Text("Fresh chat").tag(true as Bool?)
+                    Text("Use memory").tag(false as Bool?)
+                }
+                .accessibilityIdentifier("chat.memory")
+            } footer: {
+                switch fresh {
+                case true:
+                    Text("This chat will stay in history without using or adding memories.")
+                case false:
+                    Text("This chat can use memories. Your learning preference still applies.")
+                case nil:
+                    if let defaults {
+                        Text(defaults.fresh
+                             ? "Your account starts new chats Fresh. You can change that for this chat only."
+                             : "New chats use memory by default. You can change that for this chat only.")
+                    } else {
+                        Text("Your account’s memory setting applies to this chat.")
+                    }
+                }
+            }
+            if let defaults, defaults.workUpdatesSupported == true {
+                WorkUpdatesSection(fresh: fresh ?? defaults.fresh, selection: $selection)
+            }
+        }
+        .task {
+            let result = try? await service.chatDefault()
+            if !Task.isCancelled { defaults = result }
+        }
+    }
+}
 
 struct ChatModelSettingsSection: View {
     @ObservedObject var chat: ChatViewModel

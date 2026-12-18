@@ -4,6 +4,7 @@ import Foundation
 public struct InsightContinuity: Sendable {
     public let scope: InsightScope
     public let revision: Int
+    public let contextualPlanning: Bool?
     public let rememberFeedback: Bool
     public let smartCatchUp: Bool
     public let backgroundInvestigations: Bool
@@ -60,6 +61,7 @@ public struct InsightContinuity: Sendable {
 
     struct Response: Decodable {
         let revision: Int
+        let contextualPlanning: Bool?
         let rememberFeedback: Bool
         let smartCatchUp: Bool
         let backgroundInvestigations: Bool
@@ -100,7 +102,8 @@ public struct InsightContinuity: Sendable {
                   Set(signals.map(\.id)).count == signals.count,
                   goals.allSatisfy({ !$0.id.isEmpty && (1...10).contains($0.steps.count) }),
                   signals.allSatisfy({ !$0.id.isEmpty }) else { throw NetworkError.invalidResponse }
-            return InsightContinuity(scope: scope, revision: revision, rememberFeedback: rememberFeedback,
+            return InsightContinuity(scope: scope, revision: revision, contextualPlanning: contextualPlanning,
+                                     rememberFeedback: rememberFeedback,
                                      smartCatchUp: smartCatchUp, backgroundInvestigations: backgroundInvestigations,
                                      reviewBehavior: reviewBehavior, goals: goals, signals: signals,
                                      groups: groups, reflections: reflections, suggestions: suggestions,

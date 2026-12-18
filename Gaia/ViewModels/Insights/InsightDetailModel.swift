@@ -68,6 +68,12 @@ final class InsightDetailModel: ObservableObject {
 
     var isCurrent: Bool { authority == OAuthCredentialState.shared.currentAuthority && profile == ServerProfile.current }
 
+    var plannableAppointment: Insight? {
+        guard isCurrent, let item, item.kind == "meeting", item.classification == "verified",
+              item.state == "active", item.assistantId == nil, item.projectId == nil else { return nil }
+        return item
+    }
+
     func invalidate() {
         generation = UUID()
         item = nil
@@ -111,17 +117,20 @@ final class InsightDetailModel: ObservableObject {
             let record = try await api.detail(id)
             guard accepts(token) else { return }
             try validate(record)
-            let needsZone = actionsAvailable && timedReminders && record.actions.contains("create_reminder") && reminderZone == nil
+            let needsZone = actionsAvailable && timedReminders && record.actions.contains("create_reminder")
             let hasDelivery = status.reliabilityEnabled == true && record.delivery != nil
-            learnOutcomes = false
-            deliveryHint = nil
-            if needsZone || hasDelivery {
-                let prefs = try? await api.preferences()
-                guard accepts(token) else { return }
-                reminderZone = prefs.flatMap { InsightTimeZone.resolve($0.timeZone) }
-                learnOutcomes = hasDelivery && prefs?.personalize == true && prefs?.reliability?.learnOutcomes == true
-                if hasDelivery { deliveryHint = alertRestriction(prefs, status: status) }
+            let prefs = needsZone || hasDelivery ? try await deliveryPreferences() : nil
+            guard accepts(token) else { return }
+            try validate(record)
+            // Publish once after verification so controls don't disappear during each poll.
+            let zone = prefs.flatMap { InsightTimeZone.resolve($0.timeZone) }
+            if previewAction == "create_reminder", zone != reminderZone {
+                preview = nil
+                previewRevision = nil
             }
+            reminderZone = zone
+            learnOutcomes = hasDelivery && prefs?.personalize == true && prefs?.reliability?.learnOutcomes == true
+            deliveryHint = hasDelivery ? alertRestriction(prefs, status: status) : nil
             if item?.revision != record.revision {
                 preview = nil
                 if receipt?.conversationId == nil { receipt = nil }
@@ -136,6 +145,21 @@ final class InsightDetailModel: ObservableObject {
             invalidate()
             self.error = "This insight couldn’t be verified. It may have changed, expired, or become unavailable."
         }
+    }
+
+    private func deliveryPreferences() async throws -> InsightPreferences? {
+        let prefs: InsightPreferences
+        do {
+            prefs = try await api.preferences()
+        } catch let failure as NetworkError where [401, 403].contains(failure.insightStatusCode ?? 0) {
+            throw failure
+        } catch {
+            // The verified detail can still be read without optional delivery controls.
+            return nil
+        }
+        guard prefs.enabled, !prefs.paused, prefs.shadow != true, !prefs.sources.isEmpty,
+              prefs.grantsAccess(to: scope) else { throw NetworkError.invalidResponse }
+        return prefs
     }
 
     private func alertRestriction(_ prefs: InsightPreferences?, status: InsightsStatus) -> String? {

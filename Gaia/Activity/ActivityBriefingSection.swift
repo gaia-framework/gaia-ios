@@ -3,7 +3,7 @@ import SwiftUI
 
 struct ActivityBriefingSection: View {
     enum Presentation {
-        case activity(select: (InsightScope) -> Void)
+        case activity(hasWork: Bool, select: (InsightScope) -> Void)
         case preferences
         case assignment(Delegation)
     }
@@ -17,7 +17,9 @@ struct ActivityBriefingSection: View {
     @EnvironmentObject private var router: AppRouter
 
     var body: some View {
-        if model.current && (model.state != nil || model.issue != nil) {
+        if model.current, model.busy, model.state == nil, case .activity = presentation {
+            ProgressView("Checking for updates…").frame(maxWidth: .infinity, minHeight: 88)
+        } else if model.current && (model.state != nil || model.issue != nil) {
             Section {
                 if let issue = model.issue {
                     Label(issue, systemImage: "exclamationmark.triangle")
@@ -31,11 +33,11 @@ struct ActivityBriefingSection: View {
                 }
                 if let state = model.state {
                     switch presentation {
-                    case .activity:
-                        briefing(state)
+                    case .activity(let hasWork, _):
+                        briefing(state, hasWork: hasWork)
                     case .preferences:
                         destination
-                        settingsButtons(state.briefing)
+                        ActivityPreferenceLinks(model: model, briefing: state.briefing)
                     case .assignment(let source):
                         Button("Replan", systemImage: "arrow.triangle.branch") { model.page = .replan }
                             .accessibilityIdentifier("activity.planAgain")
@@ -47,7 +49,7 @@ struct ActivityBriefingSection: View {
                 }
             } header: {
                 switch presentation {
-                case .activity: Text("Since your last check")
+                case .activity: Text("Since your last check").foregroundStyle(Color.primary.opacity(0.72))
                 case .preferences: Text("Activity")
                 case .assignment: Text("Next steps")
                 }
@@ -57,7 +59,7 @@ struct ActivityBriefingSection: View {
                     if let value = model.state?.briefing {
                         if let since = value.since {
                             Text("Last reviewed \(InsightClock.display(since)). Pending decisions stay visible.")
-                        } else {
+                        } else if !value.items.isEmpty {
                             Text("Marking a check updates this destination on all devices. Pending decisions stay visible.")
                         }
                     }
@@ -72,7 +74,7 @@ struct ActivityBriefingSection: View {
     }
 
     private func select(_ scope: InsightScope) {
-        if case .activity(let changed) = presentation, scope != model.scope {
+        if case .activity(_, let changed) = presentation, scope != model.scope {
             changed(scope)
         } else {
             Task { await model.load(scope) }
@@ -89,14 +91,21 @@ struct ActivityBriefingSection: View {
                     scopePicker("project", options: available.filter { $0.kind == "project" })
                     scopePicker("assistant", options: available.filter { $0.kind == "assistant" })
                 } label: {
-                    HStack {
-                        Label(name, systemImage: "person.crop.circle")
-                        Spacer()
-                        Image(systemName: "chevron.up.chevron.down")
+                    HStack(spacing: 12) {
+                        Image(systemName: model.scope.projectId == nil ? "person.crop.circle" : "folder")
+                            .accessibilityHidden(true)
+                        Text(verbatim: name)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold))
                     }
+                    .foregroundStyle(Color.gaiaAccentBlue)
+                    .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Briefing for " + name)
+                .accessibilityHint("Choose a project or assistant for this briefing")
                 .accessibilityIdentifier("activity.briefing.destination")
             } else {
                 Label(name, systemImage: "person.crop.circle").foregroundStyle(.secondary)
@@ -118,21 +127,41 @@ struct ActivityBriefingSection: View {
             ForEach(options) { option in
                 Text(verbatim: option.label).tag(Optional(String(option.id.dropFirst(kind.count + 1))))
             }
+            if let id = selected.wrappedValue, !options.contains(where: { $0.id == kind + ":" + id }) {
+                Text(project ? "Selected project" : "Selected assistant").tag(Optional(id))
+            }
         }
     }
 
-    @ViewBuilder private func briefing(_ state: ActivityContinuity) -> some View {
+    @ViewBuilder private func briefing(_ state: ActivityContinuity, hasWork: Bool) -> some View {
         let value = state.briefing
         destination
         if !value.partial.isEmpty {
             Label("Couldn’t check " + value.partial.joined(separator: ", ") + ". Refresh before marking this reviewed.",
                   systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
-            Button("Refresh briefing") { Task { await model.load() } }
+            if model.issue == nil {
+                Button("Refresh briefing") { Task { await model.load() } }
+            }
         }
-        if value.items.isEmpty {
-            Text(value.partial.isEmpty ? "You’re caught up." : "No updates from the available sources.")
-                .foregroundStyle(.secondary)
-        } else {
+        // A failed refresh cannot prove that this destination is caught up.
+        if value.items.isEmpty && model.issue == nil {
+            if !value.partial.isEmpty {
+                Text("No updates from the available sources.").foregroundStyle(.secondary)
+            } else if value.plan == nil && value.recommendations?.isEmpty != false {
+                if hasWork {
+                    Text("No new updates in this briefing.").foregroundStyle(.secondary)
+                } else {
+                    HStack(spacing: 12) {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.gaiaAccentMint)
+                            .accessibilityHidden(true)
+                        Text("You’re caught up.").font(.headline)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.vertical, 4)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        } else if !value.items.isEmpty {
             ForEach(value.items) { item in briefingItem(item, scope: state.scope) }
             if value.total > value.items.count {
                 Text("Showing the top \(value.items.count) of \(value.total) updates. Check Activity and Insights for the rest.")
@@ -167,33 +196,27 @@ struct ActivityBriefingSection: View {
         }
         if let plan = value.plan {
             Button { model.page = .preview } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("Review draft", systemImage: "doc.text.magnifyingglass")
-                    Text(verbatim: plan.title).font(.subheadline).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Label("Review draft", systemImage: "doc.text.magnifyingglass")
+                            .font(.subheadline.weight(.medium)).foregroundStyle(.tint)
+                        Spacer()
+                        Image(systemName: "chevron.forward").font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary).accessibilityHidden(true)
+                    }
+                    Text(verbatim: plan.title).font(.headline)
+                    if value.learning, value.contextualAdvice == true {
+                        Text("Check past outcomes while reviewing this draft.").font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
+                .padding(.vertical, 4)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             .accessibilityIdentifier("activity.reviewDraft")
         }
-        Button("Plan next steps", systemImage: "list.number") { model.page = .plan }
-            .accessibilityIdentifier("activity.plan")
-        Button { model.page = .objectives } label: {
-            LabeledContent("Ongoing objectives", value: String(value.goals.filter { $0.status == "active" }.count))
-        }
-        .accessibilityIdentifier("activity.objectives")
-        Button { model.page = .routines } label: {
-            LabeledContent("Routines & outcomes", value: String(value.routines.count))
-        }
-        .accessibilityIdentifier("activity.routines")
-        settingsButtons(value)
-    }
-
-    @ViewBuilder private func settingsButtons(_ value: ActivityBriefing) -> some View {
-        if value.planning != nil {
-            Button("Planning controls", systemImage: "slider.horizontal.3") { model.page = .controls }
-                .accessibilityIdentifier("activity.planning.controls")
-        }
-        Button("Assignment alerts & learning", systemImage: "bell.badge") { model.page = .settings }
-            .accessibilityIdentifier("activity.alerts")
     }
 
     @ViewBuilder private func briefingItem(_ item: ActivityBriefing.Item, scope: InsightScope) -> some View {
@@ -255,6 +278,46 @@ struct ActivityBriefingSection: View {
         .padding(.vertical, 3)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+    }
+}
+
+struct ActivityPlanningLinks: View {
+    @ObservedObject var model: ActivityContinuityModel
+    let briefing: ActivityBriefing
+
+    var body: some View {
+        Section {
+            GaiaDisclosureButton("Plan next steps", icon: "list.number") { model.page = .plan }
+                .accessibilityIdentifier("activity.plan")
+            GaiaDisclosureButton("Ongoing objectives", icon: "target",
+                         count: briefing.goals.filter { $0.status == "active" }.count) { model.page = .objectives }
+                .accessibilityIdentifier("activity.objectives")
+            GaiaDisclosureButton("Routines & outcomes", icon: "repeat", count: briefing.routines.count) { model.page = .routines }
+                .accessibilityIdentifier("activity.routines")
+        } header: {
+            Text("Planning").foregroundStyle(Color.primary.opacity(0.72))
+        }
+        .disabled(model.busy)
+        Section {
+            ActivityPreferenceLinks(model: model, briefing: briefing)
+        } header: {
+            Text("Preferences").foregroundStyle(Color.primary.opacity(0.72))
+        }
+        .disabled(model.busy)
+    }
+}
+
+private struct ActivityPreferenceLinks: View {
+    @ObservedObject var model: ActivityContinuityModel
+    let briefing: ActivityBriefing
+
+    var body: some View {
+        if briefing.planning != nil {
+            GaiaDisclosureButton("Planning controls", icon: "slider.horizontal.3") { model.page = .controls }
+                .accessibilityIdentifier("activity.planning.controls")
+        }
+        GaiaDisclosureButton("Assignment alerts & learning", icon: "bell.badge") { model.page = .settings }
+            .accessibilityIdentifier("activity.alerts")
     }
 }
 

@@ -52,12 +52,15 @@ struct InsightReliabilityView: View {
             if rules.validPriorities {
                 Text("\(rules.trimmedPriorities.count) of 10 priorities · 140 characters each")
                     .font(.footnote).foregroundStyle(.secondary)
-            } else {
-                Label("Use up to 10 different priorities, each 140 characters or fewer.", systemImage: "exclamationmark.triangle")
-                    .font(.footnote.weight(.medium)).foregroundStyle(.red)
             }
         } label: {
-            Label("My priorities", systemImage: "list.number")
+            VStack(alignment: .leading, spacing: 4) {
+                Label("My priorities", systemImage: "list.number")
+                if !rules.validPriorities {
+                    Label("Use up to 10 different priorities, each 140 characters or fewer.", systemImage: "exclamationmark.triangle")
+                        .font(.footnote.weight(.medium)).foregroundStyle(.red)
+                }
+            }
         }
     }
 

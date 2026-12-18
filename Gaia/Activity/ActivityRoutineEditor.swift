@@ -5,7 +5,7 @@ import SwiftUI
 @Observable
 final class ActivityRoutineDraft {
     let routine: ActivityBriefing.Routine
-    let revision: Int
+    private(set) var revision: Int
     let editing: Bool
     var title: String
     var enabled: Bool
@@ -18,6 +18,12 @@ final class ActivityRoutineDraft {
         title = routine.title
         enabled = routine.enabled != false
         values = Self.defaults(routine)
+    }
+
+    func acknowledgeDismissal(_ value: ActivityBriefing) {
+        if value.routines.contains(where: { $0.id == routine.id && $0.version == routine.version }) {
+            revision = value.revision
+        }
     }
 
     private static func defaults(_ routine: ActivityBriefing.Routine) -> [String: String] {
@@ -110,13 +116,14 @@ private struct ActivityRoutineTime: View {
 struct ActivityRoutineEditor: View {
     @Bindable var draft: ActivityRoutineDraft
     let clock: InsightClock?
-    @FocusState private var focused: String?
+    private enum Field: Hashable { case name, parameter(String) }
+    @FocusState private var focused: Field?
 
     var body: some View {
         Section {
             if draft.editing {
                 TextField("Routine name", text: $draft.title)
-                    .focused($focused, equals: "name")
+                    .focused($focused, equals: .name)
                     .submitLabel(.done)
                     .onSubmit { focused = nil }
                     .accessibilityIdentifier("activity.routine.name")
@@ -149,7 +156,7 @@ struct ActivityRoutineEditor: View {
                             set: { draft.values[field.key] = $0 }
                         )
                         TextField(Self.placeholder(for: field.kind), text: value)
-                            .focused($focused, equals: field.key)
+                            .focused($focused, equals: .parameter(field.key))
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .submitLabel(.done)

@@ -10,6 +10,7 @@ final class MemoryManagementViewModel: ObservableObject {
     @Published private(set) var total = 0
     @Published private(set) var allTotal = 0
     @Published private(set) var nextCursor: String?
+    @Published private(set) var hasLoadedSaved = false
     @Published private(set) var isLoading = false
     @Published private(set) var isLoadingMore = false
     @Published private(set) var isSummaryLoading = false
@@ -61,6 +62,8 @@ final class MemoryManagementViewModel: ObservableObject {
     @Published private(set) var learnedCursor: String?
     @Published private(set) var learningError: String?
     @Published private(set) var hasLoadedLearning = false
+    @Published private(set) var learnedError: String?
+    @Published private(set) var loadingOlder = false
 
     init(memoryService: MemoryService, projects: ProjectsClient? = nil) {
         self.projectsClient = projects
@@ -96,12 +99,13 @@ final class MemoryManagementViewModel: ObservableObject {
     func loadOlderLearning() async {
         guard let cursor = learnedCursor, !learningBusy else { return }
         learningBusy = true
-        defer { learningBusy = false }
+        loadingOlder = true
+        defer { learningBusy = false; loadingOlder = false }
         do {
             let page = try await memoryService.learnedMemories(cursor: cursor)
-            let existing = Set(learned.map(\.id))
-            learned += page.memories.filter { !existing.contains($0.id) }
-            learnedCursor = page.nextCursor
+            var existing = Set(learned.map(\.id))
+            learned += page.memories.filter { existing.insert($0.id).inserted }
+            learnedCursor = page.nextCursor == cursor ? nil : page.nextCursor?.nonEmptyCursor
         } catch { mutationErrorMessage = "Could not load older memories." }
     }
 
@@ -124,9 +128,12 @@ final class MemoryManagementViewModel: ObservableObject {
         do {
             let page = try await memoryService.learnedMemories()
             learned = page.memories
-            learnedCursor = page.nextCursor
+            learnedCursor = page.nextCursor?.nonEmptyCursor
             hasLoadedLearning = true
-        } catch { learningError = "Could not refresh learned memories. Pull down to try again." }
+            learnedError = nil
+        } catch {
+            learnedError = "Couldn’t load learned memories."
+        }
     }
 
     private func reloadLearning() async {
@@ -250,6 +257,7 @@ final class MemoryManagementViewModel: ObservableObject {
                 limit: Self.pageSize
             )
             guard generation == loadGeneration else { return }
+            hasLoadedSaved = true
             memories = page.memories.sortedByMemoryDate()
             total = page.total
             nextCursor = page.nextCursor
@@ -282,11 +290,11 @@ final class MemoryManagementViewModel: ObservableObject {
                 cursor: cursor
             )
             guard generation == loadGeneration else { return }
-            let existingIds = Set(memories.map(\.id))
-            let appended = page.memories.filter { !existingIds.contains($0.id) }
+            var existingIds = Set(memories.map(\.id))
+            let appended = page.memories.filter { existingIds.insert($0.id).inserted }
             memories = (memories + appended).sortedByMemoryDate()
             total = page.total
-            self.nextCursor = page.nextCursor
+            self.nextCursor = page.nextCursor == cursor ? nil : page.nextCursor
         } catch NetworkError.apiError(let statusCode, _, let code)
             where statusCode == 400 && code == "INVALID_MEMORY_CURSOR" {
             guard generation == loadGeneration else { return }
@@ -424,6 +432,10 @@ final class MemoryManagementViewModel: ObservableObject {
             scalar.value <= 0x1f && scalar.value != 0x09 && scalar.value != 0x0a && scalar.value != 0x0d
         }
     }
+}
+
+private extension String {
+    var nonEmptyCursor: String? { isEmpty ? nil : self }
 }
 
 private extension Array where Element == Memory {

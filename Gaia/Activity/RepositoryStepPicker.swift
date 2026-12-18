@@ -227,17 +227,8 @@ private struct RepositoryStepForm: View {
             guard let pins = DependencyPins.parse(value(.pins), fullResolver: fullResolver) else { return nil }
             args.append(pins)
         }
-        let command = ([operation?.rawValue ?? check?.rawValue ?? "patch", target] + args).joined(separator: " ")
-        guard command.utf16.count <= (check == nil ? 512 : 240) else { return nil }
-        return command
+        return ([operation?.rawValue ?? check?.rawValue ?? "patch", target] + args).joined(separator: " ")
     }
-
-    private var problem: String? {
-        guard let candidate else { return nil }
-        return ReleasePlan(steps + [candidate]).problem
-    }
-
-    private var command: String? { problem == nil ? candidate : nil }
 
     private func title(_ field: RepositoryField) -> String {
         if field == .commit && (operation == .draftRelease || operation == .tag) { return "Merge step" }
@@ -246,7 +237,30 @@ private struct RepositoryStepForm: View {
         return field.rawValue
     }
 
+    private func formatHint(_ field: RepositoryField) -> String {
+        if field == .commit && allowsLink {
+            if operation == .draftRelease || operation == .tag { return "Use an earlier merge step such as @1." }
+            return "Enter a full commit SHA or an earlier merge step such as @1."
+        }
+        switch field {
+        case .path: return "Enter a single path without spaces, or leave it blank for the root."
+        case .assignment: return "Enter the assignment ID from a verified private patch."
+        case .step: return "Enter a step number from 1 to 16."
+        case .draft: return "Enter a draft ID or an earlier draft step such as @1."
+        default: return "Use the format " + field.prompt
+        }
+    }
+
     var body: some View {
+        let proposed = candidate
+        let problem = proposed.flatMap { command -> String? in
+            let limit = check == nil ? 512 : 240
+            if command.utf16.count > limit {
+                return "Shorten this step to \(limit) characters including the repository and command."
+            }
+            return ReleasePlan(steps + [command]).problem
+        }
+        let command = problem == nil ? proposed : nil
         Form {
             linkedStep
             Section {
@@ -256,11 +270,15 @@ private struct RepositoryStepForm: View {
                             .font(.subheadline.weight(.medium))
                         let text = Binding(get: { values[field, default: ""] }, set: { values[field] = $0 })
                         TextField(field == .commit && allowsLink ? "@1" : field.prompt, text: text, axis: .vertical)
+                            .lineLimit(1...6)
                             .focused($editing, equals: field)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .accessibilityLabel(title(field))
                             .accessibilityIdentifier("activity.repository." + field.rawValue)
+                        if editing != field, !value(field).isEmpty, !valid(field) {
+                            Label(formatHint(field), systemImage: "info.circle").font(.footnote)
+                        }
                     }
                 }
             } footer: {
@@ -279,6 +297,8 @@ private struct RepositoryStepForm: View {
                     Text(verbatim: command).font(.footnote.monospaced()).textSelection(.enabled)
                 } else if let problem {
                     Label(problem, systemImage: "exclamationmark.triangle").font(.footnote)
+                } else if operation == .merge, valid(.head), value(.head) == value(.base) {
+                    Label("Head and base commits must be different.", systemImage: "info.circle").font(.footnote)
                 } else if check != nil {
                     Text("Use an exact commit or a matching earlier merge from this plan.").font(.footnote)
                 } else if let operation {
@@ -299,6 +319,7 @@ private struct RepositoryStepForm: View {
             }
         }
         .privacySensitive()
+        .gaiaReadableListContent()
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(operation?.title ?? check?.title ?? "Prepare dependencies")
         .navigationBarTitleDisplayMode(.inline)

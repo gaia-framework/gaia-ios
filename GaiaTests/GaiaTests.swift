@@ -531,10 +531,30 @@ final class ActivityNavigationTests: XCTestCase {
         XCTAssertTrue(step.readableLabel.hasSuffix("Check the meeting time"))
     }
 
+    @MainActor func testAdviceCanOnlyAppendOneUniqueReadCheckWithinTheDraftLimit() {
+        let pin = String(repeating: "a", count: 40)
+        let other = String(repeating: "b", count: 40)
+        let existing = ["sync owner/repo \(pin) main"]
+        let valid = "build owner/repo \(pin) Check iOS"
+        XCTAssertTrue(ActivityAdviceSection.canAppend(valid, to: existing, limit: 2))
+        XCTAssertTrue(ActivityAdviceSection.canAppend(valid, to: ["after none: published owner/repo v1 \(pin)"], limit: 2))
+        for check in ["", "npm @example/sdk@1.0.0", "release owner/repo v1", "after none: \(valid)",
+                      "wait 5", "merge owner/repo#4", "remind 2027-01-01", "build owner/repo @1 Check",
+                      "build owner/repo abcdef Check", "build owner/repo \(pin.uppercased()) Check",
+                      "build owner/repo \(pin)", "build owner/repo \(pin)  Check", "build owner/repo \(other) Check",
+                      "build owner/other \(pin) Check", valid + "\n", valid + "\rpublish", valid + "\u{2028}next",
+                      valid + "\u{2029}", valid + "\u{85}", valid + "\u{0}", valid + "\tcommand"] {
+            XCTAssertFalse(ActivityAdviceSection.canAppend(check, to: existing, limit: 2), check)
+        }
+        XCTAssertFalse(ActivityAdviceSection.canAppend(valid, to: existing, limit: 1))
+        XCTAssertFalse(ActivityAdviceSection.canAppend(valid, to: ["after none: \(valid)"], limit: 2))
+        XCTAssertFalse(ActivityAdviceSection.canAppend(valid, to: existing + ["sync owner/repo \(other) main"], limit: 3))
+    }
+
     func testFreshAndUnverifiedVoiceCallsExcludeSelectedPrivateTools() {
         let tools = ["delegation", "get_delegation", "list_activity", "find_work", "propose_delegation",
                      "control_tracking", "request_delegation_change", "explain_outcome", "get_briefing",
-                     "plan_next_steps", "use_routine", "propose_routine", "search"]
+                     "plan_next_steps", "use_routine", "propose_routine", "review_situations", "search"]
         XCTAssertEqual(ActivityCallPolicy.selected(tools, fresh: true), ["search"])
         XCTAssertEqual(ActivityCallPolicy.selected(tools, fresh: nil), ["search"])
         XCTAssertEqual(ActivityCallPolicy.selected(tools, fresh: false), tools)
@@ -627,11 +647,86 @@ final class ActivityNavigationTests: XCTestCase {
         XCTAssertNil(AppRouter.activityTarget(notice(detail: UUID().uuidString), frontend: site))
     }
 
-    @MainActor private func activityAPI() -> ActivityClient {
+    private struct ActivityFixture: ActivityServices {
+        let client: GaiaClient
+        var activity: ActivityClient { client.activity }
+        var insights: InsightsClient { client.insights }
+        var workflowsService: WorkflowsService { client.workflows }
+    }
+
+    @MainActor private func activityFixture() -> ActivityFixture {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [StubDeviceURLProtocol.self]
-        return GaiaClient(endpoint: URL(string: "https://review.example.test/api/v1")!,
-                          session: URLSession(configuration: config)) { _ in "fixture" }.activity
+        return ActivityFixture(client: GaiaClient(endpoint: URL(string: "https://review.example.test/api/v1")!,
+                                                   session: URLSession(configuration: config)) { _ in "fixture" })
+    }
+
+    @MainActor private func activityAPI() -> ActivityClient { activityFixture().activity }
+
+    private static let activityAccess = Data(#"{"enabled":true,"mode":"execute","context":false,"maxSteps":4,"frozen":false,"policyRevision":1}"#.utf8)
+    private static let activityPage = Data(#"""
+    {"nextCursor":"next","needsYou":0,"active":1,"partial":[],"asOf":"2027-01-01T00:00:00Z",
+     "items":[{"id":"a","sourceId":"a","title":"Task","source":"task","detail":"Ready","needsYou":false,
+               "status":"running","updatedAt":"2027-01-01T00:00:00Z","revision":1,"actions":[]}]}
+    """#.utf8)
+
+    @MainActor func testActivityPaginationKeepsDestinationLabelsAndRowsWhenCursorRepeats() async {
+        let blocked = expectation(description: "Project catalog loading")
+        let resume = DispatchSemaphore(value: 0)
+        defer { StubDeviceURLProtocol.handler = nil }
+        StubDeviceURLProtocol.handler = { request in
+            switch request.url?.lastPathComponent {
+            case "capabilities": return (200, Self.activityAccess)
+            case "activity": return (200, Self.activityPage)
+            case "projects":
+                blocked.fulfill()
+                XCTAssertEqual(resume.wait(timeout: .now() + 8), .success)
+                return (200, Data(#"[{"id":"70d95451-26d8-4f1a-a0b4-3c9011803041","name":"Observatory"}]"#.utf8))
+            case "assistants": return (200, Data(#"{"assistants":[]}"#.utf8))
+            default: return (404, Data())
+            }
+        }
+        let model = ActivityViewModel(services: activityFixture())
+        await model.load(.now)
+        let labels = Task { await model.destinations() }
+        await fulfillment(of: [blocked], timeout: 4)
+        // The main actor releases the catalog when the second page's load suspends.
+        Task { @MainActor in resume.signal() }
+        await model.load(.now, more: true)
+        await labels.value
+        XCTAssertEqual(model.sources.map(\.label), ["Observatory"])
+        XCTAssertEqual(model.items.map(\.id), ["a"])
+        XCTAssertNil(model.issue)
+        XCTAssertNotNil(model.moreIssue)
+        XCTAssertFalse(model.loading)
+    }
+
+    @MainActor func testLatePolicyResponseCannotRepopulateClearedActivity() async throws {
+        let blocked = expectation(description: "Policy update in flight")
+        let resume = DispatchSemaphore(value: 0)
+        defer { StubDeviceURLProtocol.handler = nil }
+        StubDeviceURLProtocol.handler = { request in
+            switch request.url?.lastPathComponent {
+            case "capabilities": return (200, Self.activityAccess)
+            case "activity": return (200, Self.activityPage)
+            case "policy":
+                blocked.fulfill()
+                XCTAssertEqual(resume.wait(timeout: .now() + 8), .success)
+                return (200, Data(#"{"enabled":true,"mode":"execute","context":false,"maxSteps":4,"frozen":true,"policyRevision":2}"#.utf8))
+            default: return (404, Data())
+            }
+        }
+        let model = ActivityViewModel(services: activityFixture())
+        await model.load(.now)
+        let access = try XCTUnwrap(model.capabilities)
+        let save = Task { await model.toggleFreeze(access) }
+        await fulfillment(of: [blocked], timeout: 4)
+        model.clear()
+        resume.signal()
+        await save.value
+        XCTAssertNil(model.capabilities)
+        XCTAssertNil(model.issue)
+        XCTAssertFalse(model.changingPolicy)
     }
 
     private static func snapshot(_ revision: Int, completed: Int = 0) -> Data {
@@ -738,6 +833,26 @@ final class ActivityNavigationTests: XCTestCase {
 }
 
 final class InsightNavigationTests: XCTestCase {
+    func testPlanningInputsNoticeTrackedProgressAtTheSameRevision() throws {
+        func goal(_ id: String, verified: Bool) throws -> InsightGoal {
+            let data = Data(#"""
+            {"id":"\#(id)","title":"Release","state":"active","matches":[],"steps":[
+              {"label":"pr owner/repo#42","done":\#(verified),"detail":""},
+              {"label":"Review notes","done":false,"detail":""}]}
+            """#.utf8)
+            return try JSONDecoder().decode(InsightGoal.self, from: data)
+        }
+        let pending = try goal("release", verified: false)
+        let verified = try goal("release", verified: true)
+        let other = try goal("other", verified: true)
+        let inputs = InsightPlanningInputs(revision: 12, goals: [pending, other])
+        XCTAssertEqual(inputs, InsightPlanningInputs(revision: 12, goals: [other, pending]))
+        XCTAssertNotEqual(inputs, InsightPlanningInputs(revision: 12, goals: [verified, other]))
+        XCTAssertNotEqual(inputs, InsightPlanningInputs(revision: 13, goals: [pending, other]))
+        XCTAssertTrue(pending.canCompareDependencyTiming)
+        XCTAssertFalse(verified.canCompareDependencyTiming)
+    }
+
     @MainActor
     func testSpokenBriefingsRequireBothVoicePermissions() {
         XCTAssertNotNil(InsightContinuityModel.spokenRequirement(serverAllowsVoice: false, ownerAllowsVoice: true))
@@ -930,6 +1045,38 @@ final class InsightNavigationTests: XCTestCase {
             XCTAssertNil(model.page)
             XCTAssertNotNil(model.error)
         }
+    }
+
+    @MainActor func testPersonalGoalsWithoutSourcesDoNotGrantInboxOrOtherScopeAccess() async throws {
+        defer { StubDeviceURLProtocol.handler = nil }
+        StubDeviceURLProtocol.handler = { request in
+            switch request.url?.lastPathComponent {
+            case "status":
+                return (200, Data(#"{"available":true,"running":true,"shadow":false,"actionsEnabled":true,"modelEnabled":false,"continuityEnabled":true,"serverTime":"2026-01-01T00:00:00Z"}"#.utf8))
+            case "preferences":
+                return (200, Data(#"{"revision":1,"enabled":true,"paused":false,"level":"balanced","categories":[],"sources":[],"timeZone":"UTC","quietStart":"22:00","quietEnd":"08:00","dailyLimit":3,"voice":false,"personalize":false,"model":false,"investigate":false,"toast":false,"push":false}"#.utf8))
+            case "continuity":
+                return (200, Data(#"""
+                {"revision":12,"contextualPlanning":true,"timeZone":"UTC","smartCatchUp":true,"backgroundInvestigations":false,
+                 "reviewBehavior":false,"rememberFeedback":true,"signals":[],"groups":[],"reflections":[],
+                 "goals":[{"id":"release","state":"active","title":"Orchid release","matches":[],
+                           "steps":[{"label":"Review Android changes","done":false,"detail":"","minutes":12}]}]}
+                """#.utf8))
+            default:
+                XCTFail("No connected sources were granted")
+                return (404, Data())
+            }
+        }
+
+        let model = InsightContinuityModel(api: reviewAPI(), scope: .personal)
+        await model.load()
+        XCTAssertNil(model.error)
+        XCTAssertEqual(model.page?.goals.first?.title, "Orchid release")
+        XCTAssertEqual(model.page?.contextualPlanning, true)
+        let prefs = try XCTUnwrap(model.preferences)
+        XCTAssertTrue(prefs.allowsGoals(in: .personal))
+        XCTAssertFalse(prefs.allowsGoals(in: .init(projectId: "other")))
+        XCTAssertFalse(prefs.allowsGoals(in: .init(assistantId: "other")))
     }
 
     @MainActor func testContinuitySkipsGoalsWhenDisabledPausedOrOutsideGrantedScope() async throws {
@@ -2212,6 +2359,53 @@ final class MemoryManagementTests: XCTestCase {
         await model.clearSearch()
         XCTAssertEqual(model.memories.map(\.id), ["a"])
         XCTAssertTrue(model.canClearSaved)
+    }
+
+    func testLearnedFailureDoesNotHideSavedMemoriesOrInvalidatePreferences() async throws {
+        let model = try model()
+        let loads = RequestCounter()
+        defer { StubDeviceURLProtocol.handler = nil }
+        StubDeviceURLProtocol.handler = { request in
+            let body: String
+            switch request.url?.lastPathComponent {
+            case "chat-default": body = #"{"fresh":true}"#
+            case "learning": body = #"{"enabled":false,"available":true}"#
+            case "memories": body = #"{"memories":[{"id":"a","content":"Example","userId":"qa"}],"total":1}"#
+            case "learned":
+                loads.increment()
+                if loads.value == 1 { return (400, Data()) }
+                body = #"{"memories":[],"nextCursor":""}"#
+            default: return (404, Data())
+            }
+            return (200, Data(body.utf8))
+        }
+        await model.loadIfNeeded()
+        XCTAssertNotNil(model.learnedError)
+        XCTAssertFalse(model.hasLoadedLearning)
+        XCTAssertNil(model.learningError)
+        XCTAssertEqual(model.freshDefault, true)
+        XCTAssertTrue(model.hasLoadedSaved)
+        XCTAssertEqual(model.allTotal, 1)
+        await model.refresh()
+        XCTAssertNil(model.learnedError)
+        XCTAssertTrue(model.hasLoadedLearning)
+        XCTAssertNil(model.learnedCursor)
+        XCTAssertEqual(model.memories.map(\.id), ["a"])
+    }
+
+    func testOverlappingSavedPagesDoNotRepeatRowsOrOfferAStuckCursor() async throws {
+        let model = try model()
+        defer { StubDeviceURLProtocol.handler = nil }
+        StubDeviceURLProtocol.handler = { request in
+            let first = #"{"id":"a","content":"Latest","userId":"qa"}"#
+            let older = #"{"id":"b","content":"Older","userId":"qa"}"#
+            let rows = request.url?.query?.contains("cursor=more") == true ? [first, older, older] : [first]
+            return (200, Data(#"{"memories":[\#(rows.joined(separator: ","))],"total":2,"nextCursor":"more"}"#.utf8))
+        }
+        await model.loadFirstPage()
+        await model.loadMore()
+        XCTAssertEqual(model.memories.map(\.id), ["a", "b"])
+        XCTAssertFalse(model.hasMoreSaved)
     }
 
     func testOrganizingScopeOnlyAffectsItsOwnReceipt() async throws {

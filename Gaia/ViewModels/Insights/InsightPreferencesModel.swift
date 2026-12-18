@@ -6,8 +6,11 @@ final class InsightPreferencesModel: ObservableObject {
     @Published private(set) var status: InsightsStatus?
     private(set) var clock: InsightClock?
     @Published private(set) var diagnostics: InsightDiagnostics?
+    @Published private(set) var loadingDiagnostics = false
     @Published private(set) var original: InsightPreferences?
     @Published private(set) var sources: [InsightSource] = []
+    @Published private(set) var sourcesUnavailable = false
+    @Published private(set) var loadingSources = false
     @Published private(set) var busy = false
     @Published private(set) var error: String?
     @Published private(set) var notice: String?
@@ -16,6 +19,7 @@ final class InsightPreferencesModel: ObservableObject {
     private let authority = OAuthCredentialState.shared.currentAuthority
     private let profile = ServerProfile.current
     private var generation = UUID()
+    private var diagnosticsGeneration = UUID()
 
     init(api: InsightsClient) {
         self.api = api
@@ -31,14 +35,24 @@ final class InsightPreferencesModel: ObservableObject {
         status = nil
         clock = nil
         diagnostics = nil
+        loadingDiagnostics = false
         busy = false
         sources = []
+        sourcesUnavailable = false
+        loadingSources = false
         error = nil
         notice = nil
     }
 
     func load() async {
         guard !busy, isCurrent else { return }
+        let token = generation
+        await loadSettings()
+        if accepts(token), original != nil { await refreshDiagnostics() }
+    }
+
+    // Diagnostics are optional. They must not keep the whole form disabled.
+    private func loadSettings() async {
         let token = generation
         busy = true
         defer { if token == generation { busy = false } }
@@ -49,20 +63,37 @@ final class InsightPreferencesModel: ObservableObject {
             clock = try? InsightClock(serverTime: health.serverTime)
             let settings = try await api.preferences()
             guard accepts(token) else { return }
+            let catalog = try? await api.sources()
+            guard accepts(token) else { return }
+            // Activation retries when draft is nil. Never publish a half-loaded draft on cancellation.
             original = settings
             draft = settings
+            sources = visibleSources(catalog ?? [], settings: settings)
+            sourcesUnavailable = catalog == nil
             error = nil
-            if health.available { await refreshDiagnostics() }
-            guard accepts(token) else { return }
-            let catalog = try await api.sources()
-            guard accepts(token) else { return }
-            sources = health.available ? catalog : catalog.filter { settings.sources.contains($0.id) }
         } catch {
             guard accepts(token) else { return }
             self.error = (error as? NetworkError)?.insightStatusCode == 404
                 ? "This server doesn’t support Insights yet."
                 : "Couldn’t load all settings. Try again."
         }
+    }
+
+    private func visibleSources(_ catalog: [InsightSource], settings: InsightPreferences) -> [InsightSource] {
+        var seen = Set<String>()
+        return catalog.filter { (status?.available == true || settings.sources.contains($0.id)) && seen.insert($0.id).inserted }
+    }
+
+    /// A failed catalog request says nothing about the validity of existing grants.
+    /// Retry just the catalog, keeping unsaved changes in the form.
+    func retrySources() async {
+        guard isCurrent, sourcesUnavailable, !busy, !loadingSources, let original else { return }
+        let token = generation
+        loadingSources = true
+        defer { if token == generation { loadingSources = false } }
+        guard let catalog = try? await api.sources(), accepts(token), self.original == original else { return }
+        sources = visibleSources(catalog, settings: original)
+        sourcesUnavailable = false
     }
 
     func prepareDisable() {
@@ -131,13 +162,12 @@ final class InsightPreferencesModel: ObservableObject {
             // Enabling or resuming makes connected sources discoverable. Never retain a revoked grant's name.
             if original.enabled != saved.enabled || original.paused != saved.paused || original.sources != saved.sources {
                 sources = []
+                loadingSources = true
                 let updated = try? await api.sources()
                 guard accepts(token) else { return }
-                if let updated {
-                    sources = status?.available == true ? updated : updated.filter { saved.sources.contains($0.id) }
-                } else {
-                    error = "Your choices were saved. Reload to check available sources."
-                }
+                loadingSources = false
+                sourcesUnavailable = updated == nil
+                sources = visibleSources(updated ?? [], settings: saved)
             }
             await refreshDiagnostics()
             guard accepts(token) else { return }
@@ -156,20 +186,28 @@ final class InsightPreferencesModel: ObservableObject {
         let previous = original
         clear()
         let token = generation
-        await load()
-        guard accepts(token), let changedDraft else { return }
-        if original == previous, error == nil, status?.available == true {
-            draft = changedDraft
-        } else {
-            notice = "Your access or settings changed. Review the current choices before saving."
+        await loadSettings()
+        guard accepts(token) else { return }
+        if let changedDraft {
+            if original == previous, error == nil, status?.available == true {
+                draft = changedDraft
+            } else {
+                notice = "Your access or settings changed. Review the current choices before saving."
+            }
         }
+        if original != nil { await refreshDiagnostics() }
     }
 
     func refreshDiagnostics() async {
-        guard isCurrent, status?.available == true else { return }
+        guard isCurrent, status?.available == true, let revision = original?.revision else { return }
         let token = generation
+        let request = UUID()
+        diagnosticsGeneration = request
+        loadingDiagnostics = true
+        defer { if token == generation && request == diagnosticsGeneration { loadingDiagnostics = false } }
         let report = try? await api.diagnostics()
-        if accepts(token) { diagnostics = report }
+        guard accepts(token), request == diagnosticsGeneration, revision == original?.revision else { return }
+        diagnostics = report
     }
 
     func clearHistory(session: AppSessionStore) async {

@@ -175,7 +175,7 @@ struct LiveCallDetails: View {
         List {
             callRecording
             recordingFeedback
-            if active {
+            if active && session.state.textContext {
                 Section {
                     DisclosureGroup("Send text or images", isExpanded: $composerExpanded) {
                         TextField("Message, correction, or image question", text: $text, axis: .vertical)
@@ -223,7 +223,11 @@ struct LiveCallDetails: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Label(entry.speaker == "user" ? "You" : "GAIA", systemImage: entry.speaker == "user" ? "person.crop.circle" : "sparkles")
                             .font(.caption.weight(.semibold)).foregroundStyle(VoiceDetailStyle.secondaryText)
-                        Text(entry.text).font(.body).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                        Text(entry.text)
+                            .font(.body)
+                            .foregroundStyle(entry.isPreview ? VoiceDetailStyle.secondaryText : Color.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
                     }.padding(.vertical, 4).accessibilityIdentifier("voice.caption.\(entry.id)")
                 }
             } header: {

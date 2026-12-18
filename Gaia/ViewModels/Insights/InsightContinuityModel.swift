@@ -28,6 +28,7 @@ final class InsightContinuityModel: ObservableObject {
     private let authority = OAuthCredentialState.shared.currentAuthority
     private let profile = ServerProfile.current
     private var generation = UUID()
+    private var clock: InsightClock?
 
     init(api: InsightsClient, scope: InsightScope) {
         self.api = api
@@ -56,9 +57,18 @@ final class InsightContinuityModel: ObservableObject {
         return Set(standalone.flatMap(\.matches) + grouped)
     }
 
+    // Automatic checks can finish without a revision bump. Delegation pre-fills
+    // the objective and unfinished steps, so both must still match the editor.
+    func allowsDelegation(of goal: InsightGoal) -> Bool {
+        guard isCurrent, let current = page?.goals.first(where: { $0.id == goal.id }),
+              current.state == .active, current.title == goal.title else { return false }
+        return current.steps.filter { !$0.done }.map(\.label) == goal.steps.filter { !$0.done }.map(\.label)
+    }
+
     func clear() {
         generation = UUID()
         page = nil
+        clock = nil
         preferences = nil
         serverAllowsVoice = false
         titles = [:]
@@ -76,7 +86,7 @@ final class InsightContinuityModel: ObservableObject {
         let token = UUID()
         generation = token
         busy = true
-        defer { if token == generation { busy = false } }
+        defer { if token == generation && busy { busy = false } }
         do {
             let health = try await api.status()
             guard accepts(token) else { return }
@@ -84,21 +94,23 @@ final class InsightContinuityModel: ObservableObject {
                 unavailable()
                 return
             }
+            let clock = try? InsightClock(serverTime: health.serverTime)
             let prefs = try await api.preferences()
             guard accepts(token) else { return }
-            guard prefs.enabled, !prefs.paused, prefs.shadow != true, !prefs.sources.isEmpty,
-                  scope.projectId.map({ prefs.sources.contains("project:" + $0) }) != false,
-                  scope.assistantId.map({ prefs.sources.contains("assistant:" + $0) }) != false else {
+            guard prefs.allowsGoals(in: scope) else {
                 unavailable()
                 return
             }
             let fresh = try await api.continuity(scope: scope)
             guard accepts(token) else { return }
             serverAllowsVoice = health.allowsVoice
+            self.clock = clock
             page = fresh
             preferences = prefs
             titles = [:]
             error = nil
+            // The verified page is usable before optional link labels arrive.
+            busy = false
             await loadTitles(token: token)
         } catch {
             guard accepts(token) else { return }
@@ -118,7 +130,7 @@ final class InsightContinuityModel: ObservableObject {
 
     private func loadTitles(token: UUID) async {
         let linked = linkedIDs
-        guard !linked.isEmpty else { titles = [:]; return }
+        guard let clock, preferences?.sources.isEmpty == false, !linked.isEmpty else { titles = [:]; return }
         // Fetch a single page for human-readable labels. Each tap verifies the full detail afresh.
         let current: InsightPage
         do {
@@ -130,7 +142,7 @@ final class InsightContinuityModel: ObservableObject {
         }
         guard accepts(token) else { return }
         titles = current.items.reduce(into: [:]) { result, item in
-            if scope.contains(item), item.state == "active", linked.contains(item.id) {
+            if scope.contains(item), item.state == "active", linked.contains(item.id), clock.isCurrent(item.expiresAt) {
                 result[item.id] = item.title
             }
         }
@@ -143,6 +155,7 @@ final class InsightContinuityModel: ObservableObject {
         generation = token
         busy = true
         notice = nil
+        defer { if generation == token && busy { busy = false } }
         do {
             let updated = try await api.updateContinuity(change, on: page)
             guard accepts(token) else { return }

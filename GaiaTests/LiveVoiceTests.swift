@@ -553,6 +553,59 @@ final class LiveVoiceTests: XCTestCase {
         XCTAssertThrowsError(try codec.command("voice.input.text", payload: ["text": .string(String(repeating: "\n", count: 12_000))]))
     }
 
+    func testPreviewCaptionsAreTransientIndependentAndNeverAuthorizeSpeech() throws {
+        var state = LiveVoiceState(connection: .active, sessionId: "s", conversationId: "c", epoch: 2, generation: 1)
+        func preview(_ id: String, _ speaker: String, _ text: String, generation: Int = 1) -> LiveVoiceEnvelope {
+            LiveVoiceEnvelope(version: 1, type: "voice.caption.preview", sessionId: "s", conversationId: "c",
+                              epoch: 2, generation: generation, sequence: 1, commandId: nil,
+                              payload: ["id": .string(id), "speaker": .string(speaker), "text": .string(text)])
+        }
+
+        XCTAssertNil(try LiveVoiceProjection.apply(preview("1", "user", "go"), to: &state))
+        XCTAssertNil(try LiveVoiceProjection.apply(preview("2", "assistant", "I"), to: &state))
+        try LiveVoiceProjection.apply(preview("1", "user", "go on"), to: &state)
+        try LiveVoiceProjection.apply(preview("3", "assistant", "I hear you"), to: &state)
+        try LiveVoiceProjection.apply(preview("2", "assistant", ""), to: &state)
+        try LiveVoiceProjection.apply(preview("3", "assistant", "", generation: 2), to: &state)
+        try LiveVoiceProjection.apply(preview("4", "system", "invalid"), to: &state)
+        XCTAssertEqual(state.captionRows.map(\.text), ["go on", "I hear you"])
+        XCTAssertEqual(state.rollingCaptions.map(\.text), ["go on", "I hear you"])
+        XCTAssertTrue(state.captionRows.allSatisfy(\.isPreview))
+        XCTAssertTrue(state.captions.isEmpty)
+        XCTAssertNil(state.companionCaptionBoundary)
+
+        try LiveVoiceProjection.apply(preview("1", "user", ""), to: &state)
+        let final = VoiceCaption(id: "line", messageId: "m", sessionId: "s", epoch: 2, speaker: "user",
+                                 index: 0, revision: 1, text: "Go on.", startMs: 10, endMs: 30, partial: false)
+        let saved = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(final))
+        let event = LiveVoiceEnvelope(version: 1, type: "conversation.entry.added", sessionId: "s", conversationId: "c",
+                                      epoch: 2, generation: 1, sequence: 2, commandId: nil, payload: ["entry": saved])
+        XCTAssertEqual(try LiveVoiceProjection.apply(event, to: &state)?.id, "line")
+        XCTAssertEqual(state.captionRows.map(\.text), ["Go on.", "I hear you"])
+        XCTAssertEqual(state.rollingCaptions.map(\.text), ["Go on.", "I hear you"])
+
+        state.connection = .recovering
+        try LiveVoiceProjection.apply(preview("late", "assistant", "late"), to: &state)
+        state.connection = .active
+        XCTAssertEqual(state.captionRows.map(\.text), ["Go on."])
+    }
+
+    func testForeignAndRetargetedCaptionUpdatesNeverDriveSpeech() throws {
+        var state = LiveVoiceState(sessionId: "s", conversationId: "c", epoch: 2, generation: 1)
+        func entry(_ session: String, _ speaker: String, _ revision: Int, epoch: Int = 2) throws -> LiveVoiceEnvelope {
+            let caption = VoiceCaption(id: "line", messageId: "m", sessionId: session, epoch: epoch, speaker: speaker,
+                                       index: 0, revision: revision, text: "go on", startMs: 10, endMs: 30, partial: true)
+            let data = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(caption))
+            return LiveVoiceEnvelope(version: 1, type: "conversation.entry.updated", sessionId: "s", conversationId: "c",
+                                     epoch: 2, generation: 1, sequence: revision, commandId: nil, payload: ["entry": data])
+        }
+        XCTAssertNotNil(try LiveVoiceProjection.apply(entry("s", "assistant", 1), to: &state))
+        XCTAssertNil(try LiveVoiceProjection.apply(entry("other", "assistant", 2), to: &state))
+        XCTAssertNil(try LiveVoiceProjection.apply(entry("s", "assistant", 3, epoch: 1), to: &state))
+        XCTAssertNil(try LiveVoiceProjection.apply(entry("s", "user", 4), to: &state))
+        XCTAssertEqual(state.captions.map(\.revision), [1])
+    }
+
     func testCaptionRevisionsKeepOverlapAndStableRows() {
         func caption(_ id: String, _ speaker: String, _ index: Int, _ revision: Int, _ text: String) -> VoiceCaption {
             VoiceCaption(id: id, messageId: "message-\(id)", sessionId: "session", epoch: 1, speaker: speaker,
@@ -623,6 +676,62 @@ final class LiveVoiceTests: XCTestCase {
         XCTAssertNotEqual(VoiceModelCatalog.failed.unavailableReason, VoiceModelCatalog.loaded([]).unavailableReason)
     }
 
+    func testCallPolicyIgnoresOtherChatsAndOlderEventsAndRevalidatesOnRecovery() {
+        func chat(_ id: String = "a", version: Int = 4, fresh: Bool? = false,
+                  updates: WorkUpdates? = .inherit) -> Chat {
+            Chat(id: id, title: "Call", model: "model", summaryVersion: version, fresh: fresh, workUpdates: updates)
+        }
+        let policy = VoiceConversationPolicy(chat())
+        XCTAssertFalse(policy.changed(in: chat("b", fresh: true)))
+        XCTAssertFalse(policy.changed(in: chat(version: 3, fresh: true)))
+        XCTAssertFalse(policy.changed(in: chat(fresh: nil, updates: nil)))
+        XCTAssertTrue(policy.changed(in: chat(fresh: true)))
+        XCTAssertTrue(policy.changed(in: chat(updates: .onRequest)))
+        XCTAssertTrue(policy.canResume(chat(version: 5)))
+        XCTAssertFalse(policy.canResume(chat(fresh: nil)))
+        XCTAssertFalse(policy.canResume(chat(updates: .onRequest)))
+        XCTAssertFalse(policy.canResume(chat("b")))
+    }
+
+    func testMuseToolHandlingUsesAdvertisedModesAndPreservesRecovery() throws {
+        let json = #"""
+        {
+            "id":"meta:muse-realtime-voice-1.0", "displayName":"Muse Realtime Voice", "provider":"meta",
+            "providerModel":"muse-realtime-voice-1.0", "runtime":"live", "protocolVersion":1, "websocketRoute":"/live",
+            "voices":[{"id":"jade","displayName":"Jade · English (US)","tone":"Rounded, smooth"}], "defaultVoice":"jade",
+            "audio":{"encoding":"pcm16le","sampleRate":24000,"channels":1},
+            "capabilities":{"continuousAudio":true,"delegatedWork":true,"textContext":true,
+                            "assistantRecording":true,"fullCallRecording":false,"delegationModes":["client","responses"]},
+            "availability":{"configured":true,"access":"unverified"}
+        }
+        """#
+        func decode(_ input: String) throws -> VoiceModel {
+            try JSONDecoder().decode(VoiceModel.self, from: Data(input.utf8))
+        }
+        let muse = try decode(json)
+        XCTAssertEqual(muse.callLabel, "Muse Realtime Voice · Meta")
+        XCTAssertFalse(muse.supportsCamera)
+        XCTAssertEqual(muse.matchingVoices("ENGLISH").first?.id, "jade")
+        XCTAssertEqual(muse.matchingVoices(" smooth ").first?.id, "jade")
+        XCTAssertTrue(muse.matchingVoices("unknown").isEmpty)
+        XCTAssertEqual(muse.toolHandlingModes, [.client, .responses])
+
+        for choice in LiveToolHandling.allCases {
+            for recover in [nil, "session"] as [String?] {
+                let data = try LiveVoiceProtocol().configure(model: muse, conversationId: "chat", voice: "jade",
+                    recoverSessionId: recover, toolHandling: choice)
+                let request = try JSONDecoder().decode([String: JSONValue].self, from: data)
+                let expected: JSONValue? = recover == nil && choice != .automatic ? .string(choice.rawValue) : nil
+                XCTAssertEqual(request["payload"]?.objectValue?["delegationMode"], expected)
+            }
+        }
+
+        let single = try decode(json.replacingOccurrences(of: #""client","responses""#, with: #""client""#))
+        XCTAssertEqual(single.delegationMode(for: .responses), "client")
+        let unavailable = try decode(json.replacingOccurrences(of: #""delegatedWork":true"#, with: #""delegatedWork":false"#))
+        XCTAssertNil(unavailable.delegationMode(for: .client))
+    }
+
     func testManagedAzureModelUsesCatalogIdentityAndHonorsRefreshedAccess() throws {
         let json = #"""
         {
@@ -655,6 +764,18 @@ final class LiveVoiceTests: XCTestCase {
         let request = try JSONDecoder().decode([String: JSONValue].self, from: data)
         XCTAssertEqual(request["payload"]?.objectValue?["modelId"], .string("azure:gpt-live-1.1"))
         XCTAssertEqual(request["payload"]?.objectValue?["tools"], .array([.object(["name": .string("search")])]))
+        XCTAssertNil(request["payload"]?.objectValue?["delegationMode"])
+        XCTAssertFalse(azure.supportsCamera)
+
+        let openAI = try decode(json.replacingOccurrences(of: "azure", with: "openai"))
+        func liveChoice(_ models: [VoiceModel], retaining id: String = "") -> VoiceModel? {
+            VoiceModel.selectedForCall(in: models, retaining: id, provider: "openai", legacyModel: nil,
+                                       preferredLive: azure.id)
+        }
+        XCTAssertEqual(liveChoice([openAI, azure])?.id, azure.id)
+        XCTAssertEqual(liveChoice([openAI, azure], retaining: openAI.id)?.id, openAI.id)
+        XCTAssertNil(liveChoice([openAI]))
+        XCTAssertNil(liveChoice([azure], retaining: openAI.id))
 
         let legacy = VoiceModel.legacy(RealtimeProviderInfo(
             name: "openai", enabled: true, defaultModel: "realtime", models: ["realtime"],
@@ -662,9 +783,11 @@ final class LiveVoiceTests: XCTestCase {
         ))
         let mixed = [azure] + legacy
         XCTAssertEqual(select(mixed)?.id, "openai:realtime")
+        XCTAssertEqual(liveChoice(mixed)?.id, azure.id)
         XCTAssertEqual(select(mixed, retaining: azure.id)?.id, azure.id)
         XCTAssertNil(select(legacy, retaining: azure.id))
         let disabled = try decode(json.replacingOccurrences(of: #""configured":true"#, with: #""configured":false"#))
+        XCTAssertNil(liveChoice([disabled, openAI] + legacy))
         XCTAssertNil(select([disabled] + legacy, retaining: azure.id))
         XCTAssertNil(select([disabled]))
         XCTAssertNotNil(VoiceModelCatalog.loaded([disabled]).unavailableReason)

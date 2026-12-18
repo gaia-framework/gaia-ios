@@ -265,6 +265,11 @@ struct SettingsView: View {
     }
 
     private var realtimeSummary: String {
+        if !settingsManager.preferredLiveModel.isEmpty {
+            let model = settingsManager.preferredLiveModel.split(separator: ":").last
+                .map { $0.replacingOccurrences(of: "-", with: " ").capitalized } ?? "Live"
+            return [model, settingsManager.preferredLiveVoice].filter { !$0.isEmpty }.joined(separator: " · ")
+        }
         let provider = settingsManager.realtimeProvider.trimmingCharacters(in: .whitespacesAndNewlines)
         let voice = settingsManager.realtimeVoice.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -434,9 +439,34 @@ private struct RealtimeSettingsView: View {
     @EnvironmentObject private var settingsManager: SettingsManager
     @Environment(\.dismiss) private var dismiss
     @State private var providers: [RealtimeProviderInfo] = []
+    @State private var liveModels: [VoiceModel] = []
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var showingVoiceInstructionsEditor = false
+
+    private var liveDefault: VoiceModel? {
+        liveModels.first { $0.id == settingsManager.preferredLiveModel }
+    }
+
+    @ViewBuilder private var defaultChoice: some View {
+        if !liveModels.isEmpty || !settingsManager.preferredLiveModel.isEmpty {
+            Picker("Call model", selection: Binding(
+                get: { settingsManager.preferredLiveModel },
+                set: { id in
+                    settingsManager.preferredLiveModel = id
+                    settingsManager.preferredLiveVoice = liveModels.first { $0.id == id }?.callVoice(preferred: "") ?? ""
+                }
+            )) {
+                Text("Realtime provider default").tag("")
+                if !settingsManager.preferredLiveModel.isEmpty && liveDefault == nil {
+                    Text("Unavailable").tag(settingsManager.preferredLiveModel).disabled(true)
+                }
+                ForEach(liveModels) { model in
+                    Text(model.callLabel).tag(model.id)
+                }
+            }.accessibilityIdentifier("voice.settings.callModel")
+        }
+    }
 
     private var enabledProviders: [RealtimeProviderInfo] {
         let filtered = providers.filter(\.enabled)
@@ -450,7 +480,20 @@ private struct RealtimeSettingsView: View {
     var body: some View {
         Form {
             Section {
-                if enabledProviders.isEmpty {
+                defaultChoice
+                if let model = liveDefault {
+                    if model.needsVoiceSearch {
+                        SearchableCallVoicePicker(model: model, selection: $settingsManager.preferredLiveVoice)
+                    } else {
+                        Picker("Voice", selection: $settingsManager.preferredLiveVoice) {
+                            ForEach(model.voices) { voice in Text(voiceLabel(for: voice)).tag(voice.id) }
+                        }
+                    }
+                    if model.supportsCamera || !model.capabilities.textContext { LiveCameraInfo(model: model) }
+                } else if !settingsManager.preferredLiveModel.isEmpty && !isLoading {
+                    Text("The saved model is unavailable. Choose a different call model or retry.")
+                    Button("Retry") { Task { await loadProviders(forceRefresh: true) } }
+                } else if enabledProviders.isEmpty {
                     if isLoading {
                         HStack(spacing: 12) {
                             ProgressView()
@@ -494,7 +537,7 @@ private struct RealtimeSettingsView: View {
             } header: {
                 Text("VOICE CALL")
             } footer: {
-                Text("Provider and voice selection apply to voice calls. The realtime model stays on the provider default for now.")
+                Text("Applies to new voice calls. You can choose another model or voice before starting a call.")
             }
 
             Section {
@@ -589,6 +632,16 @@ private struct RealtimeSettingsView: View {
 
         defer {
             isLoading = false
+        }
+
+        do {
+            let catalog = try await services.voiceService.models()
+            liveModels = catalog.filter { $0.isLive && $0.canStartCall }
+            if let model = liveDefault, !model.voices.contains(where: { $0.id == settingsManager.preferredLiveVoice }) {
+                settingsManager.preferredLiveVoice = model.callVoice(preferred: "")
+            }
+        } catch {
+            errorMessage = error.localizedDescription
         }
 
         do {

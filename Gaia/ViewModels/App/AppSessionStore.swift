@@ -243,7 +243,8 @@ final class AppSessionStore: ObservableObject {
                 assistantId: activity.assistantId ?? current.assistantId,
                 source: current.source,
                 sourceConversationId: current.sourceConversationId,
-                tools: current.tools
+                tools: current.tools,
+                fresh: current.fresh, workUpdates: current.workUpdates, delegation: current.delegation
             )
         } else {
             conversations.append(
@@ -387,6 +388,7 @@ final class AppSessionStore: ObservableObject {
                currentVersion > incomingVersion {
                 return current
             }
+            VoiceSessionManager.recheckPolicy(for: summary)
             return normalizeConversationForLocalUserMessage(summary.preservingOmittedInstructions(from: current))
         })
     }
@@ -913,7 +915,8 @@ final class AppSessionStore: ObservableObject {
                 assistantId: conversation.assistantId,
                 source: conversation.source,
                 sourceConversationId: conversation.sourceConversationId,
-                tools: conversation.tools
+                tools: conversation.tools,
+                fresh: conversation.fresh, workUpdates: conversation.workUpdates, delegation: conversation.delegation
             )
         }
 
@@ -1046,7 +1049,8 @@ final class AppSessionStore: ObservableObject {
             assistantId: summary.assistantId,
             source: summary.source,
             sourceConversationId: summary.sourceConversationId,
-            tools: summary.tools
+            tools: summary.tools,
+            fresh: summary.fresh, workUpdates: summary.workUpdates, delegation: summary.delegation
         )
     }
 
@@ -1093,7 +1097,8 @@ final class AppSessionStore: ObservableObject {
             assistantId: localActivity.assistantId ?? conversation.assistantId,
             source: conversation.source,
             sourceConversationId: conversation.sourceConversationId,
-            tools: conversation.tools
+            tools: conversation.tools,
+            fresh: conversation.fresh, workUpdates: conversation.workUpdates, delegation: conversation.delegation
         )
     }
 
@@ -1125,6 +1130,7 @@ final class AppSessionStore: ObservableObject {
         } else {
             conversations.append(normalizedConversation)
         }
+        VoiceSessionManager.recheckPolicy(for: normalizedConversation)
 
         conversations = sortConversations(conversations)
     }

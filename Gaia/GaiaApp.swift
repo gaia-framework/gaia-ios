@@ -22,6 +22,8 @@ struct GaiaApp: App {
                     .environmentObject(settingsManager)
             } else if ProcessInfo.processInfo.arguments.contains("--text-draft-acceptance") {
                 TextMessageDraftSheet(draft: TextMessageDraft(body: "Draft for review"))
+            } else if let activityFixture, ProcessInfo.processInfo.arguments.contains("--context-acceptance") {
+                ContextFixture(client: activityFixture.client)
             } else if let activityFixture {
                 NavigationStack {
                     ActivityView(services: activityFixture, destination: nil)
@@ -54,6 +56,49 @@ struct GaiaApp: App {
     }
 
     #if DEBUG
+    /// Simulator-only loopback entry point shared with the Activity UI fixture.
+    private struct ContextFixture: View {
+        let client: GaiaClient
+        @State private var fresh: Bool?
+        @State private var workUpdates: WorkUpdates = .inherit
+        @StateObject private var model: InsightContinuityModel
+        @State private var selected: String?
+        @State private var evidence: Insight?
+        private let planning = ProcessInfo.processInfo.arguments.contains("--context-planning")
+
+        init(client: GaiaClient) {
+            self.client = client
+            _model = StateObject(wrappedValue: .init(api: client.insights, scope: .personal))
+        }
+
+        var body: some View {
+            NavigationStack {
+                Form {
+                    if !planning {
+                        DraftMemorySettings(service: MemoryService(apiClient: client), fresh: $fresh, selection: $workUpdates)
+                    } else if let page = model.page, page.contextualPlanning == true {
+                        InsightPlanningButton(model: model, api: client.insights, page: page, goal: nil) { selected = $0 }
+                        if let goal = page.goals.first(where: \.isPlannable) {
+                            InsightPlanningButton(model: model, api: client.insights, page: page, goal: goal) { selected = $0 }
+                        }
+                    }
+                }
+                .gaiaReadableListContent()
+                .navigationTitle(planning ? "Insights" : "New chat settings")
+                .navigationBarTitleDisplayMode(.inline)
+                .task { if planning { await model.load() } }
+                .navigationDestination(item: $selected) { id in
+                    Text(verbatim: evidence?.id == id ? evidence?.summary ?? "" : "")
+                        .task(id: id) {
+                            let detail = InsightDetailModel(api: client.insights, id: id, scope: model.scope)
+                            await detail.load()
+                            evidence = detail.item
+                        }
+                }
+            }
+        }
+    }
+
     private struct ActivityFixture: ActivityServices {
         let client: GaiaClient
         var activity: ActivityClient { client.activity }

@@ -48,6 +48,8 @@ enum ReleaseOperation: String, CaseIterable {
 struct ReleaseReview: View {
     let decision: DelegationReviewModel.Decision
     let destination: String
+    let checking: Bool
+    let canConfirm: Bool
     let confirm: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var acknowledged = false
@@ -88,21 +90,31 @@ struct ReleaseReview: View {
                     Text(count == 1 ? "1 repository change" : "\(count) repository changes")
                 }
                 Section {
+                    if checking {
+                        ProgressView("Checking assignment…")
+                    } else if !canConfirm {
+                        Label("Approval is unavailable. Close this review and check the latest assignment.",
+                              systemImage: "lock")
+                    }
                     Toggle("I reviewed the targets and changes", isOn: $acknowledged)
+                        .disabled(!canConfirm)
                         .accessibilityIdentifier("activity.reviewedTargets")
                     Button(role: .destructive) {
-                        guard acknowledged else { return }
+                        guard acknowledged, canConfirm else { return }
                         confirm()
                     } label: {
                         Text(decision.title).fontWeight(.semibold)
                     }
-                    .disabled(!acknowledged)
+                    .disabled(!acknowledged || !canConfirm)
                     .accessibilityIdentifier("activity.commitDecision")
                 } footer: {
                     Text("Stopping the assignment can’t undo a completed change.")
                 }
             }
             .gaiaReadableListContent()
+            .onChange(of: !checking && !canConfirm) { _, unavailable in
+                if unavailable { acknowledged = false }
+            }
             .navigationTitle("Review release")
             .navigationBarTitleDisplayMode(.inline)
             .privacySensitive()

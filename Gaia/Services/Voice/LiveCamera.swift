@@ -10,34 +10,52 @@ final class LiveCameraGrant: @unchecked Sendable {
     private let lock = NSLock()
     private var active = true
     private var processing = false
+    private var frameVisible = false
+    private var previewID: UUID?
     private var lastCapture: UInt64?
     private var region: CGRect?
 
     // Normalized, unrotated sensor coordinates from the current viewfinder.
     // Don't transmit before SwiftUI has actually shown a nonempty preview.
-    var visibleRegion: CGRect? { lock.withLock { active ? region : nil } }
-
-    func setVisibleRegion(_ value: CGRect?) {
-        lock.withLock { if active { region = value } }
+    func attachPreview(_ id: UUID) {
+        lock.withLock {
+            previewID = id
+            region = nil
+            frameVisible = false
+        }
     }
+
+    func setVisibleRegion(_ value: CGRect?, for id: UUID) {
+        lock.withLock {
+            guard active, previewID == id, region != value else { return }
+            region = value
+            // A change during encoding or a queued write invalidates this frame,
+            // even if the preview later returns to the same crop.
+            frameVisible = false
+        }
+    }
+
+    var canSendFrame: Bool { lock.withLock { active && frameVisible } }
 
     var valid: Bool { lock.withLock { active } }
 
     func revoke() { lock.withLock { active = false } }
 
-    func begin(at time: UInt64) -> Bool {
+    func begin(at time: UInt64) -> CGRect? {
         lock.withLock {
-            guard active, !processing else { return false }
-            if let lastCapture, time < lastCapture || time - lastCapture < 1_000_000_000 { return false }
+            guard active, !processing, let region else { return nil }
+            if let lastCapture, time < lastCapture || time - lastCapture < 1_000_000_000 { return nil }
             processing = true
+            frameVisible = true
             lastCapture = time
-            return true
+            return region
         }
     }
 
     func finish(at time: UInt64? = nil) {
         lock.withLock {
             processing = false
+            frameVisible = false
             if let time { lastCapture = time }
         }
     }
@@ -54,11 +72,16 @@ enum LivePreviewRate: Int, CaseIterable, Sendable {
 
     var duration: CMTime { CMTime(value: 1, timescale: CMTimeScale(rawValue)) }
 
-    static func supported(by format: AVCaptureDevice.Format) -> [Self] {
-        allCases.filter { rate in
-            format.videoSupportedFrameRateRanges.contains {
+    static func supported(by format: AVCaptureDevice.Format, on device: AVCaptureDevice) -> [Self] {
+        let limits = [
+            device.isCenterStageActive ? format.videoFrameRateRangeForCenterStage : nil,
+            device.isPortraitEffectActive ? format.videoFrameRateRangeForPortraitEffect : nil
+        ].compactMap { $0 }
+        return allCases.filter { rate in
+            let supports: (AVFrameRateRange) -> Bool = {
                 $0.minFrameDuration <= rate.duration && rate.duration <= $0.maxFrameDuration
             }
+            return format.videoSupportedFrameRateRanges.contains(where: supports) && limits.allSatisfy(supports)
         }
     }
 
@@ -84,7 +107,7 @@ final class LiveCameraFeed: @unchecked Sendable {
         // session. Avoid high-resolution photo, HDR and high-speed capture modes.
         let current = device.activeFormat
         var format = current
-        if !LivePreviewRate.supported(by: current).contains(.smooth) {
+        if !LivePreviewRate.supported(by: current, on: device).contains(.smooth) {
             let candidates = device.formats.filter {
                 let dimensions = $0.formatDescription.dimensions
                 let subtype = $0.formatDescription.mediaSubType
@@ -92,11 +115,11 @@ final class LiveCameraFeed: @unchecked Sendable {
                         (dimensions.width == 1920 && dimensions.height == 1080)) &&
                     (subtype == .init(rawValue: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) ||
                      subtype == .init(rawValue: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)) &&
-                    LivePreviewRate.supported(by: $0).count == LivePreviewRate.allCases.count
+                    LivePreviewRate.supported(by: $0, on: device).count == LivePreviewRate.allCases.count
             }
             format = candidates.min { $0.formatDescription.dimensions.width < $1.formatDescription.dimensions.width } ?? current
         }
-        let supported = LivePreviewRate.supported(by: format)
+        let supported = LivePreviewRate.supported(by: format, on: device)
         if let rate = preferred.resolved(in: supported),
            Self.apply(rate, format: format, to: device, in: session) {
             rates = supported
@@ -114,7 +137,7 @@ final class LiveCameraFeed: @unchecked Sendable {
         defer { session.commitConfiguration() }
         do { try device.lockForConfiguration() } catch { return false }
         defer { device.unlockForConfiguration() }
-        guard LivePreviewRate.supported(by: format).contains(rate) else { return false }
+        guard LivePreviewRate.supported(by: format, on: device).contains(rate) else { return false }
         if device.activeFormat != format { device.activeFormat = format }
         if device.isAutoVideoFrameRateEnabled { device.isAutoVideoFrameRateEnabled = false }
         device.activeVideoMinFrameDuration = rate.duration
@@ -189,10 +212,7 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
             capture.addInput(input)
             guard capture.canAddOutput(output) else { receive(.failure(.unavailable)); return }
             capture.addOutput(output)
-            if let connection = output.connection(with: .video), connection.isVideoMirroringSupported {
-                connection.automaticallyAdjustsVideoMirroring = false
-                connection.isVideoMirrored = false
-            }
+            Self.useSensorCoordinates(output.connection(with: .video))
             let feed = LiveCameraFeed(session: capture, device: device, preferred: rate, grant: grant)
             rotation = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
             output.setSampleBufferDelegate(self, queue: Self.queue)
@@ -226,9 +246,20 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
         }
     }
 
+    // Some iPad front cameras rotate buffers by 180° by default. Crop in
+    // sensor coordinates and apply the capture coordinator's angle exactly once.
+    private static func useSensorCoordinates(_ connection: AVCaptureConnection?) {
+        guard let connection else { return }
+        if connection.isVideoRotationAngleSupported(0) { connection.videoRotationAngle = 0 }
+        if connection.isVideoMirroringSupported {
+            connection.automaticallyAdjustsVideoMirroring = false
+            connection.isVideoMirrored = false
+        }
+    }
+
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
-        guard let grant, let receive, let region = grant.visibleRegion, let buffer = CMSampleBufferGetImageBuffer(sample),
-              grant.begin(at: DispatchTime.now().uptimeNanoseconds) else { return }
+        guard let grant, let receive, let buffer = CMSampleBufferGetImageBuffer(sample),
+              let region = grant.begin(at: DispatchTime.now().uptimeNanoseconds) else { return }
         let angle = rotation?.videoRotationAngleForHorizonLevelCapture ?? 0
         let image = CIImage(cvPixelBuffer: buffer)
         guard let bounds = Self.visibleBounds(of: image.extent, region: region) else { grant.finish(); return }
@@ -236,7 +267,7 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
             receive(.failure(.encoding))
             return
         }
-        guard grant.visibleRegion == region else { grant.finish(); return }
+        guard grant.canSendFrame else { grant.finish(); return }
         receive(.success(jpeg))
     }
 
@@ -257,12 +288,16 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
     /// A new JPEG from the oriented pixel data omits device, location and photo metadata.
     static func encode(_ image: CIImage, degrees: CGFloat, context: CIContext) -> Data? {
         let rotated = image.transformed(by: CGAffineTransform(rotationAngle: -degrees * .pi / 180))
-        let bounds = rotated.extent.integral
+        let bounds = rotated.extent
         guard !bounds.isEmpty, !bounds.isInfinite else { return nil }
         let scale = min(1, 640 / max(bounds.width, bounds.height))
-        let scaled = rotated.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        // Scaling an offset crop and rounding both edges outward can add a pixel.
+        let scaled = rotated.transformed(by: CGAffineTransform(translationX: -bounds.minX, y: -bounds.minY))
+            .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let output = CGRect(x: 0, y: 0, width: max(1, (bounds.width * scale).rounded()),
+                            height: max(1, (bounds.height * scale).rounded()))
         guard let rgb = CGColorSpace(name: CGColorSpace.sRGB),
-              let frame = context.createCGImage(scaled, from: scaled.extent.integral, format: .RGBA8, colorSpace: rgb) else {
+              let frame = context.createCGImage(scaled, from: output, format: .RGBA8, colorSpace: rgb) else {
             return nil
         }
         for quality in [0.75, 0.55, 0.35] {
@@ -281,6 +316,11 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
 
 @MainActor final class LiveCamera: ObservableObject {
     typealias SendFrame = @Sendable (Data, LiveCameraGrant) async throws -> Bool
+
+    // Capture can stop during the full-screen transition, e.g. if access
+    // is denied. Keep ownership of the underlying call until dismissal.
+    var previewPresented = false
+    var coversCall: Bool { running || previewPresented }
 
     @Published private(set) var running = false
     @Published private(set) var feed: LiveCameraFeed?
@@ -389,7 +429,7 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
             fail("Camera unavailable or interrupted. Your voice call is still connected.")
             return
         }
-        guard token.valid, UIApplication.shared.applicationState == .active else { return }
+        guard token.canSendFrame, UIApplication.shared.applicationState == .active else { return }
         do {
             guard try await send(jpeg, token), token.valid else { return }
             frameDeadline = ContinuousClock.now.advanced(by: Self.deliveryTimeout)

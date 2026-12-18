@@ -655,7 +655,7 @@ struct ChatView: View {
 
     private func handleChatDisappear() {
         // Presenting the camera covers this chat without leaving its call.
-        guard inlineVoiceCallManager.liveSession?.camera.running != true else { return }
+        guard inlineVoiceCallManager.liveSession?.camera.coversCall != true else { return }
         isChatVisible = false
         conversationRuns.suspend()
         // Hidden Run metadata stops even when same-chat inspection preserves the call owner.

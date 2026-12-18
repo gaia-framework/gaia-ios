@@ -85,9 +85,9 @@ final class LiveVoiceAudio: @unchecked Sendable {
     private var ownsSession = false
     private var startup = LiveAudioStartup()
 
-    func start(muted: Bool, onFailure: @escaping @Sendable (Error) -> Void) async throws -> AsyncStream<LiveAudioPacket> {
-        await stop().value
-        lock.withLock { played = 0; discarded = 0 }
+    // Each connected session gets a new audio engine. Arm its microphone before
+    // yielding so a concurrent mute or hang-up cannot be undone by startup.
+    @MainActor func start(muted: Bool, onFailure: @escaping @Sendable (Error) -> Void) async throws -> AsyncStream<LiveAudioPacket> {
         let stream = AsyncStream<LiveAudioPacket>(bufferingPolicy: .bufferingOldest(4)) { packets = $0 }
         microphone.start(muted: muted)
         try await withCheckedThrowingContinuation { (completion: CheckedContinuation<Void, Error>) in

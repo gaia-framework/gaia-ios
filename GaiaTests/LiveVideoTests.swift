@@ -262,11 +262,15 @@ import XCTest
 
     func testSharingOnlyIncludesTheVisiblePreviewAndStopsOnRevocation() throws {
         let grant = LiveCameraGrant()
-        XCTAssertNil(grant.visibleRegion)
+        XCTAssertNil(grant.begin(at: 0))
         let image = CGRect(x: 0, y: 0, width: 1280, height: 720)
         let region = CGRect(x: 0.125, y: 0.25, width: 0.75, height: 0.5)
-        grant.setVisibleRegion(region)
-        XCTAssertEqual(LiveCameraCapture.visibleBounds(of: image, region: try XCTUnwrap(grant.visibleRegion)),
+        let preview = UUID()
+        grant.attachPreview(preview)
+        grant.setVisibleRegion(region, for: preview)
+        let admitted = try XCTUnwrap(grant.begin(at: 0))
+        XCTAssertTrue(grant.canSendFrame)
+        XCTAssertEqual(LiveCameraCapture.visibleBounds(of: image, region: admitted),
                        CGRect(x: 160, y: 180, width: 960, height: 360))
         let top = CGRect(x: -0.1, y: 0, width: 1.2, height: 0.25)
         XCTAssertEqual(LiveCameraCapture.visibleBounds(of: image, region: top),
@@ -274,8 +278,49 @@ import XCTest
         XCTAssertNil(LiveCameraCapture.visibleBounds(of: image, region: .zero))
         XCTAssertNil(LiveCameraCapture.visibleBounds(of: image, region: .null))
         grant.revoke()
-        grant.setVisibleRegion(region)
-        XCTAssertNil(grant.visibleRegion)
+        grant.setVisibleRegion(region, for: preview)
+        XCTAssertFalse(grant.canSendFrame)
+    }
+
+    func testFrameCannotSurviveDetachmentOrPreviewReplacement() {
+        let grant = LiveCameraGrant()
+        let original = UUID(), replacement = UUID()
+        let region = CGRect(x: 0, y: 0, width: 1, height: 1)
+        grant.attachPreview(original)
+        grant.setVisibleRegion(region, for: original)
+        XCTAssertEqual(grant.begin(at: 0), region)
+        grant.setVisibleRegion(nil, for: original)
+        grant.setVisibleRegion(region, for: original)
+        XCTAssertFalse(grant.canSendFrame)
+        grant.finish()
+        XCTAssertEqual(grant.begin(at: 1_000_000_000), region)
+        grant.attachPreview(replacement)
+        XCTAssertFalse(grant.canSendFrame)
+        grant.finish()
+        grant.setVisibleRegion(region, for: original)
+        XCTAssertNil(grant.begin(at: 2_000_000_000))
+        grant.setVisibleRegion(region, for: replacement)
+        grant.setVisibleRegion(nil, for: original)
+        XCTAssertEqual(grant.begin(at: 2_000_000_000), region)
+        XCTAssertTrue(grant.canSendFrame)
+    }
+
+    func testOffsetCameraCropIsBoundedAtEveryOrientation() throws {
+        let image = CIImage(color: .red).cropped(to: CGRect(x: 160, y: 180, width: 960, height: 360))
+        let context = CIContext()
+        for degrees: CGFloat in [0, 90, 180, 270] {
+            let jpeg = try XCTUnwrap(LiveCameraCapture.encode(image, degrees: degrees, context: context))
+            let expected = degrees == 0 || degrees == 180 ? CGSize(width: 640, height: 240) : CGSize(width: 240, height: 640)
+            XCTAssertEqual(UIImage(data: jpeg)?.size, expected)
+        }
+    }
+
+    private func visibleGrant() -> LiveCameraGrant {
+        let grant = LiveCameraGrant()
+        let id = UUID()
+        grant.attachPreview(id)
+        grant.setVisibleRegion(CGRect(x: 0, y: 0, width: 1, height: 1), for: id)
+        return grant
     }
 
     func testPreviewRatesRespectTheLensAndNeverIncreaseNetworkSampling() {
@@ -284,9 +329,9 @@ import XCTest
         XCTAssertEqual(LivePreviewRate.smooth.resolved(in: [.standard]), .standard)
         XCTAssertNil(LivePreviewRate.smooth.resolved(in: []))
         for rate in LivePreviewRate.allCases {
-            let grant = LiveCameraGrant()
+            let grant = visibleGrant()
             let samples = (0...rate.rawValue).filter { frame in
-                guard grant.begin(at: UInt64(frame) * 1_000_000_000 / UInt64(rate.rawValue)) else { return false }
+                guard grant.begin(at: UInt64(frame) * 1_000_000_000 / UInt64(rate.rawValue)) != nil else { return false }
                 grant.finish()
                 return true
             }
@@ -295,22 +340,27 @@ import XCTest
     }
 
     func testCaptureDoesNotQueueWorkOrSurviveRevocation() {
-        let token = LiveCameraGrant()
-        XCTAssertTrue(token.begin(at: 0))
-        XCTAssertFalse(token.begin(at: 1_000_000_000))
+        let token = visibleGrant()
+        XCTAssertNotNil(token.begin(at: 0))
+        XCTAssertNil(token.begin(at: 1_000_000_000))
         token.finish()
-        XCTAssertFalse(token.begin(at: 999_999_999))
-        XCTAssertTrue(token.begin(at: 1_000_000_000))
+        XCTAssertNil(token.begin(at: 999_999_999))
+        XCTAssertNotNil(token.begin(at: 1_000_000_000))
         token.revoke()
         token.finish()
-        XCTAssertFalse(token.begin(at: 2_000_000_000))
+        XCTAssertNil(token.begin(at: 2_000_000_000))
     }
 
     func testCameraPermissionDenialDoesNotOpenDevice() async throws {
         let source = FakeLiveCamera()
         let camera = LiveCamera(makeSource: { source }, permission: { false })
         camera.start(position: .back) { _, _ in XCTFail("Denied access"); return false }
+        XCTAssertTrue(camera.coversCall)
+        camera.previewPresented = true
         try await waitFor { camera.denied }
+        XCTAssertTrue(camera.coversCall)
+        camera.previewPresented = false
+        XCTAssertFalse(camera.coversCall)
         XCTAssertNil(source.token)
         XCTAssertFalse(camera.running)
         XCTAssertNotNil(camera.message)
@@ -432,7 +482,10 @@ import XCTest
         let token = try XCTUnwrap(source.token)
         source.emit(frame)
         try await waitFor { server.videoFrames.count == 1 && camera.hasSentFrame }
+        // Simulate a second encoder completion so the socket's own limit is tested.
+        XCTAssertNotNil(token.begin(at: .max))
         let burst = try await socket.sendVideo(frame, codec: wire, grant: token)
+        token.finish(at: DispatchTime.now().uptimeNanoseconds)
         XCTAssertFalse(burst)
         try await Task.sleep(for: .milliseconds(1_050))
         source.emit(frame)
@@ -483,9 +536,16 @@ private final class FakeLiveCamera: LiveCameraSource {
                receive: @escaping @Sendable (Result<Data, LiveCameraFailure>) -> Void) {
         self.position = position
         token = grant
+        let id = UUID()
+        grant.attachPreview(id)
+        grant.setVisibleRegion(CGRect(x: 0, y: 0, width: 1, height: 1), for: id)
         self.receive = receive
     }
 
-    func emit(_ data: Data) { receive?(.success(data)) }
+    func emit(_ data: Data) {
+        // Let tests exercise back-to-back captures independently of wall time.
+        guard token?.begin(at: .max) != nil else { return }
+        receive?(.success(data))
+    }
     func stop() { stopped = true }
 }

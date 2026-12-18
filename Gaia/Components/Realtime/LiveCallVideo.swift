@@ -210,8 +210,9 @@ struct LiveCameraPresenter: View {
             .fullScreenCover(isPresented: Binding(
                 get: { camera.running },
                 set: { if !$0, camera.running { camera.stop() } }
-            )) {
+            ), onDismiss: { camera.previewPresented = false }) {
                 LiveCameraScreen(camera: camera, manager: manager, onEnd: onEnd)
+                    .onAppear { camera.previewPresented = true }
             }
     }
 }
@@ -225,6 +226,8 @@ private struct LiveCameraPreview: UIViewRepresentable {
         private var preview: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
         private var rotation: AVCaptureDevice.RotationCoordinator?
         private var observation: NSKeyValueObservation?
+        private var previewObservation: NSKeyValueObservation?
+        private let previewID = UUID()
         private var feed: LiveCameraFeed?
         private var oriented = false
 
@@ -233,20 +236,30 @@ private struct LiveCameraPreview: UIViewRepresentable {
             updateFraming()
         }
 
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            updateFraming()
+        }
+
         private func updateFraming() {
             guard oriented, let feed, feed.grant.valid else { return }
+            guard window != nil, !bounds.isEmpty, preview.isPreviewing else {
+                feed.grant.setVisibleRegion(nil, for: previewID)
+                return
+            }
             let rect = preview.metadataOutputRectConverted(fromLayerRect: bounds)
-            feed.grant.setVisibleRegion(rect.isEmpty || rect.isInfinite ? nil : rect)
+            feed.grant.setVisibleRegion(rect.isEmpty || rect.isInfinite ? nil : rect, for: previewID)
         }
 
         func retire() {
             guard let old = feed else { return }
             oriented = false
-            old.grant.setVisibleRegion(nil)
+            old.grant.setVisibleRegion(nil, for: previewID)
+            observation = nil
+            previewObservation = nil
+            rotation = nil
             LiveCameraFeed.afterCaptureWork { [self] in
                 guard feed === old else { return }
-                observation = nil
-                rotation = nil
                 preview.session = nil
                 feed = nil
             }
@@ -255,8 +268,13 @@ private struct LiveCameraPreview: UIViewRepresentable {
         func show(_ feed: LiveCameraFeed) {
             guard self.feed !== feed, feed.grant.valid else { return }
             self.feed = feed
+            oriented = false
+            feed.grant.attachPreview(previewID)
             preview.videoGravity = .resizeAspectFill
             preview.session = feed.session
+            previewObservation = preview.observe(\.isPreviewing, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor [weak self] in self?.updateFraming() }
+            }
             let coordinator = AVCaptureDevice.RotationCoordinator(device: feed.device, previewLayer: preview)
             rotation = coordinator
             observation = coordinator.observe(\.videoRotationAngleForHorizonLevelPreview, options: [.initial, .new]) {

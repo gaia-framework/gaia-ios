@@ -193,7 +193,7 @@ struct CallView: View {
         }
         .onDisappear {
             // The full-screen camera now owns visibility and teardown.
-            guard webSocketManager.liveSession?.camera.running != true, !showLiveDetails else { return }
+            guard webSocketManager.liveSession?.camera.coversCall != true, !showLiveDetails else { return }
             appSession.setPresentedVoiceConversation(nil, owner: presenceOwner)
             preparationGeneration = UUID()
             if hasStartedConnection, companion.call !== webSocketManager {

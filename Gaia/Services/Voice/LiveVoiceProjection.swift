@@ -54,11 +54,9 @@ enum LiveVoiceProjection {
             state.captionPreviews.removeAll { $0.id == id && $0.speaker == speaker }
         } else {
             let preview = VoiceCaptionPreview(id: id, speaker: speaker, text: text)
-            if let index = state.captionPreviews.firstIndex(where: { $0.speaker == speaker }) {
-                state.captionPreviews[index] = preview
-            } else {
-                state.captionPreviews.append(preview)
-            }
+            // The camera shows the latest speaker, including revisions to an existing preview.
+            state.captionPreviews.removeAll { $0.speaker == speaker }
+            state.captionPreviews.append(preview)
         }
     }
 

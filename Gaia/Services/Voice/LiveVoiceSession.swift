@@ -319,6 +319,8 @@ extension LiveVoiceState {
         camera.stop()
         let adapter = LiveKitVoiceAudio()
         roomAudio = adapter
+        // On a replacement grant, block sharing until the new room and worker are ready.
+        if providerReady { updateMediaReadiness() }
         mediaTask = Task {
             await mediaShutdown?.value
             guard current(expected, epoch), roomAudio === adapter else { adapter.stop(); return }

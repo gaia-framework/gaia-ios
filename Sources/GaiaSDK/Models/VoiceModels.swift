@@ -61,6 +61,8 @@ public struct VoiceModel: Codable, Identifiable, Sendable, Equatable {
         public let assistantRecording: Bool
         public let fullCallRecording: Bool
         public var alignedAssistantRecording: Bool? = nil
+        public let continuousVideo: Bool?
+        public let delegationModes: [String]?
 
         public init(
             continuousAudio: Bool,
@@ -68,7 +70,9 @@ public struct VoiceModel: Codable, Identifiable, Sendable, Equatable {
             textContext: Bool,
             assistantRecording: Bool,
             fullCallRecording: Bool,
-            alignedAssistantRecording: Bool? = nil
+            alignedAssistantRecording: Bool? = nil,
+            continuousVideo: Bool? = nil,
+            delegationModes: [String]? = nil
         ) {
             self.continuousAudio = continuousAudio
             self.delegatedWork = delegatedWork
@@ -76,6 +80,8 @@ public struct VoiceModel: Codable, Identifiable, Sendable, Equatable {
             self.assistantRecording = assistantRecording
             self.fullCallRecording = fullCallRecording
             self.alignedAssistantRecording = alignedAssistantRecording
+            self.continuousVideo = continuousVideo
+            self.delegationModes = delegationModes
         }
     }
     public struct Availability: Codable, Sendable, Equatable {
@@ -96,6 +102,7 @@ public struct VoiceModel: Codable, Identifiable, Sendable, Equatable {
     public let websocketRoute: String
     public let voices: [RealtimeVoiceInfo]
     public let defaultVoice: String
+    public let defaultDelegationMode: String?
     public let audio: Audio
     public let capabilities: Capabilities
     public let availability: Availability
@@ -103,6 +110,8 @@ public struct VoiceModel: Codable, Identifiable, Sendable, Equatable {
     public var appTransports: VoiceAppTransports? = nil
 
     public var isLive: Bool { runtime == "live" && protocolVersion == 1 && websocketRoute == "/live" }
+    public var supportsCamera: Bool { isLive && compatible && capabilities.continuousVideo == true }
+
     public var compatible: Bool {
         if isLive { return audio.encoding == "pcm16le" && audio.sampleRate == 24_000 && audio.channels == 1 }
         return runtime == "realtime" && protocolVersion == 0 && websocketRoute == "/realtime"
@@ -138,7 +147,8 @@ public struct VoiceModel: Codable, Identifiable, Sendable, Equatable {
         capabilities: Capabilities,
         availability: Availability,
         isDefault: Bool? = nil,
-        appTransports: VoiceAppTransports? = nil
+        appTransports: VoiceAppTransports? = nil,
+        defaultDelegationMode: String? = nil
     ) {
         self.id = id
         self.displayName = displayName
@@ -154,6 +164,7 @@ public struct VoiceModel: Codable, Identifiable, Sendable, Equatable {
         self.availability = availability
         self.isDefault = isDefault
         self.appTransports = appTransports
+        self.defaultDelegationMode = defaultDelegationMode
     }
 }
 

@@ -360,7 +360,7 @@ import XCTest
     }
 }
 
-private final class RealtimeLoopbackFixture: @unchecked Sendable {
+final class RealtimeLoopbackFixture: @unchecked Sendable {
     private let queue = DispatchQueue(label: "gaia.tests.realtime.loopback")
     private let lock = NSLock()
     private let listener: NWListener
@@ -371,6 +371,7 @@ private final class RealtimeLoopbackFixture: @unchecked Sendable {
     var port: UInt16? { lock.withLock { readyPort } }
     var connectionCount: Int { lock.withLock { accepted } }
     var received: [[String: Any]] { lock.withLock { messages } }
+    var videoFrames: [[String: Any]] { lock.withLock { messages.filter { $0["type"] as? String == "voice.input.video" } } }
     var configurations: [[String: Any]] { lock.withLock { messages.filter { $0["type"] as? String == "realtime.configure" } } }
     var request: URLRequest { URLRequest(url: URL(string: "ws://127.0.0.1:\(port!)/realtime")!) }
 

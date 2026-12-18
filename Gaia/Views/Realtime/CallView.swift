@@ -101,7 +101,7 @@ struct CallView: View {
 
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if showEndedBanner {
+            if showEndedBanner && !webSocketManager.usesLive {
                 callEndedBanner
                     .padding(.horizontal, 18)
                     .padding(.top, 6)
@@ -121,6 +121,7 @@ struct CallView: View {
                companion.call === webSocketManager || (companion.prefs.enabled && webSocketManager.showsCompanion) {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Minimize call", systemImage: "arrow.down.right.and.arrow.up.left") {
+                        webSocketManager.liveSession?.camera.stop()
                         companion.minimize(webSocketManager)
                         presentationMode.wrappedValue.dismiss()
                     }
@@ -135,6 +136,18 @@ struct CallView: View {
                     .padding(.horizontal, 20)
                     .padding(.vertical, 12)
                     .background(.bar)
+            } else if hasTriggeredExit && webSocketManager.usesLive {
+                Button {
+                    presentationMode.wrappedValue.dismiss()
+                } label: {
+                    Text("Done").frame(maxWidth: .infinity, minHeight: 28)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .frame(maxWidth: 560)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 12)
+                .accessibilityIdentifier("voice.call.done")
             } else if webSocketManager.isSessionCreated || (webSocketManager.usesLive && webSocketManager.liveState.sessionId != nil) || hasTriggeredExit || webSocketManager.isDisconnecting {
                 VStack(spacing: 12) {
                     if realtimeApprovalItem?.pendingApproval != nil {
@@ -174,6 +187,7 @@ struct CallView: View {
             UIApplication.shared.isIdleTimerDisabled = true
         }
         .onDisappear {
+            webSocketManager.liveSession?.camera.stop()
             guard !showLiveDetails else { return }
             appSession.setPresentedVoiceConversation(nil, owner: presenceOwner)
             preparationGeneration = UUID()
@@ -201,6 +215,9 @@ struct CallView: View {
         }
         .onChange(of: webSocketManager.offersInsights) {
             if !webSocketManager.offersInsights { showingInsights = false }
+        }
+        .onChange(of: showLiveDetails || showingInsights) { _, presented in
+            if presented { webSocketManager.liveSession?.camera.stop() }
         }
         .sheet(isPresented: $showingInsights) {
             NavigationStack {
@@ -258,7 +275,7 @@ struct CallView: View {
                     Task { await loadModels(force: true) }
                 }
                 .padding(20)
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24))
+                .background(Color.gaiaSurfacePrimary, in: RoundedRectangle(cornerRadius: 24))
                 if webSocketManager.model?.isLive == true {
                     taskSettings
                 }
@@ -323,7 +340,9 @@ struct CallView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("voice.call.taskModel")
 
-            Text("Handles tasks while you talk. Choose an image-capable model to share pictures.")
+            Text(webSocketManager.model?.capabilities.textContext == false
+                 ? "Handles tasks while you talk. Give instructions aloud during this call."
+                 : "Handles tasks while you talk. Choose an image-capable model to share pictures.")
                 .font(.footnote).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -343,12 +362,35 @@ struct CallView: View {
     }
 
     private var endedLiveContent: some View {
-        VStack(spacing: 20) {
-            Text("Voice call ended").font(.title2.weight(.semibold))
-            Text("Accepted tasks and approvals remain available.").foregroundStyle(.secondary)
-            Button("Review conversation") { showLiveDetails = true }
-            Button("Close") { presentationMode.wrappedValue.dismiss() }
-        }.padding(24)
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(spacing: 16) {
+                    Image(systemName: "phone.down.circle.fill")
+                        .font(.system(size: 52))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    Text("Voice call ended").font(.title2.weight(.semibold))
+                    Text("Duration \(formattedTime(endedCallDuration))")
+                        .monospacedDigit()
+                        .foregroundStyle(VoiceDetailStyle.secondaryText)
+                    if let session = webSocketManager.liveSession {
+                        if !session.state.taskRunIds.isEmpty {
+                            Text("Existing tasks and approvals are still available.")
+                                .font(.subheadline).foregroundStyle(VoiceDetailStyle.secondaryText)
+                        }
+                        LiveCallDetailsEntry(tasks: session.tasks) {
+                            showActivity = session.tasks.needsAttention
+                            showLiveDetails = true
+                        }
+                        .padding(.top, 10)
+                    }
+                }
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 460)
+                .frame(maxWidth: .infinity, minHeight: geometry.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
     }
 
     private var backgroundView: some View {
@@ -356,7 +398,13 @@ struct CallView: View {
     }
 
     @ViewBuilder private var activeCallContent: some View {
-        if companion.prefs.enabled && webSocketManager.showsCompanion {
+        if webSocketManager.usesLive, webSocketManager.model?.capabilities.continuousVideo != nil,
+           let session = webSocketManager.liveSession {
+            LiveCallVideo(camera: session.camera, state: webSocketManager.liveState,
+                          modelName: webSocketManager.model?.displayName ?? "Live voice",
+                          compact: false, start: session.shareCamera,
+                          companion: companion.prefs.enabled && webSocketManager.showsCompanion ? webSocketManager : nil)
+        } else if companion.prefs.enabled && webSocketManager.showsCompanion {
             VStack(spacing: 12) {
                 VoiceCompanion(webSocketManager)
                     .frame(maxWidth: 380, maxHeight: 380)
@@ -563,6 +611,7 @@ struct CallView: View {
             return
         }
 
+        webSocketManager.liveSession?.camera.stop()
         hasTriggeredExit = true
         preparationGeneration = UUID()
         endedCallDuration = webSocketManager.callDuration
@@ -606,6 +655,7 @@ struct CallView: View {
             toolNames: settingsManager.realtimeUseSelectedTools ? settingsManager.selectedToolNames : nil,
             delegation: webSocketManager.model?.isLive == true && webSocketManager.model?.capabilities.delegatedWork == true
                 ? DelegationSettings(enabled: allowSubagents) : nil,
+            voiceInstructions: settingsManager.resolvedRealtimeInstructions(),
             handlers: makeStandaloneRealtimeHandlers())
     }
 
@@ -613,7 +663,8 @@ struct CallView: View {
     private func loadModels(force: Bool = false) async -> Bool {
         do {
             try await webSocketManager.loadModels(provider: settingsManager.realtimeProvider,
-                legacyModel: nil, voice: settingsManager.realtimeVoice, force: force)
+                legacyModel: nil, voice: settingsManager.realtimeVoice, force: force,
+                preferredLiveModel: settingsManager.preferredLiveModel, preferredLiveVoice: settingsManager.preferredLiveVoice)
             return true
         } catch {
             // Initial catalog failures belong to the picker. Retrying the lookup
@@ -825,47 +876,50 @@ struct VoiceCallControlDock: View {
     let onEnd: () -> Void
     var isOutputMuted = false
     var onOutputMute: (() -> Void)? = nil
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
-        layout {
+        HStack(spacing: 12) {
             Button(action: onMute) {
-                Label(isMuted ? "Unmute" : "Mute", systemImage: isMuted ? "mic.slash.fill" : "mic.fill")
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, minHeight: 36).padding(10)
-                    .foregroundStyle(isMuted ? Color.orange : Color.primary)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
-            }.accessibilityLabel(isMuted ? "Unmute microphone" : "Mute microphone")
+                actionLabel(isMuted ? "Unmute" : "Mute", icon: isMuted ? "mic.slash.fill" : "mic.fill")
+                    .foregroundStyle(isMuted ? VoiceDetailStyle.attention : Color.primary)
+                    .background(Color.gaiaSurfacePrimary, in: RoundedRectangle(cornerRadius: 20))
+            }
+            .accessibilityLabel(isMuted ? "Unmute microphone" : "Mute microphone")
+            .accessibilityIdentifier("voice.call.microphone")
             if let onOutputMute {
                 Button(action: onOutputMute) {
-                    Group {
-                        if typeSize.isAccessibilitySize {
-                            Label(isOutputMuted ? "Unmute output" : "Mute output", systemImage: isOutputMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                                .fixedSize(horizontal: false, vertical: true)
-                        } else {
-                            Image(systemName: isOutputMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                        }
-                    }.frame(width: typeSize.isAccessibilitySize ? nil : 56)
-                        .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, minHeight: 56)
-                        .foregroundStyle(isOutputMuted ? Color.orange : Color.primary)
-                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
-                }.accessibilityLabel(isOutputMuted ? "Unmute output" : "Mute output")
-                    .accessibilityIdentifier("voice.call.output")
+                    Image(systemName: isOutputMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .frame(width: 56, height: 56)
+                        .foregroundStyle(isOutputMuted ? VoiceDetailStyle.attention : Color.primary)
+                        .background(Color.gaiaSurfacePrimary, in: RoundedRectangle(cornerRadius: 20))
+                }
+                .accessibilityLabel(isOutputMuted ? "Unmute output" : "Mute output")
+                .accessibilityIdentifier("voice.call.output")
             }
             Button(role: .destructive, action: onEnd) {
-                Label(isEnding ? "Ending…" : "End Call", systemImage: "phone.down.fill")
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, minHeight: 36).padding(10)
-                    .foregroundStyle(.white).background(Color.red, in: RoundedRectangle(cornerRadius: 20))
+                actionLabel(isEnding ? "Ending…" : "End Call", icon: "phone.down.fill")
+                    .foregroundStyle(.white)
+                    .background(VoiceDetailStyle.destructive, in: RoundedRectangle(cornerRadius: 20))
             }
-        }.font(.headline).buttonStyle(.plain).disabled(isEnding)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.vertical, 4)
-            .background { Color(uiColor: .systemGroupedBackground).ignoresSafeArea(edges: .bottom) }
+            .accessibilityIdentifier("voice.call.end")
+        }
+        .font(.headline)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .buttonStyle(.plain)
+        .disabled(isEnding)
+        .padding(.vertical, 4)
+        .background { Color(uiColor: .systemGroupedBackground).ignoresSafeArea(edges: .bottom) }
+    }
+
+    private func actionLabel(_ title: String, icon: String) -> some View {
+        ViewThatFits(in: .horizontal) {
+            Label(title, systemImage: icon).fixedSize()
+            Label(title, systemImage: icon).labelStyle(.iconOnly)
+        }
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, minHeight: 56)
     }
 }
-
 
 /// An explicit choice for this call; global chat preferences remain owned by Settings.
 private struct VoiceTaskModelSelection: View {

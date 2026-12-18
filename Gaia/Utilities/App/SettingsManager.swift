@@ -97,6 +97,15 @@ class SettingsManager: ObservableObject {
         }
     }
 
+    // Preserve the realtime preferences independently when the user temporarily chooses Live.
+    @Published var preferredLiveModel: String {
+        didSet { defaults.set(preferredLiveModel, forKey: "preferredLiveModel") }
+    }
+
+    @Published var preferredLiveVoice: String {
+        didSet { defaults.set(preferredLiveVoice, forKey: "preferredLiveVoice") }
+    }
+
     @Published var realtimeVoiceInstructions: String {
         didSet {
             defaults.set(realtimeVoiceInstructions, forKey: "realtimeVoiceInstructions")
@@ -122,6 +131,8 @@ class SettingsManager: ObservableObject {
         self.realtimeUseSelectedTools = defaults.bool(forKey: "realtimeUseSelectedTools")
         self.realtimeProvider = defaults.string(forKey: "realtimeProvider") ?? ""
         self.realtimeVoice = defaults.string(forKey: "realtimeVoice") ?? ""
+        self.preferredLiveModel = defaults.string(forKey: "preferredLiveModel") ?? ""
+        self.preferredLiveVoice = defaults.string(forKey: "preferredLiveVoice") ?? ""
         self.realtimeVoiceInstructions = defaults.string(forKey: "realtimeVoiceInstructions") ?? ""
 
         if let data = defaults.data(forKey: "enabledTools"),

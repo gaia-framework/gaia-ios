@@ -37,6 +37,8 @@ struct LiveVoiceProtocol: Sendable {
     private(set) var generation = 0
     private(set) var mediaGeneration = 0
     private var established = false
+    private var cameraAdvertised = false
+    private var textContext = true
     private let expectedConversation: String?
     private let expectedSession: String?
     private let supportsRtc: Bool
@@ -79,6 +81,9 @@ struct LiveVoiceProtocol: Sendable {
             guard !established else { return nil }
             try admit(event)
             established = true
+            let capabilities = event.payload["model"]?.objectValue?["capabilities"]?.objectValue
+            cameraAdvertised = capabilities?["continuousVideo"]?.boolValue == true
+            textContext = capabilities?["textContext"]?.boolValue ?? true
         } else if event.type == "voice.audio.delta" && (!established || mediaGeneration > 0) { return nil }
         eventSequence = sequence
         return event
@@ -103,6 +108,12 @@ struct LiveVoiceProtocol: Sendable {
         var capabilities: [String: JSONValue] = ["transports": .array((supportsRtc ? ["webrtc", "websocket"] : ["websocket"]).map(JSONValue.string))]
         if supportsSubagents { capabilities["subagents"] = .bool(true) }
         payload["clientCapabilities"] = .object(capabilities)
+        // Single-mode providers must not inherit an incompatible assistant or deployment default.
+        // On recovery the server restores the session's pinned mode.
+        if recoverSessionId == nil, model.capabilities.delegatedWork,
+           model.capabilities.delegationModes == ["client"] {
+            payload["delegationMode"] = .string("client")
+        }
         if let recoverSessionId { payload["recoverSessionId"] = .string(recoverSessionId) }
         if let voiceInstructions {
             guard voiceInstructions.utf16.count <= 8_000 else { throw VoiceProtocolError.malformed }
@@ -117,8 +128,21 @@ struct LiveVoiceProtocol: Sendable {
     }
 
     func command(_ type: String, payload: [String: JSONValue] = [:], id: String = UUID().uuidString) throws -> Data {
+        guard type != "voice.input.video", type != "voice.input.text" || textContext else { throw VoiceProtocolError.incompatible }
         guard sessionId != nil, type != "voice.input.text" || established else { throw VoiceProtocolError.notReady }
         return try encodeCommand(type, payload: payload, id: id)
+    }
+
+    static let maxVideoBytes = 131_072
+
+    func video(_ jpeg: Data) throws -> Data {
+        guard established, cameraAdvertised else { throw VoiceProtocolError.notReady }
+        guard jpeg.count <= Self.maxVideoBytes else { throw VoiceProtocolError.overloaded }
+        guard jpeg.starts(with: [0xff, 0xd8, 0xff]), jpeg.suffix(2).elementsEqual([0xff, 0xd9]) else {
+            throw VoiceProtocolError.malformed
+        }
+        return try encodeCommand("voice.input.video", payload: ["jpeg": .string(jpeg.base64EncodedString())],
+                                 id: UUID().uuidString)
     }
 
     private func encodeCommand(_ type: String, payload: [String: JSONValue], id: String) throws -> Data {
@@ -128,8 +152,11 @@ struct LiveVoiceProtocol: Sendable {
             root["epoch"] = .number(Double(epoch))
             root["generation"] = .number(Double(generation))
         }
-        let data = try JSONEncoder().encode(root)
-        guard data.count <= 16_384 else { throw VoiceProtocolError.overloaded }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        let data = try encoder.encode(root)
+        let limit = type == "voice.input.video" ? 180_224 : 16_384
+        guard data.count <= limit else { throw VoiceProtocolError.overloaded }
         return data
     }
 

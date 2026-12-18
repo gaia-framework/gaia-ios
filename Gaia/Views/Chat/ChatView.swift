@@ -168,14 +168,23 @@ struct ChatView: View {
             )
     }
 
+    private var cameraPanelObscured: Bool {
+        !isShowingInlineVoiceCall || !isInlineVoiceCallExpanded || isShowingCamera || isShowingPhotoPicker ||
+        isShowingChatSettings || isShowingInlineVoiceOptions || showLiveDetails || showCallHistory ||
+        showReadAloudVoiceSelection || selectedDesktop != nil || selectedSubagentParent != nil || voiceHistory != nil
+    }
+
     private var callPresentationContent: some View {
         navigationContent
+            .onChange(of: cameraPanelObscured) { _, hidden in
+                if hidden { inlineVoiceCallManager.liveSession?.camera.stop() }
+            }
             .sheet(isPresented: $isShowingCamera, onDismiss: handleCapturedImage) {
                 CameraPicker(image: $capturedImage)
             }
             .sheet(isPresented: $isShowingInlineVoiceOptions) {
                 inlineVoiceOptionsSheet
-                    .presentationDetents([.medium])
+                    .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
             }
             .sheet(isPresented: $showLiveDetails) {
@@ -881,7 +890,10 @@ struct ChatView: View {
                 onVoiceCall: {
                     presentVoiceOptions()
                 },
-                voiceInput: liveComposerInput
+                voiceInput: liveComposerInput,
+                voiceOnly: inlineVoiceCallManager.usesLive && inlineVoiceCallManager.isConnected &&
+                    !inlineVoiceCallManager.liveState.textContext,
+                onPresentSheet: { inlineVoiceCallManager.liveSession?.camera.stop() }
             )
             .disabled(!viewModel.delegationPolicyReady)
         }
@@ -1366,7 +1378,8 @@ struct ChatView: View {
 
         do {
             try await inlineVoiceCallManager.loadModels(provider: settingsManager.realtimeProvider,
-                legacyModel: nil, voice: settingsManager.realtimeVoice)
+                legacyModel: nil, voice: settingsManager.realtimeVoice,
+                preferredLiveModel: settingsManager.preferredLiveModel, preferredLiveVoice: settingsManager.preferredLiveVoice)
             guard expected == inlineVoiceGeneration, !Task.isCancelled else { return }
             guard inlineVoiceCallManager.model != nil else {
                 inlineVoiceCallManager.connectionError = true
@@ -1391,6 +1404,7 @@ struct ChatView: View {
                 reasoningModel: viewModel.selectedModel,
                 instructions: inlineVoiceCallManager.model?.isLive == true ? resolvedInstructions : settingsManager.resolvedRealtimeInstructions(),
                 toolNames: settingsManager.realtimeUseSelectedTools ? settingsManager.selectedToolNames : nil,
+                voiceInstructions: settingsManager.resolvedRealtimeInstructions(),
                 handlers: makeRealtimeChatEventHandlers())
         } catch {
             guard expected == inlineVoiceGeneration, !Task.isCancelled else { return }
@@ -1407,7 +1421,7 @@ struct ChatView: View {
 
     private var liveComposerInput: ((String, [String], [String]) async throws -> Void)? {
         guard inlineVoiceCallManager.usesLive, inlineVoiceCallManager.isConnected,
-              let session = inlineVoiceCallManager.liveSession else { return nil }
+              inlineVoiceCallManager.liveState.textContext, let session = inlineVoiceCallManager.liveSession else { return nil }
         return { text, images, mediaIds in try await session.sendText(text, imageDataUrls: images, imageMediaIds: mediaIds) }
     }
 
@@ -1415,7 +1429,8 @@ struct ChatView: View {
         guard !inlineVoiceOptionsAreLocked else { return }
         // The picker presents the catalog error and retries without starting a call.
         try? await inlineVoiceCallManager.loadModels(provider: settingsManager.realtimeProvider,
-            legacyModel: nil, voice: settingsManager.realtimeVoice)
+            legacyModel: nil, voice: settingsManager.realtimeVoice,
+            preferredLiveModel: settingsManager.preferredLiveModel, preferredLiveVoice: settingsManager.preferredLiveVoice)
     }
 
     private func makeRealtimeChatEventHandlers() -> RealtimeChatEventHandlers {

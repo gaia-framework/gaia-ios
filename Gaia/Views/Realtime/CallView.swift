@@ -666,7 +666,7 @@ struct CallView: View {
         do {
             try await webSocketManager.loadModels(provider: settingsManager.realtimeProvider,
                 legacyModel: nil, voice: settingsManager.realtimeVoice, force: force,
-                preferredLiveModel: settingsManager.preferredLiveModel, preferredLiveVoice: settingsManager.preferredLiveVoice)
+                preferredLiveModel: settingsManager.callModelPreference, preferredLiveVoice: settingsManager.preferredLiveVoice)
             return true
         } catch {
             // Initial catalog failures belong to the picker. Retrying the lookup

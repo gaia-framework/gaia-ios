@@ -17,6 +17,8 @@ A voice call can start in the Voice tab or within an existing chat. Both use the
 
 **GPT-Live 1.2** supports camera sharing with **GAIA (client)** and **Provider (Responses)** tool handling. With Provider (Responses), the provider may also pass selected camera frames to the reasoning model. **GPT-Live 1.1** has no camera option. The app checks the model catalog and the connected session before allowing frames, including after a reconnect.
 
+For new OpenAI calls without a saved preference, the app uses the server’s Live default, normally **GPT-Live 1.2**. **GPT-Live 1.1** remains selectable when offered. Existing Live and Realtime choices take priority. This leaves Azure and other providers’ defaults unchanged.
+
 Choose a model and voice before the call, or save a default under **Settings → Realtime Voice → Call model**. Selecting **Realtime provider default** uses the previous provider and voice. The server controls availability. An unavailable Live default requires a new choice.
 
 Gemini Live 1 accepts speech and typed context. To ask a question about a saved image, choose a task model with image input and open **Call details → Send text or images**. Gemini Live Duplex 1 supports speaking and listening simultaneously. Give it instructions aloud. Both show the caller and assistant captions separately. **Call details** shows the full transcript, delegated tasks and approvals.

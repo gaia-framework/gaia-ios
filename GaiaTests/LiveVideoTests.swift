@@ -25,7 +25,7 @@ import XCTest
         return try JSONDecoder().decode(VoiceModel.self, from: Data(json.utf8))
     }
 
-    private func gptLive(_ name: String, video: Bool?) throws -> VoiceModel {
+    private func gptLive(_ name: String, video: Bool?, configured: Bool = true) throws -> VoiceModel {
         let json = """
         {
           "id":"openai:\(name)", "displayName":"\(name)", "provider":"openai", "providerModel":"\(name)",
@@ -37,7 +37,7 @@ import XCTest
             "delegatedWork":true, "textContext":true, "delegationModes":["client","responses"],
             "assistantRecording":true, "fullCallRecording":false
           },
-          "availability":{"configured":true,"access":"unverified"}
+          "availability":{"configured":\(configured),"access":"unverified"}
         }
         """
         return try JSONDecoder().decode(VoiceModel.self, from: Data(json.utf8))
@@ -95,6 +95,80 @@ import XCTest
         XCTAssertEqual(restored.preferredLiveVoice, "Fola")
         XCTAssertEqual(restored.preferredLiveModel, duplex.id)
         XCTAssertEqual(restored.realtimeVoice, "existing")
+    }
+
+    func testFreshOpenAICallsUseTheLiveDefaultWithinTheExistingProviderOrder() throws {
+        var current = try gptLive("gpt-live-1.2", video: true)
+        var previous = try gptLive("gpt-live-1.1", video: nil)
+        let realtime = try XCTUnwrap(VoiceModel.legacy(.init(
+            name: "openai", enabled: true, defaultModel: "regular",
+            models: ["regular"], defaultVoice: "marin", voices: current.voices
+        )).first)
+        let azure = try XCTUnwrap(VoiceModel.legacy(.init(
+            name: "azure", enabled: true, defaultModel: "deployment",
+            models: ["deployment"], defaultVoice: "marin", voices: current.voices
+        )).first)
+
+        func initial(_ models: [VoiceModel]) -> VoiceModel? {
+            VoiceModel.selectedForCall(in: models, retaining: "", provider: "", legacyModel: nil)
+        }
+
+        XCTAssertEqual(initial([realtime, previous]), realtime)
+        let disabled = try gptLive("gpt-live-1.2", video: true, configured: false)
+        XCTAssertEqual(initial([realtime, previous, disabled]), realtime)
+        XCTAssertEqual(initial([realtime, previous, current]), current)
+        previous.isDefault = true
+        XCTAssertEqual(initial([realtime, previous, current]), previous)
+        previous.isDefault = false
+        current.isDefault = true
+        XCTAssertEqual(initial([realtime, previous, current]), current)
+        XCTAssertEqual(initial([previous, current]), current)
+        XCTAssertEqual(initial([azure, realtime, current]), azure)
+        XCTAssertEqual(VoiceModel.selectedForCall(
+            in: [realtime, current, azure], retaining: "", provider: "azure", legacyModel: nil, preferredLive: ""
+        ), azure)
+        let gemini = try model()
+        XCTAssertEqual(initial([gemini, current]), gemini)
+    }
+
+    func testOpenAILiveDefaultPreservesExplicitAndInSessionChoices() throws {
+        var current = try gptLive("gpt-live-1.2", video: true)
+        current.isDefault = true
+        let previous = try gptLive("gpt-live-1.1", video: nil)
+        let realtime = try XCTUnwrap(VoiceModel.legacy(.init(
+            name: "openai", enabled: true, defaultModel: "regular",
+            models: ["regular"], defaultVoice: "marin", voices: current.voices
+        )).first)
+        let models = [realtime, previous, current]
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+
+        func selected(retaining id: String = "") -> VoiceModel? {
+            let saved = SettingsManager(defaults: defaults)
+            return VoiceModel.selectedForCall(
+                in: models, retaining: id, provider: saved.realtimeProvider, legacyModel: nil,
+                preferredLive: saved.callModelPreference
+            )
+        }
+
+        XCTAssertEqual(selected(), current)
+        XCTAssertNil(defaults.object(forKey: "preferredLiveModel"))
+        XCTAssertEqual(selected(retaining: previous.id), previous)
+        XCTAssertEqual(selected(retaining: realtime.id), realtime)
+        let settings = SettingsManager(defaults: defaults)
+        settings.preferredLiveModel = ""
+        XCTAssertEqual(selected(), realtime)
+        settings.preferredLiveModel = previous.id
+        XCTAssertEqual(selected(), previous)
+        XCTAssertEqual(selected(retaining: current.id), current)
+        settings.preferredLiveModel = "azure:unavailable"
+        XCTAssertNil(selected())
+        defaults.removeObject(forKey: "preferredLiveModel")
+        settings.realtimeProvider = "openai"
+        XCTAssertEqual(selected(), realtime)
+        settings.realtimeProvider = "azure"
+        XCTAssertNil(selected())
     }
 
     func testGPTLive12CameraWorksWithBothToolHandlingModes() throws {

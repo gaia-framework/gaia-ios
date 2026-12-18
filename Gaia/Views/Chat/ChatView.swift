@@ -1404,7 +1404,7 @@ struct ChatView: View {
         do {
             try await inlineVoiceCallManager.loadModels(provider: settingsManager.realtimeProvider,
                 legacyModel: nil, voice: settingsManager.realtimeVoice,
-                preferredLiveModel: settingsManager.preferredLiveModel, preferredLiveVoice: settingsManager.preferredLiveVoice)
+                preferredLiveModel: settingsManager.callModelPreference, preferredLiveVoice: settingsManager.preferredLiveVoice)
             guard expected == inlineVoiceGeneration, !Task.isCancelled else { return }
             guard inlineVoiceCallManager.model != nil else {
                 inlineVoiceCallManager.connectionError = true
@@ -1456,7 +1456,7 @@ struct ChatView: View {
         // The picker presents the catalog error and retries without starting a call.
         try? await inlineVoiceCallManager.loadModels(provider: settingsManager.realtimeProvider,
             legacyModel: nil, voice: settingsManager.realtimeVoice,
-            preferredLiveModel: settingsManager.preferredLiveModel, preferredLiveVoice: settingsManager.preferredLiveVoice)
+            preferredLiveModel: settingsManager.callModelPreference, preferredLiveVoice: settingsManager.preferredLiveVoice)
     }
 
     private func makeRealtimeChatEventHandlers() -> RealtimeChatEventHandlers {

@@ -209,7 +209,8 @@ struct InsightPreferencesView: View {
                         if location != .rules || (status.reliabilityEnabled == true && prefs.wrappedValue.reliability != nil) {
                             Button(location.rawValue) {
                                 withAnimation(reduceMotion ? nil : .default) {
-                                    proxy.scrollTo(location, anchor: .top)
+                                    // A Form section scrolls to its first row. Leave room for its heading.
+                                    proxy.scrollTo(location, anchor: UnitPoint(x: 0.5, y: 0.1))
                                 }
                             }
                         }

@@ -4,6 +4,7 @@ import SwiftUI
 struct MemoryManagementView: View {
     @StateObject private var viewModel: MemoryManagementViewModel
     @State private var isVisible = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     init(services: ServiceBundle) {
         self.init(memoryService: services.memoryService, projects: services.projectsService)
@@ -109,20 +110,24 @@ struct MemoryManagementView: View {
     private func collection(_ title: String, icon: String, detail: String, count: Int?,
                             loaded: Bool, failed: Bool) -> some View {
         let number = loaded && !failed ? count : nil
-        return Label {
+        return HStack(alignment: .center, spacing: 12) {
+            if !typeSize.isAccessibilitySize {
+                Image(systemName: icon)
+                    .foregroundStyle(.tint)
+                    .frame(width: 28)
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
-                if failed {
-                    Text("Couldn’t refresh. Open to try again.").font(.footnote).foregroundStyle(.secondary)
-                } else {
-                    Text(detail).font(.footnote).foregroundStyle(.secondary)
-                }
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(failed ? "Couldn’t refresh. Open to try again." : detail)
+                    .font(.footnote)
+                    .foregroundStyle(Color.primary.opacity(0.72))
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.vertical, 5)
-        } icon: {
-            Image(systemName: icon).foregroundStyle(.tint)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(.vertical, 5)
         .badge(number ?? 0)
         .accessibilityValue(failed ? "Couldn’t refresh" : number?.formatted() ?? "")
     }

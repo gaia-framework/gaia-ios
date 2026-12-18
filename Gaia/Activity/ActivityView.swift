@@ -40,6 +40,87 @@ struct ActivityView: View {
     }
 
     var body: some View {
+        observedContent
+            .sheet(item: $limits) { draft in
+                if model.current {
+                    ActivityLimitsView(policy: draft.policy) { daily, context in
+                        limits = nil
+                        Task { @MainActor in
+                            await model.setLimits(draft.policy, daily: daily, contextAllowed: context)
+                            if model.issue == nil { session.invalidateActivity() }
+                        }
+                    }
+                }
+            }
+            .alert("Allow new approvals?", isPresented: Binding(
+                get: { reviewing != nil }, set: { if !$0 { reviewing = nil } }
+            ), presenting: reviewing) { policy in
+                Button("Unfreeze changes") { changePolicy(policy) }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("You can approve changes again on every device. Unfreezing won’t restore earlier permissions. Review pending plans before you decide.")
+            }
+            .task(id: filter) {
+                guard section == .now, phase == .active, model.page != nil, model.issue == nil else { return }
+                await continuity.load(filter ?? .personal)
+            }
+            .task(id: Refresh(section: section, signal: ActivityInvalidation(phase, session))) {
+                await reload()
+            }
+    }
+
+    private var observedContent: some View {
+        navigationContent
+            .toolbar { activityToolbar }
+            .sheet(item: $presenting) { kind in
+                if let capabilities = model.capabilities {
+                    NavigationStack {
+                        switch kind {
+                        case .editor:
+                            DelegationEditor(services: services, capabilities: capabilities,
+                                             scope: filter ?? .personal, sources: model.sources, onOpen: open)
+                        case .claim:
+                            ActivityHandoffView(api: services.activity, assignment: nil, onOpen: open)
+                        }
+                    }
+                }
+            }
+            .onChange(of: model.capabilities?.context) { _, allowed in
+                if allowed == false && presenting == .claim { presenting = nil }
+            }
+            .onChange(of: model.capabilities == nil && model.issue != nil) { _, lostAccess in
+                // A denied refresh must withdraw private sheets along with the list.
+                guard lostAccess else { return }
+                continuity.clear()
+                selected = nil
+                presenting = nil
+                reviewing = nil
+                limits = nil
+            }
+            .onChange(of: section) {
+                selected = nil
+                filter = nil
+                continuity.clear()
+                // Account-level tools are independent of the selected list.
+                model.clear(keepingPolicy: true)
+            }
+            .onChange(of: filter) {
+                selected = nil
+                if section == .now {
+                    continuity.clear()
+                }
+            }
+            .onChange(of: phase) {
+                if phase != .active { reviewing = nil }
+                if phase == .background {
+                    limits = nil
+                    model.clear(keepingPolicy: presenting != nil)
+                    continuity.clear()
+                }
+            }
+    }
+
+    private var navigationContent: some View {
         GeometryReader { geometry in
             let wide = geometry.size.width >= 800 && !typeSize.isAccessibilitySize &&
                 (selected != nil || rows.contains { $0.source == "delegation" })
@@ -67,118 +148,52 @@ struct ActivityView: View {
         .privacySensitive()
         .navigationTitle("Activity")
         .gaiaLibraryTitleDisplayMode()
-        .toolbar {
-            if let access = model.capabilities, model.current, phase == .active {
-                if model.changingPolicy {
-                    ToolbarItem(placement: .primaryAction) {
-                        ProgressView()
-                            .controlSize(.small)
-                            .accessibilityLabel("Updating activity controls…")
-                            .accessibilityIdentifier("activity.policyProgress")
-                    }
-                } else if access.canManagePolicy || access.metrics != nil || access.canSetLimits {
-                    ToolbarItem(placement: .primaryAction) {
-                        Menu {
-                            if access.metrics != nil || access.canSetLimits {
-                                Button("Activity controls", systemImage: "slider.horizontal.3") {
-                                    limits = PolicyDraft(policy: access)
-                                }
-                                .disabled(model.changingPolicy || model.issue != nil)
-                            }
-                            if access.canManagePolicy {
-                                Section {
-                                    freezeButton(access)
-                                } header: {
-                                    Text("New approvals on all devices")
-                                }
-                            }
-                        } label: {
-                            Label("Activity options", systemImage: "ellipsis.circle")
-                        }
-                        .accessibilityIdentifier("activity.options")
-                    }
-                }
-            }
-            if let access = model.capabilities, !access.permissions.isEmpty, model.current, phase == .active {
+    }
+
+    @ToolbarContentBuilder
+    private var activityToolbar: some ToolbarContent {
+        if let access = model.capabilities, model.current, phase == .active {
+            if model.changingPolicy {
                 ToolbarItem(placement: .primaryAction) {
-                    Button("Delegate", systemImage: "plus") { presenting = .editor }
-                        .accessibilityIdentifier("activity.delegate")
-                        .disabled(model.issue != nil)
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityLabel("Updating activity controls…")
+                        .accessibilityIdentifier("activity.policyProgress")
+                }
+            } else if access.canManagePolicy || access.metrics != nil || access.canSetLimits {
+                ToolbarItem(placement: .primaryAction) {
+                    policyMenu(access)
                 }
             }
         }
-        .sheet(item: $presenting) { kind in
-            if let capabilities = model.capabilities {
-                NavigationStack {
-                    switch kind {
-                    case .editor:
-                        DelegationEditor(services: services, capabilities: capabilities,
-                                         scope: filter ?? .personal, sources: model.sources, onOpen: open)
-                    case .claim:
-                        ActivityHandoffView(api: services.activity, assignment: nil, onOpen: open)
-                    }
+        if let access = model.capabilities, !access.permissions.isEmpty, model.current, phase == .active {
+            ToolbarItem(placement: .primaryAction) {
+                Button("Delegate", systemImage: "plus") { presenting = .editor }
+                    .accessibilityIdentifier("activity.delegate")
+                    .disabled(model.issue != nil)
+            }
+        }
+    }
+
+    private func policyMenu(_ access: DelegationCapabilities) -> some View {
+        Menu {
+            if access.metrics != nil || access.canSetLimits {
+                Button("Activity controls", systemImage: "slider.horizontal.3") {
+                    limits = PolicyDraft(policy: access)
+                }
+                .disabled(model.changingPolicy || model.issue != nil)
+            }
+            if access.canManagePolicy {
+                Section {
+                    freezeButton(access)
+                } header: {
+                    Text("New approvals on all devices")
                 }
             }
+        } label: {
+            Label("Activity options", systemImage: "ellipsis.circle")
         }
-        .onChange(of: model.capabilities?.context) { _, allowed in
-            if allowed == false && presenting == .claim { presenting = nil }
-        }
-        .onChange(of: model.capabilities == nil && model.issue != nil) { _, lostAccess in
-            // A denied refresh must withdraw private sheets along with the list.
-            guard lostAccess else { return }
-            continuity.clear()
-            selected = nil
-            presenting = nil
-            reviewing = nil
-            limits = nil
-        }
-        .onChange(of: section) {
-            selected = nil
-            filter = nil
-            continuity.clear()
-            // Account-level tools are independent of the selected list.
-            model.clear(keepingPolicy: true)
-        }
-        .onChange(of: filter) {
-            selected = nil
-            if section == .now {
-                continuity.clear()
-            }
-        }
-        .onChange(of: phase) {
-            if phase != .active { reviewing = nil }
-            if phase == .background {
-                limits = nil
-                model.clear(keepingPolicy: presenting != nil)
-                continuity.clear()
-            }
-        }
-        .sheet(item: $limits) { draft in
-            if model.current {
-                ActivityLimitsView(policy: draft.policy) { daily, context in
-                    limits = nil
-                    Task { @MainActor in
-                        await model.setLimits(draft.policy, daily: daily, contextAllowed: context)
-                        if model.issue == nil { session.invalidateActivity() }
-                    }
-                }
-            }
-        }
-        .alert("Allow new approvals?", isPresented: Binding(
-            get: { reviewing != nil }, set: { if !$0 { reviewing = nil } }
-        ), presenting: reviewing) { policy in
-            Button("Unfreeze changes") { changePolicy(policy) }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("You can approve changes again on every device. Unfreezing won’t restore earlier permissions. Review pending plans before you decide.")
-        }
-        .task(id: filter) {
-            guard section == .now, phase == .active, model.page != nil, model.issue == nil else { return }
-            await continuity.load(filter ?? .personal)
-        }
-        .task(id: Refresh(section: section, signal: ActivityInvalidation(phase, session))) {
-            await reload()
-        }
+        .accessibilityIdentifier("activity.options")
     }
 
     // The first load, pull-to-refresh and retry must restore the same destinations and briefing.

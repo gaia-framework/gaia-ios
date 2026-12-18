@@ -29,14 +29,12 @@ struct DelegationEditor: View {
     @State private var wait = minute(after: 3600)
     @State private var remindAt = minute(after: 3600)
     @State private var reminder = ""
-    @State private var workflows: [GaiaWorkflowChildChoice] = []
-    @State private var workflowIssue = false
     @State private var issue: String?
     @State private var saving = false
     @State private var pendingID: String?
     @State private var authority = OAuthCredentialState.shared.currentAuthority
     @FocusState private var editing: EditorField?
-    private enum EditorField { case objective, steps, reminder }
+    private enum EditorField { case objective, steps, reminder, branch, target }
 
     /// The native picker exposes minute precision only.
     private static func minute(after interval: TimeInterval) -> Date {
@@ -157,12 +155,6 @@ struct DelegationEditor: View {
     var body: some View {
         Form {
             if phase == .active && current {
-                if let issue {
-                    Section {
-                        Label(issue, systemImage: "exclamationmark.circle")
-                            .accessibilityIdentifier("activity.editor.issue")
-                    }
-                }
                 if replacing != nil {
                     Text("The previous plan stays paused until you accept a replacement. Recheck steps and permissions before starting.")
                 }
@@ -172,7 +164,7 @@ struct DelegationEditor: View {
                         .lineLimit(2...6)
                         .accessibilityIdentifier("activity.objective")
                     if let destination {
-                        LabeledContent("Destination", value: destination)
+                        GaiaDetailLabel(title: "Destination", value: destination)
                     } else {
                         destinationControls
                     }
@@ -215,7 +207,11 @@ struct DelegationEditor: View {
                     changeBudget
                 }
                 Section {
-                    if let problem { Text(problem).foregroundStyle(.secondary) }
+                    if let issue {
+                        Label(issue, systemImage: "exclamationmark.circle")
+                            .accessibilityIdentifier("activity.editor.issue")
+                    }
+                    if let problem { Label(problem, systemImage: "info.circle").font(.subheadline) }
                     Button("Review plan") { Task { await submit() } }
                         .disabled(problem != nil || title.isEmpty || !permissions.contains(permission))
                         .accessibilityIdentifier("activity.propose")
@@ -247,7 +243,6 @@ struct DelegationEditor: View {
         .onChange(of: permissions) {
             if !permissions.contains(permission) { permission = .track }
         }
-        .task(id: WorkflowScope(scope: scope, permission: permission, phase: phase)) { await loadWorkflows() }
     }
 
     private var changeBudget: some View {
@@ -282,13 +277,15 @@ struct DelegationEditor: View {
 
     @ViewBuilder private func patchFields(_ patch: PatchProposal) -> some View {
         Section {
-            LabeledContent("Repository", value: patch.repository)
+            GaiaDetailLabel(title: "Repository", value: patch.repository)
             VStack(alignment: .leading, spacing: 6) {
                 Text("New branch").font(.subheadline.weight(.medium))
                 HStack(spacing: 0) {
                     Text(verbatim: "gaia/").foregroundStyle(.secondary)
                     TextField("update-sdk", text: $branchName)
+                        .focused($editing, equals: .branch)
                         .submitLabel(.done)
+                        .onSubmit { editing = nil }
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityLabel("New branch under gaia/")
@@ -323,7 +320,9 @@ struct DelegationEditor: View {
                     .accessibilityIdentifier("activity.linkDraft")
                 if includeDraft {
                     TextField("Existing target branch", text: $target)
+                        .focused($editing, equals: .target)
                         .submitLabel(.done)
+                        .onSubmit { editing = nil }
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("activity.targetBranch")
@@ -373,8 +372,13 @@ struct DelegationEditor: View {
             }
             DisclosureGroup("Add a waiting period") {
                 DatePicker("Wait until", selection: $wait)
+                let invalidWait = wait >= expires || wait <= Date()
+                if invalidWait {
+                    Text("Choose a future time before this assignment stops.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Button("Add wait") { append("wait " + wait.ISO8601Format()) }
-                    .disabled(wait >= expires || wait <= Date())
+                    .disabled(invalidWait || steps.count >= capabilities.maxSteps)
             }
             if [.review, .selected].contains(permission), scope == .personal, capabilities.permitsApproval("remind") {
                 reminderPicker
@@ -391,14 +395,9 @@ struct DelegationEditor: View {
                 }
             }
             if permission == .review, scope.assistantId == nil, capabilities.permitsApproval("workflow") {
-                DisclosureGroup("Add a published workflow") {
-                    if workflows.isEmpty {
-                        Text(workflowIssue ? "Can’t load workflows." : "No published workflows in this destination.")
-                    }
-                    ForEach(workflows) { workflow in
-                        Button(workflow.name + " · v\(workflow.latestVersion)") { append("workflow " + workflow.id) }
-                    }
-                }
+                PublishedWorkflowPicker(services: services, projectID: scope.projectId, authority: authority,
+                                        canAdd: steps.count < capabilities.maxSteps, append: append)
+                    .id(scope.projectId)
             }
             DisclosureGroup("How to verify steps") {
                 Text("For recorded workspace test evidence, use workspace followed by the run ID. GAIA checks the saved evidence without running new commands.")
@@ -450,6 +449,8 @@ struct DelegationEditor: View {
             DatePicker("Remind me", selection: $remindAt)
             TextField("Reminder message", text: $reminder)
                 .focused($editing, equals: .reminder)
+                .submitLabel(.done)
+                .onSubmit { editing = nil }
                 .accessibilityIdentifier("activity.reminder")
             Text("After approval, GAIA schedules one reminder in a dedicated conversation. Scheduling doesn’t confirm delivery.")
                 .font(.footnote).foregroundStyle(.secondary)
@@ -467,25 +468,9 @@ struct DelegationEditor: View {
         lines += value
     }
 
-    private struct WorkflowScope: Equatable {
-        let scope: InsightScope
-        let permission: DelegationPermission
-        let phase: ScenePhase
-    }
-
-    private func loadWorkflows() async {
-        workflows = []
-        workflowIssue = false
-        guard current, phase == .active, patch == nil, permission == .review, scope.assistantId == nil,
-              capabilities.permitsApproval("workflow") else { return }
-        let choices = try? await services.workflowsService.publishedChildren(parentId: "", projectId: scope.projectId)
-        guard !Task.isCancelled, current else { return }
-        workflowIssue = choices == nil
-        workflows = choices ?? []
-    }
-
     private func submit() async {
         guard !saving, current, phase == .active, problem == nil, permissions.contains(permission), !title.isEmpty else { return }
+        editing = nil
         issue = nil
         saving = true
         defer { saving = false }
@@ -501,6 +486,50 @@ struct DelegationEditor: View {
             if phase == .active { onOpen(preview.id) } else { pendingID = preview.id }
         } catch {
             issue = ActivityProblem.message(error, writing: true)
+        }
+    }
+}
+
+private struct PublishedWorkflowPicker: View {
+    let services: any ActivityServices
+    let projectID: String?
+    let authority: UUID
+    let canAdd: Bool
+    let append: (String) -> Void
+    @State private var expanded = false
+    @State private var refresh = UUID()
+    @State private var choices: [GaiaWorkflowChildChoice]?
+    @State private var failed = false
+
+    var body: some View {
+        DisclosureGroup("Add a published workflow", isExpanded: $expanded) {
+            if failed {
+                Label("Can’t load workflows.", systemImage: "exclamationmark.triangle")
+                Button("Try again", systemImage: "arrow.clockwise") { refresh = UUID() }
+            } else if let choices {
+                if choices.isEmpty {
+                    Text("No published workflows in this destination.").foregroundStyle(.secondary)
+                }
+                ForEach(choices) { workflow in
+                    Button(workflow.name + " · v\(workflow.latestVersion)") { append("workflow " + workflow.id) }
+                        .disabled(!canAdd)
+                }
+            } else {
+                ProgressView("Checking workflows…")
+            }
+        }
+        .task(id: expanded ? refresh : nil) {
+            failed = false
+            guard expanded else { choices = nil; return }
+            guard choices == nil, authority == OAuthCredentialState.shared.currentAuthority else { return }
+            do {
+                let result = try await services.workflowsService.publishedChildren(parentId: "", projectId: projectID)
+                guard !Task.isCancelled, authority == OAuthCredentialState.shared.currentAuthority else { return }
+                choices = result
+            } catch {
+                guard !Task.isCancelled else { return }
+                failed = true
+            }
         }
     }
 }

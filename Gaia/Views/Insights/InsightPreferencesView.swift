@@ -25,16 +25,38 @@ struct InsightPreferencesView: View {
         _model = StateObject(wrappedValue: .init(api: services.insights))
     }
 
+    private enum Location: String, CaseIterable {
+        case sources = "Sources and access"
+        case delivery = "Delivery"
+        case schedule = "Schedule and limits"
+        case learning = "Personalization"
+        case service = "Recent checks"
+    }
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
+        ScrollViewReader { proxy in
+            settings(proxy)
+                .onChange(of: model.error) { _, error in
+                    if error != nil { proxy.scrollTo("settingsError", anchor: .top) }
+                }
+                .onChange(of: model.notice) { _, notice in
+                    if notice != nil { proxy.scrollTo("settingsNotice", anchor: .top) }
+                }
+        }
+    }
+
+    private func settings(_ proxy: ScrollViewProxy) -> some View {
         Form {
             if phase == .active && model.isCurrent {
                 if let error = model.error {
                     Section {
-                        Text(error)
+                        Label(error, systemImage: "exclamationmark.circle").id("settingsError")
                         Button("Reload from server") { Task { model.clear(); await model.load() } }
                     }
                 }
-                if let notice = model.notice { Text(notice).accessibilityAddTraits(.isStaticText) }
+                if let notice = model.notice { Text(notice).id("settingsNotice") }
                 if let status = model.status {
                     if !status.available {
                         ContentUnavailableView("Unavailable on this server", systemImage: "lightbulb.slash")
@@ -55,31 +77,31 @@ struct InsightPreferencesView: View {
                         }
                     } else if let current = model.draft {
                         let draft = Binding(get: { model.draft ?? current }, set: { model.draft = $0 })
-                        if deliveryFirst && current.enabled { channels(draft, status) }
-                        options(draft)
-                        if includeAssignments {
-                            ActivityBriefingSection(model: continuity, services: services, sources: model.sources,
-                                                    presentation: .preferences, onOpen: { _ in })
-                        }
+                        if deliveryFirst && current.enabled { channels(draft, status).id(Location.delivery) }
+                        options(draft, status: status, proxy: proxy)
                         if current.enabled {
-                            if current.shadow != nil { previewOnly(draft, status) }
-                            sourceControls(draft)
+                            sourceControls(draft).id(Location.sources)
                             topics(draft)
+                            if current.shadow != nil { previewOnly(draft, status) }
                             if current.clarifyDates != nil { dateQuestions(draft, available: true) }
-                            if !deliveryFirst { channels(draft, status) }
+                            if !deliveryFirst { channels(draft, status).id(Location.delivery) }
                             if current.supportsFocus || current.respectAvailability != nil { availability(draft, status) }
-                            schedule(draft, status)
+                            schedule(draft, status).id(Location.schedule)
                             if status.reliabilityEnabled == true, let rules = Binding(draft.reliability) {
                                 InsightReliabilityView(rules: rules, settings: current, status: status, sources: model.sources)
                             }
-                            personalization(draft, status)
+                            personalization(draft, status).id(Location.learning)
                             if let limit = current.effectiveModelLimit(on: status), let ceiling = status.modelRequestCeiling {
                                 modelBudget(draft, limit: limit, ceiling: ceiling)
                             }
                         }
+                        if includeAssignments {
+                            ActivityBriefingSection(model: continuity, services: services, sources: model.sources,
+                                                    presentation: .preferences, onOpen: { _ in })
+                        }
                         if model.original?.enabled == true || !status.running {
                             health(status)
-                            diagnostics
+                            diagnostics.id(Location.service)
                             if model.original?.enabled == true { sectionForDeletion }
                         } else {
                             Section {
@@ -97,7 +119,9 @@ struct InsightPreferencesView: View {
                         }
                     }
                 }
-                if model.busy { ProgressView("Updating settings…") }
+                if model.busy && model.draft == nil {
+                    ProgressView("Loading settings…").frame(maxWidth: .infinity, minHeight: 88)
+                }
             }
         }
         .activityPlanning(continuity, sources: model.sources)
@@ -108,11 +132,17 @@ struct InsightPreferencesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button("Save") {
+                Button {
                     if model.original?.enabled == true && model.draft?.enabled == false {
                         disabling = true
                     } else {
                         Task { await model.save(session: session) }
+                    }
+                } label: {
+                    if model.busy && model.draft != nil {
+                        ProgressView().accessibilityLabel("Updating settings")
+                    } else {
+                        Text("Save")
                     }
                 }
                     .accessibilityIdentifier("insights.save")
@@ -149,7 +179,7 @@ struct InsightPreferencesView: View {
         }
     }
 
-    private func options(_ prefs: Binding<InsightPreferences>) -> some View {
+    private func options(_ prefs: Binding<InsightPreferences>, status: InsightsStatus, proxy: ScrollViewProxy) -> some View {
         Section {
             VStack(alignment: .leading, spacing: 5) {
                 Label("Your private inbox", systemImage: "lock.fill").font(.headline)
@@ -171,6 +201,22 @@ struct InsightPreferencesView: View {
             } else if prefs.wrappedValue.enabled {
                 Toggle("Pause checks and alerts", isOn: prefs.paused)
                     .accessibilityIdentifier("insights.pause")
+                Menu {
+                    ForEach(Location.allCases, id: \.self) { location in
+                        if location != .service || model.original?.enabled == true || !status.running {
+                            Button(location.rawValue) {
+                                withAnimation(reduceMotion ? nil : .default) {
+                                    proxy.scrollTo(location, anchor: .top)
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Label("Jump to section", systemImage: "list.bullet")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("insights.settings.sections")
             }
         } footer: {
             if prefs.wrappedValue.enabled && model.original?.enabled == false {
@@ -344,7 +390,23 @@ struct InsightPreferencesView: View {
         }
     }
 
-    private func sourceControls(_ prefs: Binding<InsightPreferences>) -> some View {
+    @ViewBuilder private func sourceControls(_ prefs: Binding<InsightPreferences>) -> some View {
+        if model.loadingSources || model.sourcesUnavailable {
+            Section("What GAIA checks") {
+                if model.loadingSources {
+                    ProgressView("Checking available sources…")
+                } else {
+                    Label("Couldn’t load the source list. Your current selections are unchanged.",
+                          systemImage: "exclamationmark.circle")
+                    Button("Try again", systemImage: "arrow.clockwise") { Task { await model.retrySources() } }
+                }
+            }
+        } else {
+            availableSources(prefs)
+        }
+    }
+
+    private func availableSources(_ prefs: Binding<InsightPreferences>) -> some View {
         let connected = model.sources.filter { source in
             ["calendar", "mail", "github", "device", "document"].contains(source.kind) ||
                 ["calendar:", "mail:", "github:", "device:", "document:"].contains(where: source.id.hasPrefix)
@@ -579,10 +641,13 @@ struct InsightPreferencesView: View {
                         }
                     }
                 }
+            } else if model.loadingDiagnostics {
+                ProgressView("Checking recent activity…")
             } else {
                 Text("Check details are unavailable on this server.").foregroundStyle(.secondary)
             }
             Button("Refresh check details") { Task { await model.refreshDiagnostics() } }
+                .disabled(model.loadingDiagnostics)
         }
     }
 

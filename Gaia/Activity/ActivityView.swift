@@ -68,7 +68,31 @@ struct ActivityView: View {
         .navigationTitle("Activity")
         .gaiaLibraryTitleDisplayMode()
         .toolbar {
-            if let access = model.capabilities, !access.permissions.isEmpty {
+            if let access = model.capabilities, model.current, phase == .active {
+                if access.canManagePolicy || access.metrics != nil || access.canSetLimits {
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu {
+                            if access.metrics != nil || access.canSetLimits {
+                                Button("Activity controls", systemImage: "slider.horizontal.3") {
+                                    limits = PolicyDraft(policy: access)
+                                }
+                                .disabled(model.changingPolicy || model.issue != nil)
+                            }
+                            if access.canManagePolicy {
+                                Section {
+                                    freezeButton(access)
+                                } header: {
+                                    Text("New approvals on all devices")
+                                }
+                            }
+                        } label: {
+                            Label("Activity options", systemImage: "ellipsis.circle")
+                        }
+                        .accessibilityIdentifier("activity.options")
+                    }
+                }
+            }
+            if let access = model.capabilities, !access.permissions.isEmpty, model.current, phase == .active {
                 ToolbarItem(placement: .primaryAction) {
                     Button("Delegate", systemImage: "plus") { presenting = .editor }
                         .accessibilityIdentifier("activity.delegate")
@@ -89,11 +113,21 @@ struct ActivityView: View {
                 }
             }
         }
+        .onChange(of: model.capabilities == nil && model.issue != nil) { _, lostAccess in
+            // A denied refresh must withdraw private sheets along with the list.
+            guard lostAccess else { return }
+            continuity.clear()
+            selected = nil
+            presenting = nil
+            reviewing = nil
+            limits = nil
+        }
         .onChange(of: section) {
             selected = nil
             filter = nil
             continuity.clear()
-            model.clear()
+            // Account-level tools are independent of the selected list.
+            model.clear(keepingPolicy: true)
         }
         .onChange(of: filter) {
             selected = nil
@@ -129,25 +163,32 @@ struct ActivityView: View {
             Text("You can approve changes again on every device. Unfreezing won’t restore earlier permissions. Review pending plans before you decide.")
         }
         .task(id: filter) {
-            guard section == .now, phase == .active, model.capabilities != nil else { return }
+            guard section == .now, phase == .active, model.page != nil, model.issue == nil else { return }
             await continuity.load(filter ?? .personal)
         }
         .task(id: Refresh(section: section, signal: ActivityInvalidation(phase, session))) {
-            guard phase == .active else { return }
-            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
-            await model.load(section)
-            guard !Task.isCancelled, model.capabilities != nil else { return }
-            if let pending { selected = pending; self.pending = nil }
-            await model.destinations()
-            if section == .now && !Task.isCancelled { await continuity.load(filter ?? .personal) }
+            await reload()
         }
+    }
+
+    // The first load, pull-to-refresh and retry must restore the same destinations and briefing.
+    private func reload() async {
+        guard phase == .active, !Task.isCancelled else { return }
+        let requested = section
+        await model.load(requested)
+        guard phase == .active, !Task.isCancelled, requested == section, model.current,
+              model.page != nil, !model.loading, model.issue == nil else { return }
+        if let pending { selected = pending; self.pending = nil }
+        async let catalog: Void = model.destinations()
+        if requested == .now { await continuity.load(filter ?? .personal) }
+        await catalog
     }
 
     private func changePolicy(_ policy: DelegationCapabilities) {
         guard phase == .active else { return }
         Task { @MainActor in
             await model.toggleFreeze(policy)
-            session.invalidateActivity()
+            if model.issue == nil { session.invalidateActivity() }
         }
     }
 
@@ -167,109 +208,173 @@ struct ActivityView: View {
     }
 
     private var list: some View {
-        List {
-            if phase == .active && model.current {
-                Section {
-                    if typeSize.isAccessibilitySize {
-                        picker.pickerStyle(.menu)
-                    } else {
-                        picker.pickerStyle(.segmented)
-                    }
-                    if model.items.contains(where: { $0.scope != .personal }) || filter != nil {
-                        destinationPicker
-                    }
-                    if let policy = model.capabilities, policy.canManagePolicy {
-                        freezeControl(policy)
-                    }
-                    if let policy = model.capabilities, policy.metrics != nil || policy.canSetLimits {
-                        Button {
-                            limits = PolicyDraft(policy: policy)
-                        } label: {
-                            if let limit = policy.effectiveDailyLimit, let used = policy.dailyChangesUsed {
-                                LabeledContent("Activity controls", value: "\(used) of \(limit) changes today")
-                            } else {
-                                Text("Activity controls")
-                            }
-                        }
-                        .accessibilityIdentifier("activity.controls")
-                        .disabled(model.changingPolicy || model.issue != nil)
+        ScrollViewReader { proxy in
+            activityList
+                .onChange(of: model.issue) { _, message in
+                    if let message, phase == .active {
+                        proxy.scrollTo("activity.issue", anchor: .top)
+                        AccessibilityNotification.Announcement(message).post()
                     }
                 }
-                if let issue = model.issue {
-                    Section {
-                        Label(issue, systemImage: "exclamationmark.circle")
-                        Button("Refresh") { Task { await model.load(section) } }
-                    }
-                }
-                if section == .now, model.capabilities != nil, model.issue == nil,
-                   continuity.scope == (filter ?? .personal) {
-                    ActivityBriefingSection(model: continuity, services: services, sources: model.sources,
-                                            presentation: .activity(select: { filter = $0 }), onOpen: open)
-                }
-                if let page = model.page {
-                    if !page.partial.isEmpty {
-                        Label("Incomplete activity · " + page.partial.joined(separator: ", "),
-                              systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.secondary)
-                    }
-                    if rows.isEmpty && model.issue == nil && page.nextCursor == nil { empty(page) }
-                    if section == .now {
-                        ForEach(ActivityGroup.allCases, id: \.self) { group in
-                            let matching = rows.filter { ActivityGroup($0) == group }
-                            if !matching.isEmpty { Section(group.rawValue) { entries(matching) } }
-                        }
-                    } else {
-                        entries(rows)
-                    }
-                    Section {
-                        if page.nextCursor != nil {
-                            if let notice = model.moreIssue {
-                                Label(notice, systemImage: "exclamationmark.triangle").font(.footnote)
-                            }
-                            let more = section == .history ? "Load older activity" : "Load more"
-                            Button(model.moreIssue == nil ? more : "Retry this page") {
-                                Task { await model.load(section, more: true) }
-                            }
-                                .accessibilityIdentifier("activity.loadMore")
-                                .disabled(model.loading || model.issue != nil)
-                        }
-                    } footer: {
-                        Text("\(rows.count) shown · Last checked \(InsightClock.display(page.asOf))")
-                    }
-                }
-                if model.loading { ProgressView("Checking activity…") }
-                if model.capabilities?.context == true {
-                    Section {
-                        Button("Continue from another device", systemImage: "arrow.right.arrow.left") {
-                            presenting = .claim
-                        }
-                        .accessibilityIdentifier("activity.claim")
-                        .disabled(model.issue != nil)
-                    } footer: {
-                        Text("Enter a one-time code from another device signed in to the same account.")
-                    }
-                }
-            }
-        }
-        .gaiaReadableListContent()
-        .refreshable {
-            await model.load(section)
-            guard !Task.isCancelled, model.capabilities != nil else { return }
-            await model.destinations()
-            if section == .now { await continuity.load(filter ?? .personal) }
         }
     }
 
-    private func freezeControl(_ policy: DelegationCapabilities) -> some View {
-        let frozen = policy.frozen == true
-        return VStack(alignment: .leading, spacing: 6) {
-            Button(frozen ? "Unfreeze changes" : "Freeze changes",
-                   systemImage: frozen ? "lock.open" : "lock") {
-                if frozen { reviewing = policy } else { changePolicy(policy) }
+    private var activityList: some View {
+        List {
+            if phase == .active && model.current {
+                if typeSize.isAccessibilitySize {
+                    picker.pickerStyle(.menu)
+                } else {
+                    picker.pickerStyle(.segmented)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
+                if model.items.contains(where: { $0.scope != .personal }) || filter != nil {
+                    destinationPicker
+                }
+                if let policy = model.capabilities, policy.canManagePolicy, policy.frozen == true {
+                    freezeControl(policy)
+                }
+                if let issue = model.issue {
+                    Section {
+                        Label(issue, systemImage: "exclamationmark.circle").id("activity.issue")
+                        Button("Refresh") { Task { await reload() } }
+                            .disabled(model.loading)
+                            .accessibilityIdentifier("activity.retry")
+                    }
+                }
+                if let page = model.page {
+                    work(page, visible: rows)
+                } else if model.issue == nil {
+                    ProgressView("Checking activity…").frame(maxWidth: .infinity, minHeight: 88)
+                }
+                let shortcuts = section == .now && model.page?.nextCursor == nil && model.page?.partial.isEmpty == true
+                    && model.issue == nil && model.items.isEmpty && filter == nil
+                if shortcuts || model.capabilities?.context == true {
+                    Section {
+                        if shortcuts {
+                            GaiaDisclosureButton("View recent work", icon: "clock.arrow.circlepath") { section = .history }
+                            NavigationLink(value: GaiaTabShellView.MoreRoute.watchers()) {
+                                Label("Set up a Watcher", systemImage: "eye")
+                            }
+                        }
+                        if model.capabilities?.context == true {
+                            GaiaDisclosureButton("Continue from another device", icon: "arrow.right.arrow.left") {
+                                presenting = .claim
+                            }
+                            .accessibilityIdentifier("activity.claim")
+                            .disabled(model.issue != nil)
+                        }
+                    } header: {
+                        Text("Shortcuts").foregroundStyle(Color.primary.opacity(0.72))
+                    } footer: {
+                        if model.capabilities?.context == true {
+                            Text("To continue work here, enter a one-time code from another device signed in to the same account.")
+                        }
+                    }
+                }
+                if let policy = model.capabilities { accountControls(policy) }
             }
-            .disabled(model.changingPolicy || (frozen && model.issue != nil))
-            .accessibilityIdentifier("activity.freeze")
-            Text(frozen
+        }
+        .gaiaReadableListContent()
+        .refreshable { await reload() }
+    }
+
+    @ViewBuilder private func work(_ page: ActivityPage, visible: [ActivityItem]) -> some View {
+        let showBriefing = section == .now && model.issue == nil && continuity.scope == (filter ?? .personal)
+        if !page.partial.isEmpty {
+            Label("Incomplete activity · " + page.partial.joined(separator: ", "),
+                  systemImage: "exclamationmark.triangle")
+                .foregroundStyle(.secondary)
+        }
+        if section == .now {
+            let groups = Dictionary(grouping: visible, by: ActivityGroup.init)
+            if let decisions = groups[.decision] {
+                Section(ActivityGroup.decision.rawValue) { entries(decisions) }
+            }
+            if showBriefing {
+                ActivityBriefingSection(model: continuity, services: services, sources: model.sources,
+                                        presentation: .activity(hasWork: !visible.isEmpty || !page.partial.isEmpty ||
+                                            page.nextCursor != nil, select: { filter = $0 }), onOpen: open)
+            }
+            ForEach(ActivityGroup.allCases, id: \.self) { group in
+                if group != .decision, let matching = groups[group] {
+                    Section(group.rawValue) { entries(matching) }
+                }
+            }
+        } else {
+            entries(visible)
+        }
+        if !visible.isEmpty || page.nextCursor != nil {
+            Section {
+                if page.nextCursor != nil {
+                    if let notice = model.moreIssue {
+                        Label(notice, systemImage: "exclamationmark.triangle").font(.footnote)
+                    }
+                    let more = section == .history ? "Load older activity" : "Load more"
+                    Button(model.moreIssue == nil ? more : "Retry this page") {
+                        Task { await model.load(section, more: true) }
+                    }
+                    .accessibilityIdentifier("activity.loadMore")
+                    .disabled(model.loading || model.issue != nil)
+                }
+            } footer: {
+                Text("\(visible.count) shown · Last checked \(InsightClock.display(page.asOf))")
+            }
+        }
+        if showBriefing, let state = continuity.state {
+            ActivityPlanningLinks(model: continuity, briefing: state.briefing)
+        }
+        if visible.isEmpty && page.nextCursor == nil && model.issue == nil {
+            empty(page)
+        }
+    }
+
+    @ViewBuilder private func accountControls(_ policy: DelegationCapabilities) -> some View {
+        let canReview = policy.metrics != nil || policy.canSetLimits
+        if canReview || (policy.canManagePolicy && policy.frozen != true) {
+            Section("All devices") {
+                if canReview {
+                    Button {
+                        limits = PolicyDraft(policy: policy)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label {
+                                Text("Activity controls")
+                            } icon: {
+                                Image(systemName: "slider.horizontal.3").foregroundStyle(.tint)
+                            }
+                            if let limit = policy.effectiveDailyLimit, let used = policy.dailyChangesUsed {
+                                Text("\(used) of \(limit) changes today").font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("activity.controls")
+                    .buttonStyle(.plain)
+                    .disabled(model.changingPolicy || model.issue != nil)
+                }
+                if policy.canManagePolicy && policy.frozen != true { freezeControl(policy) }
+            }
+        }
+    }
+
+    private func freezeButton(_ policy: DelegationCapabilities) -> some View {
+        let frozen = policy.frozen == true
+        return Button(frozen ? "Unfreeze changes" : "Freeze changes",
+                      systemImage: frozen ? "lock.open" : "lock") {
+            if frozen { reviewing = policy } else { changePolicy(policy) }
+        }
+        .disabled(model.changingPolicy || model.loading || (frozen && model.issue != nil))
+    }
+
+    private func freezeControl(_ policy: DelegationCapabilities) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            freezeButton(policy)
+                .accessibilityIdentifier("activity.freeze")
+            Text(policy.frozen == true
                  ? "New approvals are frozen on all devices. Monitoring and checks continue. You can still stop plans."
                  : "Block new approvals on all devices. Earlier changes aren’t undone.")
                 .font(.footnote).foregroundStyle(.secondary)
@@ -304,14 +409,17 @@ struct ActivityView: View {
 
     @ViewBuilder private func empty(_ page: ActivityPage) -> some View {
         if filter != nil {
-            Button("Show all destinations") { filter = nil }
+            Section {
+                Text("No loaded activity matches this destination.").foregroundStyle(.secondary)
+                Button("Show all destinations") { filter = nil }
+            }
         } else if page.partial.isEmpty {
             Section {
                 switch section {
                 case .now:
-                    Text("Nothing needs you right now.").font(.headline)
-                    Button("View recent work") { section = .history }
-                    NavigationLink("Set up a Watcher", value: GaiaTabShellView.MoreRoute.watchers())
+                    if continuity.state == nil && !continuity.busy && continuity.issue == nil {
+                        Label("Nothing needs you right now.", systemImage: "checkmark.circle")
+                    }
                 case .monitoring:
                     Text("No standing checks. Open Watchers to set up monitoring.")
                     NavigationLink("Open Watchers", value: GaiaTabShellView.MoreRoute.watchers())
@@ -367,6 +475,8 @@ struct ActivityView: View {
                 .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
             if !item.detail.isEmpty { Text(verbatim: item.readableDetail).foregroundStyle(.primary) }
             if let done = item.done, let total = item.total, total > 0 {
+                ProgressView(value: Double(min(max(0, done), total)), total: Double(total))
+                    .accessibilityHidden(true)
                 Text("\(done) of \(total) steps complete").font(.footnote).foregroundStyle(.secondary)
             }
             if let limit = item.changeLimit, limit > 0, let used = item.changesUsed {
@@ -378,7 +488,14 @@ struct ActivityView: View {
             } else {
                 Text("Updated \(InsightClock.display(item.updatedAt))").font(.footnote).foregroundStyle(.secondary)
             }
-            if let action { Text(action).font(.subheadline.weight(.semibold)).foregroundStyle(.tint) }
+            if let action {
+                HStack {
+                    Text(action).font(.subheadline.weight(.semibold)).foregroundStyle(.tint)
+                    Spacer()
+                    Image(systemName: "chevron.forward").font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary).accessibilityHidden(true)
+                }
+            }
         }
         .multilineTextAlignment(.leading)
         .frame(maxWidth: .infinity, alignment: .leading)

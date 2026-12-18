@@ -110,6 +110,27 @@ final class ContextualPlanningUITests: XCTestCase {
         XCTAssertEqual(server.posts, ["/me/insights/planning/next", "/me/insights/planning/scenario"])
     }
 
+    func testRetryRestoresActivityAndPlanningWithoutStartingWork() throws {
+        let server = try ContextServer(failFirstActivity: true)
+        defer { app.terminate(); server.stop() }
+        try launch(server, activity: true)
+        let retry = element("activity.retry")
+        XCTAssertTrue(retry.waitForExistence(timeout: 8))
+        retry.tap()
+        let assignment = element("activity.assignment")
+        XCTAssertTrue(assignment.waitForExistence(timeout: 6))
+        XCTAssertTrue(assignment.label.contains("Review release notes"))
+        let plan = element("activity.reviewDraft")
+        reveal(plan)
+        capture("Activity after retry")
+        XCTAssertFalse(retry.exists)
+        tap(element("activity.plan"))
+        XCTAssertTrue(element("activity.planning.lines").waitForExistence(timeout: 4))
+        tap(element("activity.planning.done"))
+        reveal(element("activity.routines"))
+        XCTAssertTrue(server.posts.isEmpty)
+    }
+
     func testReviewEvidenceAndAddReadCheckWithoutCreatingAProposal() throws {
         let server = try ContextServer()
         defer { app.terminate(); server.stop() }
@@ -159,7 +180,11 @@ private final class ContextServer: @unchecked Sendable {
     private var writes = [String]()
     var posts: [String] { lock.withLock { writes } }
 
-    init() throws {
+    private let failFirstActivity: Bool
+    private var receivedActivity = false
+
+    init(failFirstActivity: Bool = false) throws {
+        self.failFirstActivity = failFirstActivity
         let options = NWParameters.tcp
         options.requiredInterfaceType = .loopback
         listener = try NWListener(using: options, on: .any)
@@ -264,6 +289,15 @@ private final class ContextServer: @unchecked Sendable {
              "limitations":["The build finish time is an estimate."]}
             """#
         case "/me/delegations/capabilities": return #"{"enabled":true,"mode":"prepare","context":true,"maxSteps":16}"#
+        case "/me/activity" where failFirstActivity:
+            // The loopback server handles responses serially. The first read fails, then a decision is available.
+            if !receivedActivity { receivedActivity = true; return nil }
+            return #"""
+            {"items":[{"id":"\#(assignment)","source":"delegation","sourceId":"\#(assignment)",
+              "title":"Review release notes","status":"proposed","needsYou":true,"done":1,"total":3,
+              "actions":[],"detail":"Check the draft before publishing.","updatedAt":"\#(now)","revision":1}],
+             "asOf":"\#(now)","needsYou":1,"active":1,"partial":[]}
+            """#
         case "/me/activity": return #"{"items":[],"asOf":"\#(now)","needsYou":0,"active":0,"partial":[]}"#
         case "/assistants": return #"{"assistants":[]}"#
         case "/projects": return "[]"

@@ -404,12 +404,16 @@ struct InsightContinuityView: View {
                                 Text("\(schedule.count) \(schedule.count == 1 ? "day" : "days") a week · \(zone)")
                                     .font(.footnote).foregroundStyle(.secondary)
                             }
-                        } icon: { Image(systemName: "calendar.badge.clock") }
+                        } icon: { Image(systemName: "calendar.badge.clock").foregroundStyle(.tint) }
                         Spacer()
-                        Image(systemName: "chevron.forward").font(.footnote).accessibilityHidden(true)
+                        Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
+                            .foregroundStyle(.tertiary).accessibilityHidden(true)
                     }
                     .frame(minHeight: 44)
+                    .multilineTextAlignment(.leading)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("insights.hours")
             }
             option("Group related updates", id: "catchUp", enabled: page.smartCatchUp,

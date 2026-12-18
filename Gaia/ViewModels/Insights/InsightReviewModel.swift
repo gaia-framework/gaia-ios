@@ -169,6 +169,12 @@ final class InsightReviewModel: ObservableObject {
         acknowledging = true
         busy = true
         notice = nil
+        defer {
+            if generation == token {
+                acknowledging = false
+                busy = false
+            }
+        }
         do {
             let count = try await api.acknowledge(shown)
             guard accepts(token) else { return }

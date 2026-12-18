@@ -14,6 +14,7 @@ final class ActivityViewModel: ObservableObject {
     private var seenCursors = Set<String>()
     private var sectionShown: ActivitySection?
     private var generation = UUID()
+    private var destinationRequest = UUID()
     private let services: any ActivityServices
     private let authority = OAuthCredentialState.shared.currentAuthority
     private let profile = ServerProfile.current
@@ -26,6 +27,7 @@ final class ActivityViewModel: ObservableObject {
 
     func clear(keepingPolicy: Bool = false) {
         generation = UUID()
+        destinationRequest = UUID()
         items = []
         page = nil
         sources = []
@@ -57,15 +59,18 @@ final class ActivityViewModel: ObservableObject {
             issue = "Your controls changed on another device. Review them again."
             return
         }
+        let token = generation
         changingPolicy = true
         defer { changingPolicy = false }
         do {
             let updated = try await change()
             guard current else { clear(); return }
+            guard generation == token else { return }
             capabilities = updated
             issue = nil
         } catch {
             guard current else { clear(); return }
+            guard generation == token else { return }
             if ActivityProblem.denied(error) { clear() }
             issue = ActivityProblem.message(error, writing: true)
         }
@@ -73,7 +78,7 @@ final class ActivityViewModel: ObservableObject {
 
     func load(_ section: ActivitySection, more: Bool = false) async {
         guard current else { clear(); return }
-        guard !changingPolicy else { return }
+        guard !changingPolicy, !Task.isCancelled else { return }
         let cursor = more ? page?.nextCursor : nil
         guard !more || (!loading && cursor != nil && section == sectionShown) else { return }
         let token = UUID()
@@ -98,7 +103,9 @@ final class ActivityViewModel: ObservableObject {
             var consumed = more ? seenCursors : []
             if let cursor { consumed.insert(cursor) }
             if let next = response.nextCursor, next.isEmpty || consumed.contains(next) {
-                issue = "The server repeated a page. Refresh to check for newer activity."
+                // A bad continuation should not disable already verified rows or the controls.
+                let message = "The server repeated a page. Refresh to check for newer activity."
+                if more { moreIssue = message } else { issue = message }
                 return
             }
             items = Self.combine(more ? items : [], response.items)
@@ -136,9 +143,11 @@ final class ActivityViewModel: ObservableObject {
 
     func destinations() async {
         guard current, capabilities != nil, !Task.isCancelled else { return }
-        let token = generation
+        // Page requests can overlap this catalog. Only a newer catalog or clear invalidates it.
+        let token = UUID()
+        destinationRequest = token
         let list = try? await services.activity.destinations()
-        guard current, token == generation, !Task.isCancelled else { return }
+        guard current, token == destinationRequest, !Task.isCancelled else { return }
         sources = list ?? []
     }
 }

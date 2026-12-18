@@ -96,3 +96,43 @@ extension SearchFieldPlacement {
         return .navigationBarDrawer(displayMode: .automatic)
     }
 }
+
+/// A navigation-style action for list rows that present a sheet or change the selected view.
+struct GaiaDisclosureButton: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let title: String
+    let icon: String
+    let count: Int?
+    let action: () -> Void
+
+    init(_ title: String, icon: String, count: Int? = nil, action: @escaping () -> Void) {
+        self.title = title
+        self.icon = icon
+        self.count = count
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Label {
+                    Text(title).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    if !typeSize.isAccessibilitySize {
+                        Image(systemName: icon).foregroundStyle(.tint).accessibilityHidden(true)
+                    }
+                }
+                Spacer(minLength: 0)
+                if let count {
+                    Text(count, format: .number).foregroundStyle(Color.primary.opacity(0.72)).monospacedDigit().fixedSize()
+                }
+                Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary).accessibilityHidden(true)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: 5, leading: 20, bottom: 5, trailing: 20))
+    }
+}

@@ -11,6 +11,7 @@ import Foundation
     @Published private(set) var liveState = LiveVoiceState()
     @Published private(set) var isPreparing = false
     @Published private var realtimeConversationId: String?
+    private var realtimePolicy: VoiceConversationPolicy?
     @Published private var preparationError = false
     @Published private(set) var usesLive = false
     @Published var showsCompanion = false
@@ -122,6 +123,7 @@ import Foundation
         generation = UUID()
         let expected = generation
         realtimeConversationId = nil
+        realtimePolicy = nil
         preparationError = false
         usesLive = model.isLive
         if model.isLive {
@@ -159,7 +161,9 @@ import Foundation
                 if let id = conversationId { conversation = try await services.conversationService.fetchChat(chatId: id) }
                 else { conversation = try await services.conversationService.createConversation(title: "Voice conversation", model: reasoningModel) }
                 guard generation == expected, !Task.isCancelled else { return }
+                guard conversationId == nil || conversationId == conversation.id else { throw NetworkError.invalidResponse }
                 let request = try services.voiceService.makeWebSocketRequest(model: model, conversationId: conversation.id)
+                realtimePolicy = VoiceConversationPolicy(conversation)
                 realtimeConversationId = conversation.id
                 legacy.connect(with: request, configuration: RealtimeSessionClientConfiguration(instructions: instructions,
                     toolNames: ActivityCallPolicy.selected(toolNames, fresh: conversation.fresh),
@@ -168,10 +172,26 @@ import Foundation
         }
     }
 
+    /// An open provider session may already have context that is no longer authorized.
+    static func recheckPolicy(for summary: Chat) {
+        guard let manager = active, manager.owns(summary.id) else { return }
+        let policy = manager.usesLive ? manager.liveSession?.conversationPolicy : manager.realtimePolicy
+        if policy?.changed(in: summary) == true { manager.dispose() }
+    }
+
+    static func policyChanging(in id: String) {
+        guard let manager = active, manager.owns(id) else { return }
+        manager.dispose()
+    }
+
+    private func owns(_ id: String) -> Bool {
+        let resolvedId = usesLive ? liveState.conversationId : realtimeConversationId
+        return (resolvedId ?? requestedConversationId) == id
+    }
+
     func disconnectIfDeleted(_ id: String) {
         // The chat is known before a permission prompt or session startup completes.
-        let resolvedId = usesLive ? liveState.conversationId : realtimeConversationId
-        guard (resolvedId ?? requestedConversationId) == id else { return }
+        guard owns(id) else { return }
         disconnect()
     }
 
@@ -182,6 +202,7 @@ import Foundation
         preparation = nil
         requestedConversationId = nil
         realtimeConversationId = nil
+        realtimePolicy = nil
         isPreparing = false
         if usesLive { liveSession?.end() } else { legacy.disconnect() }
         if Self.active === self { Self.active = nil }

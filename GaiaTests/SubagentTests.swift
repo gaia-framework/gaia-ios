@@ -1421,6 +1421,31 @@ final class SubagentApprovalPresentationTests: XCTestCase {
         XCTAssertEqual(model.assistant?.id, "assistant")
     }
 
+    func testWorkUpdatesRequireSupportAndMemoryAndVerifyUncertainWrite() async {
+        let policy = SubagentPolicyFixture()
+        let model = ChatSettingsViewModel(conversations: policy, assistants: policy, chatId: "quiet", loadImmediately: false)
+        for fresh in [nil, true, false] as [Bool?] {
+            policy.chat = Chat(id: "quiet", title: "Chat", model: "model", fresh: fresh,
+                               workUpdates: fresh == false ? nil : .inherit)
+            await model.reload()
+            await model.saveWorkUpdates(.onRequest)
+            XCTAssertEqual(policy.workWrites, 0)
+        }
+        policy.chat = Chat(id: "quiet", title: "Chat", model: "model", fresh: false, workUpdates: .inherit)
+        policy.throwAfterWrite = true
+        await model.reload()
+        await model.saveWorkUpdates(.onRequest)
+        XCTAssertEqual(policy.workWrites, 1)
+        XCTAssertEqual(model.workUpdates, .onRequest)
+        XCTAssertEqual(model.fresh, false)
+        XCTAssertNil(model.freshError)
+        policy.failChat = true
+        await model.saveWorkUpdates(.inherit)
+        XCTAssertEqual(policy.workWrites, 2)
+        XCTAssertNil(model.workUpdates)
+        XCTAssertNotNil(model.freshError)
+    }
+
     func testFreshWriteReloadsServerStateAndKeepsFailureVisible() async {
         let policy = SubagentPolicyFixture()
         policy.chat = Chat(id: "fresh", title: "Chat", model: "model", fresh: false)
@@ -1497,6 +1522,12 @@ private final class SubagentPolicyFixture: ConversationPolicyServing, AssistantP
         if failAssistant { throw URLError(.notConnectedToInternet) }
         return Assistant(id: id, name: "Assistant", description: "", model: "model", instructions: "", instructionsId: nil,
             createdAt: "", externalId: nil, createdBy: "owner", tools: nil, delegation: DelegationSettings(enabled: true))
+    }
+    var workWrites = 0
+    func updateWorkUpdates(chatId: String, workUpdates: WorkUpdates) async throws {
+        workWrites += 1
+        chat = Chat(id: chatId, title: "Chat", model: "model", fresh: chat.fresh, workUpdates: workUpdates)
+        if throwAfterWrite { throw URLError(.networkConnectionLost) }
     }
     var failFreshWrite = false
     func updateFresh(chatId: String, fresh: Bool) async throws {

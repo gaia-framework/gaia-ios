@@ -1,6 +1,9 @@
 import Foundation
 
-public struct FreshChatDefault: Codable, Sendable { public let fresh: Bool }
+public struct FreshChatDefault: Codable, Sendable {
+    public let fresh: Bool
+    public let workUpdatesSupported: Bool?
+}
 
 public struct Memory: Codable, Identifiable, Equatable, Sendable {
     public let id: String

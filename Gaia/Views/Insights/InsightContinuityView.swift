@@ -86,6 +86,9 @@ struct InsightContinuityView: View {
                                 .foregroundStyle(.secondary)
                         }
                         if let notice = model.notice { Text(notice).foregroundStyle(.secondary) }
+                        if page.contextualPlanning == true {
+                            InsightPlanningButton(model: model, api: services.insights, page: page, goal: nil) { selected = $0 }
+                        }
                         if prefs.personalize,
                            prefs.reliability?.learnOutcomes == true || prefs.reliability?.learnBehavior == true,
                            !page.suggestions.isEmpty {
@@ -346,6 +349,9 @@ struct InsightContinuityView: View {
     @ViewBuilder private func actions(_ goal: InsightGoal, _ page: InsightContinuity) -> some View {
         let exceedsLimit = goal.state != .active &&
             goal.steps.filter(\.automatic).count > page.availableChecks(excluding: goal.id)
+        if goal.isPlannable, page.contextualPlanning == true {
+            InsightPlanningButton(model: model, api: services.insights, page: page, goal: goal) { selected = $0 }
+        }
         if goal.state == .active, capabilities?.permissions.isEmpty == false {
             Button("Delegate goal", systemImage: "list.bullet.rectangle") { delegation = goal }
                 .accessibilityIdentifier("activity.delegateGoal")

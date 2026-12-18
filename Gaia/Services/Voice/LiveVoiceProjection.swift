@@ -9,7 +9,13 @@ enum LiveVoiceProjection {
         case "conversation.entry.added", "conversation.entry.updated":
             struct Payload: Decodable { let entry: VoiceCaption }
             let caption = try event.decodePayload(Payload.self).entry
+            guard caption.sessionId == state.sessionId, caption.sessionId == event.sessionId,
+                  caption.epoch == event.epoch, state.epoch == 0 || caption.epoch == state.epoch,
+                  state.generation == 0 || event.generation == state.generation,
+                  !caption.id.isEmpty, !caption.messageId.isEmpty else { return nil }
             let previous = state.captions.last { $0.id == caption.id }
+            if let previous, previous.messageId != caption.messageId || previous.speaker != caption.speaker ||
+                previous.index != caption.index || previous.epoch != caption.epoch { return nil }
             guard caption.revision > (previous?.revision ?? -1) else { return nil }
             state.captions = VoiceCaption.merge(state.captions, [caption])
             return caption
@@ -62,8 +68,9 @@ enum LiveVoiceProjection {
     }
 
     static func restore(_ snapshot: VoiceSessionSnapshot, recordings: [VoiceRecording], to state: inout LiveVoiceState) {
-        guard snapshot.session.sessionId == state.sessionId else { return }
-        state.captions = VoiceCaption.merge(state.captions, snapshot.entries)
+        guard snapshot.session.sessionId == state.sessionId,
+              state.conversationId == nil || snapshot.session.conversationId == state.conversationId else { return }
+        state.captions = VoiceCaption.merge(state.captions, snapshot.entries.filter { $0.sessionId == state.sessionId })
         state.recordings = recordings
         state.usageSeconds = snapshot.session.usageSeconds
         state.usageComplete = snapshot.session.usageComplete

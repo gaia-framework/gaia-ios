@@ -46,6 +46,19 @@ extension NetworkError {
     }
 }
 
+extension InsightPreferences {
+    func grantsAccess(to scope: InsightScope) -> Bool {
+        if let id = scope.projectId, !sources.contains("project:" + id) { return false }
+        if let id = scope.assistantId, !sources.contains("assistant:" + id) { return false }
+        return true
+    }
+
+    func allowsGoals(in scope: InsightScope) -> Bool {
+        // Manually entered Personal goals do not require access to any feed.
+        enabled && !paused && shadow != true && grantsAccess(to: scope)
+    }
+}
+
 @MainActor
 final class InsightsViewModel: ObservableObject {
     struct Query: Equatable {
@@ -99,12 +112,16 @@ final class InsightsViewModel: ObservableObject {
         isCurrent && scopeGranted && status?.available == true && status?.shadow == false && preferences?.enabled == true &&
             preferences?.paused == false && preferences?.sources.isEmpty == false
     }
-    var scopeGranted: Bool {
-        guard let grants = preferences?.sources else { return false }
-        if let id = query.scope.projectId, !grants.contains("project:" + id) { return false }
-        if let id = query.scope.assistantId, !grants.contains("assistant:" + id) { return false }
-        return true
+
+    var mayOpenGoals: Bool {
+        isCurrent && status?.available == true && status?.shadow == false && status?.continuityEnabled == true &&
+            preferences?.allowsGoals(in: query.scope) == true
     }
+
+    var scopeGranted: Bool {
+        preferences?.grantsAccess(to: query.scope) == true
+    }
+
     var canRefresh: Bool {
         mayOpenDetail && status?.running == true && !refreshing
     }

@@ -137,6 +137,7 @@ private struct ContinuityChange: Encodable {
     var version: Int?
     var restoreVersion: Int?
     var lessonId: String?
+    var adviceId: String?
     var planId: String?
     var steps: [String]?
 
@@ -209,6 +210,10 @@ private struct ContinuityChange: Encodable {
             guard value.routines.contains(where: { $0.id == id }) else { throw NetworkError.invalidResponse }
             action = "deleteRoutine"
             routineId = id
+        case .dismissAdvice(let id):
+            guard value.learning, value.contextualAdvice == true, UUID(uuidString: id) != nil else { throw NetworkError.invalidResponse }
+            action = "dismissAdvice"
+            adviceId = id
         case .forget(let id):
             guard value.lessons.contains(where: { $0.id == id }) else { throw NetworkError.invalidResponse }
             action = "forget"

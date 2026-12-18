@@ -61,7 +61,9 @@ struct LiveVoiceProtocol: Sendable {
         guard event.version == 1 else { throw VoiceProtocolError.incompatible }
         if sessionId == nil && event.type == "voice.error" { return event }
         if sessionId != nil {
-            guard event.sessionId == sessionId, event.epoch == epoch, event.generation == generation else { return nil }
+            guard event.sessionId == sessionId, event.epoch == epoch, event.generation == generation,
+                  expectedConversation == nil || event.conversationId == nil || event.conversationId == expectedConversation
+            else { return nil }
         } else if !["voice.session.ready", "voice.session.media"].contains(event.type) { return nil }
         guard let sequence = event.sequence, sequence >= 0 else { throw VoiceProtocolError.malformed }
         guard sequence > eventSequence else { return nil }

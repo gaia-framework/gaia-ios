@@ -7,6 +7,9 @@ final class InsightBriefingTests: XCTestCase {
     @MainActor
     func testPrivateBriefingNeedsPromptAndIdleConsentBeforePlayback() async throws {
         let fixture = BriefingFixture()
+        fixture.start(fresh: false, workUpdates: .onRequest)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(fixture.speaker.phrases.isEmpty)
         fixture.start(fresh: true)
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertTrue(fixture.speaker.phrases.isEmpty)
@@ -231,8 +234,8 @@ private final class BriefingFixture {
         return .init(insights: client.insights, conversationService: conversations)
     }()
 
-    func start(fresh: Bool) {
-        conversations.existing = Chat(id: "existing", title: "Call", model: "voice", fresh: fresh)
+    func start(fresh: Bool, workUpdates: WorkUpdates? = nil) {
+        conversations.existing = Chat(id: "existing", title: "Call", model: "voice", fresh: fresh, workUpdates: workUpdates)
         offer.prepare(for: conversations.existing)
         poll(8)
     }

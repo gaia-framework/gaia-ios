@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor final class ChatSettingsViewModel: ObservableObject {
     @Published var chatId: String?
     @Published private(set) var fresh: Bool?
+    @Published private(set) var workUpdates: WorkUpdates?
     @Published private(set) var savingFresh = false
     @Published private(set) var freshError: String?
     @Published var instructions = ""
@@ -19,6 +20,7 @@ import SwiftUI
     private let assistants: AssistantPolicyServing
     private var revision = UUID()
     var effectiveDelegationEnabled: Bool { delegation?.enabled ?? assistant?.delegation?.enabled ?? false }
+    var canEditMemory: Bool { fresh != nil && !isLoading && !isSavingDelegation && !savingFresh }
     var canEditDelegation: Bool { delegationResolved && !isLoading && !isSavingDelegation && !savingFresh }
 
     convenience init(
@@ -51,6 +53,7 @@ import SwiftUI
         let expected = revision
         isLoading = true
         fresh = nil
+        workUpdates = nil
         freshError = nil
         delegationResolved = false
         errorMessage = nil
@@ -60,6 +63,7 @@ import SwiftUI
             guard chat.id == id else { throw NetworkError.invalidResponse }
             guard revision == expected, chatId == id, !Task.isCancelled else { return }
             fresh = chat.fresh
+            workUpdates = chat.workUpdates
             var inherited: Assistant?
             if let assistantId = chat.assistantId, chat.delegation == nil {
                 inherited = try await assistants.getAssistant(id: assistantId)
@@ -83,9 +87,9 @@ import SwiftUI
         }
     }
     func saveFresh(_ value: Bool) async {
-        guard !savingFresh, !isLoading, !isSavingDelegation, fresh != nil, let id = chatId else { return }
+        guard canEditMemory, let id = chatId else { return }
         savingFresh = true
-        if value { NotificationCenter.default.post(name: .gaiaInsightPolicyChanged, object: nil) }
+        VoiceSessionManager.policyChanging(in: id)
         defer { savingFresh = false }
         var uncertain = false
         do { try await conversations.updateFresh(chatId: id, fresh: value) }
@@ -99,6 +103,22 @@ import SwiftUI
             freshError = "The change didn’t take effect. Try again."
         } else if uncertain {
             freshError = "The save was interrupted. GAIA confirmed the setting shown here."
+        }
+    }
+
+    func saveWorkUpdates(_ value: WorkUpdates) async {
+        guard canEditMemory, fresh == false, let workUpdates, value != workUpdates, let id = chatId else { return }
+        savingFresh = true
+        VoiceSessionManager.policyChanging(in: id)
+        defer { savingFresh = false }
+        // A lost write acknowledgement must never cause a second change. Read the canonical value once.
+        do { try await conversations.updateWorkUpdates(chatId: id, workUpdates: value) }
+        catch { /* Resolve the outcome with the read below. */ }
+        guard chatId == id else { return }
+        await reload()
+        guard chatId == id else { return }
+        if self.workUpdates != value {
+            freshError = "Couldn’t confirm this chat’s work updates. Refresh and check the setting."
         }
     }
 

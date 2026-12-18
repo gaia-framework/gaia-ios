@@ -15,6 +15,7 @@ If you just cloned the repository, start with [Run the app](../README.md#run-the
 | Work on projects, scheduled tasks, or remote desktops | [Projects, tasks, and Computers](workspace.md) |
 | Design workflows, manage triggers, or inspect executions | [Workflows](workflows.md) |
 | Set working hours and time zones, review forecasts and evidence, or control proactive alerts | [Insights](swift-sdk.md#proactive-intelligence) |
+| Keep work updates quiet, find a step that fits, compare forecasts, or review routine advice | [Contextual planning](contextual-planning.md) |
 | Build and test changes locally | [Developer test commands](../README.md#test-your-changes) |
 
 ### Paint an area for an image edit

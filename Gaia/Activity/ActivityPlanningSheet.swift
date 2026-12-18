@@ -37,6 +37,8 @@ struct ActivityPlanningSheet: View {
         case preferences = "Preferences saved."
         case objective = "Objective saved."
         case routine = "Routine saved."
+        case dismissed = "Advice dismissed."
+        case added = "Check added to your draft. Review the order before creating a proposal."
         case stale = "This work changed. Review it before deciding again."
     }
     @State private var title = ""
@@ -365,6 +367,11 @@ struct ActivityPlanningSheet: View {
             } footer: { Text(draft.permission.explanation) }
             reviewLines("Evidence kept", values: draft.preserved.map(Self.localReceipt))
             reviewLines("Steps removed", values: draft.removed)
+            if !steps.isEmpty, issue == nil {
+                // The source assignment may describe an older revision. Only the resolved
+                // draft identifies the exact repository and commit currently under review.
+                advice(state, .draft(steps: steps, planId: draft.id), editable: true)
+            }
             Section {
                 stepEditor("Edit steps, one per line")
                 dependencyHelp
@@ -425,6 +432,7 @@ struct ActivityPlanningSheet: View {
                 }
             }
         } header: { Text("Original assignment") }
+        advice(state, .assignment(id: value.id))
         if page == .replan {
             Section {
                 Button("Preview next steps") { plan(.replan(value), on: state) }
@@ -578,6 +586,7 @@ private extension ActivityPlanningSheet {
            draft.revision == state.briefing.revision,
            state.briefing.routines.contains(where: { $0.id == draft.routine.id && $0.version == version }) {
             ActivityRoutineEditor(draft: draft, clock: clock)
+            advice(state, .routine(id: draft.routine.id))
             Section {
                 if draft.editing {
                     Button("Save new version") {
@@ -601,6 +610,22 @@ private extension ActivityPlanningSheet {
             Text("Activity changed elsewhere. Reopen the routine to review the current version.")
         }
         Button("Back to routines") { request(.closeRoutine) }
+    }
+
+    @ViewBuilder private func advice(_ state: ActivityContinuity, _ source: ActivityAdviceSource, editable: Bool = false) -> some View {
+        if state.briefing.learning, state.briefing.contextualAdvice == true {
+            ActivityAdviceSection(model: model, state: state, source: source,
+                                  draft: editable ? steps : nil, limit: maxSteps) { check in
+                guard model.canEdit, model.state?.briefing.revision == state.briefing.revision,
+                      let draft = reviewedPlan, draft.id == state.briefing.plan?.id,
+                      page == .preview, ActivityAdviceSection.canAppend(check, to: steps, limit: maxSteps) else { return }
+                lines = (steps + [check]).joined(separator: "\n")
+                notice = .added
+            } dismiss: { id in
+                send(.dismissAdvice(adviceId: id), on: state)
+            }
+            .id(state.briefing.revision)
+        }
     }
 
     func saveVersion(_ action: ActivityContinuityAction, on state: ActivityContinuity) {
@@ -848,6 +873,9 @@ private extension ActivityPlanningSheet {
                 routineDraft = nil
                 page = .routines
                 notice = .routine
+            case .dismissAdvice:
+                routineDraft?.acknowledgeDismissal(value)
+                notice = .dismissed
             case .goal, .forget, .deleteRoutine, .seen:
                 break
             }

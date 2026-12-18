@@ -20,12 +20,38 @@ enum ActivityCallPolicy {
     private static let privateTools: Set<String> = [
         "delegation", "list_activity", "find_work", "get_delegation", "propose_delegation", "control_tracking",
         "request_delegation_change", "explain_outcome", "get_briefing", "plan_next_steps", "use_routine",
-        "propose_routine"
+        "propose_routine", "review_situations"
     ]
 
     static func selected(_ names: [String]?, fresh: Bool?) -> [String]? {
         guard fresh != false else { return names }
         return names?.filter { !privateTools.contains($0) }
+    }
+}
+
+/// Bound to the admitted conversation, even for standalone calls outside the chat list.
+struct VoiceConversationPolicy {
+    private let id: String
+    private let fresh: Bool?
+    private let updates: WorkUpdates?
+    private let version: Int?
+
+    init(_ chat: Chat) {
+        id = chat.id
+        fresh = chat.fresh
+        updates = chat.workUpdates
+        version = chat.summaryVersion
+    }
+
+    func changed(in summary: Chat) -> Bool {
+        guard id == summary.id else { return false }
+        if let version, let incoming = summary.summaryVersion, incoming < version { return false }
+        return (summary.fresh != nil && summary.fresh != fresh) ||
+            (summary.workUpdates != nil && summary.workUpdates != updates)
+    }
+
+    func canResume(_ chat: Chat) -> Bool {
+        chat.id == id && chat.fresh == fresh && chat.workUpdates == updates
     }
 }
 
@@ -42,7 +68,9 @@ struct VoiceCallConfiguration {
     /// Existing chats retain their own policy; setup options apply only to a new call conversation.
     func resolveConversation(using service: any VoiceConversationServing) async throws -> Chat {
         if let conversationId {
-            return try await service.fetchChat(chatId: conversationId)
+            let chat = try await service.fetchChat(chatId: conversationId)
+            guard chat.id == conversationId else { throw NetworkError.invalidResponse }
+            return chat
         }
         return try await service.createConversation(
             title: "Voice conversation", model: reasoningModel, instructions: instructions,
@@ -63,6 +91,7 @@ struct VoiceCallConfiguration {
     let subagents: SubagentActivityModel
     private let services: ServiceBundle
     private let insightOffer = InsightVoiceOffer()
+    private(set) var conversationPolicy: VoiceConversationPolicy?
     private var audio = LiveVoiceAudio()
     private var roomAudio: LiveKitVoiceAudio?
     private var mediaTask: Task<Void, Never>?
@@ -135,6 +164,7 @@ struct VoiceCallConfiguration {
                 let conversation = try await requested.resolveConversation(using: services.conversationService)
                 guard current(expected) else { return }
                 configuration?.toolNames = ActivityCallPolicy.selected(requested.toolNames, fresh: conversation.fresh)
+                conversationPolicy = VoiceConversationPolicy(conversation)
                 state.conversationId = conversation.id
                 insightOffer.prepare(for: conversation)
                 try await connect(expected)
@@ -189,7 +219,6 @@ struct VoiceCallConfiguration {
             if ["voice.session.ready", "voice.session.media", "voice.session.media.state", "voice.session.closed"].contains(event.type) {
                 diagnostic("Lifecycle event: \(event.type)")
             }
-            if event.type == "voice.audio.delta" { insightOffer.outputStarted() }
             switch event.type {
             case "voice.session.media": try prepareMedia(event, call: expected, connection: epoch)
             case "voice.session.media.state":
@@ -200,7 +229,9 @@ struct VoiceCallConfiguration {
             case "voice.session.ready": try await ready(event, call: expected, connection: epoch)
             case "voice.audio.delta": try await output(event, call: expected, connection: epoch)
             case "voice.playback.clear":
+                insightOffer.interrupt()
                 audio.clearPlayback()
+                roomAudio?.clearPlayback()
                 state.outputLevel = 0
                 state.playbackInterruptions += 1
             case "voice.recording.updated":
@@ -391,6 +422,7 @@ struct VoiceCallConfiguration {
     private func output(_ event: LiveVoiceEnvelope, call expected: UUID, connection epoch: UUID) async throws {
         let (sequence, pcm) = try event.decodeOutputAudio()
         guard sequence > receivedAudio else { return }
+        insightOffer.outputStarted()
         let accepted = state.outputMuted ? false : try await audio.play(pcm)
         // Never acknowledge a frame during a pending admission or to a replacement socket.
         guard current(expected, epoch) else { return }
@@ -512,6 +544,7 @@ struct VoiceCallConfiguration {
     }
 
     func end() {
+        conversationPolicy = nil
         insightOffer.stop()
         diagnostic("Call end requested")
         wanted = false
@@ -540,6 +573,7 @@ struct VoiceCallConfiguration {
     }
 
     private func finish() {
+        conversationPolicy = nil
         wanted = false
         stopAudio()
         let driver = socket
@@ -619,6 +653,9 @@ struct VoiceCallConfiguration {
                     switch snapshot.session.recoveryAdmission(sessionId: sessionId, conversationId: conversationId,
                         modelId: configuration.model.id, voice: configuration.voice, nowMs: Date().timeIntervalSince1970 * 1000) {
                     case .available:
+                        let latest = try await services.conversationService.fetchChat(chatId: conversationId)
+                        guard current(expected) else { throw CancellationError() }
+                        guard conversationPolicy?.canResume(latest) == true else { throw VoiceProtocolError.incompatible }
                         diagnostic("Recovery ownership released; reconnecting")
                         return
                     case .unavailable: throw VoiceProtocolError.incompatible

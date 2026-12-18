@@ -1764,6 +1764,9 @@ public struct UserConversationSummaryProjection: Decodable, Sendable {
     public let source: String?
     public let sourceConversationId: String?
     public let tools: [ToolReference]?
+    public let fresh: Bool?
+    public let workUpdates: WorkUpdates?
+    public let delegation: DelegationSettings?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -1781,7 +1784,7 @@ public struct UserConversationSummaryProjection: Decodable, Sendable {
         case assistantId
         case source
         case sourceConversationId
-        case tools
+        case tools, fresh, workUpdates, delegation
     }
 
     public init(from decoder: Decoder) throws {
@@ -1802,6 +1805,9 @@ public struct UserConversationSummaryProjection: Decodable, Sendable {
         assistantId = try container.decodeIfPresent(String.self, forKey: .assistantId)
         source = try container.decodeIfPresent(String.self, forKey: .source)
         sourceConversationId = try container.decodeIfPresent(String.self, forKey: .sourceConversationId)
+        fresh = try container.decodeIfPresent(Bool.self, forKey: .fresh)
+        workUpdates = try container.decodeIfPresent(WorkUpdates.self, forKey: .workUpdates)
+        delegation = try container.decodeIfPresent(DelegationSettings.self, forKey: .delegation)
         tools = try container.decodeIfPresent([ToolReference].self, forKey: .tools)
     }
 

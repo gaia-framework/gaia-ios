@@ -16,6 +16,8 @@ import OSLog
     private var active = false
     private var muted = true
     private var outputMuted = true
+    private var clearing: Task<Void, Never>?
+    private var audible: Bool { active && !outputMuted && clearing == nil && !stopped }
     private var revision = 0
     private var mediaGeneration = 0
     private var roomName = ""
@@ -167,7 +169,7 @@ import OSLog
                 if admitted {
                     if !publication.isSubscribed { try await publication.set(subscribed: true) }
                     if let track = publication.track as? RemoteAudioTrack {
-                        track.volume = active && !outputMuted ? 1 : 0
+                        track.volume = audible ? 1 : 0
                         found = track
                     }
                 } else if publication.isSubscribed { try await publication.set(subscribed: false) }
@@ -185,7 +187,7 @@ import OSLog
         let expected = revision
         // Stop local capture immediately; track signaling remains serialized.
         if !active || microphoneMuted { AudioManager.shared.isMicrophoneMuted = true }
-        assistant?.volume = active && !outputMuted ? 1 : 0
+        assistant?.volume = audible ? 1 : 0
         let previous = control
         control = Task { [weak self] in
             await previous?.value
@@ -205,9 +207,23 @@ import OSLog
         }
     }
 
+    /// The worker clears queued media. Silence the receiver briefly while already
+    /// buffered RTP packets drain. There is no per-response position on this track.
+    func clearPlayback() {
+        guard !stopped else { return }
+        assistant?.volume = 0
+        clearing?.cancel()
+        clearing = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            guard let self, !Task.isCancelled, !stopped else { return }
+            clearing = nil
+            assistant?.volume = audible ? 1 : 0
+        }
+    }
+
     var inputLevel: Float { active && !muted ? (room?.localParticipant.audioLevel ?? 0) : 0 }
     var outputLevel: Float {
-        guard active, !outputMuted, let room else { return 0 }
+        guard audible, let room else { return 0 }
         return room.remoteParticipants.values.first { $0.identity?.stringValue == assistantIdentity }?.audioLevel ?? 0
     }
 
@@ -221,7 +237,7 @@ import OSLog
             "assistantTrackId": .string(remoteId), "microphoneTrackId": .string(localId),
             "provenance": .string("rtc_track_statistics"),
             "playbackSeconds": .number(max(0, inbound.totalSamplesDuration ?? 0)),
-            "playing": .bool(active && !outputMuted && !assistant.isMuted)
+            "playing": .bool(audible && !assistant.isMuted)
         ]
         if let value = inbound.bytesReceived { result["receivedBytes"] = .number(Double(value)) }
         if let value = outbound?.bytesSent { result["sentBytes"] = .number(Double(value)) }
@@ -232,6 +248,8 @@ import OSLog
     @discardableResult func stop() -> Task<Void, Never> {
         if let shutdown { return shutdown }
         stopped = true
+        clearing?.cancel()
+        clearing = nil
         revision += 1
         AudioManager.shared.isMicrophoneMuted = true
         assistant?.volume = 0

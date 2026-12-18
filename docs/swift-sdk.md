@@ -294,6 +294,8 @@ Open a situation to see how a goal is progressing after you have read earlier up
 
 ### Forecasts and feedback
 
+See [Contextual planning and call recovery](contextual-planning.md#swift-sdk) for read-only Swift examples of time-limited recommendations, hypothetical schedules and saved-draft advice.
+
 Open **Sources and delivery → Schedule conflicts** and turn on **Flag competing deadlines and conflicts**. In **Goals, situations & learning**, add or edit a goal and choose **Set a target date**. Drag milestones into work order. Choose an effort preset or enter 1–4,800 working minutes per milestone. Leave a duration empty to use the default. You can omit a target when a linked commitment has a confirmed deadline.
 
 The situation shows the latest forecast, known facts, risks and linked evidence. GAIA works backward across up to six weeks using your working hours in your Insights time zone. Review calendar gaps, blocked dependencies and proposed date changes before relying on an estimate. The plan updates as commitments, meetings and progress change. Editing a goal does not reschedule a linked commitment. The private list refreshes when visible and supports pull-to-refresh.

@@ -86,9 +86,7 @@ final class InsightContinuityModel: ObservableObject {
             }
             let prefs = try await api.preferences()
             guard accepts(token) else { return }
-            guard prefs.enabled, !prefs.paused, prefs.shadow != true, !prefs.sources.isEmpty,
-                  scope.projectId.map({ prefs.sources.contains("project:" + $0) }) != false,
-                  scope.assistantId.map({ prefs.sources.contains("assistant:" + $0) }) != false else {
+            guard prefs.allowsGoals(in: scope) else {
                 unavailable()
                 return
             }
@@ -118,7 +116,7 @@ final class InsightContinuityModel: ObservableObject {
 
     private func loadTitles(token: UUID) async {
         let linked = linkedIDs
-        guard !linked.isEmpty else { titles = [:]; return }
+        guard preferences?.sources.isEmpty == false, !linked.isEmpty else { titles = [:]; return }
         // Fetch a single page for human-readable labels. Each tap verifies the full detail afresh.
         let current: InsightPage
         do {

@@ -171,7 +171,7 @@ struct InsightsView: View {
             .accessibilityIdentifier("insights.scope")
             destinationRow("Sources and delivery", icon: "slider.horizontal.3") { configuring = true }
                 .accessibilityIdentifier("insights.controls")
-            if model.status?.continuityEnabled == true && model.mayOpenDetail {
+            if model.mayOpenGoals {
                 destinationRow("Goals, situations & learning", icon: "target") { continuity = true }
                     .accessibilityIdentifier("insights.continuity")
                     .accessibilityHint("Review progress, linked evidence, plans and feedback preferences")
@@ -260,6 +260,7 @@ struct InsightsView: View {
             Section {
                 Text(prefs.paused ? "Checks and alerts are paused. Your choices are saved." :
                         !model.scopeGranted ? "This project or assistant doesn’t have Insights access." :
+                        prefs.sources.isEmpty && model.mayOpenGoals ? "You can plan personal goals now. Choose sources to receive updates." :
                         prefs.categories.isEmpty ? "Select at least one topic for updates to appear." :
                         "Choose sources for GAIA to check.")
                 Button(prefs.paused ? "Review pause settings" : "Manage access") { configuring = true }

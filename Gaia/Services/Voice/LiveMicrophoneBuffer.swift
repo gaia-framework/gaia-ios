@@ -32,6 +32,7 @@ final class LiveMicrophoneBuffer: @unchecked Sendable {
     // for conversion padding and pacing jitter, while keeping capture bounded to 200 ms.
     private static let maximumBufferedBytes = 9_600
 
+    var isActive: Bool { lock.withLock { identity != nil } }
     var token: UUID? { lock.lock(); defer { lock.unlock() }; return muted ? nil : identity }
     var inputLevel: Float { lock.lock(); defer { lock.unlock() }; return muted ? 0 : level }
 
@@ -82,10 +83,13 @@ final class LiveMicrophoneBuffer: @unchecked Sendable {
         return !muted && identity == token ? pcm : Data(repeating: 0, count: pcm.count)
     }
 
-    func stop() {
+    /// Only the first observer of a failure should initiate recovery.
+    @discardableResult func stop() -> Bool {
         lock.lock(); defer { lock.unlock() }
+        guard identity != nil else { return false }
         identity = nil
         erase()
+        return true
     }
 
     private func erase() {

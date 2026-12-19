@@ -15,13 +15,21 @@ A voice call can start in the Voice tab or within an existing chat. Both use the
 
 ## Live captions and camera
 
+**GPT-Live 1.2** supports camera sharing with **GAIA (client)** and **Provider (Responses)** tool handling. With Provider (Responses), the provider may also pass selected camera frames to the reasoning model. **GPT-Live 1.1** has no camera option. The app checks the model catalog and the connected session before allowing frames, including after a reconnect.
+
+For new OpenAI calls without a saved preference, the app uses the server’s Live default, normally **GPT-Live 1.2**. **GPT-Live 1.1** remains selectable when offered. Existing Live and Realtime choices take priority. This leaves Azure and other providers’ defaults unchanged.
+
 Choose a model and voice before the call, or save a default under **Settings → Realtime Voice → Call model**. Selecting **Realtime provider default** uses the previous provider and voice. The server controls availability. An unavailable Live default requires a new choice.
 
 Gemini Live 1 accepts speech and typed context. To ask a question about a saved image, choose a task model with image input and open **Call details → Send text or images**. Gemini Live Duplex 1 supports speaking and listening simultaneously. Give it instructions aloud. Both show the caller and assistant captions separately. **Call details** shows the full transcript, delegated tasks and approvals.
 
-When the server advertises camera sharing, choose **Share camera** during an active call. Choose the front or back camera when both are available and confirm camera access. The preview shows the latest frame sent. Use **Flip camera** on supported devices or **Stop sharing** to continue by voice. If camera access is denied, choose **Open Settings** to change it or **Dismiss** to continue without video. Muting the microphone leaves camera sharing unchanged.
+When the server advertises camera sharing, choose **Share camera** during an active call. Choose the front or back camera when both are available and confirm camera access. The full-screen preview runs locally. Where supported, the frame rate menu lets you choose 30 or 60 fps for capture and preview. You can switch cameras, mute the microphone, end the call, or choose **Stop sharing** to continue by voice. If camera access is denied, choose **Open Settings** to change it or **Dismiss** to continue without video. Muting the microphone leaves camera sharing unchanged.
 
-Each call starts with the camera off. Hiding the camera panel, opening call details, leaving the app, reconnecting or ending the call stops sharing. Restart it explicitly if needed. The app sends at most one JPEG per second through GAIA's control socket to the selected model. It skips frames under load and does not add them to the Media Library. Avoid sharing sensitive scenes. Descriptions of what the model sees may appear in the transcript.
+**GPT-Live 1.2** streams H.264 when the catalog and connected session both advertise `continuousVideo` and a valid `videoStreamFps` (1–60). The lower advertised limit, camera speed and connection determine delivery. Without streaming support, sharing stays off. There is no JPEG fallback for OpenAI. **Gemini Live** models that use still frames receive up to one JPEG per second.
+
+Each call starts with the camera off. Closing the preview, leaving the app, reconnecting or ending the call stops sharing. Restart it explicitly if needed. The app sends the visible camera crop, skips frames under load and does not add them to the Media Library. Avoid sharing sensitive scenes. Descriptions of what the model sees may appear in the transcript.
+
+If a task needs approval or other input during camera sharing, choose **Stop sharing to review**. The voice call stays connected while Activity opens. You can restart sharing after reviewing the task.
 
 ## Activity in a regular call
 

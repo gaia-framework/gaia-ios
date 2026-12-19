@@ -166,6 +166,7 @@ struct SavedImageView: View {
                 failure = (error as? NativeImageError) ?? .unavailable
             }
         }
+        .coversInlineVoiceCall(showingViewer || export != nil)
         .fullScreenCover(isPresented: $showingViewer) {
             NavigationStack {
                 if isGIF, let service {

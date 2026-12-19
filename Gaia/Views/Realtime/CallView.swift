@@ -108,6 +108,15 @@ struct CallView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
+        .background {
+            if let session = webSocketManager.liveSession {
+                LiveCameraPresenter(camera: session.camera, manager: webSocketManager,
+                                    tasks: session.tasks, onEnd: endCall) {
+                    showActivity = true
+                    showLiveDetails = true
+                }
+            }
+        }
         .toolbar(.hidden, for: .tabBar)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -187,8 +196,8 @@ struct CallView: View {
             UIApplication.shared.isIdleTimerDisabled = true
         }
         .onDisappear {
-            webSocketManager.liveSession?.camera.stop()
-            guard !showLiveDetails else { return }
+            // The full-screen camera now owns visibility and teardown.
+            guard webSocketManager.liveSession?.camera.coversCall != true, !showLiveDetails else { return }
             appSession.setPresentedVoiceConversation(nil, owner: presenceOwner)
             preparationGeneration = UUID()
             if hasStartedConnection, companion.call !== webSocketManager {
@@ -400,10 +409,8 @@ struct CallView: View {
     @ViewBuilder private var activeCallContent: some View {
         if webSocketManager.usesLive, webSocketManager.model?.capabilities.continuousVideo != nil,
            let session = webSocketManager.liveSession {
-            LiveCallVideo(camera: session.camera, state: webSocketManager.liveState,
-                          modelName: webSocketManager.model?.displayName ?? "Live voice",
-                          compact: false, start: session.shareCamera,
-                          companion: companion.prefs.enabled && webSocketManager.showsCompanion ? webSocketManager : nil)
+            LiveCallVideo(camera: session.camera, manager: webSocketManager, compact: false,
+                          showsCompanion: companion.prefs.enabled && webSocketManager.showsCompanion)
         } else if companion.prefs.enabled && webSocketManager.showsCompanion {
             VStack(spacing: 12) {
                 VoiceCompanion(webSocketManager)
@@ -611,7 +618,6 @@ struct CallView: View {
             return
         }
 
-        webSocketManager.liveSession?.camera.stop()
         hasTriggeredExit = true
         preparationGeneration = UUID()
         endedCallDuration = webSocketManager.callDuration
@@ -664,7 +670,7 @@ struct CallView: View {
         do {
             try await webSocketManager.loadModels(provider: settingsManager.realtimeProvider,
                 legacyModel: nil, voice: settingsManager.realtimeVoice, force: force,
-                preferredLiveModel: settingsManager.preferredLiveModel, preferredLiveVoice: settingsManager.preferredLiveVoice)
+                preferredLiveModel: settingsManager.callModelPreference, preferredLiveVoice: settingsManager.preferredLiveVoice)
             return true
         } catch {
             // Initial catalog failures belong to the picker. Retrying the lookup

@@ -106,6 +106,14 @@ class SettingsManager: ObservableObject {
         didSet { defaults.set(preferredLiveVoice, forKey: "preferredLiveVoice") }
     }
 
+    /// No preference follows the catalog. An explicitly saved empty ID means
+    /// "Realtime provider default", including on installations predating Live.
+    var callModelPreference: String? {
+        if !preferredLiveModel.isEmpty { return preferredLiveModel }
+        if !realtimeProvider.isEmpty || !realtimeVoice.isEmpty { return "" }
+        return defaults.string(forKey: "preferredLiveModel")
+    }
+
     @Published var realtimeVoiceInstructions: String {
         didSet {
             defaults.set(realtimeVoiceInstructions, forKey: "realtimeVoiceInstructions")

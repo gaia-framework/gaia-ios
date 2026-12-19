@@ -80,6 +80,19 @@ struct VoiceCallConfiguration {
     }
 }
 
+extension LiveVoiceState {
+    /// Preserve the call and mute preferences, but require fresh admission
+    /// before presenting live media controls on the next connection.
+    mutating func beginRecovery() {
+        connection = .recovering
+        cameraAvailable = false
+        recordingActive = false
+        inputLevel = 0
+        outputLevel = 0
+        error = "Restoring voice from GAIA’s saved context…"
+    }
+}
+
 /// Application lifecycle. Capture, transport, projections and GAIA task review have independent owners.
 @MainActor final class LiveVoiceSession: ObservableObject {
     @Published private(set) var state = LiveVoiceState()
@@ -94,6 +107,7 @@ struct VoiceCallConfiguration {
     private let insightOffer = InsightVoiceOffer()
     private(set) var conversationPolicy: VoiceConversationPolicy?
     let camera = LiveCamera()
+    var videoStreamFps: Int? { wire.videoStreamFps }
     private var audio = LiveVoiceAudio()
     private var roomAudio: LiveKitVoiceAudio?
     private var mediaTask: Task<Void, Never>?
@@ -188,7 +202,13 @@ struct VoiceCallConfiguration {
         socket = driver
         connection = UUID()
         let epoch = connection
-        wire = LiveVoiceProtocol(conversationId: conversationId, recoverSessionId: recovering, supportsRtc: !websocketFallback, supportsSubagents: true)
+        wire = LiveVoiceProtocol(
+            conversationId: conversationId,
+            recoverSessionId: recovering,
+            supportsRtc: !websocketFallback,
+            supportsSubagents: true,
+            selectedModel: configuration.model
+        )
         receivedAudio = -1
         discardedAudio = 0
         state.connection = recovering == nil ? .connecting : .recovering
@@ -300,6 +320,8 @@ struct VoiceCallConfiguration {
         camera.stop()
         let adapter = LiveKitVoiceAudio()
         roomAudio = adapter
+        // On a replacement grant, block sharing until the new room and worker are ready.
+        if providerReady { updateMediaReadiness() }
         mediaTask = Task {
             await mediaShutdown?.value
             guard current(expected, epoch), roomAudio === adapter else { adapter.stop(); return }
@@ -379,7 +401,7 @@ struct VoiceCallConfiguration {
         state.sessionId = event.sessionId
         state.epoch = event.epoch ?? 0
         state.generation = event.generation ?? 0
-        state.cameraAvailable = resolved.model.supportsCamera && configuration?.model.supportsCamera == true
+        state.cameraAvailable = wire.cameraEnabled && resolved.model.supportsCamera
         state.textContext = resolved.model.capabilities.textContext && configuration?.model.capabilities.textContext == true
         recordingConfirmed = resolved.recording.fullCallActive
         LiveVoiceProjection.readyRecording(allowed: resolved.recording.allowed, active: resolved.recording.fullCallActive, to: &state)
@@ -442,8 +464,8 @@ struct VoiceCallConfiguration {
     func shareCamera(position: AVCaptureDevice.Position) {
         guard wanted, state.connection == .active, state.cameraAvailable, let socket else { return }
         let codec = wire
-        camera.start(position: position) { jpeg, grant in
-            try await socket.sendVideo(jpeg, codec: codec, grant: grant)
+        camera.start(position: position, streamFps: codec.videoStreamFps) { frame, grant in
+            try await socket.sendVideo(frame, codec: codec, grant: grant)
         }
     }
 
@@ -605,23 +627,24 @@ struct VoiceCallConfiguration {
 
     private func fail(_ message: String) { end(); state.connection = .failed; state.error = message }
 
-    private func transportFailed(_ error: Error, call expected: UUID, connection epoch: UUID) async {
+    private func transportFailed(_ error: Error, call expected: UUID, connection epoch: UUID) {
         guard current(expected, epoch) else { return }
-        camera.stop()
         diagnostic("Control transport failed: \(String(describing: type(of: error))), code \((error as NSError).code)")
         if case NetworkError.httpError(let status, _) = error, status == 401 || status == 403 {
-            if status == 401 && !refreshedAuthorization {
-                refreshedAuthorization = true
-                do { _ = try await services.authService.refreshTokenAsync() }
-                catch { if current(expected, epoch) { fail("Sign in again to use voice.") }; return }
-                guard current(expected, epoch) else { return }
-            } else { fail("Voice access was revoked. Sign in again."); return }
+            guard status == 401 && !refreshedAuthorization else {
+                fail("Voice access was revoked. Sign in again.")
+                return
+            }
+            refreshedAuthorization = true
+            recover(refreshAuthorization: true)
+        } else {
+            recover()
         }
-        recover()
     }
 
-    private func recover() {
+    private func recover(refreshAuthorization: Bool = false) {
         guard wanted, retryTask == nil else { return }
+        // Revoke the old camera grant, audio and socket before awaiting credentials.
         stopAudio()
         let driver = socket
         socket = nil
@@ -632,17 +655,25 @@ struct VoiceCallConfiguration {
         guard retries < 4 else { fail("Voice recovery could not complete. Accepted tasks remain in GAIA."); return }
         let delay: UInt64 = [500_000_000, 1_500_000_000, 5_000_000_000, 25_000_000_000][retries]
         retries += 1
-        state.connection = .recovering
-        state.recordingActive = false
-        state.error = "Restoring voice from GAIA’s saved context…"
+        state.beginRecovery()
         let expected = call
         retryTask = Task {
+            guard current(expected) else { return }
+            if refreshAuthorization {
+                do { _ = try await services.authService.refreshTokenAsync() }
+                catch {
+                    if current(expected) { fail("Sign in again to use voice.") }
+                    return
+                }
+                guard current(expected) else { return }
+            }
             do {
                 try await Task.sleep(nanoseconds: delay)
                 try await prepareRecovery(expected)
             } catch {
+                guard current(expected) else { return }
                 retryTask = nil
-                guard current(expected), !(error is CancellationError) else { return }
+                guard !(error is CancellationError) else { return }
                 if error as? VoiceProtocolError == .incompatible {
                     fail("The saved voice session is no longer available for recovery. Accepted tasks remain in GAIA.")
                 } else if case NetworkError.httpError(let status, _) = error, [401, 403, 404, 410].contains(status) {
@@ -652,8 +683,8 @@ struct VoiceCallConfiguration {
                 } else { recover() }
                 return
             }
-            retryTask = nil
             guard current(expected) else { return }
+            retryTask = nil
             do { try await connect(expected) }
             catch { if current(expected) { recover() } }
         }

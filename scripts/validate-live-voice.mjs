@@ -15,6 +15,7 @@ const sdk = path => read('Sources/GaiaSDK/' + path + '.swift').replace(/\b(publi
 const directory = mkdtempSync(join(tmpdir(), 'gaia-ios-live-'));
 const files = ['Gaia/Models/Voice/VoiceModels.swift', 'Gaia/Utilities/Networking/VoiceAudioFrame.swift',
   'Gaia/Utilities/Networking/LiveVoiceProtocol.swift', 'Gaia/Services/Voice/LiveMicrophoneBuffer.swift',
+  'Gaia/Services/Voice/LiveCameraH264.swift',
   'Gaia/Services/Voice/LivePlaybackAdmission.swift', 'Gaia/Services/Voice/LiveVoiceProjection.swift'];
 const project = read('gaia-ios.xcodeproj/project.pbxproj');
 for (const file of files) {
@@ -87,7 +88,7 @@ final class AnyCancellable {}
 ${grant}
 enum AVCaptureDevice { enum Position { case unspecified, front, back } }
 @MainActor final class LiveCamera {
- func start(position: AVCaptureDevice.Position, send: @escaping @Sendable (Data, LiveCameraGrant) async throws -> Bool) {}
+ func start(position: AVCaptureDevice.Position, streamFps: Int?, send: @escaping @Sendable (LiveCameraFrame, LiveCameraGrant) async throws -> Bool) {}
  func stop() {}
 }
 // Apple speech and route checks run in the iOS target. The portable session gets no audio route.

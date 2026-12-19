@@ -82,26 +82,42 @@ extension VoiceModel {
         compatible && availability.configured && !voices.isEmpty
     }
 
+    /// Preserve the existing provider order, then choose within OpenAI. Older
+    /// catalogs can offer GPT-Live 1.2 without marking a Live default.
+    private static func initialCallModel(in usable: [VoiceModel]) -> VoiceModel? {
+        let first = usable.first { !$0.isLive }
+            ?? usable.first { $0.provider != "openai" && $0.isDefault == true }
+            ?? usable.first
+        guard first?.provider == "openai" else { return first }
+
+        let live = usable.filter { $0.isLive && $0.provider == "openai" }
+        return live.first { $0.isDefault == true }
+            ?? live.first { $0.providerModel == "gpt-live-1.2" && $0.isDefault == nil }
+            ?? first
+    }
+
     /// A refresh must never move an explicit choice to another provider.
-    /// Keep the existing Realtime preference for mixed catalogs.
     static func selectedForCall(
         in models: [VoiceModel], retaining id: String, provider: String, legacyModel: String?,
-        preferredLive: String = ""
+        preferredLive: String? = nil
     ) -> VoiceModel? {
         let usable = models.filter(\.canStartCall)
         if !id.isEmpty { return usable.first { $0.id == id } }
-        if !preferredLive.isEmpty {
+        if let preferredLive, !preferredLive.isEmpty {
             return usable.first { $0.id == preferredLive && $0.isLive }
         }
+        if preferredLive == nil && provider.isEmpty && legacyModel == nil {
+            return initialCallModel(in: usable)
+        }
+
         let realtime = usable.filter { !$0.isLive }
-        if let preferred = realtime.first(where: { $0.provider == provider && $0.providerModel == legacyModel }) {
+        let matching = realtime.filter { $0.provider == provider }
+        if let preferred = matching.first(where: { $0.providerModel == legacyModel })
+            ?? matching.first(where: { $0.isDefault == true }) ?? matching.first {
             return preferred
         }
-        if let fallback = realtime.first(where: { $0.provider == provider && $0.isDefault == true })
-            ?? realtime.first(where: { $0.provider == provider }) ?? realtime.first {
-            return fallback
-        }
-        return usable.first { $0.isDefault == true } ?? usable.first
+        if preferredLive == "" { return provider.isEmpty ? realtime.first : nil }
+        return realtime.first ?? usable.first { $0.isDefault == true } ?? usable.first
     }
 
     func callVoice(preferred: String) -> String {
@@ -236,6 +252,16 @@ extension LiveVoiceState {
                 !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }.map(VoiceCaptionRow.init)
         }
+    }
+
+    /// Prefer speech in progress on a compact preview. The full two-speaker
+    /// projection is grouped by speaker, so its last row can be an older turn.
+    var currentCameraCaption: VoiceCaptionRow? {
+        if let preview = captionPreviews.last { return VoiceCaptionRow(preview) }
+        return captions.last {
+            $0.sessionId == sessionId && $0.epoch == epoch &&
+            !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }.map(VoiceCaptionRow.init)
     }
 
     var captionRows: [VoiceCaptionRow] {

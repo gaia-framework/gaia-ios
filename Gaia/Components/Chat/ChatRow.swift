@@ -404,6 +404,7 @@ struct ChatRow: View {
             }
         }
             .padding([.leading, .trailing], 10)
+            .coversInlineVoiceCall(isShowingSources || isShowingFullScreen)
             .fullScreenCover(isPresented: $isShowingFullScreen) {
                 FullScreenImageView(isPresented: $isShowingFullScreen, images: message.images, initialIndex: selectedImageIndex)
             }
@@ -675,6 +676,7 @@ struct ChatRow: View {
                 canPrepare = supported
                 hasDraft = saved
             }
+            .coversInlineVoiceCall(source != nil)
             .fullScreenCover(item: $source) { NativeLayerEditor(item: $0, service: service, canPrepare: canPrepare) }
         }
     }
@@ -734,6 +736,7 @@ struct ChatRow: View {
                 }.disabled(downloadTask != nil)
                 if let error { Text(error).font(.caption).foregroundStyle(.red) }
             }
+            .coversInlineVoiceCall(download != nil)
             .sheet(item: $download, onDismiss: cleanDownload) { LibraryShareSheet(items: [$0.url]) }
             .onChange(of: scenePhase) { _, state in playback.setActive(state == .active) }
             .onDisappear {

@@ -67,6 +67,11 @@ struct VoiceTaskReviewItem: Identifiable {
     func setSubagentAttention(_ value: Bool) { subagentAttention = value }
     var activityItems: [VoiceTaskReviewItem] { items.filter { !$0.terminal } }
     var needsAttention: Bool { subagentAttention || activityItems.contains(where: \.needsAttention) }
+    var cameraAttentionLabel: String? {
+        guard needsAttention else { return nil }
+        return activityItems.contains { $0.approvalForReview != nil } ? "Approval needed" : "Task needs attention"
+    }
+
     var activityLabel: String { "Activity (\(activityItems.count))" + (needsAttention ? " · Needs attention" : "") }
     private let runs: VoiceRunReviewServing
     private let injectedDecisions: VoiceApprovalDecisionStoring?

@@ -439,22 +439,41 @@ private struct RealtimeSettingsView: View {
     @EnvironmentObject private var settingsManager: SettingsManager
     @Environment(\.dismiss) private var dismiss
     @State private var providers: [RealtimeProviderInfo] = []
-    @State private var liveModels: [VoiceModel] = []
+    @State private var catalog: [VoiceModel] = []
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var showingVoiceInstructionsEditor = false
 
+    private var liveModels: [VoiceModel] {
+        catalog.filter { $0.isLive && $0.canStartCall }
+    }
+
     private var liveDefault: VoiceModel? {
-        liveModels.first { $0.id == settingsManager.preferredLiveModel }
+        let model = VoiceModel.selectedForCall(
+            in: catalog, retaining: "", provider: settingsManager.realtimeProvider, legacyModel: nil,
+            preferredLive: settingsManager.callModelPreference
+        )
+        return model?.isLive == true ? model : nil
+    }
+
+    private func voiceSelection(for model: VoiceModel) -> Binding<String> {
+        Binding(
+            get: { model.callVoice(preferred: settingsManager.preferredLiveVoice) },
+            set: { voice in
+                settingsManager.preferredLiveModel = model.id
+                settingsManager.preferredLiveVoice = voice
+            }
+        )
     }
 
     @ViewBuilder private var defaultChoice: some View {
         if !liveModels.isEmpty || !settingsManager.preferredLiveModel.isEmpty {
             Picker("Call model", selection: Binding(
-                get: { settingsManager.preferredLiveModel },
+                get: { liveDefault?.id ?? settingsManager.preferredLiveModel },
                 set: { id in
                     settingsManager.preferredLiveModel = id
                     settingsManager.preferredLiveVoice = liveModels.first { $0.id == id }?.callVoice(preferred: "") ?? ""
+                    if id.isEmpty { settingsManager.reconcileRealtimeSelection(with: enabledProviders) }
                 }
             )) {
                 Text("Realtime provider default").tag("")
@@ -474,7 +493,16 @@ private struct RealtimeSettingsView: View {
     }
 
     private var selectedProvider: RealtimeProviderInfo? {
-        enabledProviders.first(where: { $0.name == settingsManager.realtimeProvider }) ?? enabledProviders.first
+        if settingsManager.realtimeProvider.isEmpty { return enabledProviders.first }
+        return enabledProviders.first { $0.name == settingsManager.realtimeProvider }
+    }
+
+    private var realtimeVoice: String {
+        guard let provider = selectedProvider else { return "" }
+        if provider.voices.contains(where: { $0.id == settingsManager.realtimeVoice }) {
+            return settingsManager.realtimeVoice
+        }
+        return provider.voices.first { $0.id == provider.defaultVoice }?.id ?? provider.voices.first?.id ?? ""
     }
 
     var body: some View {
@@ -483,9 +511,9 @@ private struct RealtimeSettingsView: View {
                 defaultChoice
                 if let model = liveDefault {
                     if model.needsVoiceSearch {
-                        SearchableCallVoicePicker(model: model, selection: $settingsManager.preferredLiveVoice)
+                        SearchableCallVoicePicker(model: model, selection: voiceSelection(for: model))
                     } else {
-                        Picker("Voice", selection: $settingsManager.preferredLiveVoice) {
+                        Picker("Voice", selection: voiceSelection(for: model)) {
                             ForEach(model.voices) { voice in Text(voiceLabel(for: voice)).tag(voice.id) }
                         }
                     }
@@ -511,9 +539,12 @@ private struct RealtimeSettingsView: View {
                     }
                 } else {
                     Picker("Provider", selection: Binding(
-                        get: { settingsManager.realtimeProvider },
+                        get: { selectedProvider?.name ?? settingsManager.realtimeProvider },
                         set: { settingsManager.selectRealtimeProvider($0, from: enabledProviders) }
                     )) {
+                        if selectedProvider == nil {
+                            Text("Unavailable").tag(settingsManager.realtimeProvider).disabled(true)
+                        }
                         ForEach(enabledProviders, id: \.name) { provider in
                             Text(provider.name.uppercased()).tag(provider.name)
                         }
@@ -526,8 +557,11 @@ private struct RealtimeSettingsView: View {
                     }
 
                     Picker("Voice", selection: Binding(
-                        get: { settingsManager.realtimeVoice },
-                        set: { settingsManager.realtimeVoice = $0 }
+                        get: { realtimeVoice },
+                        set: { voice in
+                            settingsManager.realtimeProvider = selectedProvider?.name ?? ""
+                            settingsManager.realtimeVoice = voice
+                        }
                     )) {
                         ForEach(selectedProvider?.voices ?? []) { voice in
                             Text(voiceLabel(for: voice)).tag(voice.id)
@@ -622,10 +656,7 @@ private struct RealtimeSettingsView: View {
     }
 
     private func loadProviders(forceRefresh: Bool) async {
-        if !forceRefresh && !providers.isEmpty {
-            settingsManager.reconcileRealtimeSelection(with: enabledProviders)
-            return
-        }
+        if !forceRefresh && !providers.isEmpty { return }
 
         isLoading = true
         errorMessage = nil
@@ -635,11 +666,7 @@ private struct RealtimeSettingsView: View {
         }
 
         do {
-            let catalog = try await services.voiceService.models()
-            liveModels = catalog.filter { $0.isLive && $0.canStartCall }
-            if let model = liveDefault, !model.voices.contains(where: { $0.id == settingsManager.preferredLiveVoice }) {
-                settingsManager.preferredLiveVoice = model.callVoice(preferred: "")
-            }
+            catalog = try await services.voiceService.models()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -647,7 +674,6 @@ private struct RealtimeSettingsView: View {
         do {
             let response = try await services.realtimeService.listProviders()
             providers = response.providers
-            settingsManager.reconcileRealtimeSelection(with: enabledProviders)
         } catch {
             errorMessage = error.localizedDescription
         }

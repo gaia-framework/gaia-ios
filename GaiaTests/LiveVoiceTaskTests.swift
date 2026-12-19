@@ -316,13 +316,19 @@ import XCTest
     func testCompletedActivityRetainsDetailsWithoutAttentionOrOutstandingCount() async throws {
         let runs = VoiceReviewFixture()
         let review = VoiceTaskReview(runs: runs, decisions: VoiceDecisionFixture())
+        XCTAssertNil(review.cameraAttentionLabel)
         await review.refresh(runIds: ["run"], conversationId: "conversation")
+        XCTAssertEqual(review.cameraAttentionLabel, "Approval needed")
         runs.sequence = 3
         runs.status = .completed
         runs.pending = false
         await review.refresh(runIds: ["run"], conversationId: "conversation")
         XCTAssertTrue(review.activityItems.isEmpty)
         XCTAssertFalse(review.needsAttention)
+        XCTAssertNil(review.cameraAttentionLabel)
+        review.setSubagentAttention(true)
+        XCTAssertEqual(review.cameraAttentionLabel, "Task needs attention")
+        review.setSubagentAttention(false)
         XCTAssertEqual(review.items.count, 1)
         XCTAssertEqual(review.items.first?.displayStatus, "Completed")
     }

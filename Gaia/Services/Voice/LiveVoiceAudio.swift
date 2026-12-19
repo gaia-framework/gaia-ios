@@ -11,6 +11,60 @@ struct LiveAudioPosition: Sendable {
     let outputLevel: Float
 }
 
+/// Route notifications from activating our own audio session can arrive after
+/// the engine starts. Only coalesce them if the running graph still matches.
+struct LiveAudioRoute: Equatable, Sendable {
+    let inputs: [String]
+    let outputs: [String]
+    let sampleRate: Double
+    let inputChannels: Int
+    let outputChannels: Int
+    let category: AVAudioSession.Category
+    let mode: AVAudioSession.Mode
+
+    static func current(_ session: AVAudioSession) -> Self {
+        let route = session.currentRoute
+        return Self(inputs: route.inputs.map(\.uid), outputs: route.outputs.map(\.uid),
+                    sampleRate: session.sampleRate, inputChannels: session.inputNumberOfChannels,
+                    outputChannels: session.outputNumberOfChannels, category: session.category, mode: session.mode)
+    }
+
+    func permitsReconfiguration(reason: AVAudioSession.RouteChangeReason?, current: Self) -> Bool {
+        guard reason == .categoryChange || reason == .routeConfigurationChange else { return false }
+        return !inputs.isEmpty && !outputs.isEmpty && current == self
+    }
+}
+
+/// The tap can use a different PCM format from the hardware session.
+private struct LiveTapFormat: Equatable, Sendable {
+    let rate: Double
+    let channels: AVAudioChannelCount
+    let encoding: AVAudioCommonFormat
+    let interleaved: Bool
+
+    init(_ format: AVAudioFormat) {
+        rate = format.sampleRate
+        channels = format.channelCount
+        encoding = format.commonFormat
+        interleaved = format.isInterleaved
+    }
+}
+
+struct LiveAudioStartup {
+    private let deadline: ContinuousClock.Instant
+    private var attempted = false
+
+    init(now: ContinuousClock.Instant = .now) {
+        deadline = now.advanced(by: .seconds(1))
+    }
+
+    mutating func allowRestart(now: ContinuousClock.Instant = .now) -> Bool {
+        guard !attempted, now <= deadline else { return false }
+        attempted = true
+        return true
+    }
+}
+
 /// Apple voice processing captures both speakers continuously. It never gates the microphone on speaker volume.
 final class LiveVoiceAudio: @unchecked Sendable {
     private let queue = DispatchQueue(label: "gaia.live.audio", qos: .userInteractive)
@@ -29,20 +83,26 @@ final class LiveVoiceAudio: @unchecked Sendable {
     private var failure: (@Sendable (Error) -> Void)?
     private var observations: [NSObjectProtocol] = []
     private var ownsSession = false
+    private var startup = LiveAudioStartup()
 
-    func start(muted: Bool, onFailure: @escaping @Sendable (Error) -> Void) async throws -> AsyncStream<LiveAudioPacket> {
-        await stop().value
-        lock.withLock { played = 0; discarded = 0 }
+    // Each connected session gets a new audio engine. Arm its microphone before
+    // yielding so a concurrent mute or hang-up cannot be undone by startup.
+    @MainActor func start(muted: Bool, onFailure: @escaping @Sendable (Error) -> Void) async throws -> AsyncStream<LiveAudioPacket> {
         let stream = AsyncStream<LiveAudioPacket>(bufferingPolicy: .bufferingOldest(4)) { packets = $0 }
-        failure = onFailure
         microphone.start(muted: muted)
         try await withCheckedThrowingContinuation { (completion: CheckedContinuation<Void, Error>) in
             queue.async { [self] in
                 do {
+                    guard microphone.isActive else { throw VoiceProtocolError.notReady }
+                    failure = onFailure
                     try configureEngine()
                     beginPacing()
                     completion.resume()
-                } catch { completion.resume(throwing: error) }
+                } catch {
+                    microphone.stop()
+                    failure = nil
+                    completion.resume(throwing: error)
+                }
             }
         }
         return stream
@@ -75,7 +135,7 @@ final class LiveVoiceAudio: @unchecked Sendable {
         }
         engine.connect(player, to: engine.mainMixerNode, format: format)
         let inputFormat = engine.inputNode.outputFormat(forBus: 0)
-        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0,
+        guard inputFormat.sampleRate.isFinite, inputFormat.sampleRate > 0, inputFormat.channelCount > 0,
               let converter = AVAudioConverter(from: inputFormat, to: format) else { throw VoiceProtocolError.incompatible }
         // Apple's tap API supports 100–400 ms buffers, independent of the 40 ms wire frames.
         let tapFrames = AVAudioFrameCount(ceil(inputFormat.sampleRate * 0.1))
@@ -83,27 +143,78 @@ final class LiveVoiceAudio: @unchecked Sendable {
             self?.capture(buffer, converter: converter, format: format)
         }
         engine.prepare()
-        try engine.start()
-        guard engine.isRunning else { throw VoiceProtocolError.notReady }
-        Logger(subsystem: "com.gaiaframework.gaia", category: "LiveVoice").notice("Apple audio started: running \(engine.isRunning), input rate \(inputFormat.sampleRate), session rate \(session.sampleRate)")
+        let activeRoute = LiveAudioRoute.current(session)
+        let tapFormat = LiveTapFormat(inputFormat)
         let center = NotificationCenter.default
-        observations.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
-            self?.microphone.stop()
-            Logger(subsystem: "com.gaiaframework.gaia", category: "LiveVoice").notice("Apple audio configuration changed")
-            self?.failure?(VoiceProtocolError.notReady)
+        // Enabling VoiceProcessingIO can stop a freshly started graph. A route
+        // and an engine notification can describe the same transition.
+        observations.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
+                                               queue: nil) { [weak self, weak engine] _ in
+            self?.checkEngine(engine, route: activeRoute, tapFormat: tapFormat)
         })
-        for name in [AVAudioSession.interruptionNotification, AVAudioSession.routeChangeNotification,
+        observations.append(center.addObserver(forName: AVAudioSession.routeChangeNotification,
+                                               object: session, queue: nil) { [weak self, weak engine] note in
+            let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            let reason = raw.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
+            guard let session = note.object as? AVAudioSession,
+                  activeRoute.permitsReconfiguration(reason: reason, current: .current(session)) else {
+                self?.invalidateCapture()
+                return
+            }
+            self?.checkEngine(engine, route: activeRoute, tapFormat: tapFormat)
+        })
+        for name in [AVAudioSession.interruptionNotification,
                      AVAudioSession.mediaServicesWereResetNotification] {
             observations.append(center.addObserver(forName: name, object: session, queue: nil) { [weak self] _ in
-                // Session ownership decides whether to recover. Old-device audio is discarded immediately.
-                self?.microphone.stop()
-                self?.failure?(VoiceProtocolError.notReady)
+                self?.invalidateCapture()
             })
+        }
+        try startEngine(engine)
+        startup = LiveAudioStartup()
+    }
+
+    private func startEngine(_ engine: AVAudioEngine) throws {
+        guard microphone.isActive else { throw VoiceProtocolError.notReady }
+        try engine.start()
+        // Stop may revoke capture while the native start call is blocking.
+        guard microphone.isActive else {
+            engine.stop()
+            throw VoiceProtocolError.notReady
+        }
+        guard engine.isRunning else { throw VoiceProtocolError.notReady }
+    }
+
+    private func invalidateCapture(_ error: Error = VoiceProtocolError.notReady) {
+        // Notifications and taps can arrive together, off the graph queue.
+        // Revoke immediately, but only read the callback on its owning queue.
+        guard microphone.stop() else { return }
+        queue.async { [weak self] in self?.failure?(error) }
+    }
+
+    private func checkEngine(_ engine: AVAudioEngine?, route: LiveAudioRoute, tapFormat: LiveTapFormat) {
+        // Do not restart an audio unit on its own configuration callback thread.
+        queue.async { [weak self, weak engine] in
+            guard let self, let engine, self.engine === engine, microphone.isActive else { return }
+            func matchesGraph() -> Bool {
+                LiveAudioRoute.current(.sharedInstance()) == route &&
+                    LiveTapFormat(engine.inputNode.outputFormat(forBus: 0)) == tapFormat
+            }
+            guard matchesGraph() else { invalidateCapture(); return }
+            guard !engine.isRunning else { return }
+            guard startup.allowRestart() else { invalidateCapture(); return }
+            do {
+                try startEngine(engine)
+                if !matchesGraph() { invalidateCapture() }
+            } catch { invalidateCapture() }
         }
     }
 
     private func capture(_ input: AVAudioPCMBuffer, converter: AVAudioConverter, format: AVAudioFormat) {
         guard let token = microphone.token else { return }
+        guard LiveTapFormat(input.format) == LiveTapFormat(converter.inputFormat) else {
+            invalidateCapture()
+            return
+        }
         let capacity = AVAudioFrameCount(ceil(Double(input.frameLength) * 24_000 / input.format.sampleRate) + 64)
         guard let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return }
         var consumed = false
@@ -114,7 +225,10 @@ final class LiveVoiceAudio: @unchecked Sendable {
             result.pointee = .haveData
             return input
         }
-        guard status != .error, error == nil else { failure?((error as Error?) ?? VoiceProtocolError.malformed); return }
+        guard status != .error, error == nil else {
+            invalidateCapture((error as Error?) ?? VoiceProtocolError.malformed)
+            return
+        }
         let count = Int(output.frameLength)
         guard count > 0, let samples = output.floatChannelData?[0] else { return }
         var pcm = Data(count: count * 2)
@@ -129,7 +243,7 @@ final class LiveVoiceAudio: @unchecked Sendable {
             }
         }
         do { try microphone.append(pcm, token: token, level: min(1, sqrt(energy / Float(count)) / 0.12)) }
-        catch { failure?(error) }
+        catch { invalidateCapture(error) }
     }
 
     private func beginPacing() {
@@ -140,8 +254,7 @@ final class LiveVoiceAudio: @unchecked Sendable {
             guard let self, let chunk = microphone.takePacket() else { return }
             let packet = LiveAudioPacket(chunk: chunk, capturedAtMs: Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000)
             if case .dropped(let dropped)? = packets?.yield(packet), !dropped.chunk.muted {
-                microphone.stop()
-                failure?(VoiceProtocolError.overloaded)
+                invalidateCapture(VoiceProtocolError.overloaded)
             }
         }
         self.timer = timer

@@ -170,7 +170,14 @@ final class ContextualPlanningUITests: XCTestCase {
         capture("Verified assignment evidence")
         app.navigationBars["Outcome evidence"].buttons.firstMatch.tap()
         let target = app.buttons["activity.advice.target"].firstMatch
-        tap(target)
+        reveal(target)
+        // A partially visible disclosure can be hittable even when its center
+        // falls below the iPad sheet. Bring the row inside the form before tapping.
+        let form = app.collectionViews.containing(.button, identifier: "activity.advice.target").firstMatch
+        if form.exists && target.frame.maxY > form.frame.maxY {
+            form.swipeUp(velocity: .slow)
+        }
+        target.tap()
         XCTAssertTrue(app.staticTexts[ContextServer.check].firstMatch.waitForExistence(timeout: 6))
         tap(target)
         // Collapse the command before adding. On a small phone with large text a

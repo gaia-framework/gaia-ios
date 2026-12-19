@@ -62,6 +62,7 @@ public struct VoiceModel: Codable, Identifiable, Sendable, Equatable {
         public let fullCallRecording: Bool
         public var alignedAssistantRecording: Bool? = nil
         public let continuousVideo: Bool?
+        public let videoStreamFps: Int?
         public let delegationModes: [String]?
 
         public init(
@@ -72,6 +73,7 @@ public struct VoiceModel: Codable, Identifiable, Sendable, Equatable {
             fullCallRecording: Bool,
             alignedAssistantRecording: Bool? = nil,
             continuousVideo: Bool? = nil,
+            videoStreamFps: Int? = nil,
             delegationModes: [String]? = nil
         ) {
             self.continuousAudio = continuousAudio
@@ -81,6 +83,7 @@ public struct VoiceModel: Codable, Identifiable, Sendable, Equatable {
             self.fullCallRecording = fullCallRecording
             self.alignedAssistantRecording = alignedAssistantRecording
             self.continuousVideo = continuousVideo
+            self.videoStreamFps = videoStreamFps
             self.delegationModes = delegationModes
         }
     }
@@ -110,7 +113,14 @@ public struct VoiceModel: Codable, Identifiable, Sendable, Equatable {
     public var appTransports: VoiceAppTransports? = nil
 
     public var isLive: Bool { runtime == "live" && protocolVersion == 1 && websocketRoute == "/live" }
-    public var supportsCamera: Bool { isLive && compatible && capabilities.continuousVideo == true }
+    public var supportsCamera: Bool {
+        guard isLive, compatible, capabilities.continuousVideo == true else { return false }
+        if provider == "openai" && (providerModel != "gpt-live-1.2" || capabilities.videoStreamFps == nil) {
+            return false
+        }
+        if let fps = capabilities.videoStreamFps { return (1...60).contains(fps) }
+        return true
+    }
 
     public var compatible: Bool {
         if isLive { return audio.encoding == "pcm16le" && audio.sampleRate == 24_000 && audio.channels == 1 }

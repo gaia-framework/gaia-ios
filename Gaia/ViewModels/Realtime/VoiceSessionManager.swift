@@ -28,7 +28,7 @@ import Foundation
     private var requestedConversationId: String?
     private var generation = UUID()
     private var catalogGeneration = UUID()
-    private var appliedDefaults: [String]?
+    private var appliedDefaults: [String?]?
     private static weak var active: VoiceSessionManager?
     static var hasActiveCall: Bool { active?.isConnected == true }
 
@@ -76,8 +76,8 @@ import Foundation
     }
 
     func loadModels(provider: String, legacyModel: String?, voice: String, force: Bool = false,
-                    preferredLiveModel: String = "", preferredLiveVoice: String = "") async throws {
-        let defaults = [provider, legacyModel ?? "", voice, preferredLiveModel, preferredLiveVoice]
+                    preferredLiveModel: String? = nil, preferredLiveVoice: String = "") async throws {
+        let defaults: [String?] = [provider, legacyModel, voice, preferredLiveModel, preferredLiveVoice]
         let useNewDefault = appliedDefaults != defaults
         guard !isConnected, !isReconnecting, force || connectionError || model == nil || useNewDefault else { return }
         let expected = UUID()

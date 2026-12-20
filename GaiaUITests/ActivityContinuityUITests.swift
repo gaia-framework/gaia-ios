@@ -28,6 +28,16 @@ final class DeskUITests: XCTestCase {
         reveal(element, tap: true)
     }
 
+    private func chooseLookupResult() {
+        let row = element("lookup.result")
+        let search = app.searchFields.firstMatch
+        // At accessibility sizes UIKit can report a partially obscured row as hittable.
+        if row.waitForExistence(timeout: 4), search.exists, search.frame.intersects(row.frame) {
+            app.swipeUp()
+        }
+        tap(row)
+    }
+
     private func reveal(_ element: XCUIElement, tap: Bool = false) {
         _ = element.waitForExistence(timeout: 4)
         for _ in 0..<14 {
@@ -113,7 +123,7 @@ final class DeskUITests: XCTestCase {
         tap(element("addressBook"))
         tap(app.buttons["owner@controlled.example · Google"].firstMatch)
         tap(app.buttons["Browse"].firstMatch)
-        tap(element("lookup.result"))
+        chooseLookupResult()
         let to = element("to")
         reveal(to)
         XCTAssertEqual(to.value as? String, "reviewer@controlled.example")
@@ -149,7 +159,7 @@ final class DeskUITests: XCTestCase {
         tap(app.buttons["Mailbox fixture · Google"].firstMatch)
         tap(app.buttons["Choose a sent message"].firstMatch)
         tap(app.buttons["Show recent sent messages"].firstMatch)
-        tap(element("lookup.result"))
+        chooseLookupResult()
         reveal(app.staticTexts["recipient@example.test"].firstMatch)
         capture("Check for a reply")
         tap(app.buttons["Review follow-up"].firstMatch)

@@ -16,6 +16,8 @@ struct ChatMessage: Identifiable, Equatable {
     let id: String
     var content: [MessageContentItem]
     let isUser: Bool
+    var isAssistantRole = true
+    var duplicateAnswerIDs = Set<String>()
     let images: [UIImage]
     var sequence: Int?
     var streamingReasoningText: String
@@ -173,6 +175,15 @@ struct ChatMessage: Identifiable, Equatable {
                   isUser: apiMessage.role == "user", images: images, sequence: apiMessage.sequence,
                   content: apiMessage.content, runId: apiMessage.runId, backendMessageId: apiMessage.id,
                   realtime: apiMessage.realtime, voice: apiMessage.voice, webSources: apiMessage.webSources)
+        isAssistantRole = apiMessage.role == "assistant"
+        // Saved duplicates must not be conflated with live deltas for one invocation.
+        let ids = Set(apiMessage.content.lazy.filter(\.isCompletedAnswer).prefix(4).compactMap(\.toolInvocationId))
+        if !ids.isEmpty {
+            var seen = Set<String>()
+            for item in apiMessage.content where item.type == "tool_invocation" {
+                if let id = item.toolInvocationId, ids.contains(id), !seen.insert(id).inserted { duplicateAnswerIDs.insert(id) }
+            }
+        }
     }
 
     mutating func replaceTextContent(with text: String) {

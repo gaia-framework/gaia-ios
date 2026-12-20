@@ -8,7 +8,25 @@ struct ToolSettingsView: View {
 
     var body: some View {
         List {
-            if appSession.availableTools.isEmpty {
+            if let account = appSession.interactiveAccount,
+               searchText.isEmpty || "Interactive answers".localizedCaseInsensitiveContains(searchText) {
+                Section {
+                    Picker("Interactive answers", selection: Binding(
+                        get: { settingsManager.answerMode(for: account) },
+                        set: { settingsManager.setAnswerMode($0, for: account) }
+                    )) {
+                        Text("Off").tag(SettingsManager.AnswerMode.off)
+                        Text("On request").tag(SettingsManager.AnswerMode.onRequest)
+                        Text("Automatic").tag(SettingsManager.AnswerMode.automatic)
+                    }
+                    .pickerStyle(.segmented)
+                } header: {
+                    Label("Interactive answers", systemImage: "square.stack.3d.up")
+                } footer: {
+                    Text("Show charts and controls in personal chats. Choose On request to enable Interactive for just one reply. An answer may take an extra model turn. Saved answers stay available in every mode.")
+                }
+            }
+            if appSession.availableTools.isEmpty && appSession.interactiveAccount == nil {
                 ContentUnavailableView(
                     "No Tools Loaded",
                     systemImage: "hammer.circle",

@@ -15,6 +15,21 @@ enum RunApprovalDecisionInFlight: String {
 @MainActor
 class ChatViewModel: ObservableObject {
     @Published var messages: [ChatMessage] = []
+    @Published var composerText = ""
+
+    var supportsInteractiveAnswers: Bool {
+        !imageDiscoveryFailed && !paintedToolDiscoveryFailed && selectedCatalogModel?.supportsTools == true
+            && selectedCatalogModel?.supportsConversationalImageEditing != true
+            && currentAssistantContextId == nil && activeAssistant == nil
+    }
+
+    func insertAnswerDraft(_ draft: String, in conversation: String) -> Bool {
+        guard currentChatId == conversation, composerText.isEmpty, !draft.isEmpty,
+              attachmentCount == 0, !isImportingMedia, !isStartingRun, activeRunId == nil,
+              pendingApproval == nil, isObservingChat else { return false }
+        composerText = draft
+        return true
+    }
     @Published var draftFresh: Bool? = nil
     @Published var draftWorkUpdates: WorkUpdates = .inherit
     private var requestedWorkUpdates: WorkUpdates? {
@@ -1185,6 +1200,8 @@ class ChatViewModel: ObservableObject {
         instructions: String?,
         settings: SettingsManager,
         companionConsent: UUID? = nil,
+        answerScope: @escaping () -> String? = { nil },
+        requestedAccount: String? = nil,
         onConsumeDraft: (() -> Void)? = nil,
         onLocalUserActivity: ((LocalConversationActivity) -> Void)? = nil
     ) {
@@ -1224,12 +1241,17 @@ class ChatViewModel: ObservableObject {
         let runComputerId = effectiveComputerId
         let runWorkspaceId = retainedWorkspaceId
         let runModel = selectedModel
-        let runTools = currentAssistantContextId == nil ? imageSafeTools(settings.selectedToolNames) : []
+        var runTools = currentAssistantContextId == nil ? imageSafeTools(settings.selectedToolNames) : []
+        let interactiveAccount = answerScope()
+        let mode = settings.answerMode(for: interactiveAccount)
+        let requested = mode == .onRequest && interactiveAccount != nil && requestedAccount == interactiveAccount
+        let interactive = supportsInteractiveAnswers && (mode == .automatic || requested)
+        if interactive { runTools.append("present_ui") }
         let userMessage = normalizedDraftText
         let imagesToProcess = selectedImages
         let savedImages = savedImageReferences
         let initialChatID = chatId
-        let waitForReceipt = selection != nil || !clipIDs.isEmpty
+        let waitForReceipt = selection != nil || !clipIDs.isEmpty || (interactive && requested)
         let title = userMessage.isEmpty ? (clips.first?.kind.title ?? "Image attachment") : String(userMessage.prefix(20))
         submittedCompanionConsent = nil
         isStartingRun = true
@@ -1376,6 +1398,11 @@ class ChatViewModel: ObservableObject {
                     }
                 }
 
+                if interactive && (authority != OAuthCredentialState.shared.currentAuthority
+                    || interactiveAccount != answerScope() || settings.answerMode(for: interactiveAccount) != mode
+                    || !supportsInteractiveAnswers) {
+                    runTools.removeAll { $0 == "present_ui" }
+                }
                 let streamResponse = try await runsService?.sendMessageWithRunStream(
                     message: userMessage,
                     conversationId: chatId,

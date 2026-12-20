@@ -31,6 +31,75 @@ final class GaiaUITests: XCTestCase {
         // Use XCTAssert and related functions to verify your tests produce the correct results.
     }
 
+    @MainActor
+    private func answerApp(_ fixture: String) throws -> XCUIApplication {
+        let environment = ProcessInfo.processInfo.environment
+        guard let port = environment["GAIA_ANSWER_UI_PORT"], let id = environment["GAIA_ANSWER_\(fixture)"] else {
+            throw XCTSkip("Requires the disposable loopback answer fixtures.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--answer-acceptance"]
+        app.launchEnvironment["GAIA_ANSWER_UI_PORT"] = port
+        app.launchEnvironment["GAIA_ANSWER_CHAT"] = id
+        app.launch()
+        XCTAssertTrue(app.buttons["answer.expand"].firstMatch.waitForExistence(timeout: 10))
+        return app
+    }
+
+    @MainActor
+    func testAnswerPlannerChoiceSurvivesRelaunch() throws {
+        let app = try answerApp("PLANNER")
+        defer { app.terminate() }
+        XCTAssertTrue(app.staticTexts["440"].firstMatch.waitForExistence(timeout: 6))
+        app.buttons["answer.option.2"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["720"].firstMatch.waitForExistence(timeout: 5))
+        sleep(1)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.staticTexts["720"].firstMatch.waitForExistence(timeout: 8))
+        app.buttons["answer.option.1"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["440"].firstMatch.waitForExistence(timeout: 5))
+        sleep(1)
+        app.buttons["answer.text"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["answer.text"].firstMatch.label.contains("Interactive"))
+        app.buttons["answer.text"].firstMatch.tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Updated version")).firstMatch.tap()
+        let previous = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Previous version")).firstMatch
+        XCTAssertTrue(previous.waitForExistence(timeout: 5))
+        XCTAssertTrue(previous.isHittable)
+    }
+
+    @MainActor
+    func testAnswerTabAndQuiz() throws {
+        let app = try answerApp("TABS")
+        defer { app.terminate() }
+        XCTAssertTrue(app.textFields.firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Star Catalog & Flashcards"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Sirius"].firstMatch.waitForExistence(timeout: 5))
+        let reveal = app.buttons["Reveal answer"].firstMatch
+        if !reveal.isHittable { app.swipeUp() }
+        reveal.tap()
+        XCTAssertTrue(app.buttons["Hide answer"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Next card"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Reveal answer"].firstMatch.exists)
+    }
+
+    @MainActor
+    func testAnswerConnectedPanelsRequireGesture() throws {
+        let app = try answerApp("DASHBOARD")
+        defer { app.terminate() }
+        for title in ["tasks", "pending approvals", "workflows", "media", "devices"] {
+            let show = app.buttons["Show my \(title)"].firstMatch
+            if !show.isHittable { app.swipeUp() }
+            show.tap()
+            let hide = app.buttons["Hide my \(title)"].firstMatch
+            XCTAssertTrue(hide.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.progressIndicators.firstMatch.waitForNonExistence(timeout: 8))
+            XCTAssertFalse(app.staticTexts["Couldn’t load these items."].firstMatch.exists)
+            hide.tap()
+        }
+    }
+
     func testActivityShareExtension() throws {
         let environment = ProcessInfo.processInfo.environment
         try XCTSkipUnless(environment["GAIA_ACTIVITY_SHARE_TEST"] == "1",

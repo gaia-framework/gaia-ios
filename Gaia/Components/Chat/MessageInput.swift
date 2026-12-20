@@ -31,7 +31,16 @@ struct MessageInput: View {
     @State private var isShowingAssistantPicker = false
     @State private var isShowingImageToolSettings = false
     @State private var selectedAssistantDetails: Assistant?
-    @State private var composerText: String = ""
+    @State private var requestedAccount: String?
+    private var requestScope: String? {
+        guard voiceInput == nil, viewModel.supportsInteractiveAnswers, let account = appSession.interactiveAccount,
+              settingsManager.answerMode(for: account) == .onRequest else { return nil }
+        return account
+    }
+    private var composerText: String {
+        get { viewModel.composerText }
+        nonmutating set { viewModel.composerText = newValue }
+    }
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var verticalSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -125,6 +134,16 @@ struct MessageInput: View {
                 }
             }
             if let voiceInputError { Text(voiceInputError).font(.caption).foregroundStyle(.red) }
+            if let scope = requestScope {
+                Toggle(isOn: Binding(get: { requestedAccount == scope },
+                                     set: { requestedAccount = $0 ? scope : nil })) {
+                    Label("Interactive", systemImage: "square.stack.3d.up")
+                }
+                .toggleStyle(.button)
+                .accessibilityHint("Allow charts and controls for the next reply")
+                .disabled(viewModel.isStartingRun || composerRunId != nil || isAwaitingApproval)
+                .padding(.leading, composerLeadingInset)
+            }
             if shouldShowAssistantControls && !chooseAssistantInMenu {
                 assistantAccessoryRow
                     .padding(.leading, composerLeadingInset)
@@ -158,7 +177,7 @@ struct MessageInput: View {
                 draftAfterCollapse = nil
             }) {
                 ExpandedComposerSheet(
-                    text: $composerText,
+                    text: $viewModel.composerText,
                     selectedImages: $viewModel.selectedImages,
                     isShowingPhotoPicker: $isShowingPhotoPicker,
                     isShowingCamera: $isShowingCamera,
@@ -202,6 +221,7 @@ struct MessageInput: View {
                 }
             }
             .onReceive(appSession.$availableTools) { viewModel.updateImageToolRegistry($0) }
+            .onChange(of: requestScope) { _, _ in requestedAccount = nil }
             .onChange(of: viewModel.imageSelectionVersion) { _, _ in isComposerFocused = true }
             .sheet(item: $selectedAssistantDetails) { assistant in
                 NavigationStack {
@@ -335,7 +355,7 @@ struct MessageInput: View {
                         .padding(.bottom, 12)
                         .frame(minHeight: 44, alignment: .topLeading)
                     } else {
-                        TextField("Ask GAIA", text: $composerText, axis: .vertical)
+                        TextField("Ask GAIA", text: $viewModel.composerText, axis: .vertical)
                             .accessibilityIdentifier("chat.composer")
                             .focused($isComposerFocused)
                             .lineLimit(1...((typeSize.isAccessibilitySize || verticalSize == .compact) ? 2 : 5))
@@ -744,7 +764,14 @@ struct MessageInput: View {
             instructions: instructions,
             settings: settingsManager,
             companionConsent: services.voiceService.companion.chatConsent(reduceMotion: reduceMotion),
+            answerScope: {
+                guard voiceInput == nil, let scope = appSession.interactiveAccount,
+                      scope == AppConfig.answerScope else { return nil }
+                return scope
+            },
+            requestedAccount: requestedAccount,
             onConsumeDraft: {
+                requestedAccount = nil
                 if composerText == submittedText { composerText = "" }
             },
             onLocalUserActivity: { activity in

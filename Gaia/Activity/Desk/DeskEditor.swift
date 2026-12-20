@@ -19,8 +19,10 @@ struct DeskEditor: View {
 
     init(model: DeskModel, input: DeskInput, onReady: @escaping (DeskItem) -> Void) {
         self.model = model
-        initial = input
-        _draft = State(initialValue: input)
+        var baseline = input
+        if baseline.kind == .document, baseline.format == nil { baseline.format = .text }
+        initial = baseline
+        _draft = State(initialValue: baseline)
         self.onReady = onReady
     }
 
@@ -291,7 +293,6 @@ struct DeskEditor: View {
                         Text($0.name).tag($0)
                     }
                 }
-                .onAppear { if draft.format == nil { draft.format = .text } }
             }
         }
         if let account, [.document, .folder, .copy, .move].contains(draft.kind) {
@@ -341,7 +342,10 @@ struct DeskEditor: View {
                     draft.version = version
                     labels[entry.id] = entry.title
                     draft.title = entry.title
-                    if source == .contacts { draft.email = entry.email }
+                    if source == .contacts {
+                        draft.email = entry.email
+                        draft.phone = entry.phone
+                    }
                     if source == .mail { draft.setReplyRecipient(entry.email) }
                 }
             }

@@ -87,6 +87,10 @@ public struct DeskInput: Codable, Equatable, Sendable {
         self.title = title
     }
 
+    public var isOutlookReply: Bool {
+        provider == .microsoft && resourceId != nil && (kind == .draft || kind == .send)
+    }
+
     public var canPrepare: Bool {
         guard title.validHeader, (id == nil) == (revision == nil),
               (resourceId == nil) == (version == nil), body?.validDeskBody != false,
@@ -111,6 +115,10 @@ public struct DeskInput: Codable, Equatable, Sendable {
                 && (alias == nil || provider == .local)
         case .draft, .send:
             guard kind == .draft || (body?.hasText == true && to?.isEmpty == false) else { return false }
+            if isOutlookReply {
+                guard to?.count == 1, cc?.isEmpty != false, bcc?.isEmpty != false,
+                      attachmentId == nil else { return false }
+            }
             let fields = [to, cc, bcc].compactMap { $0 }
             guard fields.allSatisfy({ $0.count <= 25 && $0.allSatisfy(\.validAddress) }) else { return false }
             let recipients = fields.flatMap { $0 }
@@ -138,6 +146,20 @@ public struct DeskInput: Codable, Equatable, Sendable {
     public mutating func addRecipient(_ source: DeskRecipientSource) {
         if to?.contains(source.email) != true { to = (to ?? []) + [source.email] }
         recipientSources = (recipientSources ?? []).filter { $0.email != source.email } + [source]
+    }
+
+    /// Contact lookups keep their proof. The device picker supplies only an explicitly selected address.
+    @discardableResult
+    public mutating func addSelectedRecipient(_ contact: DeskEntry, provider: DeskProvider, accountID: String?) -> Bool {
+        guard kind == .draft || kind == .send, !isOutlookReply else { return false }
+        if let proof = DeskRecipientSource(contact: contact, provider: provider, accountID: accountID) {
+            addRecipient(proof)
+            return true
+        }
+        guard provider == .local, accountID == nil, contact.kind == "device", contact.version == nil,
+              let email = contact.email, email.validAddress else { return false }
+        if to?.contains(email) != true { to = (to ?? []) + [email] }
+        return true
     }
 
     public mutating func retainSelectedSources() {

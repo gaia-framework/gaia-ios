@@ -282,6 +282,47 @@ final class DeskTests: XCTestCase {
         XCTAssertEqual(microsoftList.defaults, googleList.defaults)
     }
 
+    func testPeopleAndDraftPickersKeepTheSelectedAddressBook() throws {
+        let contact = DeskEntry(id: "person1", title: "Sam", detail: "", email: "work@example.test", version: "2")
+        let device = DeskEntry(id: "phone", title: "Phone", detail: "", email: "home@example.test", kind: "device")
+        for provider in [DeskProvider.google, .microsoft] {
+            var mail = DeskInput(kind: .draft, provider: .local, title: "Private")
+            XCTAssertTrue(mail.addSelectedRecipient(contact, provider: provider, accountID: "source"))
+            XCTAssertTrue(mail.addSelectedRecipient(device, provider: .local, accountID: nil))
+            XCTAssertFalse(mail.addSelectedRecipient(device, provider: provider, accountID: "source"))
+            XCTAssertEqual(mail.to, ["work@example.test", "home@example.test"])
+            XCTAssertEqual(mail.recipientSources?.count, 1)
+            XCTAssertEqual(mail.recipientSources?.first?.provider, provider)
+            XCTAssertEqual(mail.recipientSources?.first?.providerAccountId, "source")
+            XCTAssertEqual(mail.provider, .local)
+            XCTAssertTrue(mail.canPrepare)
+        }
+    }
+
+    func testOutlookRepliesAllowOnlyTheOriginalRecipientAndNoAttachments() {
+        for kind in [DeskKind.draft, .send] {
+            var mail = DeskInput(kind: kind, provider: .microsoft, title: "Reply")
+            mail.providerAccountId = "sender"
+            mail.resourceId = "thread"
+            mail.version = "version"
+            mail.body = "Thanks"
+            XCTAssertFalse(mail.canPrepare)
+            mail.setReplyRecipient("author@example.test")
+            XCTAssertTrue(mail.canPrepare)
+            mail.to?.append("other@example.test")
+            XCTAssertFalse(mail.canPrepare)
+            mail.setReplyRecipient("author@example.test")
+            mail.bcc = ["other@example.test"]
+            XCTAssertFalse(mail.canPrepare)
+            mail.bcc = nil
+            mail.attachmentId = UUID().uuidString
+            XCTAssertFalse(mail.canPrepare)
+            mail.resourceId = nil
+            mail.version = nil
+            XCTAssertTrue(mail.canPrepare)
+        }
+    }
+
     func testNewReplyOrMailboxCannotInheritRecipientsFromAnotherThread() throws {
         let selected = DeskEntry(id: "person", title: "Sam", detail: "", email: "work@example.test", version: "2")
         let proof = try XCTUnwrap(DeskRecipientSource(contact: selected, provider: .google, accountID: "sender"))

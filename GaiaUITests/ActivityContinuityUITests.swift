@@ -102,6 +102,25 @@ final class DeskUITests: XCTestCase {
         XCTAssertFalse(element("prepare").isEnabled)
     }
 
+    func testPeopleCanStartPrivateDraftFromConnectedContact() throws {
+        guard ProcessInfo.processInfo.environment["GAIA_DESK_CONTROLLED_CONTACTS"] == "1" else {
+            throw XCTSkip("Requires the controlled Google address book.")
+        }
+        tap(element("activity"))
+        XCTAssertTrue(element("new").waitForExistence(timeout: 12))
+        tap(app.buttons["People"].firstMatch)
+        tap(element("findRecipient"))
+        tap(element("addressBook"))
+        tap(app.buttons["owner@controlled.example · Google"].firstMatch)
+        tap(app.buttons["Browse"].firstMatch)
+        tap(element("lookup.result"))
+        let to = element("to")
+        reveal(to)
+        XCTAssertEqual(to.value as? String, "reviewer@controlled.example")
+        XCTAssertFalse(element("prepare").isEnabled)
+        capture("Private draft from People")
+    }
+
     func testInboxBriefingOptInAndRemoval() throws {
         guard ProcessInfo.processInfo.environment["GAIA_DESK_BRIEFING_FIXTURE"] == "1" else {
             throw XCTSkip("Requires the isolated Inbox count fixture.")

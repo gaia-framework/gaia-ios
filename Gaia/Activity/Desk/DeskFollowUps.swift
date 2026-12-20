@@ -1,6 +1,13 @@
 import GaiaSDK
 import SwiftUI
 
+private struct DeskFollowUpChoice: Equatable {
+    let account: DeskAccount
+    let message: DeskEntry
+    let deadline: Date
+    let zone: TimeZone
+}
+
 /// Personal, owner-created checks only. No mailbox request runs until an account and Sent search are chosen.
 struct DeskFollowUps: View {
     @ObservedObject var model: DeskModel
@@ -12,7 +19,7 @@ struct DeskFollowUps: View {
     @State private var deadline = Date().addingTimeInterval(86_400)
     @State private var request = UUID()
     @State private var stop: MailFollowUp?
-    @State private var confirming = false
+    @State private var reviewing: DeskFollowUpChoice?
     @State private var busy = false
     @State private var problem: String?
 
@@ -28,6 +35,12 @@ struct DeskFollowUps: View {
     private var range: ClosedRange<Date> {
         let now = Date()
         return now...now.addingTimeInterval(90 * 86_400)
+    }
+
+    private var choice: DeskFollowUpChoice? {
+        guard enabled, problem == nil, let account, let message, message.canTrackReply,
+              range.contains(deadline) else { return nil }
+        return DeskFollowUpChoice(account: account, message: message, deadline: deadline, zone: timeZone)
     }
 
     var body: some View {
@@ -57,16 +70,17 @@ struct DeskFollowUps: View {
         .opacity(phase == .active && model.current ? 1 : 0)
         .refreshable { await load() }
         .task(id: phase) {
-            confirming = false
+            reviewing = nil
             stop = nil
             if phase == .active { await load() }
         }
-        .confirmationDialog("Check this thread for a reply?", isPresented: $confirming, titleVisibility: .visible) {
-            Button("Start follow-up") { Task { await start() } }
+        .confirmationDialog("Check this thread for a reply?", isPresented: Binding(
+            get: { reviewing != nil }, set: { if !$0 { reviewing = nil } }
+        ), titleVisibility: .visible, presenting: reviewing) { approved in
+            Button("Start follow-up") { Task { await start(approved) } }
             Button("Go back", role: .cancel) {}
-        } message: {
-            Text(verbatim: [account?.name, message?.title, message?.followUpEmail,
-                            display(deadline, in: timeZone)].compactMap { $0 }.joined(separator: "\n"))
+        } message: { approved in
+            Text(verbatim: summary(approved))
         }
         .confirmationDialog("Remove this follow-up?", isPresented: Binding(
             get: { stop != nil }, set: { if !$0 { stop = nil } }
@@ -77,6 +91,12 @@ struct DeskFollowUps: View {
         } message: { item in
             Text(verbatim: item.expectedEmail + "\nNo message will be changed.")
         }
+    }
+
+    private func summary(_ approved: DeskFollowUpChoice) -> String {
+        let recipient = approved.message.followUpEmail ?? ""
+        let due = display(approved.deadline, in: approved.zone)
+        return [approved.account.name, approved.message.title, recipient, due].joined(separator: "\n")
     }
 
     private var setup: some View {
@@ -110,7 +130,7 @@ struct DeskFollowUps: View {
                         DatePicker("Check by", selection: $deadline, in: range)
                             .environment(\.timeZone, timeZone)
                         Text(verbatim: timeZone.identifier).font(.footnote).foregroundStyle(.secondary)
-                        Button("Review follow-up") { confirming = true }.disabled(!range.contains(deadline))
+                        Button("Review follow-up") { reviewing = choice }.disabled(choice == nil)
                     }
                 }
             }
@@ -183,15 +203,16 @@ struct DeskFollowUps: View {
         }
     }
 
-    private func start() async {
-        guard !busy, enabled, phase == .active, model.current, let account, let message,
-              message.canTrackReply, range.contains(deadline) else { return }
+    private func start(_ approved: DeskFollowUpChoice) async {
+        guard !busy, phase == .active, model.current, choice == approved else { return }
         request = UUID()
         busy = true
         defer { busy = false }
         do {
-            let saved = try await model.api.followUp(on: message, provider: account.provider, account: account.accountId,
-                                                   due: deadline, timeZone: timeZone.identifier)
+            let saved = try await model.api.followUp(
+                on: approved.message, provider: approved.account.provider, account: approved.account.accountId,
+                due: approved.deadline, timeZone: approved.zone.identifier
+            )
             guard model.current else { return }
             tracking = [saved] + (tracking ?? []).filter { $0.id != saved.id }
             self.message = nil
@@ -203,7 +224,7 @@ struct DeskFollowUps: View {
     }
 
     private func cancel(_ item: MailFollowUp) async {
-        guard model.current, !busy, phase == .active else { return }
+        guard model.current, !busy, phase == .active, tracking?.contains(item) == true else { return }
         request = UUID()
         busy = true
         defer { busy = false }

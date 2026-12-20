@@ -2,6 +2,12 @@ import ContactsUI
 import GaiaSDK
 import SwiftUI
 
+extension DeskEntry {
+    func matchesContact(_ query: String) -> Bool {
+        query.isEmpty || [title, detail, email, alias, phone].contains { $0?.localizedCaseInsensitiveContains(query) == true }
+    }
+}
+
 struct DeskEntryLabel: View {
     let entry: DeskEntry
 
@@ -48,9 +54,7 @@ struct DeskLookup: View {
     }
 
     private var local: [DeskEntry] {
-        (model.snapshot?.contacts ?? []).filter {
-            query.isEmpty || ($0.title + " " + $0.detail + " " + ($0.email ?? "")).localizedCaseInsensitiveContains(query)
-        }
+        (model.snapshot?.contacts ?? []).filter { $0.matchesContact(query) }
     }
 
     var body: some View {
@@ -63,11 +67,12 @@ struct DeskLookup: View {
                             Text(verbatim: row.name).tag(row.id)
                         }
                     }
+                    .accessibilityIdentifier("desk.addressBook")
                     Button("Choose an email from Contacts", systemImage: "person.crop.circle") {
                         devicePicker = true
                     }
                 } footer: {
-                    Text("Choose one address to add it to this draft. Your address book stays on your device.")
+                    Text("Choose an address for your draft. Only the email you select from Contacts leaves your device.")
                 }
             }
             if let current {

@@ -257,15 +257,21 @@ struct DeskView: View {
                 editor = DeskEditorRoute(input: DeskInput(kind: .contact, provider: .local, title: ""))
             }
             NavigationLink {
-                DeskLookup(model: model, source: .contacts, account: nil) { _, entry in
-                    useContact(entry)
+                DeskLookup(model: model, source: .contacts, account: nil) { account, entry in
+                    useContact(entry, from: account)
                 }
             } label: {
                 Label("Find someone to email", systemImage: "person.crop.circle.badge.magnifyingglass")
             }
+            .accessibilityIdentifier("desk.findRecipient")
         }
         Section("Saved in GAIA") {
-            ForEach(contacts.filter { query.isEmpty || ($0.title + " " + $0.detail).localizedCaseInsensitiveContains(query) }) { entry in
+            let matches = contacts.filter { $0.matchesContact(query) }
+            if matches.isEmpty {
+                Text(query.isEmpty ? "No saved contacts yet." : "No matching contacts.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(matches) { entry in
                 Menu {
                     if entry.email != nil && entry.version != nil {
                         Button("Draft email", systemImage: "square.and.pencil") { useContact(entry) }
@@ -297,10 +303,9 @@ struct DeskView: View {
         editor = DeskEditorRoute(input: input)
     }
 
-    private func useContact(_ entry: DeskEntry) {
-        guard let source = DeskRecipientSource(contact: entry, provider: .local, accountID: nil) else { return }
+    private func useContact(_ entry: DeskEntry, from account: DeskAccount? = nil) {
         var input = DeskInput(kind: .draft, provider: .local, title: "")
-        input.addRecipient(source)
+        guard input.addSelectedRecipient(entry, provider: account?.provider ?? .local, accountID: account?.accountId) else { return }
         editor = DeskEditorRoute(input: input)
     }
 

@@ -25,8 +25,7 @@ struct DeskMailFields: View {
                         .textSelection(.enabled)
                 }
             } else {
-                addressField("To", \.to, prompt: "Email address")
-                    .accessibilityIdentifier("desk.to")
+                addressField("To", \.to, prompt: "Email address", identifier: "desk.to")
                 NavigationLink {
                     DeskLookup(model: model, source: .contacts, account: nil) { account, entry in
                         input.addSelectedRecipient(entry, provider: account?.provider ?? .local, accountID: account?.accountId)
@@ -35,10 +34,8 @@ struct DeskMailFields: View {
                     Label("Add recipient", systemImage: "person.crop.circle.badge.plus")
                 }
                 .accessibilityIdentifier("desk.addRecipient")
-                addressField("Cc", \.cc, prompt: "Optional")
-                    .accessibilityIdentifier("desk.cc")
-                addressField("Bcc", \.bcc, prompt: "Hidden copy")
-                    .accessibilityIdentifier("desk.bcc")
+                addressField("Cc", \.cc, prompt: "Optional", identifier: "desk.cc")
+                addressField("Bcc", \.bcc, prompt: "Hidden copy", identifier: "desk.bcc")
             }
         } header: {
             Text("Recipients")
@@ -98,11 +95,12 @@ struct DeskMailFields: View {
     private func addressField(
         _ name: String,
         _ key: WritableKeyPath<DeskInput, [String]?>,
-        prompt: String
+        prompt: String,
+        identifier: String
     ) -> some View {
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
         return layout {
             Text(verbatim: name)
                 .foregroundStyle(.secondary)
@@ -111,6 +109,7 @@ struct DeskMailFields: View {
             TextField(name, text: addresses(key), prompt: Text(verbatim: prompt), axis: .vertical)
                 .deskEmail()
                 .accessibilityLabel(Text(verbatim: name))
+                .accessibilityIdentifier(identifier)
         }
     }
 

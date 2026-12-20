@@ -72,6 +72,9 @@ extension InteractiveAnswer.Node {
             let label = earlier.items[old].label
             guard unique(label, in: earlier) != nil, let index = unique(label, in: self) else { return nil }
             return choice(at: index)
+        case .slider where value == earlier.value:
+            // A model may reword the label without changing the ID, default, bounds or step.
+            return decodeChoice(selection)
         default:
             return label == earlier.label && initialValue == earlier.initialValue ? decodeChoice(selection) : nil
         }

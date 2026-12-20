@@ -31,6 +31,40 @@ final class AnswerStateReviewTests: XCTestCase {
         }
     }
 
+    private func foodSlider(_ label: String, id: String = "foodPerDay", scale: String = "60|20|120|5") -> Node {
+        Node(id: id, parent: "", kind: .slider, label: label, value: scale, items: [])
+    }
+
+    func testRewordedSliderRequiresTheSameIdentityAndScale() {
+        let original = foodSlider("Daily Food · USD per day")
+        let label = "Daily food · USD"
+
+        XCTAssertNil(foodSlider(label, id: "transit").carry("70", from: original))
+        XCTAssertNil(foodSlider(label).carry("72", from: original))
+        for scale in ["65|20|120|5", "60|25|120|5", "60|20|125|5", "60|20|120|10"] {
+            XCTAssertNil(foodSlider(label, scale: scale).carry("70", from: original), scale)
+        }
+    }
+
+    @MainActor
+    func testRewordedFoodSliderRestoresAndSavesThePreviousSelection() async throws {
+        let earlier = AnswerPart(message: "first", invocation: "food-original",
+                                 controls: [foodSlider("Daily Food · USD per day")])
+        let slider = foodSlider("Daily food · USD")
+        let revision = AnswerPart(message: "second", invocation: "food-revised", controls: [slider])
+        let choices = AnswerChoices()
+        let client = try makeClient()
+
+        await choices.connect(target(revision, earlier: [earlier]), client: client)
+
+        XCTAssertEqual(choices.inputs[slider.id], "70")
+        XCTAssertEqual(choices.status, .saved)
+        let total = Node(id: "total", parent: "", kind: .metric, label: "Total",
+                         value: "=180*6+{foodPerDay}*7", items: [])
+        let plan = InteractiveAnswer(version: 2, title: "Japan", revises: true, nodes: [slider, total], bytes: 0)
+        XCTAssertEqual(plan.resolved(choices.inputs).last?.value, "1570")
+    }
+
     private func makeClient(counter: StateRequestCounter? = nil) throws -> ConversationsClient {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [AnswerStateReviewProtocol.self]
@@ -119,14 +153,25 @@ private final class AnswerStateReviewProtocol: URLProtocol {
     override func startLoading() {
         guard let url = request.url else { return }
         let code: Int
+        let body: String
         switch (request.httpMethod, url.lastPathComponent) {
-        case ("GET", "readonly"), ("GET", "conflict"): code = 200
-        case ("PUT", "conflict"): code = 409
+        case ("GET", "readonly"), ("GET", "conflict"):
+            code = 200
+            body = #"{"revision":2,"values":{"lodging":"1"}}"#
+        case ("GET", "food-original"), ("PUT", "food-revised"):
+            code = 200
+            body = #"{"revision":1,"values":{"foodPerDay":"70"}}"#
+        case ("GET", "food-revised"):
+            code = 200
+            body = #"{"revision":0,"values":{}}"#
+        case ("PUT", "conflict"):
+            code = 409
+            body = #"{"message":"revision conflict"}"#
         default:
             XCTFail("Unexpected state request during restoration")
             code = 400
+            body = "{}"
         }
-        let body = code == 200 ? #"{"revision":2,"values":{"lodging":"1"}}"# : #"{"message":"revision conflict"}"#
         let response = HTTPURLResponse(url: url, statusCode: code, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(body.utf8))

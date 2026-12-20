@@ -17,16 +17,23 @@ class ChatViewModel: ObservableObject {
     @Published var messages: [ChatMessage] = []
     @Published var composerText = ""
 
+    private var isPersonalChat: Bool {
+        guard currentAssistantContextId == nil else { return false }
+        // A chat opened by ID can be missing from the local conversation summaries.
+        guard let chatId else { return true }
+        return observedModel?.id == chatId && observedModel?.assistantId == nil
+    }
+
     var supportsInteractiveAnswers: Bool {
-        !imageDiscoveryFailed && !paintedToolDiscoveryFailed && selectedCatalogModel?.supportsTools == true
+        isPersonalChat && selectedCatalogModel?.supportsTools == true
             && selectedCatalogModel?.supportsConversationalImageEditing != true
-            && currentAssistantContextId == nil && activeAssistant == nil
     }
 
     func insertAnswerDraft(_ draft: String, in conversation: String) -> Bool {
-        guard currentChatId == conversation, composerText.isEmpty, !draft.isEmpty,
-              attachmentCount == 0, !isImportingMedia, !isStartingRun, activeRunId == nil,
-              pendingApproval == nil, isObservingChat else { return false }
+        guard currentChatId == conversation, isPersonalChat, isObservingChat, delegationPolicyReady,
+              composerText.isEmpty, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              attachmentCount == 0, !isImportingMedia, !isStartingRun, !isRecoveringRun, !isChangingChatModel,
+              activeRunId == nil, pendingApproval == nil else { return false }
         composerText = draft
         return true
     }
@@ -379,8 +386,7 @@ class ChatViewModel: ObservableObject {
 
     var canChangeChatModel: Bool {
         isObservingChat && !isChangingChatModel && !isStartingRun && !isRecoveringRun
-            && activeRunId == nil && pendingApproval == nil && currentAssistantContextId == nil
-            && (chatId == nil || (observedModel?.id == chatId && observedModel?.assistantId == nil))
+            && activeRunId == nil && pendingApproval == nil && isPersonalChat
     }
     @Published var isPlayingAudio: Bool = false
     @Published private(set) var readAloudMessageId: String?
@@ -786,6 +792,7 @@ class ChatViewModel: ObservableObject {
         }
 
         chatId = newChat.id
+        observeConversationModel(.init(newChat))
         pendingConversationAssistantId = newChat.assistantId ?? currentAssistantContextId
         draftAssistant = nil
         emitLocalUserActivity(
@@ -1371,16 +1378,18 @@ class ChatViewModel: ObservableObject {
                 }
                 messages.append(ChatMessage(id: placeholderId, message: "", isUser: false, content: [], isPending: true))
                 let saved = savedImages.map(\.runContent)
-                var handlers = makeRunStreamHandlers(placeholderId: placeholderId, conversationId: chatId,
-                                                     companionConsent: companionConsent)
+                var stream = makeRunStreamHandlers(placeholderId: placeholderId, conversationId: chatId,
+                                                   companionConsent: companionConsent)
                 if waitForReceipt {
-                    let handleCreated = handlers.onRunCreated
+                    let handleCreated = stream.handlers.onRunCreated
                     let needsMediaIDs = media.contains { $0.mediaId == nil }
-                    handlers.onRunCreated = { [weak self] receipt in
+                    stream.handlers.onRunCreated = { [weak self] receipt in
                         guard acceptedRun == nil else { return }
                         await handleCreated?(receipt)
                         guard let self, self.acceptsRunUpdate(generation, conversationId: receipt.conversationId) else { return }
                         acceptedRun = receipt
+                        // A changed paint selection must not carry a one-reply opt-in to the next send.
+                        defer { onConsumeDraft?() }
                         if !clipIDs.isEmpty {
                             self.updateMessage(id: chatMessage.id) { $0.backendMessageId = receipt.triggerMessageId }
                             if needsMediaIDs { self.loadSentMediaMessage(localID: chatMessage.id, receipt: receipt) }
@@ -1394,13 +1403,12 @@ class ChatViewModel: ObservableObject {
                         }
                         self.selectedImages.removeAll { item in imagesToProcess.contains { $0 === item } }
                         savedImages.forEach(self.removeSavedImage)
-                        onConsumeDraft?()
                     }
                 }
 
                 if interactive && (authority != OAuthCredentialState.shared.currentAuthority
                     || interactiveAccount != answerScope() || settings.answerMode(for: interactiveAccount) != mode
-                    || !supportsInteractiveAnswers) {
+                    || selectedModel != runModel || !supportsInteractiveAnswers) {
                     runTools.removeAll { $0 == "present_ui" }
                 }
                 let streamResponse = try await runsService?.sendMessageWithRunStream(
@@ -1419,13 +1427,13 @@ class ChatViewModel: ObservableObject {
                         audioUnderstanding: audioOptions,
                         fastMode: useFastMode
                     ),
-                    handlers: handlers
+                    handlers: stream.handlers
                 )
 
                 guard acceptsRunUpdate(generation, conversationId: chatId) else { return }
                 if let streamResponse {
                     retainedWorkspaceId = nil
-                    handleStreamCompletion(streamResponse, placeholderId: placeholderId, conversationId: chatId)
+                    handleStreamCompletion(streamResponse, placeholderId: stream.currentPlaceholder(), conversationId: chatId)
                     if let acceptedRun, streamResponse.finalStatus == .completed, media.contains(where: { $0.mediaId == nil }),
                        messages.contains(where: { $0.id == chatMessage.id }) {
                         // Retry inline media lookup without letting stale history replace the streamed answer.
@@ -1896,12 +1904,10 @@ class ChatViewModel: ObservableObject {
         }
         let continuationId = prepareRunContinuation(runId: runId, recoveredMessageId: placeholderId)
         isRestoringInitialRun = false
-        let recovered = try await runsService.continueRunFromRecovery(
-            snapshot: snapshot,
-            handlers: makeRunStreamHandlers(placeholderId: continuationId, conversationId: conversationId, existingRunId: runId)
-        )
+        let stream = makeRunStreamHandlers(placeholderId: continuationId, conversationId: conversationId, existingRunId: runId)
+        let recovered = try await runsService.continueRunFromRecovery(snapshot: snapshot, handlers: stream.handlers)
         guard acceptsRunUpdate(generation, conversationId: conversationId) else { return nil }
-        handleStreamCompletion(recovered, placeholderId: continuationId, conversationId: conversationId)
+        handleStreamCompletion(recovered, placeholderId: stream.currentPlaceholder(), conversationId: conversationId)
         return snapshot.status
     }
 
@@ -2096,8 +2102,17 @@ class ChatViewModel: ObservableObject {
         return ensurePendingAssistantPlaceholder(initialContent: [], initialReasoningText: "", runId: runId, backendMessageId: backendMessageId)
     }
 
-    private func mergeRunContent(_ content: [MessageContentItem], into messageId: String, runId: String?) {
+    private func mergeRunContent(_ content: [MessageContentItem], into messageId: String, runId: String?,
+                                 isRunSummary: Bool = false) {
         for item in content {
+            if item.isInteractiveAnswerTool {
+                // The final run summary may repeat a previous message's answer after a continuation.
+                if isRunSummary, let runId, messages.contains(where: { message in
+                    message.id != messageId && message.runId == runId && message.content.contains(item)
+                }) { continue }
+                updateMessage(id: messageId) { $0.upsertContentItem(item) }
+                continue
+            }
             if ChatMessage.reconcileToolInvocation(item, in: &messages, isRealtime: false) { continue }
             let owner = item.contentItemId.flatMap { contentId in
                 messages.first { message in
@@ -2607,10 +2622,10 @@ class ChatViewModel: ObservableObject {
         conversationId: String,
         existingRunId: String? = nil,
         companionConsent: UUID? = nil
-    ) -> RunStreamHandlers {
+    ) -> (handlers: RunStreamHandlers, currentPlaceholder: @MainActor () -> String) {
         let generation = runGeneration
         var placeholderId = initialPlaceholderId
-        return RunStreamHandlers(
+        let handlers = RunStreamHandlers(
             onRunCreated: { [weak self] receipt in
                 guard let self, receipt.conversationId == conversationId,
                       self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
@@ -2666,10 +2681,20 @@ class ChatViewModel: ObservableObject {
             onToolInvocationUpdated: { [weak self] toolInvocation in
                 guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
                 let item = Self.messageContentItem(from: toolInvocation)
+                let runId = existingRunId ?? self.activeRunId
+                if item.isInteractiveAnswerTool, let runId {
+                    // A replay of a saved invocation does not start a new message.
+                    if self.messages.contains(where: {
+                        $0.runId == runId && $0.backendMessageId != nil && $0.content.contains(item)
+                    }) { return }
+                    // After message.completed the next answer has no saved owner yet. Bind it
+                    // only when a message or the final result supplies its authoritative ID.
+                    placeholderId = self.prepareRunContinuation(runId: runId, recoveredMessageId: placeholderId)
+                }
                 if !ChatMessage.reconcileToolInvocation(item, in: &self.messages, isRealtime: false) {
                     self.updateMessage(id: placeholderId) { $0.upsertContentItem(item) }
                 }
-                if let runId = existingRunId ?? self.activeRunId {
+                if let runId {
                     self.reconcileApprovalProgress([item], runId: runId, conversationId: conversationId)
                 }
             },
@@ -2760,6 +2785,7 @@ class ChatViewModel: ObservableObject {
                 }
             }
         )
+        return (handlers, { placeholderId })
     }
 
     private func handleStreamCompletion(
@@ -2774,7 +2800,8 @@ class ChatViewModel: ObservableObject {
             message.webSources = streamResponse.result?.message?.webSources ?? streamResponse.webSources ?? message.webSources
             message.sequence = streamResponse.result?.message?.sequence ?? message.sequence
         }
-        mergeRunContent(streamResponse.content.map(Self.messageContentItem(from:)), into: placeholderId, runId: streamResponse.runId)
+        mergeRunContent(streamResponse.content.map(Self.messageContentItem(from:)), into: placeholderId,
+                        runId: streamResponse.runId, isRunSummary: true)
         defer { reconcileToolInvocations() }
         isStartingRun = false
 
@@ -2782,6 +2809,12 @@ class ChatViewModel: ObservableObject {
         case .completed:
             executionPause = nil
             settledRunStatuses[streamResponse.runId] = .completed
+            // Earlier saved answers in a multi-message run can now sync against their own IDs.
+            for index in messages.indices where messages[index].runId == streamResponse.runId
+                && messages[index].isPending && messages[index].backendMessageId != nil
+                && messages[index].content.contains(where: \.isCompletedAnswer) {
+                messages[index].isPending = false
+            }
             clearPendingRun(conversationId: conversationId)
             activeRunId = nil
             pendingApproval = nil

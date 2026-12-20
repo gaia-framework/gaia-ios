@@ -50,15 +50,19 @@ final class GaiaUITests: XCTestCase {
     func testAnswerPlannerChoiceSurvivesRelaunch() throws {
         let app = try answerApp("PLANNER")
         defer { app.terminate() }
-        XCTAssertTrue(app.staticTexts["440"].firstMatch.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "440"))
+            .firstMatch.waitForExistence(timeout: 6))
         app.buttons["answer.option.2"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["720"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "720"))
+            .firstMatch.waitForExistence(timeout: 5))
         sleep(1)
         app.terminate()
         app.launch()
-        XCTAssertTrue(app.staticTexts["720"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "720"))
+            .firstMatch.waitForExistence(timeout: 8))
         app.buttons["answer.option.1"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["440"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "440"))
+            .firstMatch.waitForExistence(timeout: 5))
         sleep(1)
         app.buttons["answer.text"].firstMatch.tap()
         XCTAssertTrue(app.buttons["answer.text"].firstMatch.label.contains("Interactive"))
@@ -75,7 +79,8 @@ final class GaiaUITests: XCTestCase {
         defer { app.terminate() }
         XCTAssertTrue(app.textFields.firstMatch.waitForExistence(timeout: 5))
         app.buttons["Star Catalog & Flashcards"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["Sirius"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Sirius"))
+            .firstMatch.waitForExistence(timeout: 5))
         let reveal = app.buttons["Reveal answer"].firstMatch
         if !reveal.isHittable { app.swipeUp() }
         reveal.tap()

@@ -54,7 +54,7 @@ extension InteractiveAnswer {
         func read(_ key: String) -> Scalar {
             if let scalar = cache[key] { return scalar }
             guard let node = index[key] else { return .text("—") }
-            if node.kind.control { return .text(inputs[key] ?? node.initialValue) }
+            if node.kind.control { return .text(node.choiceValue(inputs[key])) }
             guard node.kind == .metric else { return .text("—") }
             cache[key] = .text("—") // Stop cycles, including indirect references.
             let result = evaluate(node.value)

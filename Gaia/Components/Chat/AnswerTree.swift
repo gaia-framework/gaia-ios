@@ -1,6 +1,32 @@
 import SwiftUI
 
+/// Session-only presentation state. Switching tabs or display modes can dismantle
+/// subviews. Nothing in this store is serialized or sent to a model.
+final class AnswerPresentation {
+    private var states = [String: AnswerVisualState]()
+
+    private var reminders = [String: AnswerReminderState]()
+
+    func reminder(for id: String) -> AnswerReminderState {
+        if let reminder = reminders[id] { return reminder }
+        let reminder = AnswerReminderState()
+        reminders[id] = reminder
+        return reminder
+    }
+
+    func state(for id: String) -> AnswerVisualState {
+        if let state = states[id] { return state }
+        let state = AnswerVisualState()
+        states[id] = state
+        return state
+    }
+}
+
 struct AnswerTree {
+    let presentation: AnswerPresentation
+
+    func visualState(for id: String) -> AnswerVisualState { presentation.state(for: id) }
+
     let answer: InteractiveAnswer
     let inputs: [String: String]
     let change: (String, String) -> Void
@@ -8,7 +34,8 @@ struct AnswerTree {
     let nodes: [InteractiveAnswer.Node]
 
     init(answer: InteractiveAnswer, inputs: [String: String], change: @escaping (String, String) -> Void,
-         connected: @escaping (InteractiveAnswer.Node, Bool) -> AnyView) {
+         presentation: AnswerPresentation = .init(), connected: @escaping (InteractiveAnswer.Node, Bool) -> AnyView) {
+        self.presentation = presentation
         self.answer = answer
         self.inputs = inputs
         self.change = change
@@ -28,13 +55,125 @@ struct AnswerTree {
     }
 }
 
+extension InteractiveAnswer.Item {
+    var additionalValue: String? {
+        guard !value.isEmpty, !label.localizedCaseInsensitiveContains(value),
+              !detail.localizedCaseInsensitiveContains(value) else { return nil }
+        return value
+    }
+
+    var choiceName: String { [label, additionalValue].compactMap { $0 }.joined(separator: " · ") }
+}
+
+extension AnswerTree {
+    // Literal model estimates are common even alongside a working slider.
+    // Do not attempt to infer or repair a financial formula on the client.
+    var hasFixedEstimates: Bool {
+        answer.nodes.contains { [.slider, .options, .select].contains($0.kind) } &&
+            answer.nodes.contains { node in
+                node.kind == .metric && !node.value.contains("{") &&
+                    Double(node.value.trimmingCharacters(in: CharacterSet(charactersIn: "= "))) != nil
+            }
+    }
+
+    struct TextSection: Identifiable {
+        let id: String
+        let title: String
+        let lines: [String]
+    }
+
+    /// Render the same resolved values as the controls. Never dump internal
+    /// action names, indices, formula definitions or unrevealed quiz answers.
+    var textSections: [TextSection] {
+        nodes.compactMap { node in
+            let title = node.kind.container && node.label == answer.title ? "" : node.label
+            let lines = textLines(for: node).filter { !$0.isEmpty && $0 != title }
+            guard !title.isEmpty || !lines.isEmpty else { return nil }
+            return TextSection(id: node.id, title: title, lines: lines)
+        }
+    }
+
+    private func textLines(for node: InteractiveAnswer.Node) -> [String] {
+        switch node.kind {
+        case .options, .select:
+            guard let original = answer.nodes.first(where: { $0.id == node.id }),
+                  let i = original.items.indices.first(where: { original.choice(at: $0) == (inputs[node.id] ?? original.initialChoice) })
+            else { return [] }
+            let choice = node.items[i]
+            return ["Selected · " + choice.choiceName, choice.detail]
+        case .checkbox: return [node.value == "true" ? "Checked" : "Unchecked"]
+        case .checklist:
+            let checks = Array(inputs[node.id] ?? "")
+            let done = checks.filter { $0 == "1" }.count
+            return ["\(done) of \(node.items.count) done"] + node.items.enumerated().map { i, item in
+                let checked = checks.indices.contains(i) && checks[i] == "1"
+                let description = [item.label, item.detail].filter { !$0.isEmpty }.joined(separator: " · ")
+                return (checked ? "Done · " : "To do · ") + description
+            }
+        case .quiz:
+            return node.items.map { "• " + $0.label }
+        case .table:
+            let table = AnswerTableData(node: node)
+            let state = visualState(for: node.id)
+            let rows = table.visible(query: filter(for: node) ?? state.filter, sort: state.sort, descending: state.descending)
+            guard !rows.isEmpty else { return ["No matching rows"] }
+            let summary = rows.count < table.rows.count ? ["Showing \(rows.count) of \(table.rows.count) rows"] : []
+            return summary + rows.map { table.accessibilityText(for: $0) }
+        case .progress:
+            return [Double(node.value)?.isFinite == true ? node.value + "%" : node.value]
+        case .tasks, .devices, .approvals, .media, .image, .workflows, .button:
+            return ["Open the interactive view to review this action."]
+        case .icon, .divider: return []
+        default:
+            let hideValue = node.kind.container && Int(node.value) != nil
+            return (hideValue ? [] : [node.value]) + node.items.map { "• " + $0.line }
+        }
+    }
+}
+
+/// A compact date control keeps its intrinsic width. Give its label a separate
+/// line when sharing a row would squeeze it down to individual characters.
+struct AnswerDatePicker: View {
+    let label: String
+    @Binding var selection: Date
+    let displayedComponents: DatePickerComponents
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            DatePicker(label, selection: $selection, displayedComponents: displayedComponents)
+                .fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: label).font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityHidden(true)
+                DatePicker(label, selection: $selection, displayedComponents: displayedComponents)
+                    .labelsHidden()
+            }
+        }.datePickerStyle(.compact)
+    }
+}
+
 struct AnswerBlock: View {
     typealias Node = InteractiveAnswer.Node
     let node: Node
     let tree: AnswerTree
     var titled = false
     @Environment(\.dynamicTypeSize) private var size
-    @State private var selection = 0
+    private var state: AnswerVisualState { tree.visualState(for: node.id) }
+    private var choice: Binding<String> {
+        Binding(get: { tree.inputs[node.id] ?? original.initialChoice }, set: { tree.change(node.id, $0) })
+    }
+
+    private var controlLabel: String {
+        if !node.label.isEmpty { return node.label }
+        switch node.kind {
+        case .slider: return "Amount"
+        case .checkbox: return "Include"
+        case .date: return "Date"
+        case .input: return "Enter text"
+        default: return "Choose an option"
+        }
+    }
 
     private var original: Node { tree.answer.nodes.first { $0.id == node.id } ?? node }
     private var value: Binding<String> {
@@ -78,42 +217,64 @@ struct AnswerBlock: View {
             }
             switch node.kind {
             case .tabs where !parts.isEmpty:
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack {
+                if parts.count <= 2 && !size.isAccessibilitySize {
+                    HStack(spacing: 6) {
                         ForEach(parts.indices, id: \.self) { i in
-                            Button {
-                                selection = i
-                            } label: {
-                                Text(verbatim: name(parts[i], index: i)).font(.subheadline.weight(.medium))
-                                    .padding(.vertical, 8).padding(.horizontal, 12)
-                                    .background(selection == i ? Color.accentColor.opacity(0.16) : .clear, in: Capsule())
-                                    .frame(minHeight: 44).contentShape(Rectangle())
+                            let selected = state.tab == i
+                            Button { state.tab = i } label: {
+                                Text(verbatim: name(parts[i], index: i))
+                                    .font(.subheadline.weight(selected ? .semibold : .medium))
+                                    .multilineTextAlignment(.center)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(8)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .background(selected ? Color.accentColor.opacity(0.15) : Color.secondary.opacity(0.07),
+                                                in: RoundedRectangle(cornerRadius: 12))
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityAddTraits(selection == i ? .isSelected : [])
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                         }
                     }
+                } else {
+                    Menu {
+                        Picker("Section", selection: Binding(get: { state.tab }, set: { state.tab = $0 })) {
+                            ForEach(parts.indices, id: \.self) { i in Text(verbatim: name(parts[i], index: i)).tag(i) }
+                        }
+                    } label: {
+                        let index = min(state.tab, parts.count - 1)
+                        HStack {
+                            Text(verbatim: name(parts[index], index: index)).multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer()
+                            Image(systemName: "chevron.up.chevron.down").accessibilityHidden(true)
+                        }.frame(minHeight: 44)
+                    }.accessibilityHint("Choose a section")
                 }
-                let selected = parts[min(selection, parts.count - 1)]
+                let selected = parts[min(state.tab, parts.count - 1)]
                 AnswerBlock(node: selected, tree: tree, titled: true).id(selected.id)
             case .accordion:
                 ForEach(parts.indices, id: \.self) { i in
-                    DisclosureGroup {
+                    DisclosureGroup(isExpanded: Binding(get: { state.open.contains(i) }, set: { expanded in
+                        if expanded { state.open.insert(i) } else { state.open.remove(i) }
+                    })) {
                         AnswerBlock(node: parts[i], tree: tree, titled: true).padding(.top, 8)
                     } label: {
-                        Text(verbatim: name(parts[i], index: i)).font(.subheadline.weight(.medium))
+                        Text(verbatim: name(parts[i], index: i)).font(.subheadline.weight(.medium)).frame(minHeight: 44)
                     }
                 }
             case .row, .grid:
                 let compact = parts.allSatisfy { [.metric, .progress, .badge, .icon].contains($0.kind) }
                 let minimum: CGFloat = compact ? 145 : 260
-                let pair = compact && !size.isAccessibilitySize && parts.count == 2
-                let desired = parts.count > 1 && !pair && !size.isAccessibilitySize
+                let desired = parts.count > 1 && !size.isAccessibilitySize
                     ? GridItem.Size.adaptive(minimum: minimum) : .flexible()
-                let item = GridItem(desired, spacing: 12, alignment: .topLeading)
-                LazyVGrid(columns: pair ? [item, item] : [item], alignment: .leading, spacing: 12) {
+                let metrics = parts.allSatisfy { $0.kind == .metric }
+                let item = GridItem(desired, spacing: 12, alignment: metrics ? .bottomLeading : .topLeading)
+                LazyVGrid(columns: [item], alignment: .leading, spacing: 12) {
                     ForEach(parts) { child in AnswerBlock(node: child, tree: tree) }
                 }
+                .padding(metrics ? 10 : 0)
+                .background(metrics ? Color.secondary.opacity(0.07) : .clear, in: RoundedRectangle(cornerRadius: 12))
             default:
                 ForEach(parts) { child in AnswerBlock(node: child, tree: tree) }
             }
@@ -132,16 +293,22 @@ struct AnswerBlock: View {
             if let range = InteractiveAnswer.SliderConfig(original.value) {
                 let current = Double(node.value) ?? range.initial
                 let displayed = current.formatted(.number.precision(.significantDigits(1...12)))
-                HStack {
-                    Text(verbatim: node.label).font(.subheadline.weight(.semibold))
-                    Spacer()
-                    Text(verbatim: displayed).monospacedDigit().bold().foregroundStyle(.tint)
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        Text(verbatim: controlLabel).font(.subheadline.weight(.semibold)).fixedSize()
+                        Spacer(minLength: 8)
+                        Text(verbatim: displayed).monospacedDigit().bold().fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: controlLabel).font(.subheadline.weight(.semibold))
+                        Text(verbatim: displayed).monospacedDigit().bold()
+                    }
                 }.accessibilityHidden(true)
                 Slider(value: Binding(get: { Double(node.value) ?? range.initial }, set: { new in
                     let rounded = range.minimum + ((new - range.minimum) / range.step).rounded() * range.step
                     value.wrappedValue = InteractiveAnswer.number(min(range.maximum, max(range.minimum, rounded)))
                 }), in: range.minimum...range.maximum, step: range.step)
-                    .accessibilityLabel(node.label)
+                    .accessibilityLabel(controlLabel)
                     .accessibilityValue(displayed)
                 HStack {
                     Text(InteractiveAnswer.number(range.minimum))
@@ -151,31 +318,34 @@ struct AnswerBlock: View {
             }
         case .input:
             title
-            TextField(node.label, text: value).textFieldStyle(.roundedBorder)
+            TextField(controlLabel, text: value).textFieldStyle(.roundedBorder)
                 .autocorrectionDisabled()
                 #if os(iOS)
                 .textInputAutocapitalization(.never).textContentType(nil)
                 #endif
         case .checkbox:
             Toggle(isOn: Binding(get: { node.value == "true" }, set: { value.wrappedValue = String($0) })) {
-                Text(verbatim: node.label)
+                Text(verbatim: controlLabel)
             }
         case .options:
-            Text(verbatim: node.label).font(.subheadline.weight(.semibold))
+            Text(verbatim: controlLabel).font(.subheadline.weight(.semibold))
             ForEach(node.items.indices, id: \.self) { index in
                 let item = node.items[index]
-                let selected = node.value == item.value
-                Button { value.wrappedValue = item.value } label: {
-                    HStack(alignment: .firstTextBaseline) {
+                let selected = choice.wrappedValue == original.choice(at: index)
+                Button { choice.wrappedValue = original.choice(at: index) } label: {
+                    HStack(alignment: .top) {
                         Image(systemName: selected ? "largecircle.fill.circle" : "circle")
                             .foregroundStyle(.tint).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(verbatim: item.label).font(.subheadline.weight(.medium))
+                            Text(verbatim: item.label).font(.subheadline.weight(selected ? .semibold : .medium))
                             if !item.detail.isEmpty { Text(verbatim: item.detail).font(.footnote).foregroundStyle(.secondary) }
+                            if let extra = item.additionalValue, size.isAccessibilitySize || extra.count > 10 {
+                                Text(verbatim: extra).font(.subheadline.weight(.medium)).monospacedDigit()
+                            }
                         }
                         Spacer(minLength: 0)
-                        if !item.value.isEmpty && !item.label.contains(item.value) && !item.detail.contains(item.value) {
-                            Text(verbatim: item.value).font(.footnote).monospacedDigit()
+                        if let extra = item.additionalValue, !size.isAccessibilitySize && extra.count <= 10 {
+                            Text(verbatim: extra).font(.subheadline.weight(.medium)).monospacedDigit()
                         }
                     }
                     .padding(10).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -185,17 +355,18 @@ struct AnswerBlock: View {
                     .accessibilityIdentifier("answer.option.\(index)")
             }
         case .select:
-            Text(verbatim: node.label).font(.subheadline.weight(.semibold))
-            Picker(node.label, selection: value) {
+            Text(verbatim: controlLabel).font(.subheadline.weight(.semibold))
+            Picker(controlLabel, selection: choice) {
                 ForEach(node.items.indices, id: \.self) { index in
-                    Text(verbatim: node.items[index].label).tag(node.items[index].value)
+                    Text(verbatim: node.items[index].choiceName).tag(original.choice(at: index))
                 }
-            }.labelsHidden().pickerStyle(.menu)
-            if let selected = node.items.first(where: { $0.value == node.value }), !selected.detail.isEmpty {
-                Text(verbatim: selected.detail).font(.footnote).foregroundStyle(.secondary)
+            }.labelsHidden().pickerStyle(.menu).frame(minHeight: 44)
+            if let index = node.items.indices.first(where: { original.choice(at: $0) == choice.wrappedValue }),
+               !node.items[index].detail.isEmpty {
+                Text(verbatim: node.items[index].detail).font(.footnote).foregroundStyle(.secondary)
             }
         case .date:
-            DatePicker(node.label, selection: Binding(get: {
+            AnswerDatePicker(label: controlLabel, selection: Binding(get: {
                 Self.dateFormatter.date(from: node.value) ?? Date()
             }, set: { value.wrappedValue = Self.dateFormatter.string(from: $0) }), displayedComponents: .date)
             if node.value.isEmpty { Button("Use today") { value.wrappedValue = Self.dateFormatter.string(from: Date()) } }
@@ -233,19 +404,25 @@ struct AnswerBlock: View {
                 .font(.caption.bold()).padding(.vertical, 5).padding(.horizontal, 10)
                 .background(.tint.opacity(0.12), in: Capsule())
         case .metric, .progress:
-            title
             let number = Double(node.value)
             let progress = node.kind == .progress && number?.isFinite == true
-            Text(verbatim: node.value + (progress ? "%" : "")).font(.title2.bold()).monospacedDigit()
-            if progress, let number { ProgressView(value: min(100, max(0, number)), total: 100) }
+            VStack(alignment: .leading, spacing: 4) {
+                if !node.label.isEmpty && !titled {
+                    Text(verbatim: node.label).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                }
+                Text(verbatim: node.value + (progress ? "%" : "")).font(.title2.bold()).monospacedDigit()
+                if progress, let number {
+                    ProgressView(value: min(100, max(0, number)), total: 100).accessibilityHidden(true)
+                }
+            }.accessibilityElement(children: .combine)
         case .line, .pie, .bars:
-            AnswerChart(node: node)
+            AnswerChart(node: node, state: state)
             if tree.answer.nodes.contains(where: { $0.kind.control }) && original.items.allSatisfy({ !$0.value.contains("{") }) {
                 Text("Fixed chart · These values stay the same when controls change.").font(.caption).foregroundStyle(.secondary)
             }
-        case .table: AnswerTable(node: node, search: tree.filter(for: node))
+        case .table: AnswerTable(node: node, search: tree.filter(for: node), state: state)
         case .timeline, .diagram, .comparison, .quiz, .checklist:
-            AnswerList(node: node, bits: tree.inputs[node.id], change: { tree.change(node.id, $0) })
+            AnswerList(node: node, bits: tree.inputs[node.id], change: { tree.change(node.id, $0) }, state: state)
         case .button, .image, .media, .tasks, .devices, .approvals, .workflows:
             tree.connected(node, original.value == "create_tasks")
         default: EmptyView()

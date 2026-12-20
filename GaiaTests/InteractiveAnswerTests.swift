@@ -72,7 +72,7 @@ final class InteractiveAnswerTests: XCTestCase {
             let model = Model(id: "chat", name: "Chat", provider: "test", supportsTools: functionCalling,
                               supportsConversationalImageEditing: imageModel)
             let vm = ChatViewModel(runsService: runs, id: "chat", chatModels: [model])
-            vm.selectedModel = model.id
+            vm.observeConversationModel(.init(.init(id: "chat", title: "Chat", model: model.id)))
             settings.setAnswerMode(mode, for: "owner")
             var consumed = false
             vm.sendMessage(draftText: "Plan", instructions: nil, settings: settings, answerScope: { "owner" },
@@ -81,6 +81,136 @@ final class InteractiveAnswerTests: XCTestCase {
             XCTAssertEqual(runs.newRuns, 1)
             XCTAssertEqual(runs.lastTools, allowed ? ["present_ui"] : [])
             if allowed && mode == .onRequest { XCTAssertFalse(consumed) }
+        }
+    }
+
+    @MainActor
+    func testPersonalChatMustBeConfirmedAtSendAndAtDispatch() async throws {
+        let suite = "answer-context-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsManager(defaults: defaults)
+        settings.setAnswerMode(.automatic, for: "owner")
+        let model = Model(id: "tools", name: "Chat", provider: "test", supportsTools: true)
+        let personal = Chat(id: "chat", title: "Personal", model: model.id)
+        let assistant = Chat(id: "chat", title: "Assistant", model: model.id, assistantId: "agent")
+        for initial in [nil, assistant, personal] {
+            let runs = ToolStatusRunStub()
+            let vm = ChatViewModel(runsService: runs, id: "chat", chatModels: [model])
+            vm.selectedModel = model.id
+            if let initial { vm.observeConversationModel(.init(initial)) }
+            XCTAssertEqual(vm.supportsInteractiveAnswers, initial != nil && initial?.assistantId == nil)
+            vm.sendMessage(draftText: "Plan", instructions: nil, settings: settings, answerScope: { "owner" })
+            // The send task has not run yet. A fresh server summary can supersede a personal one.
+            if initial?.assistantId == nil && initial != nil { vm.observeConversationModel(.init(assistant)) }
+            for _ in 0..<100 where vm.isStartingRun { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(runs.newRuns, 1)
+            XCTAssertTrue(runs.lastTools.isEmpty)
+            XCTAssertFalse(vm.insertAnswerDraft("Follow up", in: "chat"))
+        }
+
+        let draft = ChatViewModel(runsService: ToolStatusRunStub(), id: nil, chatModels: [model])
+        draft.selectedModel = model.id
+        XCTAssertTrue(draft.supportsInteractiveAnswers)
+        await draft.syncAssistantContext(conversationAssistantId: "unresolved")
+        XCTAssertFalse(draft.supportsInteractiveAnswers)
+    }
+
+    @MainActor
+    func testReusedInvocationKeepsEachMessagesStateAndConsumesOnlyOneReceipt() async throws {
+        let suite = "answer-receipt-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsManager(defaults: defaults)
+        settings.setAnswerMode(.onRequest, for: "owner")
+        let runs = ToolStatusRunStub()
+        let model = Model(id: "tools", name: "Chat", provider: "test", supportsTools: true)
+        let vm = ChatViewModel(runsService: runs, id: "chat", chatModels: [model])
+        vm.observeConversationModel(.init(.init(id: "chat", title: "Personal", model: model.id)))
+        var earlier = message([call("shared", [node("a", "checkbox")])], id: "first")
+        earlier.runId = "old"
+        vm.messages = [earlier]
+        let incoming = call("shared", [node("b", "checkbox")], revises: true)
+        let streamed = RunContentItem(type: incoming.type, toolInvocationId: incoming.toolInvocationId,
+            toolId: incoming.toolId, functionName: incoming.functionName, status: incoming.status,
+            displayResult: incoming.displayResult)
+        let final = RunContentItem(type: "text", text: "Ready", contentItemId: "summary")
+        var consumed = 0
+        runs.onSend = { handlers in
+            let receipt = CreateRunResponse(runId: "new", conversationId: "chat", triggerMessageId: "user", status: .running)
+            XCTAssertEqual(consumed, 0)
+            await handlers.onRunCreated?(receipt)
+            await handlers.onRunCreated?(receipt)
+            XCTAssertEqual(consumed, 1)
+            await handlers.onToolInvocationUpdated?(streamed)
+            await handlers.onMessageCompleted?("second", [streamed])
+            await handlers.onToolInvocationUpdated?(streamed) // Replayed before a text-only continuation.
+            await handlers.onMessageCompleted?("third", [final])
+            return .init(runId: "new", conversationId: "chat", resultMessageId: "third", content: [streamed, final],
+                         text: "Ready", intermediateMessages: [], reasoningText: "", finalStatus: .completed,
+                         result: nil, terminalPayload: nil, pendingApproval: nil)
+        }
+        vm.sendMessage(draftText: "Revise", instructions: nil, settings: settings, answerScope: { "owner" },
+                       requestedAccount: "owner", onConsumeDraft: { consumed += 1 })
+        for _ in 0..<100 where vm.isStartingRun || vm.activeRunId != nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(consumed, 1)
+        XCTAssertEqual(runs.lastTools, ["present_ui"])
+        var later = message([incoming], id: "second")
+        later.runId = "new"
+        for transcript in [vm.messages, vm.mergedMessagesPreservingLiveState([earlier, later])] {
+            let owners = transcript.filter { !$0.toolInvocationItems.isEmpty }
+            XCTAssertEqual(owners.map(\.backendMessageId), ["first", "second"])
+            XCTAssertEqual(owners.flatMap(\.toolInvocationItems), earlier.toolInvocationItems + [incoming])
+            XCTAssertEqual(owners.compactMap { MessageAnswers($0).entries["shared"]?.parts.first?.message },
+                           ["first", "second"])
+        }
+        runs.onSend = nil
+        vm.sendMessage(draftText: "Next", instructions: nil, settings: settings, answerScope: { "owner" })
+        for _ in 0..<100 where vm.isStartingRun { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(runs.newRuns, 2)
+        XCTAssertTrue(runs.lastTools.isEmpty)
+    }
+
+    @MainActor
+    func testAnswerStreamedBetweenSavedMessagesBindsOnlyToItsConfirmedOwner() async throws {
+        let suite = "answer-stream-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsManager(defaults: defaults)
+        let intro = RunContentItem(type: "text", text: "Plan", contentItemId: "intro")
+        let previous = RunContentItem(type: "tool_invocation", toolInvocationId: "shared", toolId: "interactiveAnswers",
+            functionName: "present_ui", status: "completed", displayResult: result([node("before", "checkbox")]))
+        let answer = RunContentItem(type: "tool_invocation", toolInvocationId: "shared", toolId: "interactiveAnswers",
+            functionName: "present_ui", status: "completed", displayResult: result([node("after", "checkbox")]))
+        // A run can also finish without a second message.completed event. The result can
+        // identify a new message or confirm that the update belongs to the first one.
+        let cases: [(reuseID: Bool, secondEvent: Bool, resultID: String)] = [
+            (false, true, "second"), (true, true, "second"), (false, false, "second"), (false, false, "first")
+        ]
+        for scenario in cases {
+            let runs = ToolStatusRunStub()
+            let vm = ChatViewModel(runsService: runs, id: "chat")
+            runs.onSend = { [weak vm] handlers in
+                await handlers.onRunCreated?(.init(runId: "run", conversationId: "chat", triggerMessageId: "user", status: .running))
+                await handlers.onMessageCompleted?("first", scenario.reuseID ? [intro, previous] : [intro])
+                await handlers.onToolInvocationUpdated?(answer)
+                let provisional = try XCTUnwrap(vm?.messages.last)
+                XCTAssertNil(provisional.backendMessageId)
+                XCTAssertEqual(provisional.toolInvocationItems, [MessageContentItem(runContentItem: answer)])
+                if scenario.secondEvent { await handlers.onMessageCompleted?("second", [answer]) }
+                return .init(runId: "run", conversationId: "chat", resultMessageId: scenario.resultID, content: [intro, answer],
+                             text: "Plan", intermediateMessages: [], reasoningText: "", finalStatus: .completed,
+                             result: nil, terminalPayload: nil, pendingApproval: nil)
+            }
+            vm.sendMessage(draftText: "Plan", instructions: nil, settings: settings)
+            for _ in 0..<100 where vm.isStartingRun || vm.activeRunId != nil { try await Task.sleep(for: .milliseconds(10)) }
+            let owners = vm.messages.filter { !$0.toolInvocationItems.isEmpty }
+            let expected = scenario.reuseID ? ["first", "second"] : [scenario.resultID]
+            XCTAssertEqual(owners.compactMap(\.backendMessageId), expected)
+            XCTAssertEqual(owners.compactMap { MessageAnswers($0).entries["shared"]?.parts.first?.message }, expected)
+            XCTAssertEqual(owners.flatMap(\.toolInvocationItems), (scenario.reuseID ? [previous, answer] : [answer])
+                .map(MessageContentItem.init(runContentItem:)))
+            XCTAssertFalse(vm.messages.contains(where: \.isPending))
         }
     }
 
@@ -110,7 +240,7 @@ final class InteractiveAnswerTests: XCTestCase {
         settings.setAnswerMode(.onRequest, for: suite)
         let runs = ToolStatusRunStub()
         let vm = ChatViewModel(runsService: runs, id: conversation.id, chatModels: models)
-        vm.selectedModel = modelID
+        vm.observeConversationModel(.init(conversation))
         let prompt = "Use present_ui once for a tiny interactive weekend planner. Show a slider for library hours 2|1|6|1, a metric for minutes equal to hours times 60, and two checklist items for reading and writing. Do not take any external actions."
         var consumed = false
         var finished = false
@@ -263,7 +393,16 @@ final class InteractiveAnswerTests: XCTestCase {
     func testDraftReviewNeverOverwritesAnotherDraftOrSends() {
         let runs = ToolStatusRunStub()
         let model = ChatViewModel(runsService: runs, id: "one")
+        model.observeConversationModel(.init(.init(id: "one", title: "Chat", model: "basic")))
         XCTAssertFalse(model.insertAnswerDraft("text", in: "another"))
+        XCTAssertFalse(model.insertAnswerDraft(" \n", in: "one"))
+        model.activeRunId = "busy"
+        XCTAssertFalse(model.insertAnswerDraft("text", in: "one"))
+        model.activeRunId = nil
+        let attachment = SavedImageReference(mediaId: "attached")
+        model.useImageForEdit(attachment)
+        XCTAssertFalse(model.insertAnswerDraft("text", in: "one"))
+        model.removeSavedImage(attachment)
         XCTAssertTrue(model.insertAnswerDraft("first", in: "one"))
         XCTAssertFalse(model.insertAnswerDraft("second", in: "one"))
         XCTAssertEqual(model.composerText, "first")

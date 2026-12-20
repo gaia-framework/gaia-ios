@@ -4,26 +4,25 @@ import SwiftUI
 struct ToolSettingsView: View {
     @EnvironmentObject private var settingsManager: SettingsManager
     @EnvironmentObject private var appSession: AppSessionStore
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var searchText = ""
+
+    private var query: String { searchText.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         List {
             if let account = appSession.interactiveAccount,
-               searchText.isEmpty || "Interactive answers".localizedCaseInsensitiveContains(searchText) {
+               query.isEmpty || "Interactive answers".localizedCaseInsensitiveContains(query) {
                 Section {
-                    Picker("Interactive answers", selection: Binding(
-                        get: { settingsManager.answerMode(for: account) },
-                        set: { settingsManager.setAnswerMode($0, for: account) }
-                    )) {
-                        Text("Off").tag(SettingsManager.AnswerMode.off)
-                        Text("On request").tag(SettingsManager.AnswerMode.onRequest)
-                        Text("Automatic").tag(SettingsManager.AnswerMode.automatic)
+                    if typeSize >= .xxLarge {
+                        answerPicker(for: account).pickerStyle(.inline).labelsHidden()
+                    } else {
+                        answerPicker(for: account).pickerStyle(.segmented)
                     }
-                    .pickerStyle(.segmented)
                 } header: {
                     Label("Interactive answers", systemImage: "square.stack.3d.up")
                 } footer: {
-                    Text("Show charts and controls in personal chats. Choose On request to enable Interactive for just one reply. An answer may take an extra model turn. Saved answers stay available in every mode.")
+                    Text("In personal chats, On request adds an Interactive button for one reply. Automatic lets the model decide when to add charts and controls. This may take an extra model turn. Saved answers stay available in every mode.")
                 }
             }
             if appSession.availableTools.isEmpty && appSession.interactiveAccount == nil {
@@ -68,8 +67,23 @@ struct ToolSettingsView: View {
         }
     }
 
+    private func answerPicker(for account: String) -> some View {
+        Picker("Interactive answers", selection: Binding(
+            get: { settingsManager.answerMode(for: account) },
+            set: { mode in
+                guard account == appSession.interactiveAccount, account == AppConfig.answerScope else { return }
+                settingsManager.setAnswerMode(mode, for: account)
+            }
+        )) {
+            Text("Off").tag(SettingsManager.AnswerMode.off)
+            Text("On request").tag(SettingsManager.AnswerMode.onRequest)
+            Text("Automatic").tag(SettingsManager.AnswerMode.automatic)
+        }
+        .accessibilityIdentifier("settings.interactiveAnswers")
+        .id(account)
+    }
+
     private var filteredTools: [ToolInfo] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else {
             return appSession.availableTools
         }

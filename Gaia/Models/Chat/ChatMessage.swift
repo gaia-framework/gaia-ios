@@ -12,6 +12,13 @@ import FoundationNetworking
 #endif
 import PhotosUI
 
+extension MessageContentItem {
+    // Reserve even partial updates for the owning message. Rendering still requires a complete, valid call.
+    var isInteractiveAnswerTool: Bool {
+        type == "tool_invocation" && (toolId == "interactiveAnswers" || functionName == "present_ui")
+    }
+}
+
 struct ChatMessage: Identifiable, Equatable {
     let id: String
     var content: [MessageContentItem]
@@ -412,22 +419,26 @@ struct ChatMessage: Identifiable, Equatable {
     // Keep the first invocation's position, even when a continuation owns the update.
     @discardableResult
     static func reconcileToolInvocation(_ item: MessageContentItem, in messages: inout [ChatMessage], isRealtime: Bool, sessionId: String? = nil) -> Bool {
-        guard item.type == "tool_invocation" else { return false }
+        // Answer state is keyed by message and invocation. Invocation IDs can recur in later replies.
+        guard item.type == "tool_invocation", !item.isInteractiveAnswerTool else { return false }
+        func matches(_ candidate: MessageContentItem) -> Bool {
+            !candidate.isInteractiveAnswerTool && isSameToolInvocation(candidate, item)
+        }
         guard let owner = messages.firstIndex(where: {
             !$0.isUser && $0.isRealtime == isRealtime
                 && (sessionId == nil || $0.realtime?.source?.sessionId == sessionId)
-                && $0.content.contains { isSameToolInvocation($0, item) }
+                && $0.content.contains(where: matches)
         }) else { return false }
-        let originalApprovalId = messages[owner].content.first(where: { isSameToolInvocation($0, item) })?.pendingApproval?.approvalRequestId
+        let originalApprovalId = messages[owner].content.first(where: matches)?.pendingApproval?.approvalRequestId
 
         for index in messages.indices where index > owner && messages[index].isRealtime == isRealtime
             && !messages[index].isUser && (sessionId == nil || messages[index].realtime?.source?.sessionId == sessionId) {
-            let duplicates = messages[index].content.filter { isSameToolInvocation($0, item) }
+            let duplicates = messages[index].content.filter(matches)
             for duplicate in duplicates { messages[owner].upsertContentItem(duplicate) }
-            messages[index].content.removeAll { isSameToolInvocation($0, item) }
+            messages[index].content.removeAll(where: matches)
         }
         messages[owner].upsertContentItem(item)
-        if let merged = messages[owner].content.first(where: { isSameToolInvocation($0, item) }),
+        if let merged = messages[owner].content.first(where: matches),
            merged.status != "requires_approval",
            let approvalId = messages[owner].pendingApproval?.approvalRequestId,
            approvalId == (originalApprovalId ?? item.pendingApproval?.approvalRequestId) {

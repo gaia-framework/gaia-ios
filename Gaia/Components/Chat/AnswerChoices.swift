@@ -3,6 +3,34 @@ import GaiaSDK
 import Combine
 
 extension InteractiveAnswer.Node {
+    // The API identifies an option by position. Keep equal-valued options
+    // distinct in the picker while formulas continue to see the actual value.
+    private var needsChoiceIndices: Bool { Set(items.map(\.value)).count != items.count }
+
+    func choice(at index: Int) -> String {
+        needsChoiceIndices ? String(index) : items[index].value
+    }
+
+    var initialChoice: String {
+        guard kind == .options || kind == .select, !items.isEmpty else { return initialValue }
+        return choice(at: items.firstIndex(where: { $0.value == value }) ?? 0)
+    }
+
+    private func storedIndex(_ stored: String) -> Int? {
+        guard let index = Int(stored), String(index) == stored, items.indices.contains(index) else { return nil }
+        return index
+    }
+
+    private func choiceIndex(_ selection: String) -> Int? {
+        needsChoiceIndices ? storedIndex(selection) : items.firstIndex { $0.value == selection }
+    }
+
+    func choiceValue(_ selection: String?) -> String {
+        guard let selection else { return initialValue }
+        guard kind == .options || kind == .select else { return selection }
+        return choiceIndex(selection).map { items[$0].value } ?? initialValue
+    }
+
     func decodeChoice(_ stored: String) -> String? {
         switch kind {
         case .checkbox: return ["true", "false"].contains(stored) ? stored : nil
@@ -13,8 +41,7 @@ extension InteractiveAnswer.Node {
             let ticks = (number - config.minimum) / config.step
             return abs(ticks - ticks.rounded()) <= 1e-7 ? stored : nil
         case .options, .select:
-            guard let index = Int(stored), String(index) == stored, items.indices.contains(index) else { return nil }
-            return items[index].value
+            return storedIndex(stored).map { choice(at: $0) }
         case .checklist:
             return stored.utf8.count == items.count && stored.allSatisfy { $0 == "0" || $0 == "1" } ? stored : nil
         default: return nil
@@ -22,9 +49,8 @@ extension InteractiveAnswer.Node {
     }
 
     func encodeChoice(_ selection: String) -> String? {
-        let stored = [.options, .select].contains(kind)
-            ? String(items.firstIndex { $0.value == selection } ?? -1) : selection
-        return decodeChoice(stored) == selection ? stored : nil
+        if kind == .options || kind == .select { return choiceIndex(selection).map { String($0) } }
+        return decodeChoice(selection)
     }
 
     func carry(_ selection: String, from earlier: Self) -> String? {
@@ -42,9 +68,10 @@ extension InteractiveAnswer.Node {
             }.joined()
             return checked.contains("1") ? checked : nil
         case .options, .select:
-            guard let label = earlier.items.first(where: { $0.value == selection })?.label,
-                  unique(label, in: earlier) != nil, let index = unique(label, in: self) else { return nil }
-            return items[index].value
+            guard let old = earlier.choiceIndex(selection) else { return nil }
+            let label = earlier.items[old].label
+            guard unique(label, in: earlier) != nil, let index = unique(label, in: self) else { return nil }
+            return choice(at: index)
         default:
             return label == earlier.label && initialValue == earlier.initialValue ? decodeChoice(selection) : nil
         }
@@ -87,13 +114,21 @@ final class AnswerChoices: ObservableObject {
 
     func connect(_ target: Target?, client: ConversationsClient?) async {
         guard let target, target.current, !target.conversation.isEmpty, let client else { return }
-        if let existing = self.target, existing.authority != target.authority || existing.profile != target.profile
-            || existing.conversation != target.conversation {
-            inputs = [:]
-            edited = []
-        } else if self.target == target && (status == .conflict || status == .saving || status == .failed) {
-            // Reappearing after navigation must not bypass an explicit retry or conflict decision.
-            return
+        if let existing = self.target {
+            let sameCard = existing.authority == target.authority && existing.profile == target.profile
+                && existing.conversation == target.conversation
+                && existing.parts.first?.invocation == target.parts.first?.invocation
+                && (existing.parts.first?.message == nil || existing.parts.first?.message == target.parts.first?.message)
+            if !sameCard {
+                inputs = [:]
+                edited = []
+            } else if status == .conflict || (existing.parts == target.parts && (status == .saving || status == .failed)) {
+                // Revealing older history can change the predecessor of a visible card.
+                // Keep its conflict until the user explicitly chooses Load latest.
+                self.target = target
+                self.client = client
+                return
+            }
         }
         self.target = target
         self.client = client
@@ -153,8 +188,11 @@ final class AnswerChoices: ObservableObject {
 
     func change(_ key: String, _ value: String) {
         inputs[key] = value.answerPrefix(180)
+        // A local-only field must never become a pending edit if refreshed
+        // content later reuses its ID for a saved control.
+        guard target?.parts.contains(where: { $0.controls.contains { $0.id == key } }) == true else { return }
         edited.insert(key)
-        if target?.parts.contains(where: { $0.controls.contains { $0.id == key } }) == true { schedule() }
+        schedule()
     }
 
     func reset() {

@@ -96,6 +96,8 @@
 		6E2609260000000000000003 /* SpeechAudioTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E2609260000000000000004 /* SpeechAudioTests.swift */; };
 		A70907000000000000000001 /* ToolStatusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70907000000000000000002 /* ToolStatusTests.swift */; };
 		72D0231C4E3D18067BC75C5A /* InteractiveAnswerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B016A0D37E6137583593C72 /* InteractiveAnswerTests.swift */; };
+		D96298E781AC434FA4A62A5C /* AnswerStateReviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C808C295FFA646BABB692DEF /* AnswerStateReviewTests.swift */; };
+		F4185CC7CC5D434DA15637C3 /* AnswerPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3CCAC477FB940D1A381A6F8 /* AnswerPresentationTests.swift */; };
 		AB25CCDD0000000000000006 /* ProjectTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB25CCEE0000000000000006 /* ProjectTests.swift */; };
 		AABBCCDD0000000000000006 /* ScheduledTaskTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABBCCEE0000000000000006 /* ScheduledTaskTests.swift */; };
 		5A5629B12BF950740008B12C /* GaiaUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A5629B02BF950740008B12C /* GaiaUITests.swift */; };
@@ -424,6 +426,8 @@
 		6E2609260000000000000004 /* SpeechAudioTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechAudioTests.swift; sourceTree = "<group>"; };
 		A70907000000000000000002 /* ToolStatusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolStatusTests.swift; sourceTree = "<group>"; };
 		0B016A0D37E6137583593C72 /* InteractiveAnswerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InteractiveAnswerTests.swift; sourceTree = "<group>"; };
+		C808C295FFA646BABB692DEF /* AnswerStateReviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnswerStateReviewTests.swift; sourceTree = "<group>"; };
+		B3CCAC477FB940D1A381A6F8 /* AnswerPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnswerPresentationTests.swift; sourceTree = "<group>"; };
 		AB25CCEE0000000000000006 /* ProjectTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectTests.swift; sourceTree = "<group>"; };
 		AABBCCEE0000000000000006 /* ScheduledTaskTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduledTaskTests.swift; sourceTree = "<group>"; };
 		5A5629AC2BF950740008B12C /* GaiaUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = GaiaUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -822,6 +826,8 @@
 				BCDDB6AFDFBC57F5A04DABF9 /* MCPManagementTests.swift */,
 				A70907000000000000000002 /* ToolStatusTests.swift */,
 				0B016A0D37E6137583593C72 /* InteractiveAnswerTests.swift */,
+				C808C295FFA646BABB692DEF /* AnswerStateReviewTests.swift */,
+				B3CCAC477FB940D1A381A6F8 /* AnswerPresentationTests.swift */,
 				AB25CCEE0000000000000006 /* ProjectTests.swift */,
 				AABBCCEE0000000000000006 /* ScheduledTaskTests.swift */,
 				A71021000000000000000008 /* RunStatusTests.swift */,
@@ -1874,6 +1880,8 @@
 				880A37FF6BF7581ABF08FF6B /* MCPManagementTests.swift in Sources */,
 				A70907000000000000000001 /* ToolStatusTests.swift in Sources */,
 				72D0231C4E3D18067BC75C5A /* InteractiveAnswerTests.swift in Sources */,
+				D96298E781AC434FA4A62A5C /* AnswerStateReviewTests.swift in Sources */,
+				F4185CC7CC5D434DA15637C3 /* AnswerPresentationTests.swift in Sources */,
 				AB25CCDD0000000000000006 /* ProjectTests.swift in Sources */,
 				AABBCCDD0000000000000006 /* ScheduledTaskTests.swift in Sources */,
 				A71021000000000000000009 /* RunStatusTests.swift in Sources */,

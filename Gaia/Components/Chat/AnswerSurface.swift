@@ -19,6 +19,7 @@ struct AnswerSurface: View {
     let entry: AnswerEntry
     let context: AnswerContext?
     @StateObject private var choices = AnswerChoices()
+    @State private var presentation = AnswerPresentation()
     @State private var expanded = true
     @State private var plain = false
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -36,65 +37,70 @@ struct AnswerSurface: View {
     }
 
     var body: some View {
-        let tree = AnswerTree(answer: entry.answer, inputs: choices.inputs, change: choices.change) { node, reminder in
-            AnyView(AnswerConnected(node: node, reminder: reminder, context: context))
+        let tree = AnswerTree(answer: entry.answer, inputs: choices.inputs, change: choices.change,
+                              presentation: presentation) { node, reminder in
+            AnyView(AnswerConnected(node: node, reminder: reminder, context: context, state: presentation.reminder(for: node.id)))
         }
         VStack(alignment: .leading, spacing: 14) {
-            actionLayout {
+            VStack(alignment: .leading, spacing: 4) {
                 Button { expanded.toggle() } label: {
                     HStack(alignment: .firstTextBaseline) {
-                        Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.tint)
-                        Text(verbatim: entry.answer.title).font(.headline).multilineTextAlignment(.leading)
-                        Spacer(minLength: 2)
-                        Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption)
+                        if !typeSize.isAccessibilitySize {
+                            Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.tint)
+                        }
+                        Text(verbatim: entry.answer.title)
+                            .font(.headline).multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                            .font(.caption).dynamicTypeSize(...DynamicTypeSize.xxLarge)
                     }.frame(minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain)
                     .accessibilityLabel(Text(verbatim: entry.answer.title))
                     .accessibilityValue(expanded ? "Expanded" : "Collapsed")
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("answer.expand")
-                if expanded {
-                    Button { plain.toggle() } label: {
-                        Text(plain ? "Interactive" : "Text view").font(.subheadline.weight(.medium))
-                            .padding(.horizontal, 12).padding(.vertical, 7)
-                            .background(.tint.opacity(0.1), in: Capsule())
-                            .frame(minHeight: 44).contentShape(Rectangle())
-                    }.layoutPriority(1).accessibilityIdentifier("answer.text")
+                if expanded || entry.previous != nil || entry.newer != nil {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 16) { actions }.fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .leading, spacing: 0) { actions }
+                    }
                 }
-            }
-            if let context {
-                if let previous = entry.previous {
-                    Button("Previous version", systemImage: "arrow.up") { context.jump(previous) }.font(.subheadline)
-                }
-                if let newer = entry.newer {
-                    Button("Updated version", systemImage: "arrow.down") { context.jump(newer) }.font(.subheadline)
-                }
-            }
+            }.font(.subheadline)
             if expanded {
                 Divider()
+                if tree.hasFixedEstimates {
+                    Label("Some estimates are fixed and won’t change with your selections.", systemImage: "info.circle")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 if plain {
-                    ForEach(tree.nodes.filter { $0.kind != .divider }) { node in
-                        VStack(alignment: .leading, spacing: 4) {
-                            if !node.label.isEmpty { Text(verbatim: node.label).bold() }
-                            if !node.value.isEmpty && node.kind != .button { Text(verbatim: node.value) }
-                            ForEach(node.items.indices, id: \.self) { index in
-                                Text(verbatim: "• " + node.items[index].line)
+                    ForEach(tree.textSections) { section in
+                        VStack(alignment: .leading, spacing: 6) {
+                            if !section.title.isEmpty {
+                                Text(verbatim: section.title).font(.subheadline.bold()).accessibilityAddTraits(.isHeader)
                             }
-                        }.textSelection(.enabled)
+                            ForEach(section.lines.indices, id: \.self) { i in
+                                Text(verbatim: section.lines[i])
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
                     }
                 } else {
                     if tree.nodes.contains(where: { $0.kind == .input || $0.kind == .date }) {
-                        Label("AI-generated fields. Keep private information out of them. Text and dates stay in this view.",
-                              systemImage: "lock").font(.footnote).foregroundStyle(.secondary)
+                        Text("Text and dates stay on this card. Avoid entering private details.")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                     ForEach(tree.children(of: "")) { node in
                         AnswerBlock(node: node, tree: tree)
                     }
-                    if choices.status != .local { syncFooter }
                 }
+                if choices.status != .local { syncFooter }
             }
         }
-        .padding(16)
+        .padding(typeSize.isAccessibilitySize ? 10 : 16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
         .overlay { RoundedRectangle(cornerRadius: 20).stroke(.secondary.opacity(0.22)) }
@@ -102,11 +108,34 @@ struct AnswerSurface: View {
         .onDisappear { Task { await choices.flush() } }
     }
 
+    @ViewBuilder private var actions: some View {
+        if expanded {
+            Button { plain.toggle() } label: {
+                Label(plain ? "Interactive" : "Text view", systemImage: plain ? "slider.horizontal.3" : "text.alignleft")
+                    .font(.subheadline.weight(.medium)).frame(minHeight: 44).contentShape(Rectangle())
+            }.accessibilityIdentifier("answer.text")
+        }
+        if let context {
+            if let previous = entry.previous {
+                Button { context.jump(previous) } label: {
+                    Label("Previous version", systemImage: "arrow.up").frame(minHeight: 44).contentShape(Rectangle())
+                }
+            }
+            if let newer = entry.newer {
+                Button { context.jump(newer) } label: {
+                    Label("Updated version", systemImage: "arrow.down").frame(minHeight: 44).contentShape(Rectangle())
+                }
+            }
+        }
+    }
+
     private var syncFooter: some View {
         VStack(alignment: .leading, spacing: 6) {
             Divider()
             actionLayout {
-                Label(choices.status.rawValue, systemImage: "lock").foregroundStyle(.secondary)
+                Label(choices.status.rawValue, systemImage: choices.status == .conflict || choices.status == .failed
+                          ? "exclamationmark.triangle" : "lock").foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 if !typeSize.isAccessibilitySize { Spacer() }
                 if choices.status == .failed || choices.status == .conflict {
                     Button { Task { await choices.retry() } } label: {
@@ -122,8 +151,8 @@ struct AnswerSurface: View {
             if choices.status == .conflict {
                 Text("Load latest replaces your unsaved choices with the saved version.").foregroundStyle(.secondary)
             }
-            if choices.status == .saved && entry.answer.nodes.contains(where: { $0.kind == .metric }) {
-                Text("Changes update this card only.").foregroundStyle(.secondary)
+            if choices.status == .saved {
+                Text("Your choices aren’t added to the chat.").foregroundStyle(.secondary)
             }
         }.font(.footnote)
     }

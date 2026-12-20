@@ -100,6 +100,7 @@ struct GaiaApp: App {
     }
 
     private struct ActivityFixture: ActivityServices {
+        var deskIntegration: GaiaClient? { client }
         let client: GaiaClient
         var activity: ActivityClient { client.activity }
         var insights: InsightsClient { client.insights }

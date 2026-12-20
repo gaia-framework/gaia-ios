@@ -429,6 +429,10 @@ struct ChatRow: View {
                         .frame(maxWidth: 680, alignment: .leading)
                 }
 
+                if !message.isUser {
+                    DeskReviewLinks(content: message.content)
+                }
+
                 ForEach(downloadReferences) { reference in
                     if let url = URL(string: reference.path) {
                         Button { openURL(url) } label: {

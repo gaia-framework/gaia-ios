@@ -111,6 +111,7 @@ private struct VoiceActivityDetail: View {
     let runId: String
     let services: ServiceBundle
     @Environment(\.dynamicTypeSize) private var dynamicType
+    @State private var deskSelection: DeskSelection?
     private var item: VoiceTaskReviewItem? { tasks.items.first { $0.id == runId } }
     private var audioOpen: Bool { [.connecting, .active, .recovering, .closing].contains(session.state.connection) }
 
@@ -173,6 +174,11 @@ private struct VoiceActivityDetail: View {
                 }
             } else { ContentUnavailableView("Task unavailable", systemImage: "list.bullet") }
         }
+        .environment(\.openDeskReview, { id in deskSelection = DeskSelection(id: id) })
+        .sheet(item: $deskSelection) { selection in
+            DeskSheet(service: services.integrationService, selection: selection)
+                .modifier(LiveCallControlsInset(session: session))
+        }
         .navigationTitle("Task details")
         .navigationBarTitleDisplayMode(.inline)
         .modifier(LiveCallControlsInset(session: session))
@@ -188,7 +194,8 @@ private struct VoiceActivityDetail: View {
         Button(item.decision == .approving ? "Approving…" : "Approve") {
             Task { await tasks.decide(runId: runId, approvalId: approval.approvalRequestId, decision: .approving) }
         }
-        .buttonStyle(.borderedProminent).frame(maxWidth: .infinity).disabled(item.decision != nil)
+        .buttonStyle(.borderedProminent).frame(maxWidth: .infinity)
+        .disabled(item.decision != nil || approval.approvalPreviewError != nil)
         .accessibilityIdentifier("voice.activity.approve")
     }
     private func message(_ item: VoiceTaskReviewItem) -> ChatMessage {

@@ -379,6 +379,23 @@ import XCTest
         XCTAssertEqual(row.voice?.kind, "task_result")
     }
 
+    func testPrivateDeskReviewCantBeApprovedFromVoiceOrRecoveredTask() async {
+        let runs = VoiceReviewFixture()
+        runs.decisionSucceeds = true
+        runs.gated = [RunApprovalGatedToolCall(
+            providerCallId: "prepare", toolName: "prepare_desk_item", toolArgumentsHash: "hash",
+            summary: "Approve by voice", approvalCategory: nil, displayArguments: nil,
+            requestedPayloadPreview: .object(["decision": .string("approve")]))]
+        let review = VoiceTaskReview(runs: runs, decisions: VoiceDecisionFixture())
+        await review.refresh(runIds: ["run"], conversationId: "conversation")
+        await review.decide(runId: "run", approvalId: "approval", decision: .approving)
+        await review.refresh(runIds: ["run"], conversationId: "conversation")
+        await review.decide(runId: "run", approvalId: "approval", decision: .approving)
+        XCTAssertEqual(runs.approvals, 0)
+        await review.decide(runId: "run", approvalId: "approval", decision: .rejecting)
+        XCTAssertEqual(runs.rejections, 1)
+    }
+
     func testMalformedApprovalEnvelopeBlocksVoiceApprovalAndKeepsRejection() async throws {
         let generic = VoiceReviewFixture().gated[0]
         let missingName = RunApprovalGatedToolCall(

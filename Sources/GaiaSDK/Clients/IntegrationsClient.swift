@@ -148,15 +148,18 @@ open class IntegrationsClient: @unchecked Sendable {
         try await apiClient.requestJSON("/integrations/google/accounts")
     }
 
-    public func updateGoogleAccount(_ id: String, enabledCapabilities: [String]) async throws {
-        struct Payload: Encodable { let enabledCapabilities: [String] }
+    public func updateGoogleAccount(_ id: String, enabledCapabilities: [String], capabilityVersion: Int? = nil) async throws {
+        struct Payload: Encodable {
+            let enabledCapabilities: [String]
+            let capabilityVersion: Int?
+        }
         try await apiClient.requestVoid(
             "/integrations/google/accounts/\(try workspacePathSegment(id))", method: .PATCH,
-            payload: Payload(enabledCapabilities: enabledCapabilities))
+            payload: Payload(enabledCapabilities: enabledCapabilities, capabilityVersion: capabilityVersion))
     }
 
     public func setGoogleDefault(service: String, accountId: String) async throws {
-        guard service == "gmail" || service == "drive" || service == "calendar" else { throw NetworkError.invalidURL }
+        guard service == "gmail" || service == "drive" || service == "calendar" || service == "contacts" else { throw NetworkError.invalidURL }
         struct Payload: Encodable { let providerAccountId: String }
         try await apiClient.requestVoid(
             "/integrations/google/defaults/\(service)", method: .PUT, payload: Payload(providerAccountId: accountId))
@@ -199,15 +202,18 @@ open class IntegrationsClient: @unchecked Sendable {
         try await apiClient.requestJSON("/integrations/microsoft/accounts")
     }
 
-    public func updateMicrosoftAccount(_ id: String, enabledCapabilities: [String]) async throws {
-        struct Payload: Encodable { let enabledCapabilities: [String] }
+    public func updateMicrosoftAccount(_ id: String, enabledCapabilities: [String], capabilityVersion: Int? = nil) async throws {
+        struct Payload: Encodable {
+            let enabledCapabilities: [String]
+            let capabilityVersion: Int?
+        }
         try await apiClient.requestVoid(
             "/integrations/microsoft/accounts/\(try workspacePathSegment(id))", method: .PATCH,
-            payload: Payload(enabledCapabilities: enabledCapabilities))
+            payload: Payload(enabledCapabilities: enabledCapabilities, capabilityVersion: capabilityVersion))
     }
 
     public func setMicrosoftDefault(service: String, accountId: String) async throws {
-        guard service == "outlook" || service == "onedrive" || service == "calendar" else {
+        guard service == "outlook" || service == "onedrive" || service == "calendar" || service == "contacts" else {
             throw NetworkError.invalidURL
         }
         struct Payload: Encodable { let providerAccountId: String }

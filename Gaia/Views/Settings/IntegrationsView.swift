@@ -379,9 +379,20 @@ final class IntegrationsViewModel: ObservableObject {
         "disconnect-\(integration.id)"
     }
 
+    private func permissionVersion(for provider: String, selected: Set<String>, existing: [String]?) -> Int? {
+        let offered = availableIntegrations.first { $0.provider == provider }?.capabilities?.map(\.id) ?? []
+        let legacy: Set<String> = ["gmail.read", "gmail.send", "drive.read", "outlook.read", "outlook.send",
+                                   "onedrive.read", "calendar.read", "calendar.write"]
+        return selected.union(existing ?? []).union(offered).isSubset(of: legacy) ? nil : 2
+    }
+
     func beginGoogle(capabilities: Set<String>, accountId: String? = nil) async -> URL? {
         guard googleAuthorizationEnabled else {
             errorMessage = "Google connections are unavailable. Existing accounts can still be disconnected."
+            return nil
+        }
+        guard capabilities.isSubset(of: GoogleIntegrationCapability.allowed) else {
+            errorMessage = "Update GAIA before changing access for this account."
             return nil
         }
         guard !capabilities.isEmpty else {
@@ -406,7 +417,11 @@ final class IntegrationsViewModel: ObservableObject {
             let authorization = integrationService.googleAuthorizationGeneration
             if let accountId {
                 // Incremental consent adds grants; persist disabled access before requesting more.
-                try await integrationService.updateGoogleAccount(accountId, enabledCapabilities: selected)
+                let existing = googleAccounts.accounts.first { $0.id == accountId }?.enabledCapabilities
+                try await integrationService.updateGoogleAccount(
+                    accountId, enabledCapabilities: selected,
+                    capabilityVersion: permissionVersion(for: "google", selected: capabilities, existing: existing)
+                )
                 guard !Task.isCancelled, integrationService.googleAuthorizationGeneration == authorization else {
                     return nil
                 }
@@ -440,7 +455,9 @@ final class IntegrationsViewModel: ObservableObject {
         guard googleAuthorizationEnabled, !isGoogleRevocationPending(account) else { return }
         await googleAction(accountId: account.id) {
             try await self.integrationService.updateGoogleAccount(
-                account.id, enabledCapabilities: capabilities.sorted())
+                account.id, enabledCapabilities: capabilities.sorted(),
+                capabilityVersion: self.permissionVersion(for: "google", selected: capabilities, existing: account.enabledCapabilities)
+            )
         }
     }
 
@@ -485,6 +502,10 @@ final class IntegrationsViewModel: ObservableObject {
             errorMessage = "Microsoft connections are unavailable. Existing accounts can still be disconnected."
             return nil
         }
+        guard capabilities.isSubset(of: MicrosoftIntegrationCapability.allowed) else {
+            errorMessage = "Update GAIA before changing access for this account."
+            return nil
+        }
         guard !capabilities.isEmpty else {
             errorMessage = "Choose at least one Microsoft access permission before connecting."
             return nil
@@ -507,7 +528,11 @@ final class IntegrationsViewModel: ObservableObject {
             let authorization = integrationService.microsoftAuthorizationGeneration
             if let accountId {
                 // Incremental consent adds grants; persist disabled access before requesting more.
-                try await integrationService.updateMicrosoftAccount(accountId, enabledCapabilities: selected)
+                let existing = microsoftAccounts.accounts.first { $0.id == accountId }?.enabledCapabilities
+                try await integrationService.updateMicrosoftAccount(
+                    accountId, enabledCapabilities: selected,
+                    capabilityVersion: permissionVersion(for: "microsoft", selected: capabilities, existing: existing)
+                )
                 guard !Task.isCancelled, integrationService.microsoftAuthorizationGeneration == authorization else {
                     return nil
                 }
@@ -542,7 +567,9 @@ final class IntegrationsViewModel: ObservableObject {
         guard microsoftAuthorizationEnabled, !isMicrosoftRevocationPending(account) else { return }
         await microsoftAction(accountId: account.id) {
             try await self.integrationService.updateMicrosoftAccount(
-                account.id, enabledCapabilities: capabilities.sorted())
+                account.id, enabledCapabilities: capabilities.sorted(),
+                capabilityVersion: self.permissionVersion(for: "microsoft", selected: capabilities, existing: account.enabledCapabilities)
+            )
         }
     }
 
@@ -720,6 +747,12 @@ struct IntegrationsView: View {
                 }
             }
             Section("Tools") {
+                NavigationLink {
+                    DeskView(client: services.integrationService.apiClient)
+                } label: {
+                    WorkspaceSettingsLabel(title: "Desk", detail: "People, mail and documents", systemImage: "tray.full")
+                }
+                .accessibilityIdentifier("desk.integrations")
                 NavigationLink {
                     MCPServersView(services: services)
                 } label: {

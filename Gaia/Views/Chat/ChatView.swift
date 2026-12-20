@@ -79,6 +79,7 @@ struct ChatView: View {
     @State private var inlineVoiceGeneration = UUID()
     @State private var showLiveDetails = false
     @State private var showActivity = false
+    @State private var deskSelection: DeskSelection?
     @State private var voiceHistory: VoiceHistorySelection?
     @State private var showCallHistory = false
     @State private var isShowingInlineVoiceCall = false
@@ -153,6 +154,10 @@ struct ChatView: View {
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { selectedDesktop = nil } } }
                 }
             }
+            .environment(\.openDeskReview, { id in deskSelection = DeskSelection(id: id) })
+            .sheet(item: $deskSelection) { selection in
+                DeskSheet(service: services.integrationService, selection: selection)
+            }
             .navigationBarItems(trailing: chatToolbarButtons)
             .navigationTitle(chatNavigationTitle)
             .toolbarBackground(ProcessInfo.processInfo.isiOSAppOnMac ? .visible : .automatic, for: .navigationBar)
@@ -193,7 +198,7 @@ struct ChatView: View {
     private var cameraPanelObscured: Bool {
         !isShowingInlineVoiceCall || !isInlineVoiceCallExpanded || isShowingCamera || isShowingPhotoPicker ||
         isShowingChatSettings || isShowingInlineVoiceOptions || showLiveDetails || showCallHistory || sharingIntegrationDownload ||
-        showReadAloudVoiceSelection || selectedDesktop != nil || selectedSubagentParent != nil || voiceHistory != nil
+        showReadAloudVoiceSelection || deskSelection != nil || selectedDesktop != nil || selectedSubagentParent != nil || voiceHistory != nil
     }
 
     private var callPresentationContent: some View {
@@ -530,6 +535,10 @@ struct ChatView: View {
             .accessibilityLabel("Voice options")
 
             Menu {
+                Button("Desk · People, mail and files", systemImage: "tray.full") {
+                    deskSelection = DeskSelection()
+                }
+                .accessibilityIdentifier("desk.chat")
                 ForEach(Array(chatDesktops.enumerated()), id: \.element.id) { index, desktop in
                     Button(chatDesktops.count == 1 ? "Open desktop" : "Open desktop \(index + 1)", systemImage: "desktopcomputer") { selectedDesktop = desktop }
                 }

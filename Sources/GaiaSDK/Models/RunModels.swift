@@ -133,6 +133,9 @@ public struct RunApprovalGatedToolCall: Codable, Equatable, Sendable, Identifiab
     public var isMCPInvocation: Bool { toolName == "user_mcp_call_tool" || toolName.hasPrefix("personal_mcp_call_") }
 
     public var approvalPreviewError: String? {
+        if toolName == "prepare_desk_item" || approvalCategory == "desk" {
+            return "Open Desk to review the current details. A general tool approval can’t authorize this action."
+        }
         if toolName == "user_mcp_call_tool" {
             guard let preview = argumentsForReview, preview.redactions.isEmpty,
                   let fields = preview.value.objectValue,

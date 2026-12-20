@@ -39,6 +39,12 @@ Use `plan_next_steps` or `use_routine` to preview a plan. A spoken preview leave
 
 For proactive assignment offers, choose decisions or completions under **Assignment alerts & learning**. In Insights, enable **Offer updates during voice calls** and switch on **Spoken briefings** under **Goals, situations & learning**. Offers require an eligible personal call and a private audio route. GAIA waits for consent before speaking details. Project or named-assistant updates stay out of the call.
 
+## Reviewing Desk proposals
+
+When a call supports the selected `prepare_desk_item` tool, GAIA can prepare a private draft, contact or document. Open **Review in Desk** from call details, or use **Activity → Desk** after the call. Check the account, complete content and expiry on screen. Spoken agreement, a general tool approval or reconnecting to the call cannot approve a Desk change. Unsupported call modes keep their existing tools. Use the chat menu to prepare a request manually.
+
+See [Desk in GaiaSDK](swift-sdk.md#desk) for the review and recovery contract.
+
 ## Transport and audio
 
 The [voice service](../Gaia/Services/Voice/VoiceService.swift) reads the selected server’s authenticated model catalog. Both runtimes connect to GAIA. The iOS app does not open a WebRTC session directly with a model provider.

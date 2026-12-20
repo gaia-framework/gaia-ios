@@ -1,0 +1,174 @@
+import Foundation
+
+public extension GaiaClient {
+    var desk: DeskClient { DeskClient(api: self) }
+}
+
+public enum DeskDecision: String, Encodable, Sendable {
+    case approve, cancel
+}
+
+public enum DeskError: Error, Equatable {
+    case invalidInput, staleReview, unavailable
+}
+
+/// Human-session operations only. A response to an uncertain submission must be checked by id.
+public struct DeskClient: Sendable {
+    private let api: GaiaClient
+    private let verify: @Sendable () throws -> Void
+
+    fileprivate init(api: GaiaClient) {
+        self.api = api
+        verify = api.cancellationCheck()
+    }
+
+    public func snapshot() async throws -> DeskSnapshot {
+        try await request(.listDesk)
+    }
+
+    public func search(_ source: DeskSource, provider: DeskProvider, account: String, query: String) async throws -> DeskSearchResult {
+        struct Search: Encodable {
+            let source: DeskSource
+            let provider: DeskProvider
+            let providerAccountId: String
+            let query: String
+        }
+        try verify()
+        guard provider != .local, !account.isEmpty else { throw DeskError.invalidInput }
+        let payload = Search(source: source, provider: provider, providerAccountId: account, query: query)
+        return try await request(.searchDesk, body: api.encode(payload))
+    }
+
+    public func prepare(_ input: DeskInput) async throws -> DeskItem {
+        try verify()
+        guard input.canPrepare else { throw DeskError.invalidInput }
+        let item: DeskItem = try await request(.prepareDesk, body: api.encode(input))
+        guard item.input.kind == input.kind, item.input.provider == input.provider,
+              item.input.providerAccountId == input.providerAccountId, item.input.attachmentId == input.attachmentId,
+              item.input.resourceId == input.resourceId, item.input.version == input.version,
+              input.id == nil || (item.id == input.id && item.revision > (input.revision ?? 0))
+        else { throw NetworkError.invalidResponse }
+        return item
+    }
+
+    public func item(_ id: String) async throws -> DeskItem {
+        guard UUID(uuidString: id) != nil else { throw NetworkError.invalidURL }
+        let item: DeskItem = try await request(.getDeskItem(id: id))
+        guard item.id == id else { throw NetworkError.invalidResponse }
+        return item
+    }
+
+    /// The user must have viewed this exact item. A second client may have changed it meanwhile.
+    public func decide(_ decision: DeskDecision, reviewed: DeskItem) async throws -> DeskItem {
+        struct Choice: Encodable {
+            let decision: DeskDecision
+            let revision: Int
+            let digest: String
+            let reviewVersion = 1
+        }
+        guard reviewed.status == "pending", reviewed.revision > 0, !reviewed.digest.isEmpty,
+              decision == .cancel || reviewed.reviewable(at: Date()) else { throw DeskError.unavailable }
+        if decision == .approve, let id = reviewed.input.attachmentId {
+            let document = try await item(id)
+            guard reviewed.includesAttachment(document) else { throw DeskError.staleReview }
+        }
+        let current = try await item(reviewed.id)
+        try Task.checkCancellation()
+        try verify()
+        guard current == reviewed, decision == .cancel || current.reviewable(at: Date()) else {
+            throw DeskError.staleReview
+        }
+        let choice = Choice(decision: decision, revision: reviewed.revision, digest: reviewed.digest)
+        let response: DeskItem = try await request(.decideDesk(id: reviewed.id), body: api.encode(choice))
+        guard response.id == reviewed.id else { throw NetworkError.invalidResponse }
+        return response
+    }
+
+    public func download(_ item: DeskItem) async throws -> Data {
+        try verify()
+        guard item.downloadable else { throw DeskError.unavailable }
+        guard UUID(uuidString: item.id) != nil else { throw NetworkError.invalidURL }
+        let (bytes, _) = try await api.perform(.downloadDeskDocument(id: item.id))
+        try verify()
+        guard !bytes.isEmpty else { throw NetworkError.noData }
+        return bytes
+    }
+
+    public func mailBriefings() async throws -> [MailBriefing] {
+        struct Response: Decodable { let items: [MailBriefing] }
+        let response: Response = try await request(.listMailBriefings)
+        return response.items
+    }
+
+    /// Start one private count-only check for an explicitly chosen mailbox after owner confirmation.
+    public func scheduleMailBriefing(provider: DeskProvider, account: String, timeZone: String,
+                                     localTime: String, lookbackHours: Int, weekdaysOnly: Bool) async throws -> MailBriefing {
+        struct Schedule: Encodable {
+            let provider: DeskProvider
+            let providerAccountId, timeZone, localTime: String
+            let lookbackHours: Int
+            let weekdaysOnly: Bool
+        }
+        guard provider != .local, !account.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              [12, 24].contains(lookbackHours), InsightTimeZone.resolve(timeZone) != nil,
+              localTime.utf8.count == 5,
+              localTime.range(of: #"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"#, options: .regularExpression) != nil
+        else { throw DeskError.invalidInput }
+        let payload = Schedule(provider: provider, providerAccountId: account, timeZone: timeZone,
+                               localTime: localTime, lookbackHours: lookbackHours, weekdaysOnly: weekdaysOnly)
+        let result: MailBriefing = try await request(.scheduleMailBriefing, body: api.encode(payload))
+        guard result.provider == provider, result.providerAccountId == account, result.timeZone == timeZone,
+              result.localTime == localTime, result.lookbackHours == lookbackHours, result.weekdaysOnly == weekdaysOnly
+        else { throw NetworkError.invalidResponse }
+        return result
+    }
+
+    public func cancelMailBriefing(_ item: MailBriefing) async throws {
+        struct Response: Decodable { let cancelled: Bool }
+        guard UUID(uuidString: item.id) != nil else { throw DeskError.invalidInput }
+        let result: Response = try await request(.cancelMailBriefing(id: item.id))
+        guard result.cancelled else { throw NetworkError.invalidResponse }
+    }
+
+    /// Personal Insights follow-ups are chosen by the owner from a read-enabled mailbox.
+    public func mailFollowUps() async throws -> [MailFollowUp] {
+        struct Response: Decodable { let items: [MailFollowUp] }
+        let response: Response = try await request(.listMailFollowUps)
+        return response.items
+    }
+
+    public func followUp(on sent: DeskEntry, provider: DeskProvider, account: String,
+                         due: Date, timeZone: String) async throws -> MailFollowUp {
+        struct Payload: Encodable {
+            let provider: DeskProvider
+            let providerAccountId, messageId, version, expectedEmail, dueAt, timeZone: String
+        }
+        guard sent.canTrackReply, let address = sent.followUpEmail, let version = sent.version,
+              provider != .local, !account.isEmpty, InsightTimeZone.resolve(timeZone) != nil,
+              due.timeIntervalSinceNow <= 90 * 86_400, due > Date()
+        else { throw DeskError.invalidInput }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let body = Payload(provider: provider, providerAccountId: account, messageId: sent.id, version: version,
+                           expectedEmail: address, dueAt: formatter.string(from: due), timeZone: timeZone)
+        let result: MailFollowUp = try await request(.followMail, body: api.encode(body))
+        guard result.provider == provider, result.providerAccountId == account,
+              result.messageId == sent.id, result.expectedEmail == address else { throw NetworkError.invalidResponse }
+        return result
+    }
+
+    public func cancelMailFollowUp(_ item: MailFollowUp) async throws {
+        struct Response: Decodable { let cancelled: Bool }
+        guard UUID(uuidString: item.id) != nil else { throw DeskError.invalidInput }
+        let result: Response = try await request(.cancelMailFollowUp(id: item.id))
+        guard result.cancelled else { throw NetworkError.invalidResponse }
+    }
+
+    private func request<T: Decodable>(_ operation: GaiaOperation, body: Data? = nil) async throws -> T {
+        try verify()
+        guard operation.access == .bearer else { throw NetworkError.missingBearerToken }
+        let (data, _) = try await api.perform(operation, body: body)
+        try verify()
+        return try api.decode(T.self, from: data)
+    }
+}

@@ -95,7 +95,7 @@ enum ChatContentVisibility {
             case "reasoning_text": return reasoning && hasText(item)
             case "tool_invocation":
                 return item.functionName != "submit_tool_approval_decision"
-                    && (tools || (message.isPending && generationProgress(item) != nil) || !ImageResultProjection.images(item).isEmpty
+                    && (tools || (!message.isUser && message.isAssistantRole && item.isCompletedAnswer) || (message.isPending && generationProgress(item) != nil) || !ImageResultProjection.images(item).isEmpty
                         || !VideoResultProjection.videos(item).isEmpty || (audio && !MusicResultProjection.tracks(item).isEmpty)
                         || item.hasPendingToolApproval)
             case "image": return SavedImageReference(item) != nil

@@ -232,6 +232,8 @@ struct ChatRow: View {
     var collapseVoiceTaskResult = true
     var parentActivity: AnyView? = nil
     var highlightInstruction = false
+    var answers: MessageAnswers? = nil
+    var answerContext: AnswerContext? = nil
     
     let gridSpacing: CGFloat = 2
     let imagePadding: CGFloat = 1 // Padding between images
@@ -247,6 +249,7 @@ struct ChatRow: View {
         let id: String
         let item: MessageContentItem
         let index: Int
+        let answerOverflow: Bool
     }
 
     private var userBubbleColor: Color {
@@ -273,11 +276,16 @@ struct ChatRow: View {
     }
 
     private var renderableContentEntries: [RenderableContentEntry] {
-        Array(renderableContentItems.enumerated()).map { index, item in
-            RenderableContentEntry(
+        let overflow = (answers ?? MessageAnswers(message)).firstOverflow
+        var ordinal = 0
+        return renderableContentItems.enumerated().compactMap { index, item in
+            if item.isCompletedAnswer { ordinal += 1 }
+            if let overflow, item.isCompletedAnswer && ordinal > overflow { return nil }
+            return RenderableContentEntry(
                 id: stableContentKey(for: item, fallbackIndex: index),
                 item: item,
-                index: index
+                index: index,
+                answerOverflow: item.isCompletedAnswer && ordinal == overflow
             )
         }
     }
@@ -425,7 +433,7 @@ struct ChatRow: View {
                     Label("Task result", systemImage: "checklist").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 }
                 ForEach(renderableContentEntries) { entry in
-                    contentView(for: entry.item, index: entry.index)
+                    contentView(for: entry.item, index: entry.index, answerOverflow: entry.answerOverflow)
                         .frame(maxWidth: 680, alignment: .leading)
                 }
 
@@ -512,7 +520,7 @@ struct ChatRow: View {
     }
 
     @ViewBuilder
-    private func contentView(for item: MessageContentItem, index: Int) -> some View {
+    private func contentView(for item: MessageContentItem, index: Int, answerOverflow: Bool) -> some View {
         switch item.type {
         case "intermediate_text":
             intermediateMessageView(text: item.text ?? "")
@@ -522,6 +530,8 @@ struct ChatRow: View {
                 key: item.contentItemId ?? "reasoning-\(index)",
                 labelSuffix: reasoningBlockCount > 1 ? " \(reasoningOrdinal(for: index))" : nil
             )
+        case "tool_invocation" where item.isCompletedAnswer && message.isAssistantRole && !message.isUser && !message.isVoiceMessage:
+            answerView(for: item, overflow: answerOverflow)
         case "tool_invocation":
             VStack(alignment: .leading, spacing: 8) {
                 if settingsManager.showToolInvocations || item.hasPendingToolApproval {
@@ -764,6 +774,33 @@ struct ChatRow: View {
         private func cleanDownload() {
             if let downloadedFile { MediaPlaybackFiles.remove(downloadedFile) }
             downloadedFile = nil
+        }
+    }
+
+    @ViewBuilder
+    private func answerView(for item: MessageContentItem, overflow: Bool) -> some View {
+        let projection = answers ?? MessageAnswers(message)
+        let id = item.toolInvocationId ?? ""
+        if overflow {
+            Label("More interactive content was omitted. Ask for the remaining sections in another reply.",
+                  systemImage: "square.stack.3d.up").font(.footnote).foregroundStyle(.secondary)
+                .accessibilityIdentifier("answer.overflow")
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                if let entry = projection.entries[id] {
+                    AnswerSurface(entry: entry, context: answerContext)
+                        .id(answerContext?.authority)
+                        .id(entry.anchor)
+                } else if !projection.appended.contains(id) {
+                    Label("This interactive answer is unavailable.", systemImage: "exclamationmark.circle")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                if settingsManager.showToolInvocations {
+                    DisclosureGroup("Tool details") {
+                        ToolInvocationContentView(item: item, onApprovalDecision: realtimeToolApprovalDecisionAction)
+                    }.font(.footnote)
+                }
+            }
         }
     }
 

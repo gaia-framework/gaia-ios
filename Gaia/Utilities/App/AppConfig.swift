@@ -10,6 +10,12 @@ struct AppConfig {
         ServerProfile.current?.api.lastPathComponent ?? ""
     }
 
+    /// The same issuer may authorize multiple GAIA deployments.
+    static var answerScope: String? {
+        guard let account = accountStoragePrefix, let api = ServerProfile.current?.api.absoluteString else { return nil }
+        return account + Data(SHA256.hash(data: Data(api.utf8))).base64EncodedString() + "."
+    }
+
     /// A user-specific namespace for local work that can survive closing a chat.
     static var accountStoragePrefix: String? {
         guard let profile = ServerProfile.current,

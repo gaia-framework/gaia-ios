@@ -31,6 +31,7 @@ struct ChatView: View {
     }
 
     @StateObject var viewModel: ChatViewModel
+    @State private var answerHistory = AnswerHistory()
     @StateObject private var subagentActivity: SubagentActivityModel
     private struct ChatDesktop: Identifiable, Equatable {
         let id, parent: String
@@ -819,6 +820,7 @@ struct ChatView: View {
             }?.id
         }
         let visibleIds = Set(messages.dropFirst(startIndex).map(\.id))
+        let answers = answerHistory.index(messages.dropFirst(startIndex))
         let anchors = RunStatusAnchors(messages: viewModel.messages, runs: conversationRuns.runs) { message in
             visibleIds.contains(message.id) && ChatContentVisibility.isVisible(message,
                 intermediate: settingsManager.showIntermediateMessages, reasoning: settingsManager.showReasoningText,
@@ -856,7 +858,7 @@ struct ChatView: View {
                             .foregroundStyle(.tint)
                             .accessibilityIdentifier("identity.source." + message.id)
                     }
-                    chatRowView(for: message)
+                    chatRowView(for: message, answers: answers[message.id], proxy: proxy)
                         .environment(\.companionShowsProgress, workRowID == message.id)
                 }
                     .frame(maxWidth: .infinity)
@@ -1108,7 +1110,7 @@ struct ChatView: View {
     }
 
     @ViewBuilder
-    private func chatRowView(for message: ChatMessage) -> some View {
+    private func chatRowView(for message: ChatMessage, answers: MessageAnswers?, proxy: ScrollViewProxy) -> some View {
         let voiceName = settingsManager.selectedVoice
         let platform = settingsManager.selectedVoicePlatform
 
@@ -1156,7 +1158,16 @@ struct ChatView: View {
                 }
             },
             voiceService: services.voiceService,
-            parentActivity: subagentActivityView(for: message)
+            parentActivity: subagentActivityView(for: message),
+            answers: answers,
+            answerContext: answers == nil ? nil : viewModel.currentChatId.map { conversation in
+                AnswerContext(conversation: conversation, client: services.messageService, services: AnswerServices(services),
+                    insertDraft: { text in
+                        guard liveComposerInput == nil, !isShowingInlineVoiceCall else { return false }
+                        return viewModel.insertAnswerDraft(text, in: conversation)
+                    },
+                    jump: { proxy.scrollTo($0, anchor: .top) })
+            }
         )
         .id(message.id)
     }

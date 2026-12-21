@@ -255,13 +255,13 @@ public struct DeskInput: Codable, Equatable, Sendable {
         return history
     }
 
-    /// Changing the reply thread must never carry recipients from a different message.
+    /// Keep verification only for the newly selected sender. Never carry over other recipients.
     public mutating func setReplyRecipient(_ address: String?) {
         guard kind == .draft || kind == .send else { return }
         to = address.map { [$0] }
         cc = nil
         bcc = nil
-        recipientSources = nil
+        retainSelectedSources()
     }
 
     public mutating func clearProviderRecipients() {

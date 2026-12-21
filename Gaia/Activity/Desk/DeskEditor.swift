@@ -2,6 +2,18 @@ import GaiaSDK
 import SwiftUI
 
 extension DeskInput {
+    /// The server retains linked contacts on revisions, even after removing a thread and
+    /// re-entering an address. Send the same proofs so the returned preview matches exactly.
+    func restoringRevisionContacts(from original: DeskInput) -> DeskInput {
+        guard kind.isEmail, original.kind.isEmail, id != nil, id == original.id,
+              revision != nil, revision == original.revision, let sources = original.recipientSources,
+              original.provider == .local || matchesAccount(provider: original.provider, id: original.providerAccountId ?? "")
+        else { return self }
+        var updated = self
+        updated.retainSelectedSources(restoring: sources)
+        return updated
+    }
+
     /// Removing an original also removes fields copied from it. A reply subject or
     /// another account's contact must never silently become a new, unlinked item.
     mutating func removeDeskSource() {
@@ -68,6 +80,9 @@ struct DeskEditor: View {
     }
 
     private var account: DeskAccount? { model.account(for: draft) }
+    private var mailInput: Binding<DeskInput> {
+        Binding(get: { draft }, set: { draft = $0.restoringRevisionContacts(from: initial) })
+    }
     private var eligible: [DeskAccount] { model.accounts.filter { $0.allows(draft.kind) } }
     private var accountSelection: String {
         guard let id = draft.providerAccountId else { return "" }
@@ -303,7 +318,7 @@ struct DeskEditor: View {
                     }
                 }
             }
-            DeskMailFields(model: model, input: $draft, attachments: attachments, resolving: resolvingAttachment)
+            DeskMailFields(model: model, input: mailInput, attachments: attachments, resolving: resolvingAttachment)
         case .organize, .summary, .compare:
             if draft.provider == .local && draft.kind == .compare {
                 localComparison
@@ -515,7 +530,7 @@ struct DeskEditor: View {
                         draft.otherEmails = entry.otherEmails
                         draft.phone = entry.phone
                     }
-                    if source == .mail { draft.setReplyRecipient(entry.email) }
+                    if source == .mail { mailInput.wrappedValue.setReplyRecipient(entry.email) }
                 }
             }
         }

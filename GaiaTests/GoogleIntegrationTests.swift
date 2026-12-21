@@ -2443,6 +2443,37 @@ final class DeskEditorReviewTests: XCTestCase {
         XCTAssertFalse(contact.canPrepare)
     }
 
+    func testReenteringARecipientAfterRemovingAThreadRestoresOnlyThisRevisionsContact() throws {
+        let person = DeskEntry(id: "person", title: "Sam", detail: "", email: "Sam@example.test", version: "v1")
+        let proof = try XCTUnwrap(DeskRecipientSource(contact: person, provider: .google, accountID: "contacts"))
+        var original = DeskInput(kind: .draft, provider: .google, title: "Plan")
+        original.id = UUID().uuidString
+        original.revision = 3
+        original.providerAccountId = google.accountId
+        original.resourceId = "message"
+        original.version = "v2"
+        original.addRecipient(proof)
+
+        var edit = original
+        edit.removeDeskSource()
+        XCTAssertNil(edit.restoringRevisionContacts(from: original).recipientSources)
+        edit.cc = ["Sam@EXAMPLE.TEST"]
+        let restored = edit.restoringRevisionContacts(from: original)
+        XCTAssertEqual(restored.cc, [proof.email])
+        XCTAssertNil(restored.to)
+        XCTAssertEqual(restored.recipientSources, [proof])
+
+        var reselected = edit
+        let updated = try XCTUnwrap(DeskRecipientSource(contact: person, provider: .google, accountID: "other"))
+        reselected.addRecipient(updated)
+        XCTAssertEqual(reselected.restoringRevisionContacts(from: original).recipientSources, [updated])
+        edit.revision = 4
+        XCTAssertNil(edit.restoringRevisionContacts(from: original).recipientSources)
+        edit.revision = original.revision
+        edit.changeDeskAccount(to: outlook)
+        XCTAssertNil(edit.restoringRevisionContacts(from: original).recipientSources)
+    }
+
     func testChangingMailboxClearsThreadAndRecipientsButKeepsDraftBodyAndAttachment() {
         var reply = DeskInput(kind: .draft, provider: .google, title: "Thread subject")
         reply.providerAccountId = google.accountId

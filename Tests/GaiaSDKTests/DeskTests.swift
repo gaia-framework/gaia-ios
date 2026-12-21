@@ -772,6 +772,44 @@ final class DeskTests: XCTestCase {
         } catch DeskError.invalidInput {}
     }
 
+    func testReplyToSelectedContactMatchesTheExactRevisedPreview() throws {
+        let person = DeskEntry(id: "contact", title: "Sam", detail: "", email: "Sam@example.test", version: "v2")
+        let source = try XCTUnwrap(DeskRecipientSource(contact: person, provider: .google, accountID: "book"))
+        var request = DeskInput(kind: .draft, provider: .microsoft, title: "Re: Plan")
+        request.providerAccountId = "sender"
+        request.id = DeskTransport.id
+        request.revision = 1
+        request.to = ["other@example.test"]
+        request.bcc = [source.email]
+        request.recipientSources = [source]
+        request.resourceId = "message"
+        request.version = "v1"
+        request.setReplyRecipient("Sam@EXAMPLE.TEST")
+        XCTAssertEqual(request.to, [source.email])
+        XCTAssertNil(request.bcc)
+        XCTAssertEqual(request.recipientSources, [source])
+        XCTAssertTrue(request.canPrepare)
+
+        var prepared = request
+        prepared.id = nil
+        prepared.revision = nil
+        prepared.to = [source.email]
+        prepared.recipientSources = [source]
+        func matches(_ input: DeskInput) throws -> Bool {
+            let data = try DeskTransport.payload(revision: 2, input: input)
+            return try JSONDecoder().decode(DeskItem.self, from: data).matchesPreparation(request)
+        }
+        XCTAssertTrue(try matches(prepared))
+        prepared.recipientSources = [try XCTUnwrap(DeskRecipientSource(contact: person, provider: .google, accountID: "another"))]
+        XCTAssertFalse(try matches(prepared))
+        prepared.recipientSources = nil
+        XCTAssertFalse(try matches(prepared))
+
+        request.setReplyRecipient("sam@example.test")
+        XCTAssertNil(request.recipientSources)
+        XCTAssertEqual(request.to, ["sam@example.test"])
+    }
+
     func testNewReplyOrMailboxCannotInheritRecipientsFromAnotherThread() throws {
         let selected = DeskEntry(id: "person", title: "Sam", detail: "", email: "work@example.test", version: "2")
         let proof = try XCTUnwrap(DeskRecipientSource(contact: selected, provider: .google, accountID: "sender"))

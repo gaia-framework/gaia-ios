@@ -12,6 +12,7 @@ struct ChatMessageActions: View {
     var onStopReadAloud: (() -> Void)?
     var onChooseReadAloudVoice: (() -> Void)? = nil
     var onVoiceHistory: ((String) -> Void)?
+    var inspectRun: (() -> Void)? = nil
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     var sourceCount: Int = 0
     var onViewSources: (() -> Void)? = nil
@@ -76,6 +77,10 @@ struct ChatMessageActions: View {
                         .accessibilityIdentifier("chat.message.audio")
                     }
                     Menu {
+                        if let inspectRun {
+                            Button("Inspect run", systemImage: "chart.bar.xaxis", action: inspectRun)
+                                .accessibilityIdentifier("chat.message.inspect")
+                        }
                         if let onViewSources {
                             Button("View sources", systemImage: "link", action: onViewSources)
                         }

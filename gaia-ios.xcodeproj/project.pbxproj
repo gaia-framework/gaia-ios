@@ -281,9 +281,13 @@
 		AA76601550634E0AA038BEE5 /* SubagentActivityModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BA6B56978554DAC91F85655 /* SubagentActivityModel.swift */; };
 		2D752B11B53D40A9B1E8F18C /* SubagentViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADB9E850DB7B4826A047B153 /* SubagentViews.swift */; };
 		4DA876C3D0FA4A26B6EBDBCA /* SubagentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19C68EDC2DD04E44953220CE /* SubagentTests.swift */; };
+		1CC0FFEE0000000000000042 /* RunInspectorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CC0FFEE0000000000000041 /* RunInspectorTests.swift */; };
 		A71021000000000000000003 /* RunStatusPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A71021000000000000000002 /* RunStatusPresentation.swift */; };
 		A71021000000000000000005 /* ConversationRunsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A71021000000000000000004 /* ConversationRunsViewModel.swift */; };
 		A71021000000000000000007 /* RunStatusRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A71021000000000000000006 /* RunStatusRow.swift */; };
+		1CC0FFEE0000000000000012 /* RunExperience.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CC0FFEE0000000000000011 /* RunExperience.swift */; };
+		1CC0FFEE0000000000000022 /* RunInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CC0FFEE0000000000000021 /* RunInspector.swift */; };
+		1CC0FFEE0000000000000032 /* RunInspectorDetails.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CC0FFEE0000000000000031 /* RunInspectorDetails.swift */; };
 		A71021000000000000000009 /* RunStatusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A71021000000000000000008 /* RunStatusTests.swift */; };
 		AC230ADD0000000000000086 /* WorkflowCanvasTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC230AEE0000000000000086 /* WorkflowCanvasTests.swift */; };
 		8BF1799422A749FA8D2333CD /* SubagentWorkerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85529A6884D64DC28A9D2574 /* SubagentWorkerView.swift */; };
@@ -622,9 +626,13 @@
 		6BA6B56978554DAC91F85655 /* SubagentActivityModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubagentActivityModel.swift; sourceTree = "<group>"; };
 		ADB9E850DB7B4826A047B153 /* SubagentViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubagentViews.swift; sourceTree = "<group>"; };
 		19C68EDC2DD04E44953220CE /* SubagentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubagentTests.swift; sourceTree = "<group>"; };
+		1CC0FFEE0000000000000041 /* RunInspectorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunInspectorTests.swift; sourceTree = "<group>"; };
 		A71021000000000000000002 /* RunStatusPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunStatusPresentation.swift; sourceTree = "<group>"; };
 		A71021000000000000000004 /* ConversationRunsViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationRunsViewModel.swift; sourceTree = "<group>"; };
 		A71021000000000000000006 /* RunStatusRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunStatusRow.swift; sourceTree = "<group>"; };
+		1CC0FFEE0000000000000011 /* RunExperience.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunExperience.swift; sourceTree = "<group>"; };
+		1CC0FFEE0000000000000021 /* RunInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunInspector.swift; sourceTree = "<group>"; };
+		1CC0FFEE0000000000000031 /* RunInspectorDetails.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunInspectorDetails.swift; sourceTree = "<group>"; };
 		A71021000000000000000008 /* RunStatusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunStatusTests.swift; sourceTree = "<group>"; };
 		AC230AEE0000000000000086 /* WorkflowCanvasTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkflowCanvasTests.swift; sourceTree = "<group>"; };
 		85529A6884D64DC28A9D2574 /* SubagentWorkerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubagentWorkerView.swift; sourceTree = "<group>"; };
@@ -822,6 +830,7 @@
 				ED7200042F50000100000002 /* SavedGIFTests.swift */,
 				6E2609260000000000000004 /* SpeechAudioTests.swift */,
 				19C68EDC2DD04E44953220CE /* SubagentTests.swift */,
+				1CC0FFEE0000000000000041 /* RunInspectorTests.swift */,
 				2C925102C40843F4AF03176C /* GoogleIntegrationTests.swift */,
 				BCDDB6AFDFBC57F5A04DABF9 /* MCPManagementTests.swift */,
 				A70907000000000000000002 /* ToolStatusTests.swift */,
@@ -1331,6 +1340,9 @@
 				85529A6884D64DC28A9D2574 /* SubagentWorkerView.swift */,
 				58FA251B2D3A42BF815D35C3 /* SubagentFollowUpSheet.swift */,
 				A71021000000000000000006 /* RunStatusRow.swift */,
+				1CC0FFEE0000000000000011 /* RunExperience.swift */,
+				1CC0FFEE0000000000000021 /* RunInspector.swift */,
+				1CC0FFEE0000000000000031 /* RunInspectorDetails.swift */,
 				5B6000022F60000100000002 /* ChatScrollToBottomButton.swift */,
 				5AA4501B2C36412300595A2F /* CustomImageProvider.swift */,
 				5B3000012F10000100000001 /* ExpandedComposerSheet.swift */,
@@ -1772,6 +1784,9 @@
 				8BF1799422A749FA8D2333CD /* SubagentWorkerView.swift in Sources */,
 				14AA09B518834436971B6ED2 /* SubagentFollowUpSheet.swift in Sources */,
 				A71021000000000000000007 /* RunStatusRow.swift in Sources */,
+				1CC0FFEE0000000000000012 /* RunExperience.swift in Sources */,
+				1CC0FFEE0000000000000022 /* RunInspector.swift in Sources */,
+				1CC0FFEE0000000000000032 /* RunInspectorDetails.swift in Sources */,
 				5B6000032F60000100000003 /* InitialBottomScrollCorrector.swift in Sources */,
 				5A638F422D7E68E500DEC253 /* GrowingTextView.swift in Sources */,
 				5A75EA132C5352B100C25442 /* ChatSettingsViewModel.swift in Sources */,
@@ -1876,6 +1891,7 @@
 				ED7100042F50000100000002 /* SavedGIFTests.swift in Sources */,
 				6E2609260000000000000003 /* SpeechAudioTests.swift in Sources */,
 				4DA876C3D0FA4A26B6EBDBCA /* SubagentTests.swift in Sources */,
+				1CC0FFEE0000000000000042 /* RunInspectorTests.swift in Sources */,
 				E8424AF645C9440AA9C2F527 /* GoogleIntegrationTests.swift in Sources */,
 				880A37FF6BF7581ABF08FF6B /* MCPManagementTests.swift in Sources */,
 				A70907000000000000000001 /* ToolStatusTests.swift in Sources */,

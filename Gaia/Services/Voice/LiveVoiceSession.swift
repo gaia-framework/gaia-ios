@@ -168,6 +168,9 @@ extension LiveVoiceState {
         subagents.reset()
         state = LiveVoiceState(connection: .connecting, textContext: requested.model.capabilities.textContext)
         startedAt = DispatchTime.now().uptimeNanoseconds
+        Task(priority: .utility) { [reporter = services.runsService.experienceReporter] in
+            _ = await reporter.discover()
+        }
         startTask = Task {
             do {
                 guard requested.model.isLive, requested.model.compatible, requested.model.availability.configured,
@@ -415,7 +418,19 @@ extension LiveVoiceState {
             beginReadModels(expected)
             return
         }
-        let activeAudio = LiveVoiceAudio()
+        let reporter = services.runsService.experienceReporter
+        // RTC does not expose the local enqueue timestamp. Measure only native PCM playout.
+        let activeAudio: LiveVoiceAudio
+        if let scope = reporter.sample() {
+            activeAudio = LiveVoiceAudio { [weak self] start, finish in
+                Task { @MainActor in
+                    guard let self, self.current(expected, epoch), !self.state.outputMuted else { return }
+                    reporter.record(.voicePlayback, since: start, scope: scope, now: finish)
+                }
+            }
+        } else {
+            activeAudio = LiveVoiceAudio()
+        }
         audio = activeAudio
         let stream = try await activeAudio.start(muted: state.muted) { [weak self] error in
             Task { @MainActor in

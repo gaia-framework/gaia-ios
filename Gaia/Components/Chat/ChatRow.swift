@@ -228,6 +228,8 @@ struct ChatRow: View {
     var stopReadAloud: (() -> Void)? = nil
     var chooseReadAloudVoice: (() -> Void)? = nil
     var onVoiceHistory: ((String) -> Void)? = nil
+    var inspectRun: (() -> Void)? = nil
+    var runExperience: RunExperience? = nil
     var voiceService: VoiceService? = nil
     var collapseVoiceTaskResult = true
     var parentActivity: AnyView? = nil
@@ -434,6 +436,9 @@ struct ChatRow: View {
                 }
                 ForEach(renderableContentEntries) { entry in
                     contentView(for: entry.item, index: entry.index, answerOverflow: entry.answerOverflow)
+                        .modifier(VisibleRunObservation(experience: runExperience, run: message.runId,
+                            stage: entry.item.type == "text" && !(entry.item.text?.isEmpty ?? true)
+                                ? .firstText : .firstActivity))
                         .frame(maxWidth: 680, alignment: .leading)
                 }
 
@@ -483,6 +488,8 @@ struct ChatRow: View {
                         onApprove: approveAction,
                         onReject: rejectAction
                     )
+                    .modifier(VisibleRunObservation(experience: runExperience, run: message.runId,
+                                                    stage: .approvalVisible, approval: pendingApproval.approvalRequestId))
                     .frame(maxWidth: 680, alignment: .leading)
                 } else if message.isPending && !companionShowsProgress && !message.isRunCancelled && !message.isRealtime && !hasVisibleMessageContent {
                     HStack(spacing: 8) {
@@ -505,14 +512,14 @@ struct ChatRow: View {
                     .padding(.bottom, 4)
             }
             let sourceCount = message.webSources?.viewableEntries.count ?? 0
-            if hasVisibleAssistantText || message.voiceSessionId != nil || sourceCount > 0 {
+            if hasVisibleAssistantText || message.voiceSessionId != nil || sourceCount > 0 || (inspectRun != nil && !message.isPending) {
                 ChatMessageActions(message: message, voice: voiceService, media: imageService,
                     playbackAllowed: audioPlaybackAllowed && !message.isPending && !message.isIncomplete,
                     readAloudIsPlaying: readAloudIsPlaying, readAloudIsPreparing: readAloudIsPreparing,
                     onReadAloud: { readAloudAction(message.message, voiceName, platform) },
                     onStopReadAloud: stopReadAloud,
                     onChooseReadAloudVoice: chooseReadAloudVoice,
-                    onVoiceHistory: onVoiceHistory,
+                    onVoiceHistory: onVoiceHistory, inspectRun: inspectRun,
                     sourceCount: sourceCount, onViewSources: sourceCount > 0 && !message.isPending ? { isShowingSources = true } : nil)
                     .padding(.leading, 10)
             }

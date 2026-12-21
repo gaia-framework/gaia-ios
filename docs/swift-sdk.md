@@ -147,6 +147,30 @@ swift test
 bash scripts/test-swift-sdk-consumer.sh
 ```
 
+## Run inspection and client measurements
+
+The app checks the signed-in server’s `GET /runs/experience/config` once per session. When `inspectionEnabled` is true, **Inspect run** opens a snapshot on demand. On iPhone, scroll from the summary through the timeline and expand the sections you need. Wider windows put the summary and child runs beside the timeline. Use **Refresh** for newer data. For failed and cancelled runs without replies, open the chart beside the triggering message with run statuses enabled. Older deployments without discovery continue to support ordinary chat.
+
+```swift
+let settings = try await gaia.runs.getExperienceConfiguration()
+if settings.inspectionEnabled {
+    let run = try await gaia.runs.getRunInspection(runID)
+    if let tokens = run.usage.outputTokens {
+        print(tokens)
+    }
+}
+```
+
+The snapshot distinguishes missing counts from zero, direct usage from whole-task totals and estimated from reported costs. Approval wait counts overlapping recorded intervals once. It is omitted if timestamps are incomplete or the timeline is limited. Parallel operation times can overlap. Subagents open their own snapshots. Use **Context and identifiers** to copy the run ID and available trace information for troubleshooting. Treat copied identifiers and log queries as private.
+
+When a terminal run has `feedbackEnabled`, call `submitRunFeedback(_:feedback:)` only after the user chooses a rating. Negative feedback supports predefined reasons. The app only updates the displayed rating after acknowledgment. **Export evaluation sample** calls `getEvaluationSample(_:)` and encodes the typed result as JSON. The server replaces custom tool names with aliases and excludes prompts, message content, tool arguments, tool results and identifiers. Review files before sharing them.
+
+Client timing is independent of inspection. A missing configuration, a failed discovery or a zero `sampleRate` leaves reporting off. For sampled foreground runs, the app uses local uptime for intervals from run submission to first visible assistant activity, first text and the visible final response. It measures approval arrival to display, a decision to confirmed recovery, and reconnect start to recovered state. Native PCM voice playback measures first buffer admission to the completion callback for the first non-silent buffer. RTC lacks a matching enqueue timestamp and is omitted.
+
+The app sends up to 24 stage and duration pairs with the platform `ios` to `POST /runs/experience`. It does not attach message content, identifiers or audio. Measurements are best effort. Batches stay in memory, drop on failure, and clear on session changes. SDK clients can call `reportExperience(_:)` under the same sampling policy.
+
+Run `swift test --filter RunInspectionTests` for SDK coverage and `GaiaTests/RunInspectorTests` for timing, run anchoring, incomplete histories and sampling checks.
+
 ## Activity and delegated work
 
 Open **More → Activity** on a server with delegation enabled. **Now** groups decisions and work in progress. **Monitoring** shows standing checks and **History** shows previous outcomes. Pull to refresh after reconnecting. A partial response identifies unavailable sources. Empty results from an unavailable source cannot establish completion.

@@ -122,6 +122,7 @@ enum ChatContentVisibility {
 struct RunStatusAnchors {
     let rows: [String: RunDTO]
     let unanchored: [RunDTO]
+    let withoutReply: [String: [RunDTO]]
 
     init(messages: [ChatMessage], runs: [RunDTO], visible: (ChatMessage) -> Bool) {
         let byRun = Dictionary(runs.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
@@ -138,6 +139,13 @@ struct RunStatusAnchors {
             guard let run = run(for: message), !voiceRuns.contains(run.id), anchored.insert(run.id).inserted else { continue }
             rows[message.id] = run
         }
+        var missing: [String: [RunDTO]] = [:]
+        for run in runs where run.status == .cancelled || run.status == .failed {
+            guard let trigger = run.triggerMessageId,
+                  !anchored.contains(run.id), !voiceRuns.contains(run.id) else { continue }
+            missing[trigger, default: []].append(run)
+        }
+        self.withoutReply = missing
         self.rows = rows
         self.unanchored = runs.filter { $0.isActive && !anchored.contains($0.id) && !voiceRuns.contains($0.id) }
     }

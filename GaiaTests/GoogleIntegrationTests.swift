@@ -1875,6 +1875,32 @@ final class MicrosoftIntegrationTests: XCTestCase {
 @MainActor
 final class IntegrationAccountOperationTests: ConfiguredServerTestCase {
     #if canImport(UIKit)
+    func testDeskPublishesPrivateSnapshotAndMicrosoftWhileGoogleIsPending() async throws {
+        let fixture = IntegrationMutationRaceFixture(provider: "google")
+        fixture.holdGoogleRead = true
+        IntegrationMutationURLProtocol.fixture = fixture
+        defer { IntegrationMutationURLProtocol.fixture = nil }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [IntegrationMutationURLProtocol.self]
+        let client = GaiaClient(endpoint: try XCTUnwrap(URL(string: "https://example.invalid/api/v1")),
+                                session: URLSession(configuration: configuration)) { _ in "fixture" }
+        let model = DeskModel(client: client)
+        let refresh = Task { await model.load() }
+        for _ in 0..<1000 {
+            if fixture.heldGoogle != nil, model.snapshot != nil, !model.accounts.isEmpty { break }
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertNotNil(fixture.heldGoogle)
+        XCTAssertNotNil(model.snapshot)
+        XCTAssertTrue(model.loading)
+        XCTAssertEqual(model.accounts.map(\.provider), [.microsoft])
+        fixture.heldGoogle?.respond([:], status: 503)
+        await refresh.value
+        XCTAssertTrue(model.partial)
+        XCTAssertFalse(model.loading)
+        XCTAssertEqual(model.accounts.map(\.provider), [.microsoft])
+    }
+
     @MainActor
     func testSlowGoogleAccountsCannotBlockMicrosoft() async throws {
         let fixture = IntegrationMutationRaceFixture(provider: "google")
@@ -2076,10 +2102,17 @@ final class IntegrationAccountOperationTests: ConfiguredServerTestCase {
                 transport.respond(["integrations": providers.map { ["provider": $0, "enabled": true] as [String: Any] }])
             case "/api/v1/integrations/connected":
                 transport.respond(["integrations": [["provider": provider, "providerAccountId": "a"]]])
+            case "/api/v1/integrations/desk":
+                transport.respond(["items": [], "contacts": []])
             case "/api/v1/integrations/google/accounts" where holdGoogleRead:
                 heldGoogle = transport
             case "/api/v1/integrations/microsoft/accounts" where holdGoogleRead:
-                transport.respond(["accounts": [], "defaults": [:]])
+                let mailbox: [String: Any] = [
+                    "provider": "microsoft", "providerAccountId": "b", "providerAccountUsername": "b@example.test",
+                    "grantedCapabilities": ["outlook.read"], "enabledCapabilities": ["outlook.read"],
+                    "reconnectRequired": false, "isDefaultFor": [],
+                ]
+                transport.respond(["accounts": [mailbox], "defaults": [:]])
             case "/api/v1/integrations/\(provider)/accounts":
                 if failAccountReads {
                     transport.respond([:], status: 503)

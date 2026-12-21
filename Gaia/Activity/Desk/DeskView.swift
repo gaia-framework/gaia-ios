@@ -85,10 +85,11 @@ struct DeskView: View {
             }
             .task(id: phase) {
                 guard phase == .active else { return }
-                await model.load()
-                if model.snapshot != nil, let initial {
+                if let initial {
                     selected = initial
                     self.initial = nil
+                } else {
+                    await model.load()
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .gaiaSessionEnding)) { _ in close() }

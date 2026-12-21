@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public extension GaiaClient {
@@ -103,12 +104,20 @@ public struct DeskClient: Sendable {
 
     public func download(_ item: DeskItem) async throws -> Data {
         try verify()
-        guard item.downloadable else { throw DeskError.unavailable }
+        guard item.downloadable, let proof = item.attachmentProof else { throw DeskError.unavailable }
         guard UUID(uuidString: item.id) != nil else { throw NetworkError.invalidURL }
-        let (bytes, _) = try await api.perform(.downloadDeskDocument(id: item.id))
+        let (bytes, _) = try await api.stream(.downloadDeskDocument(id: item.id))
+        defer { bytes.task.cancel() }
+        var data = Data(capacity: proof.length)
+        for try await byte in bytes {
+            guard data.count < proof.length else { throw NetworkError.invalidResponse }
+            data.append(byte)
+        }
+        try Task.checkCancellation()
         try verify()
-        guard !bytes.isEmpty else { throw NetworkError.noData }
-        return bytes
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        guard data.count == proof.length, digest == proof.sha256 else { throw NetworkError.invalidResponse }
+        return data
     }
 
     public func mailBriefings() async throws -> [MailBriefing] {

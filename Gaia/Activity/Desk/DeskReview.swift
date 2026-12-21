@@ -33,6 +33,10 @@ struct DeskReview: View {
         .navigationBarTitleDisplayMode(.inline)
         .privacySensitive()
         .refreshable { await refresh() }
+        .task(id: phase) {
+            // A direct voice or chat link can open before the Desk list has loaded.
+            if phase == .active, model.snapshot == nil { await model.load() }
+        }
         .task(id: Refresh(phase: phase, id: itemID)) {
             if phase == .active {
                 await refresh()
@@ -123,6 +127,8 @@ struct DeskReview: View {
                     input.revision = reviewed.revision
                     editor = DeskEditorRoute(input: input)
                 }
+            } else if !available && model.loading {
+                ProgressView("Checking connected accounts…")
             } else {
                 Text("The review is incomplete, expired or missing access. Refresh or prepare a new request.")
                     .foregroundStyle(.secondary)

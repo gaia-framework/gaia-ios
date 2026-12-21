@@ -160,7 +160,7 @@ For a controlled test, set `GAIA_DESK_BRIEFING_FIXTURE=1` alongside `GAIA_DESK_U
 
 Selected contact addresses carry the contact ID, originating account and version in `recipientSources`. Changing a contact invalidates the previous review. Device picker addresses stay separate and do not grant access to the device address book. When changing a reply thread, use `setReplyRecipient` to clear old addresses and their proofs, including Cc and Bcc. The editor requires each email address to appear only once across the three fields.
 
-Use **Compare two files** with two saved personal documents or two single-tab Google Docs for a text comparison. Word export creates a new file.
+Use **Compare two files** with two saved personal documents or two single-tab Google Docs for a text comparison. Word export creates a new file. The Swift SDK bounds downloads to the reviewed size and verifies the SHA-256 digest before offering the file to the system picker. If the bytes differ, open the latest review and check the original document.
 
 ### Desk handoffs
 

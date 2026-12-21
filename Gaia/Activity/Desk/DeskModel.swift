@@ -238,22 +238,38 @@ final class DeskModel: ObservableObject {
         let token = UUID()
         request = token
         loading = true
+        partial = false
         defer { if request == token { loading = false } }
         do {
-            async let google = try? client.integrations.googleAccounts()
-            async let microsoft = try? client.integrations.microsoftAccounts()
+            async let google: Void = loadAccounts(.google, token: token)
+            async let microsoft: Void = loadAccounts(.microsoft, token: token)
             let response = try await api.snapshot()
             guard current, request == token, !Task.isCancelled else { return }
             snapshot = response
             error = nil
-            let (first, second) = await (google, microsoft)
-            guard current, request == token, !Task.isCancelled else { return }
-            partial = first == nil || second == nil
-            accounts = (first.map(Self.googleAccounts) ?? []) + (second.map(Self.microsoftAccounts) ?? [])
+            _ = await (google, microsoft)
         } catch {
             guard request == token, !Task.isCancelled else { return }
             clear()
             self.error = "Desk couldn’t be loaded. Check your connection and that your server supports Desk."
         }
+    }
+
+    /// Publish each provider independently so a slow mailbox cannot block unrelated accounts.
+    private func loadAccounts(_ provider: DeskProvider, token: UUID) async {
+        let rows: [DeskAccount]?
+        switch provider {
+        case .google:
+            rows = try? await Self.googleAccounts(client.integrations.googleAccounts())
+        case .microsoft:
+            rows = try? await Self.microsoftAccounts(client.integrations.microsoftAccounts())
+        case .local:
+            return
+        }
+        guard current, request == token, !Task.isCancelled else { return }
+        if rows == nil { partial = true }
+        let retained = accounts.filter { $0.provider != provider }
+        let updated = rows ?? []
+        accounts = provider == .google ? updated + retained : retained + updated
     }
 }

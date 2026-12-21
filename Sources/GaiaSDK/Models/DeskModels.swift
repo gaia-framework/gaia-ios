@@ -441,14 +441,20 @@ public struct DeskItem: Codable, Equatable, Identifiable, Sendable {
         guard fieldsUnderstood, status == "pending", let expiration, expiration > date, revision > 0,
               UUID(uuidString: id) != nil, digest.sha256Hex, details.contains(where: \.hasText),
               input.canPrepare else { return false }
-        if input.attachmentId != nil || (input.sourceDocumentId != nil && input.provider != .local) {
+        if input.attachmentId != nil || input.kind == .document {
             return attachmentProof != nil
         }
         return true
     }
 
+    struct ArtifactProof {
+        let header: String
+        let length: Int
+        let sha256: String
+    }
+
     /// The artifact header precedes provider-supplied details. Never search arbitrary message text for a hash.
-    private var attachmentProof: String? {
+    var attachmentProof: ArtifactProof? {
         let position = (input.provider == .local ? 1 : 0) + (input.recipientSources == nil ? 0 : 1)
         guard details.indices.contains(position) else { return nil }
         let header = details[position]
@@ -456,23 +462,25 @@ public struct DeskItem: Codable, Equatable, Identifiable, Sendable {
               String(header[marker.upperBound...]).sha256Hex,
               let separator = header[..<marker.lowerBound].range(of: " · ", options: .backwards),
               separator.lowerBound > header.startIndex,
-              let bytes = Int(header[separator.upperBound..<marker.lowerBound]), bytes > 0 else { return nil }
-        return header
+              let bytes = Int(header[separator.upperBound..<marker.lowerBound]),
+              (1...1_000_000).contains(bytes) else { return nil }
+        return ArtifactProof(header: header, length: bytes, sha256: String(header[marker.upperBound...]))
     }
 
     public func includesAttachment(_ document: DeskItem) -> Bool {
-        guard input.attachmentId == document.id, document.downloadable, let proof = attachmentProof else { return false }
-        return proof == document.attachmentProof
+        guard input.attachmentId == document.id, document.downloadable, let proof = attachmentProof,
+              let original = document.attachmentProof else { return false }
+        return proof.header.utf8.elementsEqual(original.header.utf8)
     }
 
     /// A provider copy must match the private artifact byte for byte. A private revision can change its content.
     public func copiesOriginal(_ document: DeskItem) -> Bool {
         guard input.kind == .document, input.provider != .local, input.sourceDocumentId == document.id,
-              document.downloadable, let proof = attachmentProof else { return false }
+              document.downloadable, let proof = attachmentProof, let original = document.attachmentProof else { return false }
         return input.title.utf8.elementsEqual(document.input.title.utf8)
             && input.body?.utf8.elementsEqual((document.input.body ?? "").utf8) == true
             && (input.format ?? .text) == (document.input.format ?? .text)
-            && proof.utf8.elementsEqual((document.attachmentProof ?? "").utf8)
+            && proof.header.utf8.elementsEqual(original.header.utf8)
     }
 
     /// Copy the reviewed draft without silently changing the sender or dropping its reply binding.
@@ -508,7 +516,7 @@ public struct DeskItem: Codable, Equatable, Identifiable, Sendable {
     }
 
     public var downloadable: Bool {
-        status == "completed" && input.provider == .local && input.kind == .document
+        status == "completed" && input.provider == .local && input.kind == .document && attachmentProof != nil
     }
 }
 

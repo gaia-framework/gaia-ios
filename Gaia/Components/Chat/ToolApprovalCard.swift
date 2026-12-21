@@ -71,7 +71,8 @@ struct ToolApprovalCard: View {
 
             VStack(alignment: .leading, spacing: 12) {
                 ForEach(approval.gatedToolCalls) { toolCall in
-                    GatedToolCallCardView(toolCall: toolCall, borderColor: Color.orange.opacity(0.35))
+                    GatedToolCallCardView(approvalID: approval.approvalRequestId, toolCall: toolCall,
+                                          borderColor: Color.orange.opacity(0.35))
                 }
             }
 
@@ -142,6 +143,8 @@ struct ToolApprovalCard: View {
                 }
             }
         }
+        // A streamed replacement must discard the previous request’s pressed buttons and preview.
+        .id(approval.approvalRequestId)
         .onPreferenceChange(VerifiedMailSchedules.self) { verifiedSchedules = $0 }
         .padding(16)
         .background(
@@ -176,6 +179,7 @@ struct ToolApprovalCard: View {
 }
 
 private struct GatedToolCallCardView: View {
+    let approvalID: String
     let toolCall: RunApprovalGatedToolCall
     let borderColor: Color
 
@@ -269,7 +273,7 @@ private struct GatedToolCallCardView: View {
             if isExpanded {
                 if toolCall.requiresFullIntegrationPreview {
                     if let displayArguments {
-                        WorkspaceApprovalPreview(call: toolCall, arguments: displayArguments)
+                        WorkspaceApprovalPreview(approvalID: approvalID, call: toolCall, arguments: displayArguments)
                             .padding([.horizontal, .bottom], 12)
                     } else if let error = toolCall.approvalPreviewError {
                         Label(error, systemImage: "exclamationmark.triangle")

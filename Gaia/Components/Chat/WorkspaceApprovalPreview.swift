@@ -3,6 +3,7 @@ import SwiftUI
 
 /// All review fields come from the same frozen payload as the approval decision.
 struct WorkspaceApprovalPreview: View {
+    let approvalID: String
     let call: RunApprovalGatedToolCall
     let arguments: RunApprovalDisplayArguments
 
@@ -13,7 +14,7 @@ struct WorkspaceApprovalPreview: View {
                     .foregroundStyle(.red)
             } else if let value = arguments.value.objectValue {
                 if let review = call.mailTrackingReview {
-                    MailSchedulePreview(callID: call.id, review: review)
+                    MailSchedulePreview(approvalID: approvalID, callID: call.id, review: review)
                 } else if call.calendarReview != nil {
                     calendar(value)
                 } else {

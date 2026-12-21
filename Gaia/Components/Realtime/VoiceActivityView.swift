@@ -170,6 +170,7 @@ private struct VoiceActivityDetail: View {
                             if dynamicType.isAccessibilitySize { VStack(spacing: 12) { decisions(item, approval) } }
                             else { HStack(spacing: 12) { decisions(item, approval) } }
                         }
+                        .id(approval.approvalRequestId)
                         .padding().background(.regularMaterial)
                     }
                 }

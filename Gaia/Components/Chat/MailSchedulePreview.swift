@@ -17,13 +17,15 @@ extension EnvironmentValues {
 struct VerifiedMailSchedule: Hashable, Sendable {
     let serviceID: ObjectIdentifier
     let authority: UUID
+    let approvalID: String
     let callID: String
     let type: MailTrackingReview.Schedule
     let id: String
 
-    init(service: IntegrationService, callID: String, type: MailTrackingReview.Schedule, id: String) {
+    init(service: IntegrationService, approvalID: String, callID: String, type: MailTrackingReview.Schedule, id: String) {
         serviceID = ObjectIdentifier(service)
         authority = service.apiClient.authorizationGeneration
+        self.approvalID = approvalID
         self.callID = callID
         self.type = type
         self.id = id
@@ -43,7 +45,8 @@ extension PendingRunApproval {
         return gatedToolCalls.allSatisfy { call in
             guard case .cancel(let type, let id) = call.mailTrackingReview else { return true }
             guard let service else { return false }
-            return verified.contains(.init(service: service, callID: call.id, type: type, id: id))
+            return verified.contains(.init(service: service, approvalID: approvalRequestId,
+                                           callID: call.id, type: type, id: id))
         }
     }
 
@@ -58,6 +61,7 @@ extension PendingRunApproval {
 }
 
 struct MailSchedulePreview: View {
+    let approvalID: String
     let callID: String
     let review: MailTrackingReview
     @Environment(\.mailTrackingService) private var service
@@ -80,7 +84,8 @@ struct MailSchedulePreview: View {
             case .cancel(let type, let id):
                 field("Stop checking", type == .briefing ? "Inbox briefing" : "Reply follow-up")
                 if let service {
-                    let target = VerifiedMailSchedule(service: service, callID: callID, type: type, id: id)
+                    let target = VerifiedMailSchedule(service: service, approvalID: approvalID,
+                                                      callID: callID, type: type, id: id)
                     ScheduleLookup(target: target, client: service.apiClient.desk).id(target)
                 } else {
                     Text("Open Personal Desk to check this schedule.").foregroundStyle(.secondary)

@@ -28,8 +28,9 @@ final class DeskToolReviewTests: XCTestCase {
                                   requestedPayloadPreview: .object(value))
     }
 
-    private func approval(_ call: RunApprovalGatedToolCall, status: RunApprovalStatus = .pending) -> PendingRunApproval {
-        PendingRunApproval(approvalRequestId: "approval", checkpointId: "checkpoint", summary: "Mail",
+    private func approval(_ call: RunApprovalGatedToolCall, status: RunApprovalStatus = .pending,
+                          requestID: String = "approval") -> PendingRunApproval {
+        PendingRunApproval(approvalRequestId: requestID, checkpointId: "checkpoint", summary: "Mail",
                            status: status, createdAt: "2030-01-01T00:00:00Z", gatedToolCalls: [call], completedToolCalls: nil)
     }
 
@@ -132,13 +133,21 @@ final class DeskToolReviewTests: XCTestCase {
                                configuration: APIClientConfiguration(baseURL: "https://example.invalid/api", apiVersion: "v1", apiKey: ""))
         let service = IntegrationService(apiClient: client)
         let other = IntegrationService(apiClient: client)
-        let stop = approval(call("cancel_mail_tracking", ["type": .string("briefing"), "id": .string(id)]))
-        let verified = VerifiedMailSchedule(service: service, callID: "call", type: .briefing, id: id)
-        let wrongType = VerifiedMailSchedule(service: service, callID: "call", type: .followUp, id: id)
+        let cancellation = call("cancel_mail_tracking", ["type": .string("briefing"), "id": .string(id)])
+        let stop = approval(cancellation)
+        let replacement = approval(cancellation, requestID: "replacement")
+        let verified = VerifiedMailSchedule(service: service, approvalID: stop.approvalRequestId,
+                                            callID: "call", type: .briefing, id: id)
+        let wrongType = VerifiedMailSchedule(service: service, approvalID: stop.approvalRequestId,
+                                             callID: "call", type: .followUp, id: id)
+        let rechecked = VerifiedMailSchedule(service: service, approvalID: replacement.approvalRequestId,
+                                             callID: "call", type: .briefing, id: id)
         XCTAssertFalse(stop.canApprove(verified: [], service: service))
         XCTAssertFalse(stop.canApprove(verified: [wrongType], service: service))
         XCTAssertFalse(stop.canApprove(verified: [verified], service: other))
         XCTAssertTrue(stop.canApprove(verified: [verified], service: service))
+        XCTAssertFalse(replacement.canApprove(verified: [verified], service: service))
+        XCTAssertTrue(replacement.canApprove(verified: [rechecked], service: service))
         XCTAssertEqual(stop.mailTrackingButtonTitle, "Stop briefing")
         XCTAssertNotNil(call("cancel_mail_tracking", ["type": .string("briefing"), "id": .string("fake")]).approvalPreviewError)
     }

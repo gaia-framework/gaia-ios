@@ -8,6 +8,14 @@ extension DeskEntry {
             $0?.localizedCaseInsensitiveContains(query) == true
         } || addresses.contains { $0.localizedCaseInsensitiveContains(query) }
     }
+
+    // A saved contact's detail already contains its addresses and date. Render those fields once.
+    var deskCaption: String {
+        guard kind == "contact" else { return detail }
+        let fields = [alias, relationship, phone].compactMap { $0 }
+        if fields.isEmpty, addresses.isEmpty, importantDate == nil { return detail }
+        return fields.filter { $0 != title }.joined(separator: " · ")
+    }
 }
 
 struct DeskEntryLabel: View {
@@ -16,21 +24,17 @@ struct DeskEntryLabel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: entry.title).foregroundStyle(.primary)
-            if let email = entry.email, !entry.detail.contains(email) {
-                Text(verbatim: email).font(.subheadline)
+            let caption = entry.deskCaption
+            let addresses = entry.addresses.filter { $0 != entry.title && (entry.kind == "contact" || !caption.contains($0)) }
+            if !addresses.isEmpty {
+                Text(verbatim: addresses.joined(separator: "\n")).font(.subheadline)
             }
-            if let others = entry.otherEmails, !others.isEmpty {
-                Text(verbatim: others.joined(separator: "\n")).font(.subheadline)
-            }
-            if let relationship = entry.relationship {
-                Text(verbatim: relationship).font(.subheadline)
+            if !caption.isEmpty {
+                Text(verbatim: caption).font(.footnote).foregroundStyle(.secondary)
             }
             if let date = entry.importantDate {
                 Label(date, systemImage: "calendar").font(.footnote)
             }
-            Text(verbatim: entry.detail)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)

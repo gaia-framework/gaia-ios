@@ -1875,6 +1875,17 @@ final class MicrosoftIntegrationTests: XCTestCase {
 @MainActor
 final class IntegrationAccountOperationTests: ConfiguredServerTestCase {
     #if canImport(UIKit)
+    func testDeskContactCaptionOmitsRepeatedAddressesAndDatesButKeepsMessageDetails() {
+        let contact = DeskEntry(id: "entry", title: "Sam", detail: "S · a@example.test · b@example.test · Friend · 2000-03-02",
+                                email: "a@example.test", kind: "contact", alias: "S", otherEmails: ["b@example.test"],
+                                importantDate: "2000-03-02", relationship: "Friend")
+        XCTAssertEqual(contact.deskCaption, "S · Friend")
+        XCTAssertTrue(contact.matchesContact("b@example.test"))
+        XCTAssertTrue(contact.matchesContact("2000-03-02"))
+        let message = DeskEntry(id: "message", title: "Subject", detail: "From a@example.test", kind: "mail")
+        XCTAssertEqual(message.deskCaption, message.detail)
+    }
+
     func testDeskPublishesPrivateSnapshotAndMicrosoftWhileGoogleIsPending() async throws {
         let fixture = IntegrationMutationRaceFixture(provider: "google")
         fixture.holdGoogleRead = true

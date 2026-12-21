@@ -58,7 +58,7 @@ struct DeskReview: View {
         let id: String
     }
 
-    var body: some View {
+    private var reviewForm: some View {
         Form {
             if phase == .active && model.current {
                 content
@@ -74,63 +74,77 @@ struct DeskReview: View {
             await refresh()
             await accounts
         }
-        .task(id: phase) {
-            // A direct voice or chat link can open before the Desk list has loaded.
-            if phase == .active, model.snapshot == nil { await model.load() }
+    }
+
+    private var activeReview: some View {
+        reviewForm
+            .task(id: phase) {
+                // A direct voice or chat link can open before the Desk list has loaded.
+                if phase == .active, model.snapshot == nil { await model.load() }
+            }
+            .task(id: Refresh(phase: phase, id: itemID)) {
+                if phase == .active {
+                    await refresh()
+                } else {
+                    interrupt()
+                    item = nil
+                    download = nil
+                }
+            }
+            .onDisappear { interrupt() }
+            .task(id: item?.expiration) { await monitorExpiration() }
+    }
+
+    private func monitorExpiration() async {
+        expired = false
+        guard let deadline = item?.expiration, item?.status == "pending" else { return }
+        if deadline > Date() {
+            do { try await Task.sleep(for: .seconds(deadline.timeIntervalSinceNow)) }
+            catch { return }
         }
-        .task(id: Refresh(phase: phase, id: itemID)) {
-            if phase == .active {
-                await refresh()
-            } else {
-                interrupt()
-                item = nil
+        guard !Task.isCancelled, item?.status == "pending", item?.expiration == deadline else { return }
+        confirming = nil
+        expired = true
+    }
+
+    private var reviewWithDecisions: some View {
+        activeReview
+            .sheet(item: $editor) { route in
+                DeskEditor(model: model, input: route.input) { prepared in
+                    editor = nil
+                    if prepared.id != itemID { onReplacement(prepared.id) }
+                    item = prepared
+                    problem = nil
+                    request = UUID()
+                    loading = false
+                    Task { await model.load() }
+                }
+            }
+            .alert(confirming?.title ?? "Confirm this change?", isPresented: Binding<Bool>(
+                get: { confirming != nil }, set: { if !$0 { confirming = nil } }
+            ), presenting: confirming) { reviewed in
+                Button(reviewed.item.button, role: reviewed.item.input.kind == .edit ? .destructive : nil) {
+                    submit(.approve, reviewed: reviewed)
+                }
+                .accessibilityIdentifier("desk.confirm")
+                Button("Go back", role: .cancel) {}
+            } message: { reviewed in
+                Text(verbatim: reviewed.message)
+            }
+    }
+
+    var body: some View {
+        reviewWithDecisions
+            .fileExporter(isPresented: $exporting, document: download, contentType: download?.type ?? .data,
+                          defaultFilename: download?.filename) { result in
                 download = nil
+                if case .failure(let error) = result, (error as? CocoaError)?.code != .userCancelled {
+                    downloadFailed = true
+                }
             }
-        }
-        .onDisappear { interrupt() }
-        .task(id: item?.expiration) {
-            expired = false
-            guard let deadline = item?.expiration, item?.status == "pending" else { return }
-            if deadline > Date() {
-                do { try await Task.sleep(for: .seconds(deadline.timeIntervalSinceNow)) }
-                catch { return }
+            .alert("Couldn’t export this document", isPresented: $downloadFailed) {
+                Button("OK") {}
             }
-            guard !Task.isCancelled, item?.status == "pending", item?.expiration == deadline else { return }
-            confirming = nil
-            expired = true
-        }
-        .sheet(item: $editor) { route in
-            DeskEditor(model: model, input: route.input) { prepared in
-                editor = nil
-                if prepared.id != itemID { onReplacement(prepared.id) }
-                item = prepared
-                problem = nil
-                request = UUID()
-                loading = false
-                Task { await model.load() }
-            }
-        }
-        .alert(confirming?.title ?? "Confirm this change?", isPresented: Binding(
-            get: { confirming != nil }, set: { if !$0 { confirming = nil } }
-        ), presenting: confirming) { reviewed in
-            Button(reviewed.item.button, role: reviewed.item.input.kind == .edit ? .destructive : nil) {
-                submit(.approve, reviewed: reviewed)
-            }
-            .accessibilityIdentifier("desk.confirm")
-            Button("Go back", role: .cancel) {}
-        } message: { reviewed in
-            Text(verbatim: reviewed.message)
-        }
-        .fileExporter(isPresented: $exporting, document: download, contentType: download?.type ?? .data,
-                      defaultFilename: download?.filename) { result in
-            download = nil
-            if case .failure(let error) = result, (error as? CocoaError)?.code != .userCancelled {
-                downloadFailed = true
-            }
-        }
-        .alert("Couldn’t export this document", isPresented: $downloadFailed) {
-            Button("OK") {}
-        }
     }
 
     @ViewBuilder private var content: some View {

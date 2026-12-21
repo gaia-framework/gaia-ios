@@ -137,8 +137,8 @@ public struct DeskInput: Codable, Equatable, Sendable {
         }
         switch kind {
         case .contact:
-            return (email?.validAddress == true || (email == nil && phone?.validHeader == true))
-                && (alias == nil || provider == .local)
+            return (email != nil || phone != nil) && email?.validAddress != false && phone?.validHeader != false
+                && (alias == nil || (provider == .local && alias?.validHeader == true))
         case .draft, .send:
             guard kind == .draft || (body?.hasText == true && to?.isEmpty == false) else { return false }
             if resourceId != nil && to?.isEmpty != false { return false }
@@ -301,11 +301,15 @@ private extension String {
         utf8.count == 64 && utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
-    var validHeader: Bool {
-        hasText && utf16.count <= 200 && !unicodeScalars.contains {
+    var hasInvalidLineCharacters: Bool {
+        unicodeScalars.contains {
             $0.properties.generalCategory == .control || $0.properties.generalCategory == .format ||
                 $0.value == 0xFFFE || $0.value == 0xFFFF
         }
+    }
+
+    var validHeader: Bool {
+        hasText && utf16.count <= 200 && !hasInvalidLineCharacters
     }
 
     var validDeskBody: Bool {
@@ -326,7 +330,7 @@ extension String {
         let parts = split(separator: "@", omittingEmptySubsequences: false)
         return parts.count == 2 && parts.allSatisfy { !$0.isEmpty } && utf16.count <= 254
             && !contains(where: { $0.isWhitespace || ",;<>".contains($0) })
-            && !unicodeScalars.contains { $0.properties.generalCategory == .control || $0.properties.generalCategory == .format }
+            && !hasInvalidLineCharacters
     }
 }
 
@@ -391,7 +395,7 @@ public extension DeskEntry {
 
     var canTrackReply: Bool {
         guard kind == "mail", mailState != .draft, id.hasText, version?.hasText == true, let followUpEmail else { return false }
-        return followUpEmail.validHeader && followUpEmail.validAddress
+        return followUpEmail.validAddress
     }
 }
 

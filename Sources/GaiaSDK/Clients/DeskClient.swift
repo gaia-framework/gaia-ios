@@ -53,15 +53,7 @@ public struct DeskClient: Sendable {
         try verify()
         guard input.canPrepare else { throw DeskError.invalidInput }
         let item: DeskItem = try await request(.prepareDesk, body: api.encode(input))
-        guard item.input.kind == input.kind, item.input.provider == input.provider,
-              item.input.providerAccountId == input.providerAccountId, item.input.attachmentId == input.attachmentId,
-              item.input.sourceDocumentId == input.sourceDocumentId, item.input.otherEmails == input.otherEmails,
-              item.input.replySubject == input.replySubject?.trimmingCharacters(in: .whitespacesAndNewlines),
-              item.input.replyBody == input.replyBody, item.input.importantDate == input.importantDate,
-              item.input.relationship == input.relationship?.trimmingCharacters(in: .whitespacesAndNewlines),
-              item.input.resourceId == input.resourceId, item.input.version == input.version,
-              input.id == nil || (item.id == input.id && item.revision > (input.revision ?? 0))
-        else { throw NetworkError.invalidResponse }
+        guard item.matchesPreparation(input) else { throw NetworkError.invalidResponse }
         return item
     }
 
@@ -107,7 +99,7 @@ public struct DeskClient: Sendable {
         }
         let choice = Choice(decision: decision, revision: reviewed.revision, digest: reviewed.digest)
         let response: DeskItem = try await request(.decideDesk(id: reviewed.id), body: api.encode(choice))
-        guard response.id == reviewed.id else { throw NetworkError.invalidResponse }
+        guard response.confirms(decision, for: reviewed) else { throw NetworkError.invalidResponse }
         return response
     }
 
@@ -152,7 +144,8 @@ public struct DeskClient: Sendable {
         let payload = Schedule(provider: provider, providerAccountId: account, timeZone: timeZone,
                                localTime: localTime, lookbackHours: lookbackHours, weekdaysOnly: weekdaysOnly)
         let result: MailBriefing = try await request(.scheduleMailBriefing, body: api.encode(payload))
-        guard result.provider == provider, result.providerAccountId == account, result.timeZone == timeZone,
+        guard UUID(uuidString: result.id) != nil, result.status == "scheduled",
+              result.provider == provider, result.providerAccountId == account, result.timeZone == timeZone,
               result.localTime == localTime, result.lookbackHours == lookbackHours, result.weekdaysOnly == weekdaysOnly
         else { throw NetworkError.invalidResponse }
         return result
@@ -187,8 +180,10 @@ public struct DeskClient: Sendable {
         let body = Payload(provider: provider, providerAccountId: account, messageId: sent.id, version: version,
                            expectedEmail: address, dueAt: formatter.string(from: due), timeZone: timeZone)
         let result: MailFollowUp = try await request(.followMail, body: api.encode(body))
-        guard result.provider == provider, result.providerAccountId == account,
-              result.messageId == sent.id, result.expectedEmail == address else { throw NetworkError.invalidResponse }
+        guard UUID(uuidString: result.id) != nil, result.status == "waiting",
+              result.provider == provider, result.providerAccountId == account,
+              result.messageId == sent.id, result.expectedEmail == address,
+              result.dueAt == body.dueAt, result.timeZone == timeZone else { throw NetworkError.invalidResponse }
         return result
     }
 
@@ -205,5 +200,40 @@ public struct DeskClient: Sendable {
         let (data, _) = try await api.perform(operation, body: body)
         try verify()
         return try api.decode(T.self, from: data)
+    }
+}
+
+extension DeskItem {
+    /// The preparation endpoint trims single-line fields and moves the revision into the envelope.
+    func matchesPreparation(_ request: DeskInput) -> Bool {
+        let readOnly = request.kind == .summary || request.kind == .compare
+        guard UUID(uuidString: id) != nil, request.id == nil || request.id == id,
+              revision > 0, revision - 1 == (request.revision ?? 0),
+              status == (readOnly ? "completed" : "pending") else { return false }
+
+        var expected = request
+        expected.id = nil
+        expected.revision = nil
+        expected.title = request.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        expected.phone = request.phone?.trimmingCharacters(in: .whitespacesAndNewlines)
+        expected.alias = request.alias?.trimmingCharacters(in: .whitespacesAndNewlines)
+        expected.relationship = request.relationship?.trimmingCharacters(in: .whitespacesAndNewlines)
+        expected.replySubject = request.replySubject?.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Older editors can omit a saved nickname's link. The server retains it on contact updates.
+        if request.kind == .contact, request.provider == .local, request.resourceId != nil,
+           request.recipientSources == nil, input.canPrepare {
+            expected.recipientSources = input.recipientSources
+        }
+        return input == expected
+    }
+
+    /// Only the outcome and retention deadline can change after a decision.
+    func confirms(_ decision: DeskDecision, for reviewed: DeskItem) -> Bool {
+        guard id == reviewed.id, revision == reviewed.revision, digest == reviewed.digest,
+              createdAt == reviewed.createdAt, input == reviewed.input, details == reviewed.details else { return false }
+        switch decision {
+        case .cancel: return status == "cancelled"
+        case .approve: return ["completed", "failed", "unknown", "dispatching"].contains(status)
+        }
     }
 }

@@ -4,10 +4,10 @@ import Foundation
 import XCTest
 
 final class DeskTests: XCTestCase {
-    private func client() throws -> GaiaClient {
+    private func client(host: String = "fixture.invalid") throws -> GaiaClient {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [DeskTransport.self]
-        return GaiaClient(endpoint: try XCTUnwrap(URL(string: "https://fixture.invalid/api/v1")),
+        return GaiaClient(endpoint: try XCTUnwrap(URL(string: "https://\(host)/api/v1")),
                           session: URLSession(configuration: config)) { _ in "fixture" }
     }
 
@@ -49,6 +49,51 @@ final class DeskTests: XCTestCase {
             _ = try await api.decide(.approve, reviewed: stale)
             XCTFail("Stale decision reached dispatch")
         } catch DeskError.staleReview {}
+    }
+
+    func testRevisedDraftKeepsAllRecipientsAndTheNextRevision() throws {
+        var request = DeskInput(kind: .draft, provider: .google, title: " Budget ")
+        request.providerAccountId = "inbox"
+        request.id = DeskTransport.id
+        request.revision = 1
+        request.to = ["owner@example.test"]
+        request.cc = ["team@example.test"]
+        request.bcc = ["copy@example.test"]
+        request.body = "For your review."
+        var prepared = request
+        prepared.title = "Budget"
+        prepared.id = nil
+        prepared.revision = nil
+        func matches(_ input: DeskInput, revision: Int = 2) throws -> Bool {
+            let data = try DeskTransport.payload(revision: revision, input: input)
+            return try JSONDecoder().decode(DeskItem.self, from: data).matchesPreparation(request)
+        }
+        XCTAssertTrue(try matches(prepared))
+        XCTAssertFalse(try matches(prepared, revision: 3))
+        for field in [\DeskInput.to, \DeskInput.cc, \DeskInput.bcc] {
+            var changed = prepared
+            changed[keyPath: field] = ["other@example.test"]
+            XCTAssertFalse(try matches(changed))
+        }
+        prepared.body = "Different content"
+        XCTAssertFalse(try matches(prepared))
+    }
+
+    func testReceiptMustMatchTheDecisionAndReviewedRevision() throws {
+        func receipt(_ status: String, revision: Int = 1, digest: String = DeskTransport.digest) throws -> DeskItem {
+            let payload = try DeskTransport.payload(revision: revision, status: status, digest: digest)
+            return try JSONDecoder().decode(DeskItem.self, from: payload)
+        }
+        let current = try receipt("pending")
+        XCTAssertFalse(current.confirms(.approve, for: current))
+        XCTAssertFalse(try receipt("completed", revision: 2).confirms(.approve, for: current))
+        XCTAssertFalse(try receipt("completed", digest: String(repeating: "b", count: 64)).confirms(.approve, for: current))
+        XCTAssertFalse(try receipt("completed").confirms(.cancel, for: current))
+        XCTAssertFalse(try receipt("cancelled").confirms(.approve, for: current))
+        XCTAssertTrue(try receipt("cancelled").confirms(.cancel, for: current))
+        for state in ["completed", "failed", "unknown", "dispatching"] {
+            XCTAssertTrue(try receipt(state).confirms(.approve, for: current))
+        }
     }
 
     func testKeyOnlyClientCannotReadOrPrepare() async throws {
@@ -276,6 +321,25 @@ final class DeskTests: XCTestCase {
                                            due: date, timeZone: "America/New_York")
                 XCTFail("Invalid message or deadline reached dispatch")
             } catch DeskError.invalidInput {}
+        }
+    }
+
+    func testSchedulingRejectsUnexpectedTimesAndUnusableReceipts() async throws {
+        let sent = DeskEntry(id: "sent", title: "Report", detail: "", version: "v1",
+                             kind: "mail", followUpEmail: "reply@example.test")
+        for host in ["changed-time.invalid", "changed-zone.invalid", "invalid-id.invalid", "invalid-status.invalid"] {
+            let desk = try client(host: host).desk
+            do {
+                _ = try await desk.followUp(on: sent, provider: .microsoft, account: "mailbox",
+                                           due: Date().addingTimeInterval(3_600), timeZone: "America/New_York")
+                XCTFail("Accepted an unexpected follow-up receipt for \(host)")
+            } catch NetworkError.invalidResponse {}
+            do {
+                _ = try await desk.scheduleMailBriefing(provider: .google, account: "mailbox",
+                                                       timeZone: "America/New_York", localTime: "08:30",
+                                                       lookbackHours: 24, weekdaysOnly: true)
+                XCTFail("Accepted an unexpected briefing receipt for \(host)")
+            } catch NetworkError.invalidResponse {}
         }
     }
 
@@ -538,6 +602,12 @@ final class DeskTests: XCTestCase {
     func testContactDatesAddressLimitsAndPrivacy() {
         var input = DeskInput(kind: .contact, provider: .local, title: "Sam")
         input.email = "sam@example.test"
+        input.phone = "123\n456"
+        XCTAssertFalse(input.canPrepare)
+        input.phone = nil
+        input.alias = "  "
+        XCTAssertFalse(input.canPrepare)
+        input.alias = nil
         input.otherEmails = ["SAM@example.test"]
         XCTAssertFalse(input.canPrepare)
         input.otherEmails = ["secondary@example.test", "third@example.test"]
@@ -554,6 +624,19 @@ final class DeskTests: XCTestCase {
         XCTAssertTrue(input.canPrepare)
         input.otherEmails?.append("fourth@example.test")
         XCTAssertFalse(input.canPrepare)
+    }
+
+    func testFollowUpAcceptsAddressesUpToTheMailboxLimit() {
+        func canTrack(_ address: String) -> Bool {
+            DeskEntry(id: "mail", title: "Thread", detail: "", version: "v1",
+                      kind: "mail", followUpEmail: address).canTrackReply
+        }
+        let domain = Array(repeating: String(repeating: "a", count: 60), count: 4).joined(separator: ".")
+        let address = "owner@\(domain).test"
+        XCTAssertEqual(address.utf8.count, 254)
+        XCTAssertTrue(canTrack(address))
+        XCTAssertFalse(canTrack("x" + address))
+        XCTAssertFalse(canTrack("a\u{ffff}@example.test"))
     }
 
     func testMessageStatePreventsUnavailableActions() {
@@ -721,6 +804,18 @@ private final class DeskTransport: URLProtocol {
         }
     }
 
+    private func scheduleReceipt(_ saved: [String: Any], url: URL, timeField: String) throws -> Data {
+        var result = saved
+        switch url.host {
+        case "invalid-id.invalid": result["id"] = "missing"
+        case "invalid-status.invalid": result["status"] = "unavailable"
+        case "changed-time.invalid": result[timeField] = timeField == "localTime" ? "09:30" : "2000-01-01T00:00:00.000Z"
+        case "changed-zone.invalid": result["timeZone"] = "UTC"
+        default: break
+        }
+        return try JSONSerialization.data(withJSONObject: result)
+    }
+
     private func response(for url: URL) throws -> Data {
         let base = "/api/v1/integrations/desk"
         let path = base + "/items/" + Self.id
@@ -730,7 +825,7 @@ private final class DeskTransport: URLProtocol {
             "timeZone": "America/New_York", "lookbackHours": 24, "weekdaysOnly": true
         ]
         let followPath = "/api/v1/me/insights/mail-follow-ups"
-        let follow = ["id": Self.id, "provider": "microsoft", "providerAccountId": "mailbox",
+        var follow = ["id": Self.id, "provider": "microsoft", "providerAccountId": "mailbox",
                       "messageId": "sent", "expectedEmail": "reply@example.test", "dueAt": "2027-01-01T00:00:00.000Z",
                       "timeZone": "America/New_York", "status": "waiting"]
         let contacts = [["id": "contact", "title": "Sam", "detail": Self.inertText, "email": "hello@example.test"]]
@@ -740,10 +835,11 @@ private final class DeskTransport: URLProtocol {
             return try JSONSerialization.data(withJSONObject: ["items": [schedule]])
         case ("POST", briefingPath):
             let data = try body()
-            XCTAssertTrue(NSDictionary(dictionary: data).isEqual(to: schedule))
+            XCTAssertEqual(try JSONSerialization.data(withJSONObject: data, options: .sortedKeys),
+                           try JSONSerialization.data(withJSONObject: schedule, options: .sortedKeys))
             schedule["id"] = Self.id
             schedule["status"] = "scheduled"
-            return try JSONSerialization.data(withJSONObject: schedule)
+            return try scheduleReceipt(schedule, url: url, timeField: "localTime")
         case ("DELETE", briefingPath + "/items/" + Self.id):
             return try JSONSerialization.data(withJSONObject: ["cancelled": true])
         case ("GET", followPath):
@@ -757,7 +853,8 @@ private final class DeskTransport: URLProtocol {
             XCTAssertEqual(data["version"] as? String, "v1")
             XCTAssertEqual(data.count, 7)
             XCTAssertTrue((data["dueAt"] as? String)?.hasSuffix("Z") == true)
-            return try JSONSerialization.data(withJSONObject: follow)
+            follow["dueAt"] = data["dueAt"] as? String
+            return try scheduleReceipt(follow, url: url, timeField: "dueAt")
         case ("DELETE", followPath + "/items/" + Self.id):
             return try JSONSerialization.data(withJSONObject: ["cancelled": true])
         case ("GET", base):

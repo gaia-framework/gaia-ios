@@ -14,7 +14,9 @@ In the app, open a completed watcher and choose **Watch again** to review its se
 
 ## Interactive answers
 
-The preview requires `GAIA_A2UI_PREVIEW=true` on the GAIA backend and Runs workers, with the interactive answers capability enabled. The Apple app checks the authenticated tool catalog for provider `gaia-framework`, tool `interactiveAnswers` and function `present_ui`. It offers this function in personal text chat only when the selected model supports tools and the user opts in. A one-reply selection clears on the run receipt. An unsuccessful send before the receipt leaves the draft and selection available.
+The standard GAIA backend offers interactive answers by default. Administrators can disable them by setting `tools.capabilities.interactiveAnswers.enabled` to `false` in the YAML configuration for the API and all Runs workers.
+
+In the Apple app, **Settings → Tools → Interactive answers** defaults to **Off**. The app checks the authenticated tool catalog for provider `gaia-framework`, tool `interactiveAnswers` and function `present_ui`. It offers this function in personal text chat only when the selected model supports tools and the user opts in. A one-reply selection clears on the run receipt. An unsuccessful send before the receipt leaves the draft and selection available.
 
 The app implements GAIA's A2UI component catalog directly in SwiftUI. It renders bounded version 1 and 2 documents from completed assistant tool results in the live stream and history. It uses local controls, Swift Charts and a small arithmetic parser. The app rejects redactions, collapsed data, unsupported fields, invalid parents, unknown components and incomplete calls. It never executes model-authored code, URLs or arbitrary protocol actions. Version 2 supports up to 48 nodes, six levels, 16 items per node, 130 items total and 24 KiB per document. Adjacent independent calls can share a card when their titles match and their identifiers are disjoint. Each message stops at four completed calls, 64 nodes or sections, 160 items or 32 KiB, whichever comes first. The next reply receives a fresh budget.
 

@@ -326,11 +326,12 @@ private extension String {
 }
 
 extension String {
+    // Match the server's Desk and follow-up schemas, including the final domain label.
+    // Use an absolute end anchor so a trailing newline cannot be accepted.
     var validAddress: Bool {
-        let parts = split(separator: "@", omittingEmptySubsequences: false)
-        return parts.count == 2 && parts.allSatisfy { !$0.isEmpty } && utf16.count <= 254
-            && !contains(where: { $0.isWhitespace || ",;<>".contains($0) })
-            && !hasInvalidLineCharacters
+        guard utf16.count <= 254 else { return false }
+        let pattern = #"^(?:[A-Za-z0-9_'+-]+\.)*[A-Za-z0-9_'+-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,}\z"#
+        return range(of: pattern, options: .regularExpression) != nil
     }
 }
 

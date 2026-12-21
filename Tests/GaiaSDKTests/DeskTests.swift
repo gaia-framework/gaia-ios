@@ -717,6 +717,38 @@ final class DeskTests: XCTestCase {
         XCTAssertNil(mail.bcc)
     }
 
+    func testDeskAndMailTrackingUseTheSameMailboxRules() {
+        let valid = ["alex+desk@department.example.org", "Sam.O'Neil@example.test", "a_b-c@EXAMPLE.TEST"]
+        let invalid = ["alex@company", "alex..test@example.org", "alex@-example.org", "alex@example.o",
+                       "alex@example.org\n", "alex@exam\u{200B}ple.org", "a@example.org,b@example.org"]
+        for address in valid + invalid {
+            let expected = valid.contains(address)
+            var mail = DeskInput(kind: .draft, provider: .local, title: "Review")
+            let device = DeskEntry(id: "contact", title: "Alex", detail: "", email: address, kind: "device")
+            XCTAssertEqual(device.selectingAddress(address) != nil, expected, address)
+            XCTAssertEqual(mail.addSelectedRecipient(device, provider: .local, accountID: nil), expected, address)
+            mail.to = [address]
+            XCTAssertEqual(mail.canPrepare, expected, address)
+
+            var contact = DeskInput(kind: .contact, provider: .local, title: "Alex")
+            contact.email = address
+            XCTAssertEqual(contact.canPrepare, expected, address)
+
+            let sent = DeskEntry(id: "sent", title: "Review", detail: "", version: "v1", kind: "mail", followUpEmail: address)
+            XCTAssertEqual(sent.canTrackReply, expected, address)
+            let call = RunApprovalGatedToolCall(
+                providerCallId: "call", toolName: "track_mail_reply", toolArgumentsHash: nil,
+                summary: "Review", approvalCategory: "automation", displayArguments: nil,
+                requestedPayloadPreview: .object([
+                    "provider": .string("google"), "providerAccountId": .string("work"),
+                    "timeZone": .string("UTC"), "expectedEmail": .string(address),
+                    "messageId": .string("sent"), "version": .string("v1"), "dueAt": .string("2030-01-01T10:00:00Z"),
+                ])
+            )
+            XCTAssertEqual(call.approvalPreviewError == nil, expected, address)
+        }
+    }
+
     func testRecipientAndBodyValidationBeforeReview() {
         var mail = DeskInput(kind: .draft, provider: .local, title: "Private")
         mail.to = ["sam@example.test"]

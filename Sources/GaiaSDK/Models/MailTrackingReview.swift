@@ -59,8 +59,7 @@ public enum MailTrackingReview: Equatable, Sendable {
             guard input.count == 7, let id = Self.text(input["messageId"], max: 512), id != ".", id != "..",
                   id.range(of: #"^[a-zA-Z0-9_=+@.~!-]+$"#, options: .regularExpression) != nil,
                   let version = Self.text(input["version"], max: 1024),
-                  let email = Self.text(input["expectedEmail"], max: 254),
-                  email.range(of: #"^[^\s@]+@[^\s@]+\.[^\s@]+$"#, options: .regularExpression) != nil,
+                  let email = input["expectedEmail"]?.stringValue, email.validAddress,
                   let utc = Self.text(input["dueAt"]), let deadline = Self.deadline(utc) else { return nil }
             self = .followUp(mailbox: mailbox, email: email, deadline: deadline, utc: utc, messageID: id, version: version)
         default:

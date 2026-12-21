@@ -130,6 +130,7 @@ struct DeskLookup: View {
     @State private var request: DeskLookupRequest?
     @State private var devicePicker = false
     @State private var deviceEmail: DeskEntry?
+    @State private var invalidDeviceEmail = false
 
     private var choices: [DeskAccount] {
         model.accounts.filter { $0.canRead(source) }
@@ -241,13 +242,22 @@ struct DeskLookup: View {
             // Contacts dismisses itself. Dismissing a second time can close the draft underneath it.
             DeskEmailPicker { deviceEmail = $0 }
         }
+        .alert("This email address isn’t supported", isPresented: $invalidDeviceEmail) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Choose another address or update it in Contacts.")
+        }
     }
 
     private func finishPickingEmail() {
         defer { deviceEmail = nil }
         guard let deviceEmail, model.current else { return }
+        guard let email = deviceEmail.email, let selection = deviceEmail.selectingAddress(email) else {
+            invalidDeviceEmail = true
+            return
+        }
         dismiss()
-        pick(nil, deviceEmail)
+        pick(nil, selection)
     }
 
     @ViewBuilder private func rows(_ entries: [DeskEntry]) -> some View {

@@ -5,7 +5,7 @@ private struct DeskFollowUpChoice: Equatable {
     let account: DeskAccount
     let message: DeskEntry
     let deadline: Date
-    let zone: TimeZone
+    let zone: String
 }
 
 /// Personal, owner-created checks only. No mailbox request runs until an account and Sent search are chosen.
@@ -21,6 +21,7 @@ struct DeskFollowUps: View {
     @State private var stop: MailFollowUp?
     @State private var reviewing: DeskFollowUpChoice?
     @State private var busy = false
+    @State private var loading = false
     @State private var problem: String?
 
     private var allowed: [DeskAccount] { model.accounts.filter { $0.canRead(.mail) } }
@@ -28,9 +29,7 @@ struct DeskFollowUps: View {
 
     private var enabled: Bool { settings?.allowsDeskMailChecks == true }
 
-    private var timeZone: TimeZone {
-        settings.flatMap { InsightTimeZone.resolve($0.timeZone) } ?? TimeZone.current
-    }
+    private var timeZone: TimeZone? { settings.flatMap { InsightTimeZone.resolve($0.timeZone) } }
 
     private var range: ClosedRange<Date> {
         let now = Date()
@@ -38,9 +37,9 @@ struct DeskFollowUps: View {
     }
 
     private var choice: DeskFollowUpChoice? {
-        guard enabled, problem == nil, let account, let message, message.canTrackReply,
-              range.contains(deadline) else { return nil }
-        return DeskFollowUpChoice(account: account, message: message, deadline: deadline, zone: timeZone)
+        guard enabled, !loading, problem == nil, let account, let message, message.canTrackReply,
+              let zone = settings?.timeZone, timeZone != nil, range.contains(deadline) else { return nil }
+        return DeskFollowUpChoice(account: account, message: message, deadline: deadline, zone: zone)
     }
 
     var body: some View {
@@ -63,9 +62,17 @@ struct DeskFollowUps: View {
                 ProgressView("Checking availability…")
             }
         }
-        .disabled(busy)
+        .gaiaReadableListContent()
+        .disabled(busy || loading)
         .navigationTitle("Mail follow-ups")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if busy || (loading && tracking != nil) {
+                ToolbarItem(placement: .primaryAction) {
+                    ProgressView().accessibilityLabel(busy ? "Updating follow-up" : "Refreshing follow-ups")
+                }
+            }
+        }
         .privacySensitive()
         .opacity(phase == .active && model.current ? 1 : 0)
         .refreshable { await load() }
@@ -74,44 +81,51 @@ struct DeskFollowUps: View {
             stop = nil
             if phase == .active { await load() }
         }
-        .confirmationDialog("Check this thread for a reply?", isPresented: Binding(
+        .alert("Check this thread for a reply?", isPresented: Binding(
             get: { reviewing != nil }, set: { if !$0 { reviewing = nil } }
-        ), titleVisibility: .visible, presenting: reviewing) { approved in
+        ), presenting: reviewing) { approved in
             Button("Start follow-up") { Task { await start(approved) } }
             Button("Go back", role: .cancel) {}
         } message: { approved in
             Text(verbatim: summary(approved))
         }
-        .confirmationDialog("Remove this follow-up?", isPresented: Binding(
+        .alert("Remove this follow-up?", isPresented: Binding(
             get: { stop != nil }, set: { if !$0 { stop = nil } }
-        ), titleVisibility: .visible, presenting: stop) { item in
+        ), presenting: stop) { item in
             Button("Remove follow-up", role: .destructive) { Task { await cancel(item) } }
                 .accessibilityIdentifier("desk.stopfollowup")
             Button("Keep", role: .cancel) {}
         } message: { item in
-            Text(verbatim: item.expectedEmail + "\nNo message will be changed.")
+            Text(verbatim: "\(owner(item))\nReply from \(item.expectedEmail)\nDue \(due(item))\nNo message will be changed.")
         }
     }
 
     private func summary(_ approved: DeskFollowUpChoice) -> String {
         let recipient = approved.message.followUpEmail ?? ""
-        let due = display(approved.deadline, in: approved.zone)
-        return [approved.account.name, approved.message.title, recipient, due].joined(separator: "\n")
+        guard let zone = InsightTimeZone.resolve(approved.zone) else { return "Time zone unavailable" }
+        let due = DeskMailTime.timestamp(approved.deadline, in: zone)
+        return [approved.account.name, approved.message.title, "Reply from \(recipient)", "Check by \(due)"].joined(separator: "\n")
     }
 
     private var setup: some View {
         Section {
-            if settings?.shadow == true {
+            if settings == nil {
+                Label("Couldn’t check Personal Insights settings.", systemImage: "exclamationmark.triangle")
+                Button("Try again") { Task { await load() } }
+            } else if settings?.shadow == true {
                 Text("Turn off preview mode in Insights to start checking for replies.")
             } else if !enabled {
                 Text("Enable Personal Insights, Follow-ups and the mailbox source in Insights settings to track a reply.")
+            } else if timeZone == nil {
+                Label("Choose a supported time zone in Insights settings, then refresh.", systemImage: "exclamationmark.triangle")
+            } else if allowed.isEmpty && model.loading {
+                ProgressView("Checking connected accounts…")
+            } else if allowed.isEmpty && model.partial {
+                Text("Some mailboxes are unavailable. Return to Desk and pull to refresh.")
             } else if allowed.isEmpty {
                 Text("Connect a mailbox and allow mail reading in Integrations.")
             } else {
-                Picker("Mailbox", selection: $selection) {
-                    Text("Choose account").tag("")
-                    ForEach(allowed) { account in Text(verbatim: account.name).tag(account.id) }
-                }
+                DeskAccountPicker(title: "Mailbox", accounts: allowed, selection: $selection)
                 .accessibilityIdentifier("desk.mailbox")
                 .onChange(of: selection) { message = nil }
                 if let account {
@@ -121,15 +135,13 @@ struct DeskFollowUps: View {
                             message = entry
                         }
                     }
-                    if let message, let recipient = message.followUpEmail {
-                        Text(verbatim: message.title)
+                    if let message, let recipient = message.followUpEmail, let timeZone {
                         VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: message.title).font(.headline)
                             Text("Reply from").font(.caption).foregroundStyle(.secondary)
                             Text(verbatim: recipient).fixedSize(horizontal: false, vertical: true)
                         }
-                        DatePicker("Check by", selection: $deadline, in: range)
-                            .environment(\.timeZone, timeZone)
-                        Text(verbatim: timeZone.identifier).font(.footnote).foregroundStyle(.secondary)
+                        deadlinePicker(in: timeZone)
                         Button("Review follow-up") { reviewing = choice }.disabled(choice == nil)
                     }
                 }
@@ -141,21 +153,51 @@ struct DeskFollowUps: View {
         }
     }
 
+    private func deadlinePicker(in zone: TimeZone) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Check by").accessibilityHidden(true)
+            ViewThatFits(in: .horizontal) {
+                DatePicker("Check by", selection: $deadline, in: range)
+                    .labelsHidden().fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 8) {
+                    DatePicker("Check date", selection: $deadline, in: range, displayedComponents: .date)
+                        .labelsHidden()
+                    DatePicker("Check time", selection: $deadline, in: range, displayedComponents: .hourAndMinute)
+                        .labelsHidden()
+                }
+            }
+            .datePickerStyle(.compact)
+            .environment(\.timeZone, zone)
+            Text(verbatim: settings?.timeZone ?? zone.identifier)
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    private func owner(_ item: MailFollowUp) -> String {
+        let account = model.accounts.first { $0.provider == item.provider && $0.accountId == item.providerAccountId }
+        return account?.name ?? item.provider.name + " · " + item.providerAccountId
+    }
+
+    private func due(_ item: MailFollowUp) -> String {
+        DeskMailTime.timestamp(item.dueAt, in: item.timeZone)
+    }
+
     private func row(_ item: MailFollowUp) -> some View {
-        let owner = allowed.first { $0.provider == item.provider && $0.accountId == item.providerAccountId }
-        return VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: item.expectedEmail).font(.headline)
-            Text(verbatim: owner?.name ?? item.provider.name).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: item.expectedEmail).font(.headline).accessibilityAddTraits(.isHeader)
+            Text(verbatim: owner(item)).foregroundStyle(.secondary)
             Text(status(item.status))
-            if let date = parse(item.dueAt), let zone = InsightTimeZone.resolve(item.timeZone) {
-                Text(verbatim: display(date, in: zone)).font(.footnote)
-            } else {
-                Text(verbatim: item.dueAt).font(.footnote)
+            Text("Due \(due(item))").font(.footnote)
+            if let checked = item.checkedAt {
+                Text("Last checked \(DeskMailTime.timestamp(checked, in: item.timeZone))")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
-            if let checked = item.checkedAt, let date = parse(checked) {
-                Text("Last checked \(date.formatted())").font(.footnote).foregroundStyle(.secondary)
+            Button(role: .destructive) { stop = item } label: {
+                Text("Remove follow-up").frame(minHeight: 44).contentShape(Rectangle())
             }
-            Button("Remove follow-up", role: .destructive) { stop = item }.buttonStyle(.borderless)
+            .buttonStyle(.borderless)
+            .disabled(problem != nil)
+            .accessibilityValue(Text(verbatim: "\(item.expectedEmail), \(owner(item)), \(due(item))"))
         }
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -172,22 +214,12 @@ struct DeskFollowUps: View {
         }
     }
 
-    private func parse(_ value: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: value) ?? ISO8601DateFormatter().date(from: value)
-    }
-
-    private func display(_ date: Date, in zone: TimeZone) -> String {
-        var format = Date.FormatStyle(date: .abbreviated, time: .shortened)
-        format.timeZone = zone
-        return date.formatted(format) + " · " + zone.identifier
-    }
-
     private func load() async {
         guard model.current, !busy else { return }
         let token = UUID()
         request = token
+        loading = true
+        defer { if request == token { loading = false } }
         do {
             let results = try await model.api.mailFollowUps()
             let preferences = try? await model.insights.preferences()
@@ -211,7 +243,7 @@ struct DeskFollowUps: View {
         do {
             let saved = try await model.api.followUp(
                 on: approved.message, provider: approved.account.provider, account: approved.account.accountId,
-                due: approved.deadline, timeZone: approved.zone.identifier
+                due: approved.deadline, timeZone: approved.zone
             )
             guard model.current else { return }
             tracking = [saved] + (tracking ?? []).filter { $0.id != saved.id }
@@ -224,7 +256,7 @@ struct DeskFollowUps: View {
     }
 
     private func cancel(_ item: MailFollowUp) async {
-        guard model.current, !busy, phase == .active, tracking?.contains(item) == true else { return }
+        guard model.current, !busy, !loading, problem == nil, phase == .active, tracking?.contains(item) == true else { return }
         request = UUID()
         busy = true
         defer { busy = false }

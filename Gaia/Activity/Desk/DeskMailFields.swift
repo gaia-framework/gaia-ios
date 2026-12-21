@@ -22,6 +22,7 @@ struct DeskMailFields: View {
             if input.isOutlookReply {
                 LabeledContent("To") {
                     Text(verbatim: input.to?.joined(separator: ", ") ?? "Sender unavailable")
+                        .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 }
             } else {
@@ -45,7 +46,7 @@ struct DeskMailFields: View {
             }
         }
 
-        Section {
+        Section("Message") {
             TextField("Subject", text: $input.title)
                 .submitLabel(.done)
                 .disabled(input.resourceId != nil)
@@ -59,45 +60,32 @@ struct DeskMailFields: View {
 
         if !attachments.isEmpty || input.attachmentId != nil {
             Section {
-                Menu {
-                    Picker("Attach a copy", selection: Binding(
-                        get: { input.attachmentId ?? "" }, set: { input.attachmentId = $0.isEmpty ? nil : $0 }
-                    )) {
-                        Text("None").tag("")
-                        ForEach(attachments) { item in
-                            Text(verbatim: item.input.title + " · " + item.savedDate).tag(item.id)
-                        }
-                        if let id = input.attachmentId, !attachments.contains(where: { $0.id == id }) {
-                            Text(resolving ? "Checking attachment…" : "Attachment unavailable").tag(id)
-                                .disabled(true)
-                        }
-                    }
+                NavigationLink {
+                    DeskAttachmentPicker(documents: attachments, selection: $input.attachmentId)
                 } label: {
                     HStack {
                         Image(systemName: "paperclip").foregroundStyle(Color.accentColor).accessibilityHidden(true)
                         if let selected = attachments.first(where: { $0.id == input.attachmentId }) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(verbatim: selected.input.title).foregroundStyle(Color.primary)
-                                Text("\((selected.input.format ?? .text).name) · \(selected.savedDate)")
-                                    .font(.subheadline).foregroundStyle(Color.secondary)
-                            }.fixedSize(horizontal: false, vertical: true)
+                            DeskDocumentLabel(document: selected)
                         } else if input.attachmentId != nil {
                             Text(resolving ? "Checking attachment…" : "Attachment unavailable")
                         } else {
                             Text("Attach a copy")
                         }
-                        Spacer()
-                        Image(systemName: "chevron.up.chevron.down").foregroundStyle(Color.accentColor)
-                            .accessibilityHidden(true)
                     }
                 }
-                .tint(.primary)
                 .accessibilityIdentifier("desk.attachment")
+                if input.attachmentId != nil {
+                    Button("Remove attachment", systemImage: "minus.circle") {
+                        input.attachmentId = nil
+                    }
+                    .accessibilityIdentifier("desk.removeAttachment")
+                }
             } header: {
                 Text("Attachment")
             } footer: {
                 if let id = input.attachmentId, !resolving, !attachments.contains(where: { $0.id == id }) {
-                    Label("The original attachment is unavailable. Choose a saved document or select None to remove it.",
+                    Label("The original attachment is unavailable. Choose another saved document or remove the attachment.",
                           systemImage: "exclamationmark.triangle")
                 } else {
                     Text("Only documents you’ve already saved privately in GAIA are available here.")
@@ -124,6 +112,8 @@ struct DeskMailFields: View {
                 .deskEmail()
                 .accessibilityLabel(Text(verbatim: name))
                 .accessibilityIdentifier(identifier)
+                // Multiline fields cache the old line height when text size changes in an open sheet.
+                .id(typeSize)
         }
     }
 
@@ -136,5 +126,59 @@ struct DeskMailFields: View {
                 if key == \.to { input.retainSelectedSources() }
             }
         )
+    }
+}
+
+private struct DeskDocumentLabel: View {
+    let document: DeskItem
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: document.input.title).foregroundStyle(Color.primary)
+            Text("\((document.input.format ?? .text).name) · \(document.savedDate)")
+                .font(.subheadline).foregroundStyle(Color.primary.opacity(0.72))
+        }
+        .lineLimit(nil)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// A menu truncates similarly named files before the user can tell them apart.
+private struct DeskAttachmentPicker: View {
+    let documents: [DeskItem]
+    @Binding var selection: String?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        List {
+            choice(nil) { Text("No attachment") }
+            Section {
+                ForEach(documents) { document in
+                    choice(document.id) { DeskDocumentLabel(document: document) }
+                }
+            } header: {
+                Text("Saved in GAIA").foregroundStyle(Color.primary.opacity(0.72))
+            }
+        }
+        .gaiaReadableListContent()
+        .navigationTitle("Attach a copy")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func choice<Content: View>(_ id: String?, @ViewBuilder label: () -> Content) -> some View {
+        Button {
+            selection = id
+            dismiss()
+        } label: {
+            HStack {
+                label().frame(maxWidth: .infinity, alignment: .leading)
+                if selection == id {
+                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor).accessibilityHidden(true)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selection == id ? .isSelected : [])
     }
 }

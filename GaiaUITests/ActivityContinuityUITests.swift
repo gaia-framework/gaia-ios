@@ -55,9 +55,11 @@ final class DeskUITests: XCTestCase {
                 return
             }
             let keyboard = app.keyboards.firstMatch
-            let height = keyboard.exists ? keyboard.frame.minY / app.frame.height : 1
-            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: height * 0.74))
-            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: height * 0.44))
+            // Keep the drag inside a centered iPad sheet and above any software keyboard.
+            let visible = keyboard.exists ? keyboard.frame.minY : app.frame.maxY
+            let height = (visible - app.frame.minY) / app.frame.height
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: height * 0.72))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: height * 0.44))
             start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
         }
         capture("Missing control")
@@ -118,7 +120,10 @@ final class DeskUITests: XCTestCase {
         XCTAssertTrue(close.waitForExistence(timeout: 8))
         close.tap()
         XCTAssertTrue(picker.waitForExistence(timeout: 8))
-        app.navigationBars.buttons.firstMatch.tap()
+        // The presenting Desk navigation bar is still in the iPad accessibility tree.
+        let back = app.navigationBars["People"].buttons.firstMatch
+        XCTAssertTrue(back.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        back.tap()
         XCTAssertTrue(to.waitForExistence(timeout: 5))
         XCTAssertEqual(to.value as? String, address)
         XCTAssertFalse(element("prepare").isEnabled)

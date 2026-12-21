@@ -2412,3 +2412,97 @@ final class IntegrationAccountFormTests: XCTestCase {
         XCTAssertEqual(form.selection(for: ["calendar.read"]), [])
     }
 }
+
+final class DeskEditorReviewTests: XCTestCase {
+    private let google = DeskAccount(provider: .google, accountId: "one", label: "Team",
+                                     grants: ["contacts.read", "contacts.write", "gmail.read", "gmail.drafts"])
+    private let outlook = DeskAccount(provider: .microsoft, accountId: "two", label: "Team",
+                                      grants: ["contacts.write", "outlook.drafts"])
+
+    func testRemovingContactOrSwitchingProviderCannotCreateAnUnlinkedCopy() {
+        var contact = DeskInput(kind: .contact, provider: .google, title: "Alex")
+        contact.providerAccountId = google.accountId
+        contact.resourceId = "person"
+        contact.version = "v1"
+        contact.email = "alex@example.test"
+        contact.phone = "555-0123"
+        XCTAssertTrue(contact.canPrepare)
+
+        var detached = contact
+        detached.removeDeskSource()
+        XCTAssertFalse(detached.canPrepare)
+        XCTAssertNil(detached.email)
+        XCTAssertNil(detached.phone)
+        contact.changeDeskAccount(to: outlook)
+        XCTAssertEqual(contact.providerAccountId, outlook.accountId)
+        XCTAssertNil(contact.resourceId)
+        XCTAssertNil(contact.version)
+        XCTAssertEqual(contact.title, "")
+        XCTAssertNil(contact.email)
+        XCTAssertNil(contact.phone)
+        XCTAssertFalse(contact.canPrepare)
+    }
+
+    func testChangingMailboxClearsThreadAndRecipientsButKeepsDraftBodyAndAttachment() {
+        var reply = DeskInput(kind: .draft, provider: .google, title: "Thread subject")
+        reply.providerAccountId = google.accountId
+        reply.resourceId = "mail"
+        reply.version = "v1"
+        reply.body = "Written here"
+        reply.attachmentId = UUID().uuidString
+        reply.to = ["alex@example.test"]
+        reply.cc = ["cc@example.test"]
+        reply.bcc = ["hidden@example.test"]
+        XCTAssertTrue(reply.canPrepare)
+        let original = reply
+        reply.changeDeskAccount(to: google)
+        XCTAssertEqual(reply, original)
+        reply.changeDeskAccount(to: outlook)
+        XCTAssertNil(reply.to)
+        XCTAssertNil(reply.cc)
+        XCTAssertNil(reply.bcc)
+        XCTAssertNil(reply.resourceId)
+        XCTAssertNil(reply.version)
+        XCTAssertEqual(reply.title, "")
+        XCTAssertEqual(reply.attachmentId, original.attachmentId)
+        XCTAssertEqual(reply.body, original.body)
+        XCTAssertFalse(reply.canPrepare)
+    }
+
+    func testChangingDriveClearsOnlyAccountBoundFileSelections() {
+        var compare = DeskInput(kind: .compare, provider: .google, title: "Compare")
+        compare.providerAccountId = google.accountId
+        compare.ids = ["original", "revised"]
+        XCTAssertTrue(compare.canPrepare)
+        compare.changeDeskAccount(to: nil)
+        XCTAssertNil(compare.ids)
+        XCTAssertFalse(compare.canPrepare)
+
+        var document = DeskInput(kind: .document, provider: .google, title: "Notes")
+        document.providerAccountId = google.accountId
+        document.body = "Private notes"
+        document.format = .googleDoc
+        document.destinationId = "work"
+        document.changeDeskAccount(to: nil)
+        XCTAssertNil(document.destinationId)
+        XCTAssertEqual(document.format, .text)
+        XCTAssertEqual(document.title, "Notes")
+        XCTAssertEqual(document.body, "Private notes")
+    }
+
+    func testLookupRejectsPreviousSearchAndRevokedReadGrant() {
+        let token = DeskLookupRequest(source: .contacts, account: google, query: "Alex")
+        let repeated = DeskLookupRequest(source: .contacts, account: google, query: "Alex")
+        XCTAssertNotEqual(token, repeated)
+        XCTAssertTrue(token.matches(source: .contacts, account: google, query: "Alex"))
+        XCTAssertFalse(token.matches(source: .contacts, account: google, query: "Sam"))
+        XCTAssertFalse(token.matches(source: .contacts, account: outlook, query: "Alex"))
+        XCTAssertFalse(token.matches(source: .mail, account: google, query: "Alex"))
+        XCTAssertFalse(token.matches(source: .contacts, account: nil, query: "Alex"))
+        let noRead = DeskAccount(provider: google.provider, accountId: google.accountId, label: google.label,
+                                 grants: ["contacts.write"])
+        XCTAssertFalse(token.matches(source: .contacts, account: noRead, query: "Alex"))
+        let noAccess = DeskLookupRequest(source: .contacts, account: noRead, query: "Alex")
+        XCTAssertFalse(noAccess.matches(source: .contacts, account: noRead, query: "Alex"))
+    }
+}

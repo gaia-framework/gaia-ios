@@ -1,6 +1,44 @@
 import GaiaSDK
 import SwiftUI
 
+extension DeskInput {
+    /// Removing an original also removes fields copied from it. A reply subject or
+    /// another account's contact must never silently become a new, unlinked item.
+    mutating func removeDeskSource() {
+        guard resourceId != nil else { return }
+        resourceId = nil
+        version = nil
+        title = ""
+        switch kind {
+        case .draft, .send:
+            setReplyRecipient(nil)
+        case .contact:
+            email = nil
+            otherEmails = nil
+            phone = nil
+        default: break
+        }
+    }
+
+    mutating func changeDeskAccount(to account: DeskAccount?) {
+        if let account {
+            guard !matchesAccount(provider: account.provider, id: account.accountId) else { return }
+        } else if provider == .local { return }
+        if provider != .local { clearProviderRecipients() }
+        removeDeskSource()
+        provider = account?.provider ?? .local
+        providerAccountId = account?.accountId
+        ids = nil
+        destinationId = nil
+        alias = nil
+        relationship = nil
+        importantDate = nil
+        if kind == .organize { action = .archive }
+        if [.compare, .organize, .summary].contains(kind) { title = kind.title }
+        if format == .googleDoc && provider != .google { format = .text }
+    }
+}
+
 struct DeskEditor: View {
     @ObservedObject var model: DeskModel
     @State private var draft: DeskInput
@@ -8,12 +46,14 @@ struct DeskEditor: View {
     @State private var selectedMail: [String: DeskEntry] = [:]
     @State private var error: String?
     @State private var submitting = false
+    @State private var pendingAccount: String?
     @State private var discarding = false
     @State private var prepared: DeskItem?
     @State private var recoveredAttachment: DeskItem?
     @State private var resolvingAttachment = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private let initial: DeskInput
     private let onReady: (DeskItem) -> Void
@@ -29,6 +69,10 @@ struct DeskEditor: View {
 
     private var account: DeskAccount? { model.account(for: draft) }
     private var eligible: [DeskAccount] { model.accounts.filter { $0.allows(draft.kind) } }
+    private var accountSelection: String {
+        guard let id = draft.providerAccountId else { return "" }
+        return draft.provider.rawValue + ":" + id
+    }
     private var accountLocked: Bool {
         initial.id != nil || (initial.provider == .local && initial.resourceId != nil)
             || (initial.kind == .contact && initial.recipientSources != nil)
@@ -52,10 +96,15 @@ struct DeskEditor: View {
 
     private var ready: Bool {
         draft.canPrepare && attachmentAvailable && selectionValid && (draft.provider == .local || account?.permits(draft) == true)
-            && model.current && !submitting && phase == .active
+            && model.current && !submitting && prepared == nil && phase == .active
     }
 
     private var selectionValid: Bool {
+        if draft.kind == .compare, draft.provider == .local {
+            return (draft.ids ?? []).allSatisfy { id in
+                model.snapshot?.items.contains(where: { $0.id == id && $0.downloadable }) == true
+            }
+        }
         guard draft.kind == .organize, let action = draft.action else { return true }
         return (draft.ids ?? []).allSatisfy { selectedMail[$0]?.allowsOrganization(action) != false }
     }
@@ -73,18 +122,33 @@ struct DeskEditor: View {
                 if (draft.provider == .local && localAllowed) || account?.allows(draft.kind) == true {
                     fields
                     if !draft.canPrepare {
-                        Text(hint).font(.footnote).foregroundStyle(.secondary)
+                        Text(hint).font(.footnote).foregroundStyle(Color.primary.opacity(0.72))
                     }
-                } else {
-                    Text("Choose a connected account with the required access. You can manage permissions in Settings → Integrations.")
-                        .foregroundStyle(.secondary)
+                } else if draft.provider == .local && !accountLocked {
+                    if model.loading && eligible.isEmpty {
+                        ProgressView("Loading accounts…")
+                    } else if eligible.isEmpty {
+                        Text(model.partial || model.error != nil
+                             ? "Accounts couldn’t be loaded. Return to Desk and try again."
+                             : "No connected account has the required access. Manage permissions in Settings → Integrations.")
+                    } else {
+                        Text("Choose an account to continue.")
+                    }
                 }
             }
+            .gaiaReadableListContent()
             .scrollDismissesKeyboard(.immediately)
             .disabled(submitting)
-            .navigationTitle(draft.kind.title)
+            .navigationTitle(typeSize.isAccessibilitySize ? "" : draft.kind.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    }
+                    .accessibilityIdentifier("desk.dismissKeyboard")
+                }
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
                         if draft != initial { discarding = true } else { dismiss() }
@@ -101,7 +165,7 @@ struct DeskEditor: View {
                     }
                 }
             }
-            .confirmationDialog("Discard your edits?", isPresented: $discarding, titleVisibility: .visible) {
+            .alert("Discard your edits?", isPresented: $discarding) {
                 Button("Discard edits", role: .destructive) { dismiss() }
                 Button("Keep editing", role: .cancel) {}
             }
@@ -129,16 +193,25 @@ struct DeskEditor: View {
 
     private var destination: some View {
         Section {
-            if accountLocked || revised || (eligible.isEmpty && localAllowed) {
+            if accountLocked || revised || (eligible.isEmpty && localAllowed && draft.provider == .local) {
                 LabeledContent("Account") {
-                    Text(verbatim: account?.name ?? draft.provider.name)
+                    Text(verbatim: account?.name ?? draft.provider.name).fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-                Picker("Account", selection: Binding(get: { account?.id ?? "" }, set: selectAccount)) {
-                    Text(localAllowed ? "Private in GAIA" : "Choose account").tag("")
-                    ForEach(eligible) { option in Text(verbatim: option.name).tag(option.id) }
-                }
+                DeskAccountPicker(
+                    title: "Account", accounts: eligible, empty: localAllowed ? "Private in GAIA" : "Choose account",
+                    selection: Binding(get: { accountSelection }, set: requestAccount)
+                )
                 .accessibilityIdentifier("desk.account")
+                .disabled(eligible.isEmpty && draft.provider == .local)
+                .alert("Switch accounts?", isPresented: Binding(
+                    get: { pendingAccount != nil }, set: { if !$0 { pendingAccount = nil } }
+                ), presenting: pendingAccount) { selection in
+                    Button("Switch accounts", role: .destructive) { selectAccount(selection) }
+                    Button("Keep editing", role: .cancel) {}
+                } message: { _ in
+                    Text("This clears account-specific selections and private contact details from this form. Saved items stay unchanged.")
+                }
             }
             if draft.provider != .local {
                 if let id = draft.providerAccountId {
@@ -148,24 +221,37 @@ struct DeskEditor: View {
                     Label("The selected account or required permission is unavailable.", systemImage: "person.crop.circle.badge.exclamationmark")
                 }
             }
-        } footer: {
-            if cloudCopy {
-                Text("This saves an unchanged copy. To edit it, first save a new private version.")
-            } else if revised {
-                Text("Save this as a private revision first. You can then save that version to a connected drive.")
-            } else if draft.sourceDocumentId != nil {
-                Text("Edit a new private revision or choose a drive to save an unchanged copy. The original is preserved.")
-            } else if accountLocked && draft.kind == .contact && draft.resourceId != nil {
-                Text("Review the changes to this contact before saving.")
-            } else if draft.kind == .compare {
-                Text("Compare text only. Both originals stay unchanged.")
-            } else if draft.kind == .send {
-                Text("Review the full message and all recipients before sending.")
-            } else if draft.kind == .draft {
-                Text("Saving a draft never sends the message.")
-            } else {
-                Text("You’ll review the exact changes before anything is saved.")
+        } header: {
+            if typeSize.isAccessibilitySize {
+                Text(draft.kind.title)
+                    .font(.title2.bold())
+                    .foregroundStyle(Color.primary)
+                    .textCase(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
             }
+        } footer: {
+            destinationHint.foregroundStyle(Color.primary.opacity(0.72))
+        }
+    }
+
+    @ViewBuilder private var destinationHint: some View {
+        if cloudCopy {
+            Text("This saves an unchanged copy. To edit it, first save a new private version.")
+        } else if revised {
+            Text("Save this as a private revision first. You can then save that version to a connected drive.")
+        } else if draft.sourceDocumentId != nil {
+            Text("Edit a new private revision or choose a drive to save an unchanged copy. The original is preserved.")
+        } else if accountLocked && draft.kind == .contact && draft.resourceId != nil {
+            Text("Review the changes to this contact before saving.")
+        } else if draft.kind == .compare {
+            Text("Compare text only. Both originals stay unchanged.")
+        } else if draft.kind == .send {
+            Text("Review the full message and all recipients before sending.")
+        } else if draft.kind == .draft {
+            Text("Saving a draft never sends the message.")
+        } else {
+            Text("You’ll review the exact changes before anything is saved.")
         }
     }
 
@@ -175,14 +261,22 @@ struct DeskEditor: View {
             if let account, account.provider == .google, account.canRead(.contacts) {
                 Section("Google contact") {
                     sourcePicker(account, source: .contacts, prompt: "Choose an existing contact")
+                    if draft.resourceId != nil {
+                        Text("Removing the selection clears this form. The contact in Google stays unchanged.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
+            } else if let account, account.provider == .google {
+                Text("To edit an existing Google contact, enable Contacts read access in Integrations.")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
             Section("Details") {
                 title("Full name")
                 if let source = draft.recipientSources?.first {
                     LabeledContent("Linked address") { Text(verbatim: source.email) }
                 } else {
-                    TextField("Email", text: field(\.email)).deskEmail().accessibilityIdentifier("desk.email")
+                    TextField("Email", text: field(\.email))
+                        .deskEmail().accessibilityIdentifier("desk.email")
                     DeskAdditionalAddresses(input: $draft)
                 }
                 TextField("Phone", text: field(\.phone)).keyboardType(.phonePad)
@@ -241,6 +335,11 @@ struct DeskEditor: View {
         let documents = model.snapshot?.items.filter(\.downloadable) ?? []
         let ids = draft.ids ?? []
         return Section {
+            ForEach(ids.filter { id in !documents.contains(where: { $0.id == id }) }, id: \.self) { id in
+                Button(ids.first == id ? "Remove unavailable original" : "Remove unavailable revision") {
+                    draft.ids = ids.filter { $0 != id }
+                }
+            }
             if documents.count < 2 {
                 Text("Save at least two private documents in Desk to compare them here.")
                     .foregroundStyle(.secondary)
@@ -250,18 +349,24 @@ struct DeskEditor: View {
                 Button {
                     draft.ids = index == nil ? ids + [document.id] : ids.filter { $0 != document.id }
                 } label: {
-                    HStack {
-                        VStack(alignment: .leading) {
+                    HStack(spacing: 12) {
+                        Image(systemName: index == nil ? "circle" : "checkmark.circle.fill")
+                            .foregroundStyle(index == nil ? Color.secondary : Color.accentColor)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            if let index {
+                                Text(index == 0 ? "Original" : "Revised").font(.caption.bold()).foregroundStyle(Color.accentColor)
+                            }
                             Text(verbatim: document.input.title)
-                            Text(verbatim: document.savedDate).font(.caption).foregroundStyle(.secondary)
+                            Text("\((document.input.format ?? .text).name) · \(document.savedDate)")
+                                .font(.caption).foregroundStyle(Color.primary.opacity(0.72))
                         }
-                        Spacer()
-                        if let index {
-                            Text(index == 0 ? "Original" : "Revised").font(.caption)
-                            Image(systemName: "checkmark").accessibilityHidden(true)
-                        }
-                    }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }.contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(index == nil ? [] : .isSelected)
                 .disabled(index == nil && ids.count >= 2)
             }
         } header: {
@@ -278,18 +383,26 @@ struct DeskEditor: View {
         return Section {
             ForEach(ids, id: \.self) { id in
                 HStack {
-                    VStack(alignment: .leading) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if files {
+                            Text(ids.first == id ? "Original" : "Revised").font(.caption.bold())
+                        }
                         Text(verbatim: labels[id] ?? id)
+                        if let message = selectedMail[id], !message.detail.isEmpty {
+                            Text(verbatim: message.detail).font(.footnote).foregroundStyle(.secondary)
+                        }
                         if let action = draft.action, selectedMail[id]?.allowsOrganization(action) == false {
                             Label("Already in this state. Remove this selection.", systemImage: "info.circle")
                                 .font(.caption)
                         }
-                    }
+                    }.fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button("Remove", systemImage: "minus.circle", role: .destructive) {
                         draft.ids = ids.filter { $0 != id }
+                        selectedMail[id] = nil
                     }
-                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless).labelStyle(.iconOnly)
+                    .accessibilityLabel(Text(verbatim: "Remove " + (labels[id] ?? id)))
                 }
             }
             NavigationLink {
@@ -305,6 +418,8 @@ struct DeskEditor: View {
             }.disabled(ids.count >= limit)
         } header: {
             Text("\(files ? "Files" : "Messages") · \(ids.count) of \(limit)")
+        } footer: {
+            if files { Text("Choose the original first, then the revision.") }
         }
     }
 
@@ -376,11 +491,10 @@ struct DeskEditor: View {
 
     @ViewBuilder private func sourcePicker(_ account: DeskAccount, source: DeskSource, prompt: String, kind: String? = nil) -> some View {
         if let id = draft.resourceId {
-            Text(verbatim: labels[id] ?? id)
+            Text(verbatim: labels[id] ?? id).fixedSize(horizontal: false, vertical: true)
             Button("Remove selection") {
-                if source == .mail { draft.setReplyRecipient(nil) }
-                draft.resourceId = nil
-                draft.version = nil
+                draft.removeDeskSource()
+                labels[id] = nil
             }
         } else {
             NavigationLink(prompt) {
@@ -405,7 +519,9 @@ struct DeskEditor: View {
     }
 
     private func title(_ prompt: String) -> some View {
-        TextField(prompt, text: $draft.title).accessibilityIdentifier("desk.title")
+        TextField(prompt, text: $draft.title)
+            .submitLabel(.done)
+            .accessibilityIdentifier("desk.title")
     }
 
     private func field(_ key: WritableKeyPath<DeskInput, String?>) -> Binding<String> {
@@ -415,13 +531,24 @@ struct DeskEditor: View {
     private var hint: String {
         switch draft.kind {
         case .contact: contactHint
-        case .draft, .send: "Enter a subject and check each address. Use each recipient only once across To, Cc and Bcc."
+        case .draft, .send: mailHint
         case .summary, .organize: "Choose the messages to include."
         case .compare: "Choose two different files."
         case .document: "Enter text and a valid document name without path separators or reserved characters."
         case .folder: "Enter a valid folder name without path separators or reserved characters."
         default: "Select the original and fill out the details."
         }
+    }
+
+    private var mailHint: String {
+        if draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Enter a subject." }
+        if draft.kind == .send {
+            if draft.to?.isEmpty != false { return "Add a recipient in To." }
+            if draft.body?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+                return "Write a message before reviewing it for sending."
+            }
+        }
+        return "Check the subject and each address. Use each recipient only once across To, Cc and Bcc."
     }
 
     private var contactHint: String {
@@ -432,23 +559,22 @@ struct DeskEditor: View {
         return "Include a name and email or phone. Enter each address once, with a primary email first."
     }
 
+    private func requestAccount(_ selection: String) {
+        guard !selection.utf8.elementsEqual(accountSelection.utf8) else { return }
+        if draft.resourceId != nil || draft.destinationId != nil || draft.ids?.isEmpty == false
+            || draft.alias != nil || draft.relationship != nil || draft.importantDate != nil
+            || (draft.provider != .local && draft.recipientSources?.contains(where: { $0.provider != .local }) == true) {
+            pendingAccount = selection
+        } else {
+            selectAccount(selection)
+        }
+    }
+
     private func selectAccount(_ selection: String) {
-        guard !accountLocked else { return }
+        guard !accountLocked, !revised, !submitting else { return }
         let next = eligible.first { $0.id.utf8.elementsEqual(selection.utf8) }
         guard next != nil || selection.isEmpty else { return }
-        if draft.provider != .local { draft.clearProviderRecipients() }
-        draft.provider = next?.provider ?? .local
-        draft.providerAccountId = next?.accountId
-        draft.resourceId = nil
-        draft.version = nil
-        draft.ids = nil
-        draft.destinationId = nil
-        draft.alias = nil
-        draft.relationship = nil
-        draft.importantDate = nil
-        if draft.kind == .organize { draft.action = .archive }
-        if [.compare, .organize, .summary].contains(draft.kind) { draft.title = draft.kind.title }
-        if draft.format == .googleDoc && next?.provider != .google { draft.format = .text }
+        draft.changeDeskAccount(to: next)
         labels.removeAll()
         selectedMail.removeAll()
     }
@@ -458,9 +584,11 @@ struct DeskEditor: View {
         submitting = true
         defer { submitting = false }
         do {
-            try await model.verifyMailbox(draft)
-            guard model.current, phase == .active else { return }
-            let item = try await model.api.prepare(draft)
+            let request = draft
+            try await model.verifyMailbox(request)
+            guard model.current, phase == .active, draft == request, attachmentAvailable, selectionValid,
+                  request.provider == .local || account?.permits(request) == true else { return }
+            let item = try await model.api.prepare(request)
             guard model.current else { return }
             if phase == .active { onReady(item) } else { prepared = item }
         } catch DeskError.unavailable {
@@ -469,7 +597,8 @@ struct DeskEditor: View {
             error = "Too many requests. Your edits are still here. Wait a few minutes before trying again."
         } catch NetworkError.apiError(422, _, _), NetworkError.httpError(422, _) {
             error = "This selection can’t be changed safely. Check the format, permissions and destination or make a private copy."
-        } catch let NetworkError.apiError(statusCode, _, _) where statusCode == 409 || statusCode == 412 {
+        } catch NetworkError.apiError(409, _, _), NetworkError.apiError(412, _, _),
+                NetworkError.httpError(409, _), NetworkError.httpError(412, _) {
             error = "Something changed on another device or at the provider. Your edits are still here. Check the current version before trying again."
         } catch {
             self.error = deskProviderHint(error)

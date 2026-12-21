@@ -11,13 +11,14 @@ struct DeskAdditionalAddresses: View {
                 TextField("Additional email \(index + 1)", text: address(at: index))
                     .deskEmail()
                     .accessibilityIdentifier("desk.extraEmail.\(index)")
-                Button("Remove email \(index + 1)", systemImage: "minus.circle", role: .destructive) {
+                Button("Remove additional email \(index + 1)", systemImage: "minus.circle", role: .destructive) {
                     guard var entries = input.otherEmails, entries.indices.contains(index) else { return }
                     entries.remove(at: index)
                     input.otherEmails = entries.isEmpty ? nil : entries
                 }
                 .buttonStyle(.borderless)
                 .labelStyle(.iconOnly)
+                .accessibilityValue(Text(verbatim: address(at: index).wrappedValue))
             }
         }
         if count < (input.provider == .microsoft ? 2 : 9) {
@@ -59,10 +60,19 @@ struct DeskContactDate: View {
             }
             .accessibilityIdentifier("desk.addDate")
         } else {
-            DatePicker("Important date", selection: Binding(
+            let selection = Binding(
                 get: { value.flatMap(formatter.date(from:)) ?? Date() },
                 set: { value = formatter.string(from: $0) }
-            ), displayedComponents: .date)
+            )
+            ViewThatFits(in: .horizontal) {
+                DatePicker("Important date", selection: selection, displayedComponents: .date)
+                    .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Important date").accessibilityHidden(true)
+                    DatePicker("Important date", selection: selection, displayedComponents: .date)
+                        .labelsHidden()
+                }
+            }.datePickerStyle(.compact)
             Button("Remove date", role: .destructive) { value = nil }
         }
     }

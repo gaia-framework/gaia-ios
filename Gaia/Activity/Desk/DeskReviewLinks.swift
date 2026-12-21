@@ -17,24 +17,27 @@ struct DeskReviewLinks: View {
     let content: [MessageContentItem]
     @Environment(\.openDeskReview) private var open
 
-    private var ids: [String] {
-        var seen = Set<String>()
+    static func reviewIDs(in content: [MessageContentItem]) -> [String] {
+        var seen = Set<UUID>()
         return content.compactMap { item in
-            guard item.functionName == "prepare_desk_item", item.status == "completed",
+            guard item.type == "tool_invocation", item.functionName == "prepare_desk_item", item.status == "completed",
                   let raw = item.displayResult?.objectValue,
-                  let value = raw["value"]?.objectValue ?? item.displayResult?.objectValue,
+                  let value = raw["value"] == nil ? raw : raw["value"]?.objectValue,
                   value["status"]?.stringValue == "pending",
-                  let id = value["reviewId"]?.stringValue, UUID(uuidString: id) != nil,
-                  seen.insert(id).inserted else { return nil }
-            return id
+                  let id = value["reviewId"]?.stringValue, let uuid = UUID(uuidString: id),
+                  seen.insert(uuid).inserted else { return nil }
+            return uuid.uuidString.lowercased()
         }
     }
 
     var body: some View {
         if let open {
-            ForEach(ids, id: \.self) { id in
-                Button("Review in Desk", systemImage: "tray.full") { open(id) }
+            let ids = Self.reviewIDs(in: content)
+            ForEach(Array(ids.enumerated()), id: \.element) { index, id in
+                let label = ids.count == 1 ? "Review in Desk" : "Review in Desk · \(index + 1) of \(ids.count)"
+                Button(label, systemImage: "tray.full") { open(id) }
                     .buttonStyle(.bordered)
+                    .accessibilityHint("Opens the saved request for your review.")
                     .accessibilityIdentifier("desk.reviewLink")
             }
         }

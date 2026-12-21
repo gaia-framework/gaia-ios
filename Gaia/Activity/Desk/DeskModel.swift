@@ -112,7 +112,13 @@ extension DeskItem {
         let precise = ISO8601DateFormatter()
         precise.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let date = precise.date(from: createdAt) ?? ISO8601DateFormatter().date(from: createdAt)
-        return date?.formatted(date: .abbreviated, time: .shortened) ?? createdAt
+        return date.map { Self.localTimestamp($0) } ?? createdAt
+    }
+
+    static func localTimestamp(_ date: Date, zone: TimeZone = .autoupdatingCurrent) -> String {
+        var style = Date.FormatStyle.dateTime.month(.abbreviated).day().year().hour().minute().timeZone(.specificName(.short))
+        style.timeZone = zone
+        return date.formatted(style)
     }
 
     var stateLabel: String {
@@ -191,8 +197,16 @@ final class DeskModel: ObservableObject {
 
     /// A draft may outlive a connection or its permission to send. Recheck the exact mailbox.
     func verifyMailbox(_ input: DeskInput) async throws {
-        guard [.draft, .send].contains(input.kind), input.provider != .local else { return }
-        guard current, let selected = account(for: input), selected.permits(input) else { throw DeskError.unavailable }
+        guard [.draft, .send].contains(input.kind) else { return }
+        try await verifyAccess(input, reviewedAccount: account(for: input))
+    }
+
+    /// Before approving a connected change, recheck the exact account shown at confirmation.
+    func verifyAccess(_ input: DeskInput, reviewedAccount: DeskAccount?) async throws {
+        guard current else { throw DeskError.unavailable }
+        guard input.provider != .local else { return }
+        guard let selected = reviewedAccount, selected == account(for: input), selected.permits(input)
+        else { throw DeskError.unavailable }
         let connected: [DeskAccount]
         switch input.provider {
         case .google:
@@ -203,7 +217,8 @@ final class DeskModel: ObservableObject {
             return
         }
         try Task.checkCancellation()
-        guard current, connected.contains(where: { $0 == selected && $0.permits(input) }) else {
+        guard current, account(for: input) == selected,
+              connected.contains(where: { $0 == selected && $0.permits(input) }) else {
             throw DeskError.unavailable
         }
     }

@@ -36,6 +36,7 @@ struct DeskView: View {
     @State private var initial: String?
     @State private var page: Page = .reviews
     @State private var query = ""
+    private var filter: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private enum Page: String, CaseIterable {
         case reviews = "Reviews", people = "People", history = "History"
@@ -67,6 +68,7 @@ struct DeskView: View {
             }) {
                 NavigationStack {
                     List { creationActions }
+                        .listSectionSpacing(.compact)
                         .navigationTitle("New in Desk")
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar {
@@ -88,7 +90,8 @@ struct DeskView: View {
                 if let initial {
                     selected = initial
                     self.initial = nil
-                } else {
+                } else if selected == nil {
+                    // A direct review owns its load until the user returns to this list.
                     await model.load()
                 }
             }
@@ -104,14 +107,15 @@ struct DeskView: View {
         } else if let snapshot = model.snapshot {
             List {
                 Section {
-                    Picker("View", selection: $page) {
-                        ForEach(Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    if typeSize.isAccessibilitySize {
+                        pagePicker.pickerStyle(.menu)
+                    } else {
+                        pagePicker.pickerStyle(.segmented)
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
                     }
-                    .pickerStyle(.segmented)
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
                 }
-                if page == .reviews && query.isEmpty {
+                if page == .reviews && filter.isEmpty {
                     Section {
                         NavigationLink {
                             DeskFollowUps(model: model)
@@ -130,8 +134,12 @@ struct DeskView: View {
                 if model.loading {
                     ProgressView("Checking connected accounts…")
                 } else if model.partial {
-                    Label("Some account details are unavailable. Pull to refresh.", systemImage: "exclamationmark.circle")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("Some accounts couldn’t be checked.", systemImage: "exclamationmark.circle")
+                            .foregroundStyle(.secondary)
+                        Button("Try again") { Task { await model.load() } }
+                            .buttonStyle(.bordered)
+                    }
                 }
                 if page == .people {
                     people(snapshot.contacts)
@@ -139,6 +147,9 @@ struct DeskView: View {
                     reviews(snapshot.items)
                 }
             }
+            .listSectionSpacing(.compact)
+            .gaiaReadableListContent()
+            .scrollDismissesKeyboard(.immediately)
             .searchable(text: $query, prompt: page == .people ? "Find saved people" : "Filter by title")
             .onChange(of: page) { query = "" }
             .toolbar { ToolbarItem(placement: .primaryAction) { createMenu } }
@@ -156,28 +167,28 @@ struct DeskView: View {
         }
     }
 
-    @ViewBuilder private var createMenu: some View {
-        if typeSize.isAccessibilitySize {
-            Button("New in Desk", systemImage: "plus") { choosing = true }
-                .accessibilityIdentifier("desk.new")
-        } else {
-            Menu {
-                creationActions
-            } label: {
-                Label("New in Desk", systemImage: "plus")
-            }
-            .accessibilityIdentifier("desk.new")
+    private var pagePicker: some View {
+        Picker("Desk section", selection: $page) {
+            ForEach(Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
         }
     }
 
+    private var createMenu: some View {
+        Button("New in Desk", systemImage: "plus") { choosing = true }
+            .accessibilityIdentifier("desk.new")
+            .help("New in Desk")
+    }
+
     @ViewBuilder private var creationActions: some View {
-        Section("People and mail") {
-            action(.contact)
-            action(.draft)
-            action(.send)
+        Section {
+            action(.draft, detail: "Write and save a draft without sending it.")
+            action(.send, detail: "Review the message and recipients before sending.")
             action(.summary)
             action(.organize)
+        } header: {
+            Text("Mail")
         }
+        Section("People") { action(.contact) }
         Section("Files") {
             action(.document)
             action(.folder)
@@ -189,34 +200,46 @@ struct DeskView: View {
         }
     }
 
-    private func action(_ kind: DeskKind) -> some View {
-        Button(kind.title, systemImage: kind.symbol) {
+    private func action(_ kind: DeskKind, detail: String? = nil) -> some View {
+        Button {
             let route = DeskEditorRoute(input: DeskInput(kind: kind, provider: .local, title: kind == .compare ? kind.title : ""))
-            if choosing {
-                nextEditor = route
-                choosing = false
-            } else {
-                editor = route
+            nextEditor = route
+            choosing = false
+        } label: {
+            Label {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(kind.title).foregroundStyle(Color.primary)
+                    if let detail {
+                        Text(detail).font(.subheadline).foregroundStyle(Color.primary.opacity(0.72))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            } icon: {
+                Image(systemName: kind.symbol)
             }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
         }
+        .accessibilityLabel(Text(kind.title))
+        .accessibilityHint(Text(detail ?? ""))
     }
 
     private func reviews(_ all: [DeskItem]) -> some View {
         let rows = all.filter { row in
             let needsAttention = ["pending", "dispatching", "unknown"].contains(row.status)
-            return needsAttention == (page == .reviews) && (query.isEmpty || row.input.title.localizedCaseInsensitiveContains(query))
+            return needsAttention == (page == .reviews) && (filter.isEmpty || row.input.title.localizedCaseInsensitiveContains(filter))
         }
         return Section {
             if rows.isEmpty {
                 VStack(spacing: 12) {
-                    Image(systemName: query.isEmpty ? "tray" : "magnifyingglass")
+                    Image(systemName: filter.isEmpty ? "tray" : "magnifyingglass")
                         .font(.largeTitle)
                         .foregroundStyle(.secondary)
                         .accessibilityHidden(true)
-                    Text(query.isEmpty ? (page == .reviews ? "Nothing to review" : "No past actions") : "No matches")
+                    Text(filter.isEmpty ? (page == .reviews ? "Nothing to review" : "No past actions") : "No matches")
                         .font(.headline)
-                    if query.isEmpty {
-                        Text("Use + for contacts, mail and documents. You can also ask GAIA to prepare a private draft in chat.")
+                    if filter.isEmpty, page == .reviews {
+                        Text("Start a draft here or ask GAIA to prepare one in chat.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                         Button("New email draft", systemImage: "square.and.pencil") {
@@ -224,7 +247,7 @@ struct DeskView: View {
                         }
                         .labelStyle(.titleAndIcon)
                         .buttonStyle(.bordered)
-                    } else {
+                    } else if !filter.isEmpty {
                         Button("Clear filter") { query = "" }
                     }
                 }
@@ -234,20 +257,22 @@ struct DeskView: View {
             }
             ForEach(rows) { item in
                 Button { selected = item.id } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: item.input.kind.symbol)
-                            .frame(width: 26)
-                            .foregroundStyle(Color.accentColor)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(verbatim: item.input.title).font(.headline).foregroundStyle(.primary)
-                            Text("\(item.input.kind.title) · \(item.stateLabel)")
-                                .font(.subheadline).foregroundStyle(.secondary)
-                            Text(verbatim: item.savedDate).font(.caption).foregroundStyle(.secondary)
-                            if let account = model.account(for: item.input) {
-                                Text(verbatim: account.name).font(.caption).foregroundStyle(.secondary)
-                            }
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        if !typeSize.isAccessibilitySize {
+                            Image(systemName: item.input.kind.symbol)
+                                .frame(width: 26)
+                                .foregroundStyle(Color.accentColor)
+                                .accessibilityHidden(true)
                         }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: item.input.title).font(.headline)
+                            Text("\(item.input.kind.title) · \(item.stateLabel)")
+                                .font(.subheadline)
+                            Text(verbatim: model.account(for: item.input)?.name ?? item.input.provider.name)
+                                .font(.footnote).foregroundStyle(Color.primary.opacity(0.72))
+                            Text(verbatim: item.savedDate).font(.caption).foregroundStyle(Color.primary.opacity(0.72))
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         Image(systemName: "chevron.right")
                             .font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
@@ -258,8 +283,15 @@ struct DeskView: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("desk.open")
             }
+        } header: {
+            if !rows.isEmpty {
+                Text(page == .reviews ? "Needs attention (\(rows.count))" : "Past actions (\(rows.count))")
+                    .foregroundStyle(Color.primary.opacity(0.72))
+            }
         } footer: {
-            Text("Private drafts stay in GAIA. Sending and saving to a connected account require separate reviews.")
+            if page == .reviews {
+                Text("Private drafts stay in GAIA. Sending and saving to a connected account require separate reviews.")
+            }
         }
     }
 
@@ -293,10 +325,10 @@ struct DeskView: View {
                 .accessibilityIdentifier("desk.linkContact")
             }
         }
-        Section("Saved in GAIA") {
-            let matches = contacts.filter { $0.matchesContact(query) }
+        Section {
+            let matches = contacts.filter { $0.matchesContact(filter) }
             if matches.isEmpty {
-                Text(query.isEmpty ? "No saved contacts yet." : "No matching contacts.")
+                Text(filter.isEmpty ? "No saved contacts yet." : "No matching contacts.")
                     .foregroundStyle(.secondary)
             }
             ForEach(matches) { entry in
@@ -318,11 +350,16 @@ struct DeskView: View {
                 } label: {
                     HStack {
                         DeskEntryLabel(entry: entry)
-                        Image(systemName: "ellipsis.circle").accessibilityHidden(true)
+                        Image(systemName: "ellipsis.circle").foregroundStyle(Color.accentColor).accessibilityHidden(true)
                     }
                 }
+                .tint(.primary)
+                .accessibilityLabel(Text(verbatim: entry.deskAccessibilityLabel))
+                .accessibilityHint("Show contact actions")
                 .accessibilityIdentifier("desk.person")
             }
+        } header: {
+            Text("Saved in GAIA").foregroundStyle(Color.primary.opacity(0.72))
         }
     }
 

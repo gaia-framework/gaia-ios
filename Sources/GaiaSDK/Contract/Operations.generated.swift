@@ -650,6 +650,11 @@ public extension GaiaOperation {
     /// Check worker and feature availability
     static var getInsightStatus: Self { Self(.GET, "/me/insights/status", access: .bearer) }
 
+    /// Read private selections for a saved interactive answer
+    static func getInteractiveState(conversationId: String, messageId: String, invocationId: String) throws -> Self {
+        Self(.GET, "/conversations/\(try segment(conversationId))/messages/\(try segment(messageId))/interactive-state/\(try segment(invocationId))", access: .bearerOrKey)
+    }
+
     /// Get an owned local-agent session
     static func getLocalAgentSession(sessionId: String) throws -> Self {
         Self(.GET, "/sessions/local-agent/\(try segment(sessionId))", access: .bearerOrKey)
@@ -1346,6 +1351,11 @@ public extension GaiaOperation {
     /// Publish a draft revision
     static func publishWorkflow(id: String) throws -> Self {
         Self(.POST, "/workflows/\(try segment(id))/versions", access: .bearerOrKey)
+    }
+
+    /// Replace or reset private selections for a saved interactive answer
+    static func putInteractiveState(conversationId: String, messageId: String, invocationId: String) throws -> Self {
+        Self(.PUT, "/conversations/\(try segment(conversationId))/messages/\(try segment(messageId))/interactive-state/\(try segment(invocationId))", access: .bearerOrKey)
     }
 
     /// Store a verified part

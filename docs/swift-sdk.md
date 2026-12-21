@@ -12,6 +12,25 @@ On servers with Watchers enabled, use `gaia.watchers.list()` to load the current
 
 In the app, open a completed watcher and choose **Watch again** to review its settings. **Create watcher** starts a separate watcher with a quiet first check. The completed watcher retains its history.
 
+## Interactive answers
+
+The standard GAIA backend offers interactive answers by default. Administrators can disable them by setting `tools.capabilities.interactiveAnswers.enabled` to `false` in the YAML configuration for the API and all Runs workers.
+
+In the Apple app, **Settings → Tools → Interactive answers** defaults to **Off**. The app checks the authenticated tool catalog for provider `gaia-framework`, tool `interactiveAnswers` and function `present_ui`. It offers this function in personal text chat only when the selected model supports tools and the user opts in. A one-reply selection clears on the run receipt. An unsuccessful send before the receipt leaves the draft and selection available.
+
+The app implements GAIA's A2UI component catalog directly in SwiftUI. It renders bounded version 1 and 2 documents from completed assistant tool results in the live stream and history. It uses local controls, Swift Charts and a small arithmetic parser. The app rejects redactions, collapsed data, unsupported fields, invalid parents, unknown components and incomplete calls. It never executes model-authored code, URLs or arbitrary protocol actions. Version 2 supports up to 48 nodes, six levels, 16 items per node, 130 items total and 24 KiB per document. Adjacent independent calls can share a card when their titles match and their identifiers are disjoint. Each message stops at four completed calls, 64 nodes or sections, 160 items or 32 KiB, whichever comes first. The next reply receives a fresh budget.
+
+For a signed-in owner, `gaia.conversations.getInteractiveState(conversation:message:invocation:)` loads the saved revision and values. Editors use `putInteractiveState(conversation:message:invocation:state:)` with that revision and the complete validated selection map. Only send canonical slider numbers, checkbox booleans, checklist bit strings and zero-based option indexes, all encoded as strings. An empty map resets the selections. A conflict returns HTTP 409. **Load latest** discards stale selections and reads the current revision. Compatible controls can carry forward when a replacement names the previous answer. Text and dates never enter the state map.
+
+Account panels require a tap before reading owned tasks, pending approvals, devices, workflows or media. Search stays local. Library playback and approval decisions use the existing GAIA screens. The optional reminder review creates a single fixed message only after the user reviews the details, chooses a future time and presses **Save reminder**.
+
+### Simulator checks
+
+Run `GaiaTests/InteractiveAnswerTests` for offline schema, arithmetic, history, budgets, tool selection and conflict tests. The optional live tests use a disposable relay bound to loopback. Keep credentials on the relay. The simulator receives a placeholder bearer value. When running xcodebuild from the shell, prefix the following test environment names with `TEST_RUNNER_`.
+
+- `GAIA_ANSWER_SEND_PORT` and `GAIA_ANSWER_MODEL` enable the opt-in planner test. This creates a synthetic conversation and a real model run through the Swift SDK.
+- `GAIA_ANSWER_UI_PORT` and each corresponding chat UUID enable the UI cases. `GAIA_ANSWER_PLANNER` uses an editable lodging choice with four-night totals of 440 and 720 followed by a revision. `GAIA_ANSWER_TABS` uses a Star Catalog & Flashcards tab with Sirius and a quiz. `GAIA_ANSWER_DASHBOARD` includes task, pending approval, workflow, media and device panels. The UI fixture uses the production transcript rows, with an isolated draft and no send button.
+
 ## Creating music
 
 Open **Media Library → Create music** (under **Add media** when space is limited). The option appears when the signed-in server lists a music model through `GET /api/v1/music/models`. An empty catalog or an older server without that route leaves music creation hidden. The existing `GET /api/v1/models` catalog stays unchanged. Choose an output format, describe the style and instrumentation, and add lyrics, time marks or a target length in the prompt. Tap **Generate** and follow progress in the library. **Stop waiting** stops local progress tracking. Generation may still complete.

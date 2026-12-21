@@ -20,6 +20,7 @@ struct ExpandedComposerSheet: View {
     let canSendMessage: Bool
     let onSend: () -> Void
     let onCancelRun: () -> Void
+    var interactiveRequest: Binding<Bool>? = nil
     var onDraftText: (() -> Void)? = nil
     var computerName: String? = nil
     var computerIssue: ComputerSelectionIssue? = nil
@@ -97,7 +98,10 @@ struct ExpandedComposerSheet: View {
                     .mediaImporter(isPresented: $choosingMedia, kind: mediaKind, chat: chat)
                     .sheet(isPresented: $recordingAudio) { ChatRecordingSheet(chat: chat) }
 
-                    Spacer()
+                    if let interactiveRequest {
+                        InteractiveReplyToggle(isOn: interactiveRequest, chat: chat)
+                    }
+                    Spacer(minLength: 0)
 
                     Button(action: handlePrimaryAction) {
                         ZStack {

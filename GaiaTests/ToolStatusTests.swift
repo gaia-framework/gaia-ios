@@ -3316,7 +3316,8 @@ private final class ChatModelUpdateTransport: URLProtocol {
 }
 
 @MainActor
-private final class ToolStatusRunStub: RunServing {
+final class ToolStatusRunStub: RunServing {
+    var lastTools: [String] = []
     var activeRuns: [Result<RunDTO?, Error>] = []
     var discoveryConversations: [String] = []
     var discoveryCompletions = 0
@@ -3402,6 +3403,7 @@ private final class ToolStatusRunStub: RunServing {
     }
     func sendMessageWithRunStream(message: String, conversationId: String, options: SendRunChatMessageOptions, handlers: RunStreamHandlers) async throws -> RunChatStreamResponse {
         newRuns += 1
+        lastTools = options.tools
         lastContent = options.images
         lastVideoOptions = options.videoUnderstanding
         lastAudioOptions = options.audioUnderstanding

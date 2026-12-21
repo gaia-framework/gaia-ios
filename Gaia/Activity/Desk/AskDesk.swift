@@ -82,6 +82,13 @@ struct DeskMailChat {
     let chat: Chat
     let prompt: String
 
+    @MainActor
+    func makeViewModel(services: ServiceBundle) -> ChatViewModel {
+        let model = ChatViewModel(services: services, id: chat.id)
+        model.composerText = prompt
+        return model
+    }
+
     // The starter stays in this new chat's local composer. Creation requests never submit a turn.
     @MainActor
     static func prepare(
@@ -190,10 +197,9 @@ struct AskDesk: View {
         )) {
             if let destination, let services = session.services, authority == services.integrationService.apiClient.authorizationGeneration {
                 ChatView(
-                    viewModel: ChatViewModel(services: services, id: destination.chat.id),
+                    viewModel: destination.makeViewModel(services: services),
                     services: services,
-                    initialConversation: destination.chat,
-                    initialComposerText: destination.prompt
+                    initialConversation: destination.chat
                 )
                 .id(destination.chat.id)
             }

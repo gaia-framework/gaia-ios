@@ -153,16 +153,49 @@ class SettingsManager: ObservableObject {
         defaults.set(selectedModel, forKey: "selectedModel")
     }
 
+    enum AnswerMode: String {
+        case off, onRequest, automatic
+    }
+
+    func answerMode(for scope: String?) -> AnswerMode {
+        guard let scope else { return .off }
+        return AnswerMode(rawValue: defaults.string(forKey: scope + "interactiveAnswers") ?? "") ?? .off
+    }
+
+    func setAnswerMode(_ mode: AnswerMode, for scope: String) {
+        objectWillChange.send()
+        defaults.set(mode.rawValue, forKey: scope + "interactiveAnswers")
+    }
+
+    static func ordinaryTool(_ name: String) -> Bool {
+        !["present_ui", "interactiveAnswers"].contains(name.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    static func ordinaryTools(_ tools: [ToolInfo]) -> [ToolInfo] {
+        tools.compactMap { tool in
+            let functions = tool.functions.filter { ordinaryTool($0.name) }
+            guard ordinaryTool(tool.id), !functions.isEmpty else { return nil }
+            return ToolInfo(id: tool.id, description: tool.description, provider: tool.provider, functions: functions)
+        }
+    }
+
+    static func offersAnswers(_ tools: [ToolInfo]) -> Bool {
+        tools.contains { tool in
+            tool.provider == "gaia-framework" && tool.id == "interactiveAnswers"
+                && tool.functions.contains { $0.name == "present_ui" }
+        }
+    }
+
     var selectedToolNames: [String] {
         enabledTools.compactMap { toolName, isEnabled in
-            isEnabled ? toolName : nil
+            isEnabled && Self.ordinaryTool(toolName) ? toolName : nil
         }.sorted()
     }
 
     func seedAvailableTools(_ tools: [ToolInfo]) {
         var next = enabledTools
 
-        for tool in tools {
+        for tool in Self.ordinaryTools(tools) {
             for function in tool.functions where next[function.name] == nil {
                 next[function.name] = false
             }

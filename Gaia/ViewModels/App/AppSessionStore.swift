@@ -49,6 +49,8 @@ final class AppSessionStore: ObservableObject {
         return self.services?.notificationService === services.notificationService && status?.allowsNotifications == true
     }
     @Published private(set) var availableTools: [ToolInfo] = []
+    @Published private(set) var interactiveAccount: String?
+    private var toolsGeneration = UUID()
     @Published private(set) var isSessionConnected = false
     @Published private(set) var lastSessionEventAt: Date?
     @Published private(set) var lastSessionSequence: Int?
@@ -102,6 +104,8 @@ final class AppSessionStore: ObservableObject {
         conversationSession = UUID()
         deletedConversationIds.removeAll()
         configuredServicesKey = nextConfigurationKey
+        interactiveAccount = nil
+        availableTools = []
         self.services = services
         notificationPreferences = nil
         PushNotificationManager.shared.bind(services.notificationService)
@@ -149,6 +153,7 @@ final class AppSessionStore: ObservableObject {
         PushNotificationManager.shared.bind(nil)
         services = nil
         configuredServicesKey = nil
+        interactiveAccount = nil
         conversations = []
         notifications = []
         unreadNotificationCount = 0
@@ -453,9 +458,16 @@ final class AppSessionStore: ObservableObject {
     func refreshTools() async {
         guard let services else { return }
 
+        let request = UUID()
+        toolsGeneration = request
         do {
-            availableTools = try await services.toolService.listTools()
+            let tools = try await services.toolService.listTools()
+            guard toolsGeneration == request, self.services?.toolService === services.toolService else { return }
+            interactiveAccount = SettingsManager.offersAnswers(tools) ? AppConfig.answerScope : nil
+            availableTools = SettingsManager.ordinaryTools(tools)
         } catch {
+            guard toolsGeneration == request, self.services?.toolService === services.toolService else { return }
+            interactiveAccount = nil
             lastErrorMessage = error.localizedDescription
         }
     }

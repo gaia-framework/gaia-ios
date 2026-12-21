@@ -126,7 +126,9 @@ struct DeskView: View {
                         .accessibilityIdentifier("desk.briefings")
                     }
                 }
-                if model.partial {
+                if model.loading {
+                    ProgressView("Checking connected accounts…")
+                } else if model.partial {
                     Label("Some account details are unavailable. Pull to refresh.", systemImage: "exclamationmark.circle")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -231,20 +233,29 @@ struct DeskView: View {
             }
             ForEach(rows) { item in
                 Button { selected = item.id } label: {
-                    Label {
+                    HStack(spacing: 12) {
+                        Image(systemName: item.input.kind.symbol)
+                            .frame(width: 26)
+                            .foregroundStyle(Color.accentColor)
+                            .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(verbatim: item.input.title).font(.headline).foregroundStyle(.primary)
                             Text("\(item.input.kind.title) · \(item.stateLabel)")
                                 .font(.subheadline).foregroundStyle(.secondary)
+                            Text(verbatim: item.savedDate).font(.caption).foregroundStyle(.secondary)
                             if let account = model.account(for: item.input) {
                                 Text(verbatim: account.name).font(.caption).foregroundStyle(.secondary)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    } icon: {
-                        Image(systemName: item.input.kind.symbol)
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
                     }
-                }.accessibilityIdentifier("desk.open")
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("desk.open")
             }
         } footer: {
             Text("Private drafts stay in GAIA. Sending and saving to a connected account require separate reviews.")
@@ -264,6 +275,22 @@ struct DeskView: View {
                 Label("Find someone to email", systemImage: "person.crop.circle.badge.magnifyingglass")
             }
             .accessibilityIdentifier("desk.findRecipient")
+            if model.accounts.contains(where: { $0.canRead(.contacts) }) {
+                NavigationLink {
+                    DeskLookup(model: model, source: .contacts, account: nil, connectedOnly: true) { account, entry in
+                        guard let account, let source = DeskRecipientSource(
+                            contact: entry, provider: account.provider, accountID: account.accountId
+                        ) else { return }
+                        var input = DeskInput(kind: .contact, provider: .local, title: entry.title)
+                        input.email = source.email
+                        input.recipientSources = [source]
+                        editor = DeskEditorRoute(input: input)
+                    }
+                } label: {
+                    Label("Link a private nickname", systemImage: "person.crop.circle.badge.plus")
+                }
+                .accessibilityIdentifier("desk.linkContact")
+            }
         }
         Section("Saved in GAIA") {
             let matches = contacts.filter { $0.matchesContact(query) }
@@ -273,7 +300,15 @@ struct DeskView: View {
             }
             ForEach(matches) { entry in
                 Menu {
-                    if entry.email != nil && entry.version != nil {
+                    if entry.addresses.count > 1, entry.version != nil {
+                        Menu("Draft email", systemImage: "square.and.pencil") {
+                            ForEach(entry.addresses, id: \.self) { address in
+                                if let selected = entry.selectingAddress(address) {
+                                    Button { useContact(selected) } label: { Text(verbatim: address) }
+                                }
+                            }
+                        }
+                    } else if entry.email != nil && entry.version != nil {
                         Button("Draft email", systemImage: "square.and.pencil") { useContact(entry) }
                     }
                     if let version = entry.version {
@@ -296,6 +331,10 @@ struct DeskView: View {
         }?.input
         var input = DeskInput(kind: .contact, provider: .local, title: entry.title)
         input.email = entry.email ?? saved?.email
+        input.otherEmails = entry.otherEmails ?? saved?.otherEmails
+        input.relationship = entry.relationship ?? saved?.relationship
+        input.importantDate = entry.importantDate ?? saved?.importantDate
+        input.recipientSources = saved?.recipientSources
         input.alias = entry.alias ?? saved?.alias
         input.phone = entry.phone ?? saved?.phone
         input.resourceId = entry.id

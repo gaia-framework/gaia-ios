@@ -4,7 +4,9 @@ import SwiftUI
 
 extension DeskEntry {
     func matchesContact(_ query: String) -> Bool {
-        query.isEmpty || [title, detail, email, alias, phone].contains { $0?.localizedCaseInsensitiveContains(query) == true }
+        query.isEmpty || [title, detail, alias, phone, relationship, importantDate].contains {
+            $0?.localizedCaseInsensitiveContains(query) == true
+        } || addresses.contains { $0.localizedCaseInsensitiveContains(query) }
     }
 }
 
@@ -16,6 +18,15 @@ struct DeskEntryLabel: View {
             Text(verbatim: entry.title).foregroundStyle(.primary)
             if let email = entry.email, !entry.detail.contains(email) {
                 Text(verbatim: email).font(.subheadline)
+            }
+            if let others = entry.otherEmails, !others.isEmpty {
+                Text(verbatim: others.joined(separator: "\n")).font(.subheadline)
+            }
+            if let relationship = entry.relationship {
+                Text(verbatim: relationship).font(.subheadline)
+            }
+            if let date = entry.importantDate {
+                Label(date, systemImage: "calendar").font(.footnote)
             }
             Text(verbatim: entry.detail)
                 .font(.footnote)
@@ -32,6 +43,10 @@ struct DeskLookup: View {
     let account: DeskAccount?
     var kind: String?
     var sentOnly = false
+    var connectedOnly = false
+    var operation: DeskKind?
+    var action: DeskAction?
+    var excluded: [String] = []
     let pick: (DeskAccount?, DeskEntry) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -39,7 +54,7 @@ struct DeskLookup: View {
     @State private var selectedAccount = ""
     @State private var query = ""
     @State private var response: DeskSearchResult?
-    @State private var failed = false
+    @State private var failure: String?
     @State private var searching = false
     @State private var request: UUID?
     @State private var devicePicker = false
@@ -62,17 +77,21 @@ struct DeskLookup: View {
             if account == nil {
                 Section {
                     Picker("Address book", selection: $selectedAccount) {
-                        Text("Saved in GAIA").tag("")
+                        if !connectedOnly { Text("Saved in GAIA").tag("") }
                         ForEach(choices) { row in
                             Text(verbatim: row.name).tag(row.id)
                         }
                     }
                     .accessibilityIdentifier("desk.addressBook")
-                    Button("Choose an email from Contacts", systemImage: "person.crop.circle") {
-                        devicePicker = true
+                    if !connectedOnly {
+                        Button("Choose an email from Contacts", systemImage: "person.crop.circle") {
+                            devicePicker = true
+                        }
                     }
                 } footer: {
-                    Text("Choose an address for your draft. Only the email you select from Contacts leaves your device.")
+                    Text(connectedOnly
+                         ? "Link one address to a private nickname. The connected contact stays unchanged."
+                         : "Choose an address for your draft. Only the email you select from Contacts leaves your device.")
                 }
             }
             if let current {
@@ -83,14 +102,17 @@ struct DeskLookup: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     } else if source == .mail {
                         Button("Find unread mail") { query = "is:unread" }
+                    } else if source == .files, current.provider == .microsoft {
+                        Text("Browse your OneDrive root or enter an exact path, such as /Reports/Plan.docx.")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                     Button(sentOnly ? "Show recent sent messages" : query.isEmpty ? "Browse" : "Search") { request = UUID() }
                         .disabled(searching)
                 }
                 if searching {
                     ProgressView("Searching…")
-                } else if failed {
-                    Label("Couldn’t search this account. Check access and try again.", systemImage: "exclamationmark.triangle")
+                } else if let failure {
+                    Label(failure, systemImage: "exclamationmark.triangle")
                 } else if let response {
                     if response.partial {
                         Text(sentOnly ? "Only the latest sent messages are shown." : "Only the first results are shown. Try a more specific search.")
@@ -103,6 +125,9 @@ struct DeskLookup: View {
                         return kind == nil || $0.kind == kind
                     })
                 }
+            } else if connectedOnly {
+                Text("Connect an address book with Contacts read access in Integrations.")
+                    .foregroundStyle(.secondary)
             } else if account == nil, selectedAccount.isEmpty {
                 rows(local)
             }
@@ -111,6 +136,9 @@ struct DeskLookup: View {
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: sentOnly ? "Filter sent messages" : "Search this account")
         .onSubmit(of: .search) { request = UUID() }
+        .onAppear {
+            if connectedOnly && selectedAccount.isEmpty { selectedAccount = choices.first?.id ?? "" }
+        }
         .onChange(of: selectedAccount) {
             query = ""
             invalidate()
@@ -139,33 +167,74 @@ struct DeskLookup: View {
             Text("No matches here.").foregroundStyle(.secondary)
         } else {
             ForEach(entries) { entry in
-                Button {
-                    guard model.current else { return }
-                    dismiss()
-                    pick(current, entry)
-                } label: {
-                    VStack(alignment: .leading, spacing: 4) {
+                if account == nil, entry.addresses.count > 1 {
+                    Section {
+                        ForEach(entry.addresses, id: \.self) { address in
+                            if let selection = entry.selectingAddress(address) {
+                                result(selection) {
+                                    Text(verbatim: address)
+                                }
+                            }
+                        }
+                    } header: {
+                        Text(verbatim: entry.title)
+                    }
+                } else {
+                    result(entry) {
                         DeskEntryLabel(entry: entry)
                         if sentOnly, let to = entry.followUpEmail { Text(verbatim: to).font(.subheadline) }
                     }
                 }
-                .disabled(account == nil && DeskRecipientSource(contact: entry, provider: current?.provider ?? .local, accountID: current?.accountId) == nil)
-                .accessibilityIdentifier("desk.lookup.result")
             }
         }
+    }
+
+    private func result<Content: View>(_ entry: DeskEntry, @ViewBuilder label: () -> Content) -> some View {
+        let reason = unavailableReason(entry)
+        return Button {
+            guard model.current, reason == nil else { return }
+            dismiss()
+            pick(current, entry)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                label()
+                if let reason { Label(reason, systemImage: "info.circle").font(.footnote) }
+            }
+        }
+        .disabled(reason != nil)
+        .accessibilityIdentifier("desk.lookup.result")
+    }
+
+    private func unavailableReason(_ entry: DeskEntry) -> String? {
+        if excluded.contains(entry.id) { return "Already selected" }
+        if account == nil, DeskRecipientSource(contact: entry, provider: current?.provider ?? .local,
+                                               accountID: current?.accountId) == nil {
+            return "No verified email address"
+        }
+        if operation == .contact, entry.addresses.count > 1 {
+            return "Edit this contact in Google to preserve all addresses."
+        }
+        if source == .mail, operation == .draft || operation == .send, !entry.canStartReply {
+            return "Can’t verify a reply in this thread. Start a separate message."
+        }
+        if operation == .organize, let action, !entry.allowsOrganization(action) {
+            return entry.mailState == .draft ? "Drafts can’t be organized" : "Already in this state"
+        }
+        if source == .files, kind == nil, entry.kind == "folder" { return "Choose a file" }
+        return nil
     }
 
     private func invalidate() {
         request = nil
         response = nil
-        failed = false
+        failure = nil
         searching = false
     }
 
     private func search(_ selected: DeskAccount, token: UUID) async {
         searching = true
         response = nil
-        failed = false
+        failure = nil
         defer { if request == token { searching = false } }
         do {
             let result = try await model.api.search(source, provider: selected.provider, account: selected.accountId, query: sentOnly ? "in:sent" : query)
@@ -173,8 +242,18 @@ struct DeskLookup: View {
             response = result
         } catch {
             guard request == token, !Task.isCancelled else { return }
-            failed = true
+            failure = deskProviderHint(error) ?? "Couldn’t search this account. Check access and try again."
         }
+    }
+}
+
+func deskProviderHint(_ error: Error) -> String? {
+    guard case NetworkError.apiError(_, _, let code) = error else { return nil }
+    switch code {
+    case "desk_google_people_disabled": return "Ask your GAIA administrator to enable Google’s People API for Contacts."
+    case "desk_google_docs_disabled": return "Ask your GAIA administrator to enable the Google Docs API."
+    case "desk_onedrive_license_required": return "OneDrive isn’t available for this account. Choose another account or check your license."
+    default: return nil
     }
 }
 

@@ -137,12 +137,44 @@ struct DeskReview: View {
 
     @ViewBuilder private func completion(_ item: DeskItem) -> some View {
         if item.downloadable {
-            Button("Save a copy to Files", systemImage: "square.and.arrow.down") {
-                Task { await export(item) }
+            Section {
+                Button("Save a copy to Files", systemImage: "square.and.arrow.down") {
+                    Task { await export(item) }
+                }
+                if let copy = item.documentCopy {
+                    Button("Revise or save to a drive", systemImage: "doc.on.doc") {
+                        editor = DeskEditorRoute(input: copy)
+                    }
+                    .accessibilityIdentifier("desk.documentCopy")
+                }
+                if let draft = item.attachedDraft {
+                    Button("Draft email with attachment", systemImage: "paperclip") {
+                        editor = DeskEditorRoute(input: draft)
+                    }
+                    .accessibilityIdentifier("desk.attachedDraft")
+                }
+            } footer: {
+                Text("The original stays private. Saving a draft and sending email are separate decisions.")
             }
         }
         if item.input.kind == .draft {
             Section {
+                if item.input.provider != .local {
+                    if let account = model.account(for: item.input), account.canRead(.mail), account.permits(item.input) {
+                        DeskMailboxCheck(model: model, item: item)
+                            .id(item.id)
+                    } else {
+                        Text("Checking the saved draft requires mail read and draft access to the original account.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                if let copy = item.separateDraft,
+                   copy.provider == .local || model.account(for: copy)?.permits(copy) == true {
+                    Button("Edit as a new draft", systemImage: "square.and.pencil") {
+                        editor = DeskEditorRoute(input: copy)
+                    }
+                    .accessibilityIdentifier("desk.draftCopy")
+                }
                 if let copy = item.emailCopy {
                     if copy.provider == .local || model.account(for: copy)?.permits(copy) == true {
                         Button("Prepare a separate email", systemImage: "paperplane") {
@@ -223,6 +255,39 @@ struct DeskReview: View {
     }
 }
 
+private struct DeskMailboxCheck: View {
+    @ObservedObject var model: DeskModel
+    let item: DeskItem
+    @State private var request: UUID?
+    @State private var status: DeskDraftStatus?
+
+    var body: some View {
+        Button("Check mailbox for changes", systemImage: "arrow.clockwise") { request = UUID() }
+            .disabled(request != nil)
+            .task(id: request) {
+                guard let token = request else { return }
+                status = nil
+                let response = try? await model.api.checkDraft(item)
+                guard !Task.isCancelled, model.current, token == request else { return }
+                status = response ?? .unavailable
+                request = nil
+            }
+        if request != nil {
+            ProgressView("Checking saved version…")
+        } else if let status {
+            switch status {
+            case .unchanged:
+                Label("The mailbox draft matched at the last check.", systemImage: "checkmark.circle")
+            case .changed:
+                Label("The mailbox draft changed. Check your mail app before using this earlier copy.",
+                      systemImage: "exclamationmark.triangle")
+            case .unavailable:
+                Label("Couldn’t verify the mailbox draft. Check your mail app.", systemImage: "info.circle")
+            }
+        }
+    }
+}
+
 private struct DeskPreview: View {
     let item: DeskItem
     let account: DeskAccount?
@@ -234,6 +299,9 @@ private struct DeskPreview: View {
             field("Account", account?.label)
             field("Account ID", input.providerAccountId)
             field("Email", input.email)
+            field("Other addresses", input.otherEmails?.joined(separator: "\n"))
+            field("Relationship", input.relationship)
+            field("Important date", input.importantDate)
             field("Phone", input.phone)
             field("Nickname", input.alias)
             field("To", input.to?.joined(separator: "\n"))
@@ -249,6 +317,8 @@ private struct DeskPreview: View {
             field("Format", input.format?.name)
             field("Action", input.action?.title)
             field("Content", input.body)
+            field("Suggested email subject", input.replySubject)
+            field("Suggested message · not sent", input.replyBody)
         }
         Section("Source and destination") {
             field("Original", input.resourceId)
@@ -256,6 +326,7 @@ private struct DeskPreview: View {
             field("Destination", input.destinationId)
             field("Selected items", input.ids?.joined(separator: "\n"))
             field("Attachment", input.attachmentId)
+            field("Private original", input.sourceDocumentId)
             ForEach(item.details.indices, id: \.self) { index in
                 Text(verbatim: item.details[index]).textSelection(.enabled)
             }
@@ -263,7 +334,7 @@ private struct DeskPreview: View {
     }
 
     @ViewBuilder private func field(_ name: String, _ value: String?) -> some View {
-        if let value {
+        if let value, !value.isEmpty {
             VStack(alignment: .leading, spacing: 5) {
                 Text(name).font(.caption).foregroundStyle(.secondary)
                 Text(verbatim: value).textSelection(.enabled)

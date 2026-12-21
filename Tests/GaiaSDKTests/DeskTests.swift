@@ -257,6 +257,23 @@ final class DeskTests: XCTestCase {
         XCTAssertTrue(draft.canPrepare)
     }
 
+    func testCloudCopyMustMatchReviewedSourceAndArtifactEvidence() throws {
+        let header = "Fixture.txt · 92 bytes · SHA-256 " + DeskTransport.digest
+        let data = try DeskTransport.payload(status: "completed", details: ["Private", header])
+        let original = try JSONDecoder().decode(DeskItem.self, from: data)
+        var copy = try XCTUnwrap(original.documentCopy)
+        copy.provider = .microsoft
+        copy.providerAccountId = "account"
+        func review(_ details: [String]) throws -> DeskItem {
+            try JSONDecoder().decode(DeskItem.self, from: DeskTransport.payload(details: details, input: copy))
+        }
+        XCTAssertTrue(try review([header]).copiesOriginal(original))
+        XCTAssertFalse(try review(["Unverified", header]).reviewable(at: Date()))
+        XCTAssertFalse(try review(["Fixture.txt · 93 bytes · SHA-256 " + DeskTransport.digest]).copiesOriginal(original))
+        copy.body = "Altered"
+        XCTAssertFalse(try review([header]).copiesOriginal(original))
+    }
+
     func testExtendedAccountCapabilitiesCoexistWithLegacyFields() throws {
         let row: [String: Any] = [
             "provider": "google", "providerAccountId": "account", "providerAccountUsername": "example",
@@ -299,7 +316,7 @@ final class DeskTests: XCTestCase {
         }
     }
 
-    func testOutlookRepliesAllowOnlyTheOriginalRecipientAndNoAttachments() {
+    func testOutlookRepliesAllowAttachmentsOnlyWithTheOriginalRecipient() {
         for kind in [DeskKind.draft, .send] {
             var mail = DeskInput(kind: kind, provider: .microsoft, title: "Reply")
             mail.providerAccountId = "sender"
@@ -316,11 +333,109 @@ final class DeskTests: XCTestCase {
             XCTAssertFalse(mail.canPrepare)
             mail.bcc = nil
             mail.attachmentId = UUID().uuidString
-            XCTAssertFalse(mail.canPrepare)
+            XCTAssertTrue(mail.canPrepare)
             mail.resourceId = nil
             mail.version = nil
             XCTAssertTrue(mail.canPrepare)
         }
+    }
+
+    func testSelectingSecondaryAddressBindsTheProofAndDoesNotCopyOtherAddresses() throws {
+        let entry = DeskEntry(id: "contact", title: "Sam", detail: "", email: "sam@example.test", version: "v2",
+                              otherEmails: ["second@example.test"])
+        XCTAssertNil(entry.selectingAddress("unverified@example.test"))
+        let selected = try XCTUnwrap(entry.selectingAddress("second@example.test"))
+        XCTAssertEqual(selected.addresses, ["second@example.test"])
+        let proof = try XCTUnwrap(DeskRecipientSource(contact: selected, provider: .google, accountID: "account"))
+        XCTAssertEqual(proof.email, "second@example.test")
+        XCTAssertEqual(proof.id, entry.id)
+        XCTAssertEqual(proof.version, entry.version)
+        var input = DeskInput(kind: .contact, provider: .local, title: "Sam")
+        input.email = selected.email
+        input.recipientSources = [proof]
+        XCTAssertFalse(input.canPrepare)
+        input.alias = "Reviewer"
+        XCTAssertTrue(input.canPrepare)
+        input.email = entry.email
+        XCTAssertFalse(input.canPrepare)
+    }
+
+    func testContactDatesAddressLimitsAndPrivacy() {
+        var input = DeskInput(kind: .contact, provider: .local, title: "Sam")
+        input.email = "sam@example.test"
+        input.otherEmails = ["SAM@example.test"]
+        XCTAssertFalse(input.canPrepare)
+        input.otherEmails = ["secondary@example.test", "third@example.test"]
+        input.relationship = "Colleague"
+        input.importantDate = "2025-02-29"
+        XCTAssertFalse(input.canPrepare)
+        input.importantDate = "2024-02-29"
+        XCTAssertTrue(input.canPrepare)
+        input.provider = .microsoft
+        input.providerAccountId = "account"
+        XCTAssertFalse(input.canPrepare)
+        input.relationship = nil
+        input.importantDate = nil
+        XCTAssertTrue(input.canPrepare)
+        input.otherEmails?.append("fourth@example.test")
+        XCTAssertFalse(input.canPrepare)
+    }
+
+    func testMessageStatePreventsUnavailableActions() {
+        func message(_ state: DeskMailState, reply: Bool) -> DeskEntry {
+            DeskEntry(id: "mail", title: "Thread", detail: "", email: "sam@example.test", version: "v1",
+                      kind: "mail", mailState: state, canReply: reply)
+        }
+        XCTAssertFalse(message(.draft, reply: true).canStartReply)
+        XCTAssertFalse(message(.draft, reply: false).allowsOrganization(.archive))
+        XCTAssertFalse(message(.unread, reply: false).canStartReply)
+        XCTAssertTrue(message(.read, reply: true).canStartReply)
+        XCTAssertFalse(message(.read, reply: true).allowsOrganization(.read))
+        XCTAssertTrue(message(.unread, reply: false).allowsOrganization(.read))
+    }
+
+    func testDocumentCopyIsDistinctFromDraftAndPreservesPrivateMailText() throws {
+        var input = DeskTransport.draft
+        input.replySubject = "Notes"
+        XCTAssertFalse(input.canPrepare)
+        input.replyBody = "Here is the report."
+        let pending = try JSONDecoder().decode(DeskItem.self, from: DeskTransport.payload(input: input))
+        XCTAssertTrue(pending.reviewable(at: Date()))
+        XCTAssertNil(pending.attachedDraft)
+        let item = try JSONDecoder().decode(DeskItem.self, from: DeskTransport.payload(status: "completed", input: input))
+        let draft = try XCTUnwrap(item.attachedDraft)
+        XCTAssertEqual(draft.title, input.replySubject)
+        XCTAssertEqual(draft.body, input.replyBody)
+        XCTAssertEqual(draft.attachmentId, item.id)
+        XCTAssertEqual(draft.kind, .draft)
+        XCTAssertNil(draft.to)
+        var copy = try XCTUnwrap(item.documentCopy)
+        XCTAssertEqual(copy.sourceDocumentId, item.id)
+        XCTAssertNil(copy.replyBody)
+        XCTAssertNil(copy.replySubject)
+        XCTAssertNil(copy.id)
+        XCTAssertTrue(copy.canPrepare)
+        copy.title = "../no"
+        XCTAssertFalse(copy.canPrepare)
+        copy.title = "nul.txt"
+        XCTAssertFalse(copy.canPrepare)
+    }
+
+    func testConnectedDraftCheckDoesNotSendOrOverwrite() async throws {
+        let api = try client().desk
+        var input = DeskInput(kind: .draft, provider: .google, title: "Review")
+        input.providerAccountId = "account"
+        input.body = "Original copy"
+        let item = try JSONDecoder().decode(DeskItem.self, from: DeskTransport.payload(status: "completed", input: input))
+        let status = try await api.checkDraft(item)
+        XCTAssertEqual(status, .changed)
+        XCTAssertEqual(item.separateDraft, input)
+        XCTAssertEqual(item.emailCopy?.kind, .send)
+        let pending = try JSONDecoder().decode(DeskItem.self, from: DeskTransport.payload(input: input))
+        do {
+            _ = try await api.checkDraft(pending)
+            XCTFail("An unapproved draft has no mailbox revision.")
+        } catch DeskError.invalidInput {}
     }
 
     func testNewReplyOrMailboxCannotInheritRecipientsFromAnotherThread() throws {
@@ -482,6 +597,9 @@ private final class DeskTransport: URLProtocol {
             return try Self.payload()
         case ("GET", path):
             return try Self.payload()
+        case ("POST", path + "/check-draft"):
+            XCTAssertTrue(try body().isEmpty)
+            return try JSONSerialization.data(withJSONObject: ["status": "changed"])
         case ("POST", path + "/decision"):
             let data = try body()
             XCTAssertEqual(data["decision"] as? String, "approve")

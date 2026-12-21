@@ -108,6 +108,13 @@ extension DeskFormat {
 }
 
 extension DeskItem {
+    var savedDate: String {
+        let precise = ISO8601DateFormatter()
+        precise.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let date = precise.date(from: createdAt) ?? ISO8601DateFormatter().date(from: createdAt)
+        return date?.formatted(date: .abbreviated, time: .shortened) ?? createdAt
+    }
+
     var stateLabel: String {
         switch status {
         case "pending": expiration.map { $0 <= Date() } == true ? "Expired" : "Needs review"
@@ -233,16 +240,16 @@ final class DeskModel: ObservableObject {
         loading = true
         defer { if request == token { loading = false } }
         do {
-            let response = try await api.snapshot()
-            guard current, request == token, !Task.isCancelled else { return }
             async let google = try? client.integrations.googleAccounts()
             async let microsoft = try? client.integrations.microsoftAccounts()
+            let response = try await api.snapshot()
+            guard current, request == token, !Task.isCancelled else { return }
+            snapshot = response
+            error = nil
             let (first, second) = await (google, microsoft)
             guard current, request == token, !Task.isCancelled else { return }
             partial = first == nil || second == nil
             accounts = (first.map(Self.googleAccounts) ?? []) + (second.map(Self.microsoftAccounts) ?? [])
-            snapshot = response
-            error = nil
         } catch {
             guard request == token, !Task.isCancelled else { return }
             clear()

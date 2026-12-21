@@ -53,12 +53,18 @@ final class DeskLocalBackendTests: XCTestCase {
         var input = DeskInput(kind: .contact, provider: .local, title: "Isolated contact")
         input.alias = "Fixture"
         input.email = "test@example.test"
+        input.otherEmails = ["alternative@example.test"]
+        input.relationship = "Fixture contact"
+        input.importantDate = "2028-02-29"
         let first = try await desk.prepare(input)
         _ = try await desk.decide(.approve, reviewed: first)
         let original = try await desk.snapshot()
         let contact = try XCTUnwrap(original.contacts.first { $0.id == first.id })
         var message = DeskInput(kind: .draft, provider: .local, title: "Confirm selected contact")
-        let proof = try XCTUnwrap(DeskRecipientSource(contact: contact, provider: .local, accountID: nil))
+        XCTAssertEqual(contact.importantDate, input.importantDate)
+        XCTAssertEqual(contact.relationship, input.relationship)
+        let selected = try XCTUnwrap(contact.selectingAddress("alternative@example.test"))
+        let proof = try XCTUnwrap(DeskRecipientSource(contact: selected, provider: .local, accountID: nil))
         message.addRecipient(proof)
         let mail = try await desk.prepare(message)
         XCTAssertEqual(mail.input.recipientSources, [proof])
@@ -75,6 +81,30 @@ final class DeskLocalBackendTests: XCTestCase {
             XCTFail("A changed contact was accepted without a new review")
         } catch NetworkError.apiError(409, _, _), NetworkError.httpError(409, _) {}
         _ = try await desk.decide(.cancel, reviewed: mail)
+    }
+
+    func testPrivateDocumentToDraftAndSeparateRevision() async throws {
+        let desk = try client()
+        var input = DeskInput(kind: .document, provider: .local, title: "Handoff report")
+        input.body = "Original."
+        input.format = .docx
+        input.replySubject = "Report"
+        input.replyBody = "Please review the attached report."
+        let prepared = try await desk.prepare(input)
+        let saved = try await desk.decide(.approve, reviewed: prepared)
+        let email = try XCTUnwrap(saved.attachedDraft)
+        let review = try await desk.prepare(email)
+        XCTAssertTrue(review.includesAttachment(saved))
+        let draft = try await desk.decide(.approve, reviewed: review)
+        XCTAssertEqual(draft.input.kind, .draft)
+        XCTAssertEqual(draft.input.body, input.replyBody)
+        var copy = try XCTUnwrap(saved.documentCopy)
+        copy.body = "Revised."
+        let revised = try await desk.prepare(copy)
+        XCTAssertNotEqual(revised.id, saved.id)
+        _ = try await desk.decide(.approve, reviewed: revised)
+        let original = try await desk.item(saved.id)
+        XCTAssertEqual(original.input.body, input.body)
     }
 
     func testControlledAddressBooksAndPrivateReview() async throws {

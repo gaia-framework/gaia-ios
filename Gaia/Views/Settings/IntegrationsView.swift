@@ -182,65 +182,78 @@ final class IntegrationsViewModel: ObservableObject {
                 || !microsoftAccounts.accounts.isEmpty || !unresolvedMicrosoftDisconnects.isEmpty
             if hasGoogle, accountStates["google"] != .loaded { accountStates["google"] = .loading }
             if hasMicrosoft, accountStates["microsoft"] != .loaded { accountStates["microsoft"] = .loading }
-            if hasGoogle {
-                do {
-                    let revisions = accountOperations.revisions
-                    let canonicalGoogle = try await integrationService.googleAccounts()
-                    guard refreshGeneration == generation else { return }
-                    for account in canonicalGoogle.accounts {
-                        let key = accountOperationKey(provider: "google", accountId: account.id)
-                        observedAccountRevisions[key] = revisions[key, default: 0]
-                        accountForms[AccountFormKey(provider: "google", accountId: account.id)]?.synchronize(
-                            saved: account.enabledCapabilities)
-                        accountForms[AccountFormKey(provider: "google", accountId: account.id)]?.synchronizeCalendar(
-                            saved: account.preferredCalendarId)
-                    }
-                    let retainedAccountIds = Set(canonicalGoogle.accounts.map(\.id))
-                    accountForms = accountForms.filter {
-                        $0.key.provider != "google" || retainedAccountIds.contains($0.key.accountId)
-                    }
-                    googleAccounts = canonicalGoogle
-                    accountStates["google"] = .loaded
-                    unresolvedGoogleDisconnects.removeAll()
-                } catch {
-                    guard refreshGeneration == generation else { return }
-                    accountStates["google"] = .unavailable
-                }
-            } else {
-                accountStates["google"] = nil
-            }
-            if hasMicrosoft {
-                do {
-                    let revisions = accountOperations.revisions
-                    let canonicalMicrosoft = try await integrationService.microsoftAccounts()
-                    guard refreshGeneration == generation else { return }
-                    for account in canonicalMicrosoft.accounts {
-                        let key = accountOperationKey(provider: "microsoft", accountId: account.id)
-                        observedAccountRevisions[key] = revisions[key, default: 0]
-                        accountForms[AccountFormKey(provider: "microsoft", accountId: account.id)]?.synchronize(
-                            saved: account.enabledCapabilities)
-                        accountForms[AccountFormKey(provider: "microsoft", accountId: account.id)]?.synchronizeCalendar(
-                            saved: account.preferredCalendarId)
-                    }
-                    let retainedAccountIds = Set(canonicalMicrosoft.accounts.map(\.id))
-                    accountForms = accountForms.filter {
-                        $0.key.provider != "microsoft" || retainedAccountIds.contains($0.key.accountId)
-                    }
-                    microsoftAccounts = canonicalMicrosoft
-                    accountStates["microsoft"] = .loaded
-                    unresolvedMicrosoftDisconnects.removeAll()
-                } catch {
-                    guard refreshGeneration == generation else { return }
-                    accountStates["microsoft"] = .unavailable
-                }
-            } else {
-                accountStates["microsoft"] = nil
-            }
+            // Each provider publishes its own account state as soon as its request completes.
+            async let google: Void = refreshGoogleAccounts(available: hasGoogle, generation: generation)
+            async let microsoft: Void = refreshMicrosoftAccounts(available: hasMicrosoft, generation: generation)
+            _ = await (google, microsoft)
+            guard refreshGeneration == generation else { return }
             awaitingExternalReturn = false
         } catch {
             guard refreshGeneration == generation else { return }
             catalogState = .unavailable
             if !providerOrder.isEmpty { errorMessage = error.localizedDescription }
+        }
+    }
+
+    private func refreshGoogleAccounts(available: Bool, generation: Int) async {
+        guard generation == refreshGeneration else { return }
+        guard available else {
+            accountStates["google"] = nil
+            return
+        }
+        do {
+            let revisions = accountOperations.revisions
+            let canonicalGoogle = try await integrationService.googleAccounts()
+            guard refreshGeneration == generation else { return }
+            for account in canonicalGoogle.accounts {
+                let key = accountOperationKey(provider: "google", accountId: account.id)
+                observedAccountRevisions[key] = revisions[key, default: 0]
+                accountForms[AccountFormKey(provider: "google", accountId: account.id)]?.synchronize(
+                    saved: account.enabledCapabilities)
+                accountForms[AccountFormKey(provider: "google", accountId: account.id)]?.synchronizeCalendar(
+                    saved: account.preferredCalendarId)
+            }
+            let retainedAccountIds = Set(canonicalGoogle.accounts.map(\.id))
+            accountForms = accountForms.filter {
+                $0.key.provider != "google" || retainedAccountIds.contains($0.key.accountId)
+            }
+            googleAccounts = canonicalGoogle
+            accountStates["google"] = .loaded
+            unresolvedGoogleDisconnects.removeAll()
+        } catch {
+            guard refreshGeneration == generation else { return }
+            accountStates["google"] = .unavailable
+        }
+    }
+
+    private func refreshMicrosoftAccounts(available: Bool, generation: Int) async {
+        guard generation == refreshGeneration else { return }
+        guard available else {
+            accountStates["microsoft"] = nil
+            return
+        }
+        do {
+            let revisions = accountOperations.revisions
+            let canonicalMicrosoft = try await integrationService.microsoftAccounts()
+            guard refreshGeneration == generation else { return }
+            for account in canonicalMicrosoft.accounts {
+                let key = accountOperationKey(provider: "microsoft", accountId: account.id)
+                observedAccountRevisions[key] = revisions[key, default: 0]
+                accountForms[AccountFormKey(provider: "microsoft", accountId: account.id)]?.synchronize(
+                    saved: account.enabledCapabilities)
+                accountForms[AccountFormKey(provider: "microsoft", accountId: account.id)]?.synchronizeCalendar(
+                    saved: account.preferredCalendarId)
+            }
+            let retainedAccountIds = Set(canonicalMicrosoft.accounts.map(\.id))
+            accountForms = accountForms.filter {
+                $0.key.provider != "microsoft" || retainedAccountIds.contains($0.key.accountId)
+            }
+            microsoftAccounts = canonicalMicrosoft
+            accountStates["microsoft"] = .loaded
+            unresolvedMicrosoftDisconnects.removeAll()
+        } catch {
+            guard refreshGeneration == generation else { return }
+            accountStates["microsoft"] = .unavailable
         }
     }
 

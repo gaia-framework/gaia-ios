@@ -57,30 +57,44 @@ struct DeskMailFields: View {
                 .accessibilityIdentifier("desk.body")
         }
 
-        if input.isOutlookReply {
-            if let id = input.attachmentId {
-                Section {
-                    Text(verbatim: attachments.first { $0.id == id }?.input.title ?? id)
-                    Button("Remove attachment") { input.attachmentId = nil }
-                } header: {
-                    Text("Attachment")
-                } footer: {
-                    Text("Outlook replies can’t include attachments. Remove the attachment or start a separate message.")
-                }
-            }
-        } else if !attachments.isEmpty || input.attachmentId != nil {
+        if !attachments.isEmpty || input.attachmentId != nil {
             Section {
-                Picker("Attach a copy", selection: Binding(
-                    get: { input.attachmentId ?? "" }, set: { input.attachmentId = $0.isEmpty ? nil : $0 }
-                )) {
-                    Text("None").tag("")
-                    ForEach(attachments) { item in
-                        Text(verbatim: item.input.title + " · " + item.createdAt).tag(item.id)
+                Menu {
+                    Picker("Attach a copy", selection: Binding(
+                        get: { input.attachmentId ?? "" }, set: { input.attachmentId = $0.isEmpty ? nil : $0 }
+                    )) {
+                        Text("None").tag("")
+                        ForEach(attachments) { item in
+                            Text(verbatim: item.input.title + " · " + item.savedDate).tag(item.id)
+                        }
+                        if let id = input.attachmentId, !attachments.contains(where: { $0.id == id }) {
+                            Text(resolving ? "Checking attachment…" : "Attachment unavailable").tag(id)
+                                .disabled(true)
+                        }
                     }
-                    if let id = input.attachmentId, !attachments.contains(where: { $0.id == id }) {
-                        Text(resolving ? "Checking attachment…" : "Attachment unavailable").tag(id)
+                } label: {
+                    HStack {
+                        Image(systemName: "paperclip").foregroundStyle(Color.accentColor).accessibilityHidden(true)
+                        if let selected = attachments.first(where: { $0.id == input.attachmentId }) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: selected.input.title).foregroundStyle(Color.primary)
+                                Text("\((selected.input.format ?? .text).name) · \(selected.savedDate)")
+                                    .font(.subheadline).foregroundStyle(Color.secondary)
+                            }.fixedSize(horizontal: false, vertical: true)
+                        } else if input.attachmentId != nil {
+                            Text(resolving ? "Checking attachment…" : "Attachment unavailable")
+                        } else {
+                            Text("Attach a copy")
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.up.chevron.down").foregroundStyle(Color.accentColor)
+                            .accessibilityHidden(true)
                     }
                 }
+                .tint(.primary)
+                .accessibilityIdentifier("desk.attachment")
+            } header: {
+                Text("Attachment")
             } footer: {
                 if let id = input.attachmentId, !resolving, !attachments.contains(where: { $0.id == id }) {
                     Label("The original attachment is unavailable. Choose a saved document or select None to remove it.",

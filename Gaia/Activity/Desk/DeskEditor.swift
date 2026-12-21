@@ -5,6 +5,7 @@ struct DeskEditor: View {
     @ObservedObject var model: DeskModel
     @State private var draft: DeskInput
     @State private var labels: [String: String] = [:]
+    @State private var selectedMail: [String: DeskEntry] = [:]
     @State private var error: String?
     @State private var submitting = false
     @State private var discarding = false
@@ -30,6 +31,8 @@ struct DeskEditor: View {
     private var eligible: [DeskAccount] { model.accounts.filter { $0.allows(draft.kind) } }
     private var accountLocked: Bool {
         initial.id != nil || (initial.provider == .local && initial.resourceId != nil)
+            || (initial.kind == .contact && initial.recipientSources != nil)
+            || initial.replySubject != nil
             || (initial.kind == .send && initial.provider != .local)
     }
     private var localAllowed: Bool { [.contact, .draft, .document, .compare].contains(draft.kind) }
@@ -48,8 +51,19 @@ struct DeskEditor: View {
     }
 
     private var ready: Bool {
-        draft.canPrepare && attachmentAvailable && (draft.provider == .local || account?.permits(draft) == true)
+        draft.canPrepare && attachmentAvailable && selectionValid && (draft.provider == .local || account?.permits(draft) == true)
             && model.current && !submitting && phase == .active
+    }
+
+    private var selectionValid: Bool {
+        guard draft.kind == .organize, let action = draft.action else { return true }
+        return (draft.ids ?? []).allSatisfy { selectedMail[$0]?.allowsOrganization(action) != false }
+    }
+
+    private var cloudCopy: Bool { draft.sourceDocumentId != nil && draft.provider != .local }
+
+    private var revised: Bool {
+        draft.sourceDocumentId != nil && (draft.title != initial.title || draft.body != initial.body || draft.format != initial.format)
     }
 
     var body: some View {
@@ -115,7 +129,7 @@ struct DeskEditor: View {
 
     private var destination: some View {
         Section {
-            if accountLocked || (eligible.isEmpty && localAllowed) {
+            if accountLocked || revised || (eligible.isEmpty && localAllowed) {
                 LabeledContent("Account") {
                     Text(verbatim: account?.name ?? draft.provider.name)
                 }
@@ -135,7 +149,13 @@ struct DeskEditor: View {
                 }
             }
         } footer: {
-            if accountLocked && draft.kind == .contact && draft.resourceId != nil {
+            if cloudCopy {
+                Text("This saves an unchanged copy. To edit it, first save a new private version.")
+            } else if revised {
+                Text("Save this as a private revision first. You can then save that version to a connected drive.")
+            } else if draft.sourceDocumentId != nil {
+                Text("Edit a new private revision or choose a drive to save an unchanged copy. The original is preserved.")
+            } else if accountLocked && draft.kind == .contact && draft.resourceId != nil {
                 Text("Review the changes to this contact before saving.")
             } else if draft.kind == .compare {
                 Text("Compare text only. Both originals stay unchanged.")
@@ -159,10 +179,18 @@ struct DeskEditor: View {
             }
             Section("Details") {
                 title("Full name")
-                TextField("Email", text: field(\.email)).deskEmail().accessibilityIdentifier("desk.email")
+                if let source = draft.recipientSources?.first {
+                    LabeledContent("Linked address") { Text(verbatim: source.email) }
+                } else {
+                    TextField("Email", text: field(\.email)).deskEmail().accessibilityIdentifier("desk.email")
+                    DeskAdditionalAddresses(input: $draft)
+                }
                 TextField("Phone", text: field(\.phone)).keyboardType(.phonePad)
                 if draft.provider == .local {
                     TextField("Nickname", text: field(\.alias)).accessibilityIdentifier("desk.alias")
+                    TextField("Relationship", text: field(\.relationship))
+                        .accessibilityIdentifier("desk.relationship")
+                    DeskContactDate(value: $draft.importantDate)
                 }
             }
         case .draft, .send:
@@ -171,7 +199,7 @@ struct DeskEditor: View {
                     sourcePicker(account, source: .mail, prompt: "Choose a message")
                     if draft.resourceId != nil {
                         Text(account.provider == .microsoft
-                             ? "Keep the original subject and sender. For other recipients or attachments, compose a separate message."
+                             ? "Keep the original subject and sender. For other recipients, compose a separate message."
                              : "Keep the subject and confirm the exact recipient before replying.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
@@ -183,7 +211,6 @@ struct DeskEditor: View {
             if draft.provider == .local && draft.kind == .compare {
                 localComparison
             } else if let account {
-                selection(account)
                 if draft.kind == .organize {
                     Section("Change") {
                         Picker("Action", selection: Binding(
@@ -204,6 +231,7 @@ struct DeskEditor: View {
                         }
                     }
                 }
+                selection(account)
             }
         default: files
         }
@@ -225,7 +253,7 @@ struct DeskEditor: View {
                     HStack {
                         VStack(alignment: .leading) {
                             Text(verbatim: document.input.title)
-                            Text(verbatim: document.createdAt).font(.caption).foregroundStyle(.secondary)
+                            Text(verbatim: document.savedDate).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
                         if let index {
@@ -250,7 +278,13 @@ struct DeskEditor: View {
         return Section {
             ForEach(ids, id: \.self) { id in
                 HStack {
-                    Text(verbatim: labels[id] ?? id)
+                    VStack(alignment: .leading) {
+                        Text(verbatim: labels[id] ?? id)
+                        if let action = draft.action, selectedMail[id]?.allowsOrganization(action) == false {
+                            Label("Already in this state. Remove this selection.", systemImage: "info.circle")
+                                .font(.caption)
+                        }
+                    }
                     Spacer()
                     Button("Remove", systemImage: "minus.circle", role: .destructive) {
                         draft.ids = ids.filter { $0 != id }
@@ -259,9 +293,11 @@ struct DeskEditor: View {
                 }
             }
             NavigationLink {
-                DeskLookup(model: model, source: files ? .files : .mail, account: account, kind: files ? "googleDoc" : nil) { _, entry in
+                DeskLookup(model: model, source: files ? .files : .mail, account: account, kind: files ? "googleDoc" : nil,
+                           operation: draft.kind, action: draft.action, excluded: ids) { _, entry in
                     guard !ids.contains(entry.id), ids.count < limit else { return }
                     draft.ids = ids + [entry.id]
+                    if !files { selectedMail[entry.id] = entry }
                     labels[entry.id] = entry.title
                 }
             } label: {
@@ -284,15 +320,18 @@ struct DeskEditor: View {
         }
         Section("Details") {
             title(draft.kind == .folder ? "Folder name" : "Document name")
-                .disabled(draft.kind == .edit || draft.kind == .move)
+                .disabled(draft.kind == .edit || draft.kind == .move || cloudCopy)
             if draft.kind == .document {
                 Picker("Format", selection: Binding(
                     get: { draft.format ?? .text }, set: { draft.format = $0 }
                 )) {
-                    ForEach(DeskFormat.allCases.filter { $0 != .googleDoc || draft.provider == .google }, id: \.self) {
+                    ForEach(DeskFormat.allCases.filter {
+                        $0 != .googleDoc || (draft.provider == .google && draft.sourceDocumentId == nil)
+                    }, id: \.self) {
                         Text($0.name).tag($0)
                     }
                 }
+                .disabled(cloudCopy)
             }
         }
         if let account, [.document, .folder, .copy, .move].contains(draft.kind) {
@@ -300,6 +339,9 @@ struct DeskEditor: View {
                 if let parent = draft.destinationId {
                     Text(verbatim: labels[parent] ?? parent)
                     Button("Clear destination") { draft.destinationId = nil }
+                } else if draft.kind == .document || draft.kind == .folder {
+                    Text(account.provider == .google ? "My Drive" : "GAIA app folder in OneDrive")
+                        .foregroundStyle(.secondary)
                 }
                 if account.allowsCustomFolder || draft.kind == .move || draft.kind == .copy {
                     NavigationLink("Choose folder") {
@@ -319,6 +361,15 @@ struct DeskEditor: View {
                 TextField("Document text", text: field(\.body), axis: .vertical)
                     .lineLimit(3...12)
                     .accessibilityIdentifier("desk.document")
+                    .disabled(cloudCopy)
+            }
+        }
+        if draft.replySubject != nil || draft.replyBody != nil {
+            Section("Suggested email") {
+                TextField("Subject", text: field(\.replySubject))
+                TextField("Message", text: field(\.replyBody), axis: .vertical).lineLimit(3...12)
+                Text("This text stays private. After saving the document, prepare a separate email draft to use it.")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
         }
     }
@@ -333,7 +384,7 @@ struct DeskEditor: View {
             }
         } else {
             NavigationLink(prompt) {
-                DeskLookup(model: model, source: source, account: account, kind: kind) { _, entry in
+                DeskLookup(model: model, source: source, account: account, kind: kind, operation: draft.kind) { _, entry in
                     guard let version = entry.version, !version.isEmpty else {
                         error = "No current version was returned. Select a different item."
                         return
@@ -344,6 +395,7 @@ struct DeskEditor: View {
                     draft.title = entry.title
                     if source == .contacts {
                         draft.email = entry.email
+                        draft.otherEmails = entry.otherEmails
                         draft.phone = entry.phone
                     }
                     if source == .mail { draft.setReplyRecipient(entry.email) }
@@ -362,14 +414,22 @@ struct DeskEditor: View {
 
     private var hint: String {
         switch draft.kind {
-        case .contact: "Include a name and an email address or phone number."
+        case .contact: contactHint
         case .draft, .send: "Enter a subject and check each address. Use each recipient only once across To, Cc and Bcc."
         case .summary, .organize: "Choose the messages to include."
         case .compare: "Choose two different files."
-        case .document: "Enter a document name and content."
-        case .folder: "Name the new folder."
+        case .document: "Enter text and a valid document name without path separators or reserved characters."
+        case .folder: "Enter a valid folder name without path separators or reserved characters."
         default: "Select the original and fill out the details."
         }
+    }
+
+    private var contactHint: String {
+        if draft.recipientSources != nil { return "Add a private nickname for this address." }
+        if draft.provider == .microsoft, (draft.otherEmails?.count ?? 0) > 2 {
+            return "Outlook supports up to three addresses. Remove extra addresses or use a different account."
+        }
+        return "Include a name and email or phone. Enter each address once, with a primary email first."
     }
 
     private func selectAccount(_ selection: String) {
@@ -384,10 +444,13 @@ struct DeskEditor: View {
         draft.ids = nil
         draft.destinationId = nil
         draft.alias = nil
+        draft.relationship = nil
+        draft.importantDate = nil
         if draft.kind == .organize { draft.action = .archive }
         if [.compare, .organize, .summary].contains(draft.kind) { draft.title = draft.kind.title }
         if draft.format == .googleDoc && next?.provider != .google { draft.format = .text }
         labels.removeAll()
+        selectedMail.removeAll()
     }
 
     private func prepare() async {
@@ -409,7 +472,8 @@ struct DeskEditor: View {
         } catch let NetworkError.apiError(statusCode, _, _) where statusCode == 409 || statusCode == 412 {
             error = "Something changed on another device or at the provider. Your edits are still here. Check the current version before trying again."
         } catch {
-            self.error = "Check your access, required fields and selections. If the connection was interrupted, check Desk for a pending review before retrying."
+            self.error = deskProviderHint(error)
+                ?? "Check your access, required fields and selections. If the connection was interrupted, check Desk for a pending review before retrying."
         }
     }
 }

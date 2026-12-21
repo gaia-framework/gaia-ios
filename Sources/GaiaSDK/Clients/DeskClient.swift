@@ -45,6 +45,10 @@ public struct DeskClient: Sendable {
         let item: DeskItem = try await request(.prepareDesk, body: api.encode(input))
         guard item.input.kind == input.kind, item.input.provider == input.provider,
               item.input.providerAccountId == input.providerAccountId, item.input.attachmentId == input.attachmentId,
+              item.input.sourceDocumentId == input.sourceDocumentId, item.input.otherEmails == input.otherEmails,
+              item.input.replySubject == input.replySubject?.trimmingCharacters(in: .whitespacesAndNewlines),
+              item.input.replyBody == input.replyBody, item.input.importantDate == input.importantDate,
+              item.input.relationship == input.relationship?.trimmingCharacters(in: .whitespacesAndNewlines),
               item.input.resourceId == input.resourceId, item.input.version == input.version,
               input.id == nil || (item.id == input.id && item.revision > (input.revision ?? 0))
         else { throw NetworkError.invalidResponse }
@@ -56,6 +60,15 @@ public struct DeskClient: Sendable {
         let item: DeskItem = try await request(.getDeskItem(id: id))
         guard item.id == id else { throw NetworkError.invalidResponse }
         return item
+    }
+
+    /// Compare mailbox revisions without requesting the current body or granting permission to send.
+    public func checkDraft(_ item: DeskItem) async throws -> DeskDraftStatus {
+        struct Response: Decodable { let status: DeskDraftStatus }
+        guard item.status == "completed", item.input.kind == .draft, item.input.provider != .local,
+              UUID(uuidString: item.id) != nil else { throw DeskError.invalidInput }
+        let result: Response = try await request(.checkDeskDraft(id: item.id), body: Data("{}".utf8))
+        return result.status
     }
 
     /// The user must have viewed this exact item. A second client may have changed it meanwhile.
@@ -71,6 +84,10 @@ public struct DeskClient: Sendable {
         if decision == .approve, let id = reviewed.input.attachmentId {
             let document = try await item(id)
             guard reviewed.includesAttachment(document) else { throw DeskError.staleReview }
+        }
+        if decision == .approve, reviewed.input.provider != .local, let id = reviewed.input.sourceDocumentId {
+            let original = try await item(id)
+            guard reviewed.copiesOriginal(original) else { throw DeskError.staleReview }
         }
         let current = try await item(reviewed.id)
         try Task.checkCancellation()

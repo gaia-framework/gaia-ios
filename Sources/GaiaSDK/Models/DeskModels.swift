@@ -32,6 +32,14 @@ public enum DeskFormat: String, Codable, Sendable, CaseIterable {
     case text, markdown, docx, googleDoc
 }
 
+public enum DeskMailState: String, Codable, Sendable {
+    case draft, read, unread
+}
+
+public enum DeskDraftStatus: String, Decodable, Sendable {
+    case unchanged, changed, unavailable
+}
+
 /// Verification details for a recipient selected from GAIA or a connected address book.
 public struct DeskRecipientSource: Codable, Equatable, Sendable {
     public let provider: DeskProvider
@@ -65,6 +73,9 @@ public struct DeskInput: Codable, Equatable, Sendable {
     public var title: String
     public var body: String?
     public var email: String?
+    public var otherEmails: [String]?
+    public var relationship: String?
+    public var importantDate: String?
     public var alias: String?
     public var phone: String?
     public var to: [String]?
@@ -78,6 +89,9 @@ public struct DeskInput: Codable, Equatable, Sendable {
     public var action: DeskAction?
     public var ids: [String]?
     public var attachmentId: String?
+    public var sourceDocumentId: String?
+    public var replySubject: String?
+    public var replyBody: String?
     public var id: String?
     public var revision: Int?
 
@@ -101,11 +115,8 @@ public struct DeskInput: Codable, Equatable, Sendable {
                   resourceId == nil || kind == .contact else { return false }
         }
         if resourceId != nil && (resourceId?.hasText != true || version?.hasText != true) { return false }
-        if let sources = recipientSources {
-            guard [.draft, .send].contains(kind), !sources.isEmpty,
-                  Set(sources.map(\.email)).count == sources.count,
-                  sources.allSatisfy({ $0.valid && to?.contains($0.email) == true }) else { return false }
-        }
+        guard validContactFields, validSources, validDocumentFields else { return false }
+        if [.folder, .rename, .move, .document, .copy].contains(kind), !title.validFileName { return false }
         if let attachmentId {
             guard [.draft, .send].contains(kind), UUID(uuidString: attachmentId) != nil else { return false }
         }
@@ -116,8 +127,7 @@ public struct DeskInput: Codable, Equatable, Sendable {
         case .draft, .send:
             guard kind == .draft || (body?.hasText == true && to?.isEmpty == false) else { return false }
             if isOutlookReply {
-                guard to?.count == 1, cc?.isEmpty != false, bcc?.isEmpty != false,
-                      attachmentId == nil else { return false }
+                guard to?.count == 1, cc?.isEmpty != false, bcc?.isEmpty != false else { return false }
             }
             let fields = [to, cc, bcc].compactMap { $0 }
             guard fields.allSatisfy({ $0.count <= 25 && $0.allSatisfy(\.validAddress) }) else { return false }
@@ -137,6 +147,37 @@ public struct DeskInput: Codable, Equatable, Sendable {
             return provider == .google || (provider == .local && ids.allSatisfy { UUID(uuidString: $0) != nil })
         case .summary: return hasSelection
         }
+    }
+
+    private var validSources: Bool {
+        guard let sources = recipientSources else { return true }
+        if kind == .contact {
+            guard provider == .local, sources.count == 1, let source = sources.first else { return false }
+            return source.provider != .local && source.valid && source.email == email && alias?.validHeader == true
+                && otherEmails == nil
+        }
+        return [.draft, .send].contains(kind) && !sources.isEmpty && Set(sources.map(\.email)).count == sources.count
+            && sources.allSatisfy { $0.valid && to?.contains($0.email) == true }
+    }
+
+    private var validContactFields: Bool {
+        if let others = otherEmails {
+            guard kind == .contact, let email, !others.isEmpty, others.count <= (provider == .microsoft ? 2 : 9),
+                  others.allSatisfy(\.validAddress),
+                  Set(([email] + others).map { $0.lowercased() }).count == others.count + 1 else { return false }
+        }
+        guard relationship != nil || importantDate != nil else { return true }
+        return kind == .contact && provider == .local && relationship?.validHeader != false
+            && importantDate?.validDeskDate != false
+    }
+
+    private var validDocumentFields: Bool {
+        if let sourceDocumentId {
+            guard kind == .document, UUID(uuidString: sourceDocumentId) != nil else { return false }
+        }
+        guard replyBody != nil || replySubject != nil else { return true }
+        return kind == .document && provider == .local && replySubject?.validHeader == true
+            && replyBody?.validDeskBody == true && replyBody?.hasText == true
     }
 
     public func matchesAccount(provider: DeskProvider, id: String) -> Bool {
@@ -196,6 +237,24 @@ public struct DeskInput: Codable, Equatable, Sendable {
 }
 
 private extension String {
+    var validFileName: Bool {
+        let name = trimmingCharacters(in: .whitespacesAndNewlines)
+        return !name.hasSuffix(".") && !name.contains(where: { "\\/:*?\"<>|".contains($0) })
+            && name.range(of: #"^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)"#,
+                          options: [.caseInsensitive, .regularExpression]) == nil
+    }
+
+    var validDeskDate: Bool {
+        guard utf8.count == 10 else { return false }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd"
+        guard let date = formatter.date(from: self) else { return false }
+        return formatter.string(from: date) == self
+    }
+
     var sha256Hex: Bool {
         utf8.count == 64 && utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
@@ -231,7 +290,12 @@ public struct DeskEntry: Codable, Equatable, Sendable, Identifiable {
     public let id: String
     public let title: String
     public let detail: String
-    public let email: String?
+    public private(set) var email: String?
+    public private(set) var otherEmails: [String]?
+    public let importantDate: String?
+    public let relationship: String?
+    public let mailState: DeskMailState?
+    public let canReply: Bool?
     public let version: String?
     public let kind: String?
     public let phone: String?
@@ -240,12 +304,18 @@ public struct DeskEntry: Codable, Equatable, Sendable, Identifiable {
 
     public init(id: String, title: String, detail: String, email: String? = nil, version: String? = nil,
                 kind: String? = nil, phone: String? = nil, alias: String? = nil,
-                followUpEmail: String? = nil) {
+                followUpEmail: String? = nil, otherEmails: [String]? = nil, importantDate: String? = nil,
+                relationship: String? = nil, mailState: DeskMailState? = nil, canReply: Bool? = nil) {
         self.id = id
         self.title = title
         self.phone = phone
         self.alias = alias
         self.followUpEmail = followUpEmail
+        self.otherEmails = otherEmails
+        self.importantDate = importantDate
+        self.relationship = relationship
+        self.mailState = mailState
+        self.canReply = canReply
         self.detail = detail
         self.email = email
         self.version = version
@@ -254,8 +324,29 @@ public struct DeskEntry: Codable, Equatable, Sendable, Identifiable {
 }
 
 public extension DeskEntry {
+    var addresses: [String] { [email].compactMap { $0 } + (otherEmails ?? []) }
+
+    /// Keep the proof tied to the selected address, without copying the rest of the address book record.
+    func selectingAddress(_ address: String) -> DeskEntry? {
+        guard address.validAddress, addresses.contains(address) else { return nil }
+        var selected = self
+        selected.email = address
+        selected.otherEmails = nil
+        return selected
+    }
+
+    var canStartReply: Bool {
+        kind == "mail" && canReply != false && mailState != .draft && version?.hasText == true
+            && email?.validAddress == true && id.hasText
+    }
+
+    func allowsOrganization(_ action: DeskAction) -> Bool {
+        guard kind == "mail", mailState != .draft else { return false }
+        return !(mailState == .read && action == .read || mailState == .unread && action == .unread)
+    }
+
     var canTrackReply: Bool {
-        guard kind == "mail", id.hasText, version?.hasText == true, let followUpEmail else { return false }
+        guard kind == "mail", mailState != .draft, id.hasText, version?.hasText == true, let followUpEmail else { return false }
         return followUpEmail.validHeader && followUpEmail.validAddress
     }
 }
@@ -350,7 +441,10 @@ public struct DeskItem: Codable, Equatable, Identifiable, Sendable {
         guard fieldsUnderstood, status == "pending", let expiration, expiration > date, revision > 0,
               UUID(uuidString: id) != nil, digest.sha256Hex, details.contains(where: \.hasText),
               input.canPrepare else { return false }
-        return input.attachmentId == nil || attachmentProof != nil
+        if input.attachmentId != nil || (input.sourceDocumentId != nil && input.provider != .local) {
+            return attachmentProof != nil
+        }
+        return true
     }
 
     /// The artifact header precedes provider-supplied details. Never search arbitrary message text for a hash.
@@ -371,6 +465,16 @@ public struct DeskItem: Codable, Equatable, Identifiable, Sendable {
         return proof == document.attachmentProof
     }
 
+    /// A provider copy must match the private artifact byte for byte. A private revision can change its content.
+    public func copiesOriginal(_ document: DeskItem) -> Bool {
+        guard input.kind == .document, input.provider != .local, input.sourceDocumentId == document.id,
+              document.downloadable, let proof = attachmentProof else { return false }
+        return input.title.utf8.elementsEqual(document.input.title.utf8)
+            && input.body?.utf8.elementsEqual((document.input.body ?? "").utf8) == true
+            && (input.format ?? .text) == (document.input.format ?? .text)
+            && proof.utf8.elementsEqual((document.attachmentProof ?? "").utf8)
+    }
+
     /// Copy the reviewed draft without silently changing the sender or dropping its reply binding.
     public var emailCopy: DeskInput? {
         guard fieldsUnderstood, status == "completed", input.kind == .draft, input.canPrepare,
@@ -378,6 +482,29 @@ public struct DeskItem: Codable, Equatable, Identifiable, Sendable {
         var copy = input
         copy.kind = .send
         return copy
+    }
+
+    public var separateDraft: DeskInput? {
+        guard var copy = emailCopy else { return nil }
+        copy.kind = .draft
+        return copy
+    }
+
+    public var documentCopy: DeskInput? {
+        guard fieldsUnderstood, downloadable, input.canPrepare, UUID(uuidString: id) != nil else { return nil }
+        var copy = DeskInput(kind: .document, provider: .local, title: input.title)
+        copy.sourceDocumentId = id
+        copy.format = input.format
+        copy.body = input.body
+        return copy
+    }
+
+    public var attachedDraft: DeskInput? {
+        guard documentCopy != nil else { return nil }
+        var draft = DeskInput(kind: .draft, provider: .local, title: input.replySubject ?? input.title)
+        draft.body = input.replyBody
+        draft.attachmentId = id
+        return draft
     }
 
     public var downloadable: Bool {
@@ -389,6 +516,7 @@ private struct DeskField: CodingKey {
     static let recipient: Set<String> = ["provider", "providerAccountId", "id", "version", "email"]
     static let visible: Set<String> = [
         "recipientSources",
+        "otherEmails", "relationship", "importantDate", "sourceDocumentId", "replySubject", "replyBody",
         "kind", "provider", "providerAccountId", "title", "body", "email", "alias", "phone",
         "to", "cc", "bcc", "resourceId", "version", "destinationId", "format", "action", "ids", "attachmentId",
     ]

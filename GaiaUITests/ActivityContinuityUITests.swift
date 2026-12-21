@@ -24,6 +24,15 @@ final class DeskUITests: XCTestCase {
         app.descendants(matching: .any).matching(identifier: "desk." + id).firstMatch
     }
 
+    private var controlledMailbox: Bool {
+        ProcessInfo.processInfo.environment["GAIA_DESK_CONTROLLED_CONTACTS"] == "1"
+    }
+
+    private func chooseFixtureMailbox() {
+        let label = controlledMailbox ? "owner@controlled.example · Google" : "Mailbox fixture · Google"
+        tap(app.buttons[label].firstMatch)
+    }
+
     private func tap(_ element: XCUIElement) {
         reveal(element, tap: true)
     }
@@ -81,8 +90,11 @@ final class DeskUITests: XCTestCase {
         tap(element("approve"))
         XCTAssertTrue(element("confirm").waitForExistence(timeout: 5))
         XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 8))
         app.activate()
-        XCTAssertTrue(app.staticTexts["Report for review"].firstMatch.waitForExistence(timeout: 12))
+        let restored = app.staticTexts["Report for review"].firstMatch.waitForExistence(timeout: 12)
+        if !restored { capture("Interrupted review") }
+        XCTAssertTrue(restored)
         XCTAssertFalse(element("confirm").exists, "Backgrounding must cancel an open approval dialog.")
         tap(element("approve"))
         tap(element("confirm"))
@@ -138,7 +150,7 @@ final class DeskUITests: XCTestCase {
         tap(element("activity"))
         tap(element("briefings"))
         tap(element("briefing.account"))
-        tap(app.buttons["Mailbox fixture · Google"].firstMatch)
+        chooseFixtureMailbox()
         capture("Briefing schedule")
         tap(element("briefing.review"))
         tap(element("briefing.confirm"))
@@ -149,6 +161,28 @@ final class DeskUITests: XCTestCase {
         reveal(element("briefing.account"))
     }
 
+    func testPrivateNicknameKeepsItsAddressBookProof() throws {
+        guard ProcessInfo.processInfo.environment["GAIA_DESK_CONTROLLED_CONTACTS"] == "1" else {
+            throw XCTSkip("Requires the controlled Google address book.")
+        }
+        tap(element("activity"))
+        XCTAssertTrue(element("new").waitForExistence(timeout: 12))
+        tap(app.buttons["People"].firstMatch)
+        tap(element("linkContact"))
+        tap(app.buttons["Browse"].firstMatch)
+        chooseLookupResult()
+        XCTAssertFalse(element("prepare").isEnabled)
+        let alias = element("alias")
+        tap(alias)
+        alias.typeText("Review teammate\n")
+        tap(element("prepare"))
+        reveal(app.staticTexts["Review teammate"].firstMatch)
+        reveal(app.staticTexts["Contact source"].firstMatch)
+        capture("Connected contact proof")
+        tap(app.buttons["Cancel request"].firstMatch)
+        XCTAssertTrue(app.staticTexts["Canceled"].firstMatch.waitForExistence(timeout: 8))
+    }
+
     func testPersonalMailFollowUp() throws {
         guard ProcessInfo.processInfo.environment["GAIA_DESK_FOLLOW_UP_FIXTURE"] == "1" else {
             throw XCTSkip("Requires the isolated sent-message fixture.")
@@ -156,11 +190,12 @@ final class DeskUITests: XCTestCase {
         tap(element("activity"))
         tap(element("followups"))
         tap(element("mailbox"))
-        tap(app.buttons["Mailbox fixture · Google"].firstMatch)
+        chooseFixtureMailbox()
         tap(app.buttons["Choose a sent message"].firstMatch)
         tap(app.buttons["Show recent sent messages"].firstMatch)
         chooseLookupResult()
-        reveal(app.staticTexts["recipient@example.test"].firstMatch)
+        let recipient = controlledMailbox ? "reviewer@controlled.example" : "recipient@example.test"
+        reveal(app.staticTexts[recipient].firstMatch)
         capture("Check for a reply")
         tap(app.buttons["Review follow-up"].firstMatch)
         tap(app.buttons["Start follow-up"].firstMatch)
@@ -182,8 +217,18 @@ final class DeskUITests: XCTestCase {
         let email = element("email")
         tap(email)
         email.typeText("desk-fixture@example.test\n")
+        tap(element("addEmail"))
+        let secondary = element("extraEmail.0")
+        tap(secondary)
+        secondary.typeText("desk-alt@example.test\n")
+        let relationship = element("relationship")
+        tap(relationship)
+        relationship.typeText("Colleague\n")
+        tap(element("addDate"))
         tap(element("prepare"))
         reveal(app.staticTexts["desk-fixture@example.test"].firstMatch)
+        reveal(app.staticTexts["desk-alt@example.test"].firstMatch)
+        reveal(app.staticTexts["Colleague"].firstMatch)
         tap(element("approve"))
         tap(element("confirm"))
         XCTAssertTrue(app.staticTexts["Saved privately"].firstMatch.waitForExistence(timeout: 10))
@@ -208,6 +253,90 @@ final class DeskUITests: XCTestCase {
         tap(element("confirm"))
         XCTAssertTrue(app.staticTexts["Saved privately"].firstMatch.waitForExistence(timeout: 10))
         capture("Document stored as data")
+        tap(element("attachedDraft"))
+        XCTAssertTrue(element("title").waitForExistence(timeout: 8))
+        XCTAssertEqual(element("title").value as? String, "Desk test report")
+        reveal(element("attachment"))
+        capture("Separate draft with reviewed attachment")
+    }
+
+    /// Use a synthetic, completed private document prepared by voice on a second device.
+    func testVoiceDocumentToPrivateEmailReview() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let title = env["GAIA_DESK_HANDOFF_TITLE"], let subject = env["GAIA_DESK_HANDOFF_SUBJECT"],
+              let message = env["GAIA_DESK_HANDOFF_BODY"] else {
+            throw XCTSkip("Requires an existing private voice document with a suggested email.")
+        }
+        tap(element("activity"))
+        XCTAssertTrue(element("new").waitForExistence(timeout: 12))
+        tap(app.buttons["History"].firstMatch)
+        let search = app.searchFields.firstMatch
+        tap(search)
+        search.typeText(title + "\n")
+        let report = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "desk.open", title)).firstMatch
+        reveal(report)
+        capture("Voice report in History")
+        report.tap()
+        XCTAssertTrue(app.navigationBars["Desk review"].waitForExistence(timeout: 6))
+        reveal(app.staticTexts[subject].firstMatch)
+        reveal(app.staticTexts[message].firstMatch)
+        capture("Private voice report and suggested reply")
+        tap(element("attachedDraft"))
+        XCTAssertTrue(element("title").waitForExistence(timeout: 8))
+        XCTAssertEqual(element("title").value as? String, subject)
+        XCTAssertEqual(element("body").value as? String, message)
+        XCTAssertFalse((element("to").value as? String ?? "").contains("@"))
+        reveal(element("attachment"))
+        capture("Voice report in a separate private draft")
+        tap(element("prepare"))
+        reveal(app.staticTexts[message].firstMatch)
+        tap(app.buttons["Cancel request"].firstMatch)
+        XCTAssertTrue(app.staticTexts["Canceled"].firstMatch.waitForExistence(timeout: 8))
+    }
+
+    func testPrivateDraftHandoffPreservesTheRecipientsAndAttachment() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["GAIA_DESK_PRIVATE_REVISION"] == "1", let subject = env["GAIA_DESK_HANDOFF_SUBJECT"],
+              let message = env["GAIA_DESK_HANDOFF_BODY"], let document = env["GAIA_DESK_HANDOFF_TITLE"] else {
+            throw XCTSkip("Requires one completed synthetic private draft saved from another client.")
+        }
+        tap(element("activity"))
+        XCTAssertTrue(element("new").waitForExistence(timeout: 12))
+        tap(app.buttons["History"].firstMatch)
+        let search = app.searchFields.firstMatch
+        tap(search)
+        search.typeText(subject + "\n")
+        let match = NSPredicate(format: "identifier == %@ AND label CONTAINS %@ AND label CONTAINS %@",
+                                "desk.open", subject, "Completed")
+        let matches = app.buttons.matching(match)
+        XCTAssertTrue(matches.firstMatch.waitForExistence(timeout: 6))
+        XCTAssertEqual(matches.count, 1)
+        tap(matches.firstMatch)
+        reveal(app.staticTexts["Private in GAIA"].firstMatch)
+        tap(element("draftCopy"))
+        let body = element("body")
+        reveal(body)
+        XCTAssertEqual(body.value as? String, message)
+        let recipient = try XCTUnwrap(element("to").value as? String)
+        XCTAssertTrue(recipient.contains("@"))
+        body.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.12)).tap()
+        body.typeText("\nReviewed on iOS")
+        let revision = message + "\nReviewed on iOS"
+        XCTAssertEqual(body.value as? String, revision)
+        XCTAssertEqual(element("to").value as? String, recipient)
+        reveal(element("attachment"))
+        XCTAssertTrue(element("attachment").label.contains(document))
+        capture("Separate private revision")
+        tap(element("prepare"))
+        reveal(app.staticTexts["Private in GAIA"].firstMatch)
+        reveal(app.staticTexts[revision].firstMatch)
+        let save = element("approve")
+        reveal(save)
+        XCTAssertEqual(save.label, "Keep in GAIA")
+        tap(save)
+        tap(element("confirm"))
+        XCTAssertTrue(app.staticTexts["Saved privately"].firstMatch.waitForExistence(timeout: 12))
+        capture("Saved private email revision")
     }
 }
 

@@ -190,6 +190,11 @@ public extension GaiaOperation {
         Self(.POST, "/realtime-media/sessions/\(try segment(id))/snapshots", access: .bearerOrKey)
     }
 
+    /// Compare a saved mailbox draft revision without fetching its body
+    static func checkDeskDraft(id: String) throws -> Self {
+        Self(.POST, "/integrations/desk/items/\(try segment(id))/check-draft", access: .bearer)
+    }
+
     /// Claim on another signed-in device
     static var claimDelegation: Self { Self(.POST, "/me/context/handoffs/claim", access: .bearer) }
 

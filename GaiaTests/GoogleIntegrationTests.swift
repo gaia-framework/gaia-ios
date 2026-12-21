@@ -1874,6 +1874,29 @@ final class MicrosoftIntegrationTests: XCTestCase {
 
 @MainActor
 final class IntegrationAccountOperationTests: ConfiguredServerTestCase {
+    #if canImport(UIKit)
+    @MainActor
+    func testSlowGoogleAccountsCannotBlockMicrosoft() async throws {
+        let fixture = IntegrationMutationRaceFixture(provider: "google")
+        fixture.holdGoogleRead = true
+        IntegrationMutationURLProtocol.fixture = fixture
+        defer { IntegrationMutationURLProtocol.fixture = nil }
+        let model = IntegrationsViewModel(integrationService: IntegrationService(apiClient: fixture.client()))
+        let refresh = Task { await model.refresh() }
+        for _ in 0..<1000 {
+            if fixture.heldGoogle != nil && model.accountStates["microsoft"] == .loaded { break }
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertNotNil(fixture.heldGoogle)
+        XCTAssertEqual(model.accountStates["microsoft"], .loaded)
+        XCTAssertEqual(model.accountStates["google"], .loading)
+        fixture.heldGoogle?.respond([:], status: 503)
+        await refresh.value
+        XCTAssertEqual(model.accountStates["google"], .unavailable)
+        XCTAssertEqual(model.accountStates["microsoft"], .loaded)
+    }
+    #endif
+
     func testAccountWritesExcludeReplacementOwnersAndReleaseForExplicitRetry() async {
         let operations = IntegrationAccountOperations()
         for provider in ["google", "microsoft"] {
@@ -2006,6 +2029,8 @@ final class IntegrationAccountOperationTests: ConfiguredServerTestCase {
         var writes = 0
         var consentStarts = 0
         var failAccountReads = false
+        var holdGoogleRead = false
+        var heldGoogle: IntegrationMutationURLProtocol?
         var pending: (IntegrationMutationURLProtocol, [String])?
         private var holdNextWrite = true
 
@@ -2046,9 +2071,15 @@ final class IntegrationAccountOperationTests: ConfiguredServerTestCase {
 
         func handle(_ request: URLRequest, transport: IntegrationMutationURLProtocol) {
             switch request.url!.path {
-            case "/api/v1/integrations": transport.respond(["integrations": [["provider": provider, "enabled": true]]])
+            case "/api/v1/integrations":
+                let providers = holdGoogleRead ? ["google", "microsoft"] : [provider]
+                transport.respond(["integrations": providers.map { ["provider": $0, "enabled": true] as [String: Any] }])
             case "/api/v1/integrations/connected":
                 transport.respond(["integrations": [["provider": provider, "providerAccountId": "a"]]])
+            case "/api/v1/integrations/google/accounts" where holdGoogleRead:
+                heldGoogle = transport
+            case "/api/v1/integrations/microsoft/accounts" where holdGoogleRead:
+                transport.respond(["accounts": [], "defaults": [:]])
             case "/api/v1/integrations/\(provider)/accounts":
                 if failAccountReads {
                     transport.respond([:], status: 503)

@@ -162,7 +162,34 @@ Selected contact addresses carry the contact ID, originating account and version
 
 Use **Compare two files** with two saved personal documents or two single-tab Google Docs for a text comparison. Word export creates a new file.
 
+### Desk handoffs
+
+On a server with the extended Desk contract, contacts can carry a primary address and up to nine additional addresses. Outlook permits three in total. `DeskEntry.selectingAddress(_:)` keeps the chosen address bound to the contact ID, source account and revision. Use **Link a private nickname** to reference one connected address. Nicknames, relationships and important dates stay in GAIA. Dates are calendar days in `YYYY-MM-DD` form. Edit a contact with several existing Google addresses in Google to preserve those fields.
+
+In **People**, choose the specific address when several are available. In a reply, choose the original thread. Results with `canReply == false` or `mailState == .draft` cannot start a reply. Outlook replies permit a reviewed attachment and only the original recipient. The server checks these rules again on approval.
+
+For a completed mailbox draft, `try await desk.checkDraft(saved)` compares the provider revision with the receipt. Both mail read and draft grants are required. The result (`unchanged`, `changed` or `unavailable`) describes the moment of that check. **Edit as a new draft** and **Prepare a separate email** use the previously reviewed text. Neither imports later edits nor overwrites the mailbox draft.
+
+After approving a private report, use **Revise or save to a drive**. A private revision has a new ID and preserves the original. A cloud copy must match the original title, text, format and file evidence. In OneDrive, browse the root or enter a path such as `/Reports/Plan.docx`. The SDK verifies the source again before approving a connected copy.
+
+```swift
+// savedReport is a completed private document returned by Desk.
+if let draft = savedReport.attachedDraft {
+    let pendingDraft = try await desk.prepare(draft)
+    // Show the entire draft, the attachment evidence and a separate approval.
+    print(pendingDraft.status)
+}
+```
+
+`attachedDraft` copies the suggested subject and body if supplied by a document preparation request, with no recipients or sending authority. Saving this draft never sends it. Voice and chat can prepare content, while confirmation stays on screen.
+
+To check a cross-device voice handoff, prepare a synthetic private document with suggested email text in a disposable account. Save only the document. Supply its exact title, subject and message to the simulator test runner as `GAIA_DESK_HANDOFF_TITLE`, `GAIA_DESK_HANDOFF_SUBJECT` and `GAIA_DESK_HANDOFF_BODY`. The opt-in `DeskUITests/testVoiceDocumentToPrivateEmailReview` opens it from History, checks the separate draft and cancels the pending review. Use synthetic values because test reports can record them.
+
+To also test revising a saved draft, save a single private draft with that subject, attachment and a synthetic recipient from a second client. Set `GAIA_DESK_PRIVATE_REVISION=1`. The simulator verifies its recipient and attachment, adds a line in a new private copy and uses **Keep in GAIA**. A repeated test needs a new unique subject.
+
 Set `GAIA_DESK_CONTROLLED_CONTACTS=1` for the local backend test with synthetic address books named `sample-google` and `sample-microsoft`. Each should return an address with a version for the query “Reviewer”. The test checks that each selected address and its evidence stay together through preparation of a private draft, then cancels it. For the simulator test with this flag, configure the synthetic Google mailbox as `owner@controlled.example` with a single contact at `reviewer@controlled.example`. The test opens a private draft from **People** without submitting it.
+
+With the controlled contacts flag enabled, the briefing and follow-up tests also use that synthetic Google mailbox and recipient. The nickname test selects the connected address, verifies the visible source details and cancels the private review.
 
 For the opt-in simulator checks, set `GAIA_DESK_UI=1` and `GAIA_ACTIVITY_UI_PORT` to the port of an isolated local test relay, then run `GaiaUITests/DeskUITests`. These checks create private test contacts, drafts and documents. Use only a disposable account. Keep the session credential in the relay. The fixture uses the existing simulator-only Activity entry point. Set `GAIA_DESK_LOCAL=1` and the same port for `swift test --filter DeskLocalBackendTests` to verify comparisons, stale contact and document versions, and private attachments against a disposable backend. The separate `GAIA_DESK_FOLLOW_UP_FIXTURE=1` test expects a synthetic read-enabled Google mailbox named “Mailbox fixture” with a single message to `recipient@example.test`. It creates and then removes the synthetic follow-up.
 

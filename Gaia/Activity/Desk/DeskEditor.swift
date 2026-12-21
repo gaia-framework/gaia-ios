@@ -545,6 +545,7 @@ struct DeskEditor: View {
 
     private var mailHint: String {
         if draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Enter a subject." }
+        if (draft.recipientSources?.count ?? 0) > 25 { return "Use up to 25 linked contacts across To, Cc and Bcc." }
         if draft.kind == .send {
             if draft.to?.isEmpty != false { return "Add a recipient in To." }
             if draft.body?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {

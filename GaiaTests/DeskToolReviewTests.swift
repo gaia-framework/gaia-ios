@@ -34,6 +34,20 @@ final class DeskToolReviewTests: XCTestCase {
                            status: status, createdAt: "2030-01-01T00:00:00Z", gatedToolCalls: [call], completedToolCalls: nil)
     }
 
+    func testLinkedContactLabelsUseTheReviewedRecipientField() throws {
+        let entry = DeskEntry(id: id, title: "Sam", detail: "", email: "sam@example.test", version: "v1")
+        let source = try XCTUnwrap(DeskRecipientSource(contact: entry, provider: .local, accountID: nil))
+        var input = DeskInput(kind: .draft, provider: .local, title: "Plan")
+        input.addRecipient(source)
+        XCTAssertEqual(input.recipientLabel(for: source), "To")
+        input.to = nil
+        input.cc = [source.email]
+        XCTAssertEqual(input.recipientLabel(for: source), "Cc")
+        input.cc = nil
+        input.bcc = [source.email]
+        XCTAssertEqual(input.recipientLabel(for: source), "Bcc")
+    }
+
     func testMailAndFileReviewLinksRemainVisibleWhenToolsAreHiddenInChatAndVoice() {
         let receipt: [String: JSONValue] = ["status": .string("pending"), "deskReviewId": .string(id), "deskRevision": .number(4)]
         let mail = item("prepare_desk_mail", receipt)

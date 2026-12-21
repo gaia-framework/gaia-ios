@@ -147,7 +147,7 @@ public struct DeskInput: Codable, Equatable, Sendable {
             }
             let fields = [to, cc, bcc].compactMap { $0 }
             guard fields.allSatisfy({ $0.count <= 25 && $0.allSatisfy(\.validAddress) }) else { return false }
-            let recipients = fields.flatMap { $0 }
+            let recipients = recipientAddresses
             return Set(recipients.map { $0.lowercased() }).count == recipients.count
         case .organize:
             guard let action, action.available(for: provider), hasSelection else { return false }
@@ -165,6 +165,10 @@ public struct DeskInput: Codable, Equatable, Sendable {
         }
     }
 
+    private var recipientAddresses: [String] {
+        [to, cc, bcc].compactMap { $0 }.flatMap { $0 }
+    }
+
     private var validSources: Bool {
         guard let sources = recipientSources else { return true }
         if kind == .contact {
@@ -172,8 +176,10 @@ public struct DeskInput: Codable, Equatable, Sendable {
             return source.provider != .local && source.valid && source.email == email && alias?.validHeader == true
                 && otherEmails == nil
         }
-        return [.draft, .send].contains(kind) && !sources.isEmpty && Set(sources.map(\.email)).count == sources.count
-            && sources.allSatisfy { $0.valid && to?.contains($0.email) == true }
+        let addresses = Set(recipientAddresses)
+        return [.draft, .send].contains(kind) && (1...25).contains(sources.count)
+            && Set(sources.map(\.email)).count == sources.count
+            && sources.allSatisfy { $0.valid && addresses.contains($0.email) }
     }
 
     private var validContactFields: Bool {
@@ -203,12 +209,12 @@ public struct DeskInput: Codable, Equatable, Sendable {
     public mutating func addRecipient(_ source: DeskRecipientSource) {
         let address = source.email.contactAddressKey
         if resourceId != nil && to?.first?.lowercased() == source.email.lowercased() { return }
-        if let index = to?.firstIndex(where: { $0.contactAddressKey == address }) {
-            to?[index] = source.email
-        } else {
+        // Selecting a contact already in Cc or Bcc must not also add it to To.
+        if !recipientAddresses.contains(where: { $0.contactAddressKey == address }) {
             to = (to ?? []) + [source.email]
         }
         recipientSources = (recipientSources ?? []).filter { $0.email.contactAddressKey != address } + [source]
+        retainSelectedSources()
     }
 
     /// Contact lookups keep their proof. The device picker supplies only an explicitly selected address.
@@ -224,25 +230,29 @@ public struct DeskInput: Codable, Equatable, Sendable {
         }
         guard provider == .local, accountID == nil, contact.kind == "device", contact.version == nil,
               let email = contact.email, email.validAddress else { return false }
-        if to?.contains(email) != true { to = (to ?? []) + [email] }
+        if !recipientAddresses.contains(where: { $0.contactAddressKey == email.contactAddressKey }) {
+            to = (to ?? []) + [email]
+        }
         return true
     }
 
     /// Preserve the exact address on the proof when only its domain capitalization changed.
-    /// During typing the address can briefly be incomplete. Only restore proofs from the same edit.
-    public mutating func retainSelectedSources(restoring previous: [DeskRecipientSource] = []) {
-        guard kind == .send || kind == .draft else { return }
-        let addresses = Set((to ?? []).map(\.contactAddressKey))
-        var matches: [String: String] = [:]
-        var retained: [DeskRecipientSource] = []
-        for source in (recipientSources ?? []) + previous {
-            let key = source.email.contactAddressKey
-            guard addresses.contains(key), matches[key] == nil else { continue }
-            matches[key] = source.email
-            retained.append(source)
+    /// Return edit-local history for cut and paste between fields. Only current recipients go on the wire.
+    @discardableResult
+    public mutating func retainSelectedSources(restoring previous: [DeskRecipientSource] = []) -> [DeskRecipientSource] {
+        guard kind == .send || kind == .draft else { return [] }
+        let addresses = Set(recipientAddresses.map(\.contactAddressKey))
+        var seen = Set<String>()
+        let history = ((recipientSources ?? []) + previous).filter {
+            seen.insert($0.email.contactAddressKey).inserted
         }
+        let retained = history.filter { addresses.contains($0.email.contactAddressKey) }
+        let matches = Dictionary(uniqueKeysWithValues: retained.map { ($0.email.contactAddressKey, $0.email) })
         to = to?.map { matches[$0.contactAddressKey] ?? $0 }
+        cc = cc?.map { matches[$0.contactAddressKey] ?? $0 }
+        bcc = bcc?.map { matches[$0.contactAddressKey] ?? $0 }
         recipientSources = retained.isEmpty ? nil : retained
+        return history
     }
 
     /// Changing the reply thread must never carry recipients from a different message.
@@ -260,9 +270,14 @@ public struct DeskInput: Codable, Equatable, Sendable {
             return
         }
         guard let recipientSources else { return }
-        let bound = Set(recipientSources.filter { $0.provider != .local }.map(\.email))
-        to?.removeAll { bound.contains($0) }
-        if to?.isEmpty == true { to = nil }
+        let bound = Set(recipientSources.filter { $0.provider != .local }.map { $0.email.contactAddressKey })
+        func unbound(_ field: [String]?) -> [String]? {
+            guard let retained = field?.filter({ !bound.contains($0.contactAddressKey) }), !retained.isEmpty else { return nil }
+            return retained
+        }
+        to = unbound(to)
+        cc = unbound(cc)
+        bcc = unbound(bcc)
         retainSelectedSources()
     }
 

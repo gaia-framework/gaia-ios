@@ -425,6 +425,82 @@ final class DeskTests: XCTestCase {
         XCTAssertNil(input.recipientSources)
     }
 
+    func testContactProofFollowsCutAndPasteAcrossToCcAndBcc() throws {
+        let entry = DeskEntry(id: "contact", title: "Sam", detail: "", email: "Sam@example.test", version: "v2")
+        let source = try XCTUnwrap(DeskRecipientSource(contact: entry, provider: .google, accountID: "contacts"))
+        var input = DeskInput(kind: .send, provider: .microsoft, title: "Report")
+        input.providerAccountId = "sender"
+        input.body = "Ready"
+        input.to = ["owner@example.test"]
+        input.addRecipient(source)
+
+        input.to = ["owner@example.test"]
+        var history = input.retainSelectedSources()
+        XCTAssertNil(input.recipientSources)
+        input.cc = ["Sam@EXAMPLE.TEST"]
+        history = input.retainSelectedSources(restoring: history)
+        XCTAssertEqual(input.cc, [source.email])
+        XCTAssertEqual(input.recipientSources, [source])
+        XCTAssertTrue(input.canPrepare)
+
+        input.cc = nil
+        history = input.retainSelectedSources(restoring: history)
+        input.bcc = ["Sam@Example.test"]
+        history = input.retainSelectedSources(restoring: history)
+        XCTAssertEqual(input.bcc, [source.email])
+        XCTAssertEqual(input.recipientSources, [source])
+        XCTAssertTrue(input.canPrepare)
+        input.addRecipient(source)
+        XCTAssertEqual(input.to, ["owner@example.test"])
+        XCTAssertEqual(input.bcc, [source.email])
+
+        input.bcc = ["sam@example.test"]
+        XCTAssertFalse(input.canPrepare)
+        input.retainSelectedSources(restoring: history)
+        XCTAssertNil(input.recipientSources)
+        XCTAssertEqual(input.bcc, ["sam@example.test"])
+    }
+
+    func testLinkedContactLimitAppliesAcrossAllRecipientFields() throws {
+        var draft = DeskInput(kind: .draft, provider: .local, title: "Plan")
+        let sources = try (0..<26).map { index in
+            let entry = DeskEntry(id: UUID().uuidString, title: "Person", detail: "",
+                                  email: "person\(index)@example.test", version: "v1")
+            return try XCTUnwrap(DeskRecipientSource(contact: entry, provider: .local, accountID: nil))
+        }
+        draft.to = sources.prefix(10).map(\.email)
+        draft.cc = sources[10..<20].map(\.email)
+        draft.bcc = sources.suffix(6).map(\.email)
+        draft.recipientSources = Array(sources.prefix(25))
+        XCTAssertTrue(draft.canPrepare, "A manually entered address does not consume a contact slot.")
+        draft.recipientSources = sources
+        XCTAssertFalse(draft.canPrepare)
+    }
+
+    func testChangingMailboxRemovesConnectedCcAndBccButKeepsPrivateAndManualRecipients() throws {
+        let entry = DeskEntry(id: "work", title: "Sam", detail: "", email: "sam@example.test", version: "v2")
+        let other = DeskEntry(id: "team", title: "Jo", detail: "", email: "jo@example.test", version: "v3")
+        let local = DeskEntry(id: UUID().uuidString, title: "Alex", detail: "", email: "alex@example.test", version: "v1")
+        let saved = try XCTUnwrap(DeskRecipientSource(contact: local, provider: .local, accountID: nil))
+        var input = DeskInput(kind: .draft, provider: .google, title: "Report")
+        input.providerAccountId = "sender"
+        input.to = ["manual@example.test"]
+        input.cc = ["sam@example.test", saved.email]
+        input.bcc = ["jo@example.test"]
+        input.addRecipient(saved)
+        XCTAssertTrue(input.addSelectedRecipient(entry, provider: .google, accountID: "one"))
+        XCTAssertTrue(input.addSelectedRecipient(other, provider: .microsoft, accountID: "two"))
+        XCTAssertTrue(input.canPrepare)
+        XCTAssertEqual(input.recipientSources?.count, 3)
+
+        input.clearProviderRecipients()
+        XCTAssertEqual(input.to, ["manual@example.test"])
+        XCTAssertEqual(input.cc, [saved.email])
+        XCTAssertNil(input.bcc)
+        XCTAssertEqual(input.recipientSources, [saved])
+        XCTAssertTrue(input.canPrepare)
+    }
+
     func testPendingPrivateDraftConversionRequiresChoosingASender() throws {
         var draft = DeskInput(kind: .draft, provider: .local, title: "Review report")
         draft.to = ["sam@example.test"]

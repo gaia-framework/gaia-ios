@@ -13,7 +13,6 @@ struct DeskMailFields: View {
     @ObservedObject var model: DeskModel
     @Binding var input: DeskInput
     @Environment(\.dynamicTypeSize) private var typeSize
-    @FocusState private var editingAddress: String?
     @State private var selectedSources: [DeskRecipientSource] = []
 
     let attachments: [DeskItem]
@@ -44,6 +43,16 @@ struct DeskMailFields: View {
                 .accessibilityIdentifier("desk.addRecipient")
                 addressField("Cc", \.cc, prompt: "Optional", identifier: "desk.cc")
                 addressField("Bcc", \.bcc, prompt: "Hidden copy", identifier: "desk.bcc")
+                if let sources = input.recipientSources, !sources.isEmpty {
+                    DisclosureGroup("Linked contacts") {
+                        ForEach(sources, id: \.email) { source in
+                            LabeledContent(input.recipientLabel(for: source)) {
+                                Text(verbatim: source.email)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                }
             }
         } header: {
             Text("Recipients")
@@ -51,9 +60,6 @@ struct DeskMailFields: View {
             if !input.isOutlookReply {
                 Text("Separate email addresses with commas. Check every recipient, including hidden copies.")
             }
-        }
-        .onChange(of: editingAddress) { _, field in
-            selectedSources = field == "desk.to" ? input.recipientSources ?? [] : []
         }
         .onChange(of: [input.provider.rawValue, input.providerAccountId, input.resourceId, input.version]) { _, _ in
             selectedSources = []
@@ -123,7 +129,6 @@ struct DeskMailFields: View {
                 .accessibilityHidden(true)
             TextField(name, text: addresses(key), prompt: Text(verbatim: prompt), axis: .vertical)
                 .deskEmail()
-                .focused($editingAddress, equals: identifier)
                 .accessibilityLabel(Text(verbatim: name))
                 .accessibilityIdentifier(identifier)
                 // Multiline fields cache the old line height when text size changes in an open sheet.
@@ -135,17 +140,24 @@ struct DeskMailFields: View {
         Binding(
             get: { input[keyPath: key]?.joined(separator: ",") ?? "" },
             set: { text in
-                input[keyPath: key] = text.isEmpty ? nil :
+                var updated = input
+                updated[keyPath: key] = text.isEmpty ? nil :
                     text.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-                if key == \.to || key == \.additionalRecipients {
-                    input.retainSelectedSources(restoring: selectedSources)
-                }
+                selectedSources = updated.retainSelectedSources(restoring: selectedSources)
+                input = updated
             }
         )
     }
 }
 
 extension DeskInput {
+    func recipientLabel(for source: DeskRecipientSource) -> String {
+        if bcc?.contains(source.email) == true { return "Bcc" }
+        if cc?.contains(source.email) == true { return "Cc" }
+        if to?.contains(source.email) == true { return "To" }
+        return "Contact"
+    }
+
     /// A Gmail reply may add recipients, but the original sender must remain first.
     var additionalRecipients: [String]? {
         get { to.map { Array($0.dropFirst()) } }

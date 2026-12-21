@@ -585,8 +585,9 @@ private struct DeskPreview: View {
         if let recipients = input.recipientSources {
             ForEach(recipients.indices, id: \.self) { index in
                 let entry = recipients[index]
-                field("Contact source", [entry.email, entry.provider.name, entry.providerAccountId, entry.id,
-                                         entry.version].compactMap { $0 }.joined(separator: "\n"))
+                let label = input.kind.isEmail ? input.recipientLabel(for: entry) + " · Contact source" : "Contact source"
+                field(label, [entry.email, entry.provider.name, entry.providerAccountId, entry.id,
+                              entry.version].compactMap { $0 }.joined(separator: "\n"))
             }
         }
         field("Original", input.resourceId)

@@ -90,7 +90,9 @@ final class RunInspectorTests: XCTestCase {
         observation.deciding("first", run: "a")
         ticks = 0.010
         observation.recovered("a", status: .running, pending: "first")
-        observation.recovered("a", status: .running, statusDetail: "waiting_for_approval", pending: nil)
+        for detail in ["waiting_for_approval", "waiting_for_budget", "waiting_for_recovery", "cancelling"] {
+            observation.recovered("a", status: .running, statusDetail: detail, pending: nil)
+        }
         observation.recovered("a", status: .queued, pending: nil)
         observation.resumed("other")
         XCTAssertTrue(reporter.bufferedSamples.isEmpty)

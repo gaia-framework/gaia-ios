@@ -83,6 +83,10 @@ final class RunExperienceReporter {
 /// A local, foreground-only observation. IDs are used solely for matching the submitted turn.
 @MainActor
 final class RunExperience {
+    private static let inactiveDetails: Set<String> = [
+        "waiting_for_approval", "waiting_for_budget", "waiting_for_recovery", "cancelling"
+    ]
+
     private weak var reporter: RunExperienceReporter?
     private var scope: RunAccountScope?
     private var runId: String?
@@ -192,7 +196,7 @@ final class RunExperience {
         case .running, .queued:
             if let pending {
                 resumed(run, nextApproval: pending)
-            } else if status == .running && statusDetail != "waiting_for_approval" {
+            } else if status == .running && !Self.inactiveDetails.contains(statusDetail ?? "") {
                 resumed(run)
             }
         }

@@ -105,6 +105,21 @@ public struct DeskInput: Codable, Equatable, Sendable {
         provider == .microsoft && resourceId != nil && (kind == .draft || kind == .send)
     }
 
+    /// A draft ID or file reference is never a link to the original message.
+    public var originalMessageIDs: [String] {
+        guard provider != .local, let account = providerAccountId else { return [] }
+        let references: [String]
+        switch kind {
+        case .send, .draft: references = [resourceId].compactMap { $0 }
+        case .organize, .summary: references = ids ?? []
+        default: return []
+        }
+        guard references.count <= 10, references.allSatisfy({
+            DeskMessageReference(provider: provider, providerAccountId: account, messageId: $0).valid
+        }) else { return [] }
+        return references
+    }
+
     public var canPrepare: Bool {
         guard title.validHeader, (id == nil) == (revision == nil),
               (resourceId == nil) == (version == nil), body?.validDeskBody != false,
@@ -126,6 +141,7 @@ public struct DeskInput: Codable, Equatable, Sendable {
                 && (alias == nil || provider == .local)
         case .draft, .send:
             guard kind == .draft || (body?.hasText == true && to?.isEmpty == false) else { return false }
+            if resourceId != nil && to?.isEmpty != false { return false }
             if isOutlookReply {
                 guard to?.count == 1, cc?.isEmpty != false, bcc?.isEmpty != false else { return false }
             }
@@ -185,14 +201,23 @@ public struct DeskInput: Codable, Equatable, Sendable {
     }
 
     public mutating func addRecipient(_ source: DeskRecipientSource) {
-        if to?.contains(source.email) != true { to = (to ?? []) + [source.email] }
-        recipientSources = (recipientSources ?? []).filter { $0.email != source.email } + [source]
+        let address = source.email.contactAddressKey
+        if resourceId != nil && to?.first?.lowercased() == source.email.lowercased() { return }
+        if let index = to?.firstIndex(where: { $0.contactAddressKey == address }) {
+            to?[index] = source.email
+        } else {
+            to = (to ?? []) + [source.email]
+        }
+        recipientSources = (recipientSources ?? []).filter { $0.email.contactAddressKey != address } + [source]
     }
 
     /// Contact lookups keep their proof. The device picker supplies only an explicitly selected address.
     @discardableResult
     public mutating func addSelectedRecipient(_ contact: DeskEntry, provider: DeskProvider, accountID: String?) -> Bool {
         guard kind == .draft || kind == .send, !isOutlookReply else { return false }
+        if resourceId != nil, let address = contact.email, to?.first?.lowercased() == address.lowercased() {
+            return false
+        }
         if let proof = DeskRecipientSource(contact: contact, provider: provider, accountID: accountID) {
             addRecipient(proof)
             return true
@@ -203,9 +228,20 @@ public struct DeskInput: Codable, Equatable, Sendable {
         return true
     }
 
-    public mutating func retainSelectedSources() {
-        let recipients = Set(to ?? [])
-        let retained = recipientSources?.filter { recipients.contains($0.email) } ?? []
+    /// Preserve the exact address on the proof when only its domain capitalization changed.
+    /// During typing the address can briefly be incomplete. Only restore proofs from the same edit.
+    public mutating func retainSelectedSources(restoring previous: [DeskRecipientSource] = []) {
+        guard kind == .send || kind == .draft else { return }
+        let addresses = Set((to ?? []).map(\.contactAddressKey))
+        var matches: [String: String] = [:]
+        var retained: [DeskRecipientSource] = []
+        for source in (recipientSources ?? []) + previous {
+            let key = source.email.contactAddressKey
+            guard addresses.contains(key), matches[key] == nil else { continue }
+            matches[key] = source.email
+            retained.append(source)
+        }
+        to = to?.map { matches[$0.contactAddressKey] ?? $0 }
         recipientSources = retained.isEmpty ? nil : retained
     }
 
@@ -237,6 +273,12 @@ public struct DeskInput: Codable, Equatable, Sendable {
 }
 
 private extension String {
+    // The mailbox local part can be case-sensitive. Never silently redirect an edit.
+    var contactAddressKey: String {
+        guard let split = lastIndex(of: "@") else { return self }
+        return String(self[..<split]) + self[split...].lowercased()
+    }
+
     var validFileName: Bool {
         let name = trimmingCharacters(in: .whitespacesAndNewlines)
         return !name.hasSuffix(".") && !name.contains(where: { "\\/:*?\"<>|".contains($0) })
@@ -276,14 +318,16 @@ private extension String {
         }
     }
 
+    var hasText: Bool { !trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+}
+
+extension String {
     var validAddress: Bool {
         let parts = split(separator: "@", omittingEmptySubsequences: false)
         return parts.count == 2 && parts.allSatisfy { !$0.isEmpty } && utf16.count <= 254
             && !contains(where: { $0.isWhitespace || ",;<>".contains($0) })
             && !unicodeScalars.contains { $0.properties.generalCategory == .control || $0.properties.generalCategory == .format }
     }
-
-    var hasText: Bool { !trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }
 
 public struct DeskEntry: Codable, Equatable, Sendable, Identifiable {
@@ -445,6 +489,20 @@ public struct DeskItem: Codable, Equatable, Identifiable, Sendable {
             return attachmentProof != nil
         }
         return true
+    }
+
+    /// Both editing and switching between saving and sending replace the pending review in place.
+    /// A local draft still needs an explicit mailbox choice before it can be prepared for sending.
+    public func revisionInput(at date: Date, mailKind: DeskKind? = nil) -> DeskInput? {
+        guard reviewable(at: date) else { return nil }
+        var revisionInput = input
+        if let mailKind {
+            guard [.draft, .send].contains(input.kind), [.draft, .send].contains(mailKind) else { return nil }
+            revisionInput.kind = mailKind
+        }
+        revisionInput.id = id
+        revisionInput.revision = revision
+        return revisionInput
     }
 
     struct ArtifactProof {

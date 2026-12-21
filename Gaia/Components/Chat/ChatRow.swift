@@ -983,10 +983,17 @@ private struct ToolInvocationContentView: View {
         return item.displayResult
     }
 
-    private var invitationToolTitle: String? {
+    private var friendlyToolTitle: String? {
         switch item.functionName {
         case "microsoft_calendar_respond": "Outlook invitation response"
         case "google_calendar_respond": "Google Calendar invitation response"
+        case "prepare_desk_mail": "Prepare email"
+        case "prepare_desk_action", "prepare_desk_item": "Prepare Desk review"
+        case "find_desk_items": "Find Desk items"
+        case "list_mail_tracking": "Check mail schedules"
+        case "schedule_mail_briefing": "Schedule an inbox briefing"
+        case "track_mail_reply": "Track a reply"
+        case "cancel_mail_tracking": "Stop mail tracking"
         default: nil
         }
     }
@@ -1018,7 +1025,7 @@ private struct ToolInvocationContentView: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(statusColor)
 
-                ToolInvocationHeading(title: invitationToolTitle ?? item.functionName ?? item.toolId ?? "Tool", isExpanded: isExpanded) {
+                ToolInvocationHeading(title: friendlyToolTitle ?? item.functionName ?? item.toolId ?? "Tool", isExpanded: isExpanded) {
                     Text(statusLabel)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(statusColor)
@@ -1054,7 +1061,7 @@ private struct ToolInvocationContentView: View {
 
             if hasDetails && isExpanded {
                 VStack(alignment: .leading, spacing: 12) {
-                    if invitationToolTitle != nil, let name = item.functionName {
+                    if friendlyToolTitle != nil, let name = item.functionName {
                         LabeledContent("Tool") { Text(verbatim: name) }
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -1137,7 +1144,10 @@ private struct ToolInvocationContentView: View {
     }
 
     private func submitApprovalDecision(_ decision: RunApprovalDecisionInFlight, approvalRequestId: String) {
-        guard approvalDecisionInFlight == nil, let onApprovalDecision else {
+        guard approvalDecisionInFlight == nil, let onApprovalDecision,
+              item.hasPendingToolApproval, let approval = item.pendingApproval,
+              approval.approvalRequestId == approvalRequestId,
+              decision != .approving || approval.approvalPreviewError == nil else {
             return
         }
 

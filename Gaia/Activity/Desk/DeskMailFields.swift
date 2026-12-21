@@ -13,20 +13,27 @@ struct DeskMailFields: View {
     @ObservedObject var model: DeskModel
     @Binding var input: DeskInput
     @Environment(\.dynamicTypeSize) private var typeSize
+    @FocusState private var editingAddress: String?
+    @State private var selectedSources: [DeskRecipientSource] = []
 
     let attachments: [DeskItem]
     let resolving: Bool
 
     var body: some View {
         Section {
-            if input.isOutlookReply {
-                LabeledContent("To") {
-                    Text(verbatim: input.to?.joined(separator: ", ") ?? "Sender unavailable")
+            if input.resourceId != nil {
+                LabeledContent("Reply to") {
+                    Text(verbatim: input.to?.first ?? "Sender unavailable")
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 }
-            } else {
-                addressField("To", \.to, prompt: "Email address", identifier: "desk.to")
+            }
+            if !input.isOutlookReply {
+                if input.resourceId == nil {
+                    addressField("To", \.to, prompt: "Email address", identifier: "desk.to")
+                } else {
+                    addressField("Also to", \.additionalRecipients, prompt: "Optional", identifier: "desk.to")
+                }
                 NavigationLink {
                     DeskLookup(model: model, source: .contacts, account: nil) { account, entry in
                         input.addSelectedRecipient(entry, provider: account?.provider ?? .local, accountID: account?.accountId)
@@ -44,6 +51,12 @@ struct DeskMailFields: View {
             if !input.isOutlookReply {
                 Text("Separate email addresses with commas. Check every recipient, including hidden copies.")
             }
+        }
+        .onChange(of: editingAddress) { _, field in
+            selectedSources = field == "desk.to" ? input.recipientSources ?? [] : []
+        }
+        .onChange(of: [input.provider.rawValue, input.providerAccountId, input.resourceId, input.version]) { _, _ in
+            selectedSources = []
         }
 
         Section("Message") {
@@ -110,6 +123,7 @@ struct DeskMailFields: View {
                 .accessibilityHidden(true)
             TextField(name, text: addresses(key), prompt: Text(verbatim: prompt), axis: .vertical)
                 .deskEmail()
+                .focused($editingAddress, equals: identifier)
                 .accessibilityLabel(Text(verbatim: name))
                 .accessibilityIdentifier(identifier)
                 // Multiline fields cache the old line height when text size changes in an open sheet.
@@ -123,9 +137,22 @@ struct DeskMailFields: View {
             set: { text in
                 input[keyPath: key] = text.isEmpty ? nil :
                     text.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-                if key == \.to { input.retainSelectedSources() }
+                if key == \.to || key == \.additionalRecipients {
+                    input.retainSelectedSources(restoring: selectedSources)
+                }
             }
         )
+    }
+}
+
+extension DeskInput {
+    /// A Gmail reply may add recipients, but the original sender must remain first.
+    var additionalRecipients: [String]? {
+        get { to.map { Array($0.dropFirst()) } }
+        set {
+            guard let sender = to?.first else { return }
+            to = [sender] + (newValue ?? [])
+        }
     }
 }
 

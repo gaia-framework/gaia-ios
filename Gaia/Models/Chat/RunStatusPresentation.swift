@@ -83,6 +83,7 @@ enum ChatContentVisibility {
             && !message.isPending && !message.isIncomplete && !message.isRunCancelled
             && message.pendingApproval == nil
             && !message.content.contains(where: \.hasPendingToolApproval)
+            && !message.content.contains { DeskReceipt($0) != nil }
             // Explicit parent updates stay inline, in their original order with the answer.
             && !message.content.contains { $0.type == "intermediate_text"
                 && $0.contentItemId?.hasPrefix("subagent_update_") == true && hasText($0) }
@@ -97,7 +98,7 @@ enum ChatContentVisibility {
                 return item.functionName != "submit_tool_approval_decision"
                     && (tools || (message.isPending && generationProgress(item) != nil) || !ImageResultProjection.images(item).isEmpty
                         || !VideoResultProjection.videos(item).isEmpty || (audio && !MusicResultProjection.tracks(item).isEmpty)
-                        || item.hasPendingToolApproval)
+                        || item.hasPendingToolApproval || (!message.isUser && DeskReceipt(item) != nil))
             case "image": return SavedImageReference(item) != nil
             case "video": return item.mediaId != nil || item.fileName != nil
             case "audio": return (audio && item.mediaId?.isEmpty == false) || (message.isUser && item.fileName != nil)

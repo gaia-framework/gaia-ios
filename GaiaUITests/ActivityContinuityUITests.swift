@@ -73,15 +73,73 @@ final class DeskUITests: XCTestCase {
         add(attachment)
     }
 
-    func testPrivateDraftReview() throws {
+    private func openDesk() {
         tap(element("activity"))
-        XCTAssertTrue(element("new").waitForExistence(timeout: 12))
-        capture("Desk")
-        tap(element("new"))
-        tap(app.buttons["Email draft"].firstMatch)
-        let subject = element("title")
-        tap(subject)
-        subject.typeText("Report for review\n")
+        XCTAssertTrue(element("ask").waitForExistence(timeout: 12))
+    }
+
+    private func chooseSection(_ name: String) {
+        if ProcessInfo.processInfo.environment["GAIA_UI_LARGE_TEXT"] == "1" {
+            tap(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Desk section'")).firstMatch)
+        }
+        tap(app.buttons[name].firstMatch)
+    }
+
+    // Represent a private proposal arriving from chat. No provider account or approval is used.
+    private func openPreparedDraft(_ subject: String) throws {
+        let env = ProcessInfo.processInfo.environment
+        let port = try XCTUnwrap(env["GAIA_ACTIVITY_UI_PORT"].flatMap(UInt16.init))
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/api/v1/integrations/desk/prepare"))
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer " + (env["GAIA_ACTIVITY_FIXTURE_TOKEN"] ?? "simulator-fixture"),
+                         forHTTPHeaderField: "Authorization")
+        request.httpBody = try JSONEncoder().encode(["kind": "draft", "provider": "local", "title": subject])
+        let ready = expectation(description: "Private proposal available")
+        let session = URLSession(configuration: .ephemeral)
+        session.dataTask(with: request) { _, response, error in
+            XCTAssertNil(error)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            ready.fulfill()
+        }.resume()
+        wait(for: [ready], timeout: 12)
+        session.invalidateAndCancel()
+        openDesk()
+        let search = app.searchFields.firstMatch
+        tap(search)
+        search.typeText(subject + "\n")
+        let row = NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "desk.open", subject)
+        tap(app.buttons.matching(row).firstMatch)
+        reveal(element("edit"))
+    }
+
+    func testAskPreviewsEachTaskWithoutAutomaticDispatch() {
+        openDesk()
+        XCTAssertFalse(element("new").exists)
+        capture("Mail")
+        tap(element("ask"))
+        for name in ["draft", "summarize", "organize", "track", "schedule", "manage"] {
+            let choice = element("ask." + name)
+            tap(choice)
+            XCTAssertTrue(choice.isSelected)
+        }
+        reveal(element("ask.preview"))
+        XCTAssertTrue(element("ask.preview").label.contains("follow-up"))
+        capture("Ask GAIA")
+        // The isolated Activity fixture deliberately has no chat session.
+        let open = element("ask.open")
+        for _ in 0..<4 where !open.exists { app.swipeUp() }
+        XCTAssertTrue(open.waitForExistence(timeout: 4))
+        XCTAssertFalse(open.isEnabled)
+    }
+
+    func testPrivateDraftReview() throws {
+        let subject = "Report for review"
+        try openPreparedDraft(subject)
+        tap(element("edit"))
+        XCTAssertTrue(element("title").waitForExistence(timeout: 6))
+        XCTAssertEqual(element("title").value as? String, subject)
         let body = element("body")
         tap(body)
         body.typeText("Leave this in GAIA. No sending.")
@@ -104,11 +162,9 @@ final class DeskUITests: XCTestCase {
         capture("Private draft saved")
     }
 
-    func testCancelSystemContactPickerPreservesDraftRecipients() {
-        tap(element("activity"))
-        XCTAssertTrue(element("new").waitForExistence(timeout: 12))
-        tap(element("new"))
-        tap(app.buttons["Email draft"].firstMatch)
+    func testCancelSystemContactPickerPreservesDraftRecipients() throws {
+        try openPreparedDraft("Contacts review")
+        tap(element("edit"))
         let to = element("to")
         tap(to)
         let address = "private-review@example.test"
@@ -126,16 +182,15 @@ final class DeskUITests: XCTestCase {
         back.tap()
         XCTAssertTrue(to.waitForExistence(timeout: 5))
         XCTAssertEqual(to.value as? String, address)
-        XCTAssertFalse(element("prepare").isEnabled)
+        XCTAssertTrue(element("prepare").isEnabled)
     }
 
     func testPeopleCanStartPrivateDraftFromConnectedContact() throws {
         guard ProcessInfo.processInfo.environment["GAIA_DESK_CONTROLLED_CONTACTS"] == "1" else {
             throw XCTSkip("Requires the controlled Google address book.")
         }
-        tap(element("activity"))
-        XCTAssertTrue(element("new").waitForExistence(timeout: 12))
-        tap(app.buttons["People"].firstMatch)
+        openDesk()
+        chooseSection("People")
         tap(element("findRecipient"))
         tap(element("addressBook"))
         tap(app.buttons["owner@controlled.example · Google"].firstMatch)
@@ -146,6 +201,36 @@ final class DeskUITests: XCTestCase {
         XCTAssertEqual(to.value as? String, "reviewer@controlled.example")
         XCTAssertFalse(element("prepare").isEnabled)
         capture("Private draft from People")
+    }
+
+    func testChangingIntentRequiresANewReviewAndNeverSends() throws {
+        guard controlledMailbox else { throw XCTSkip("Requires an isolated mailbox.") }
+        try openPreparedDraft("Trip summary")
+        tap(element("convertMail"))
+        tap(element("account"))
+        chooseFixtureMailbox()
+        let address = element("to")
+        tap(address)
+        address.typeText("owner@controlled.example")
+        if element("dismissKeyboard").isHittable { tap(element("dismissKeyboard")) }
+        let body = element("body")
+        if body.frame.midY > app.frame.maxY - 72 { app.swipeUp() }
+        tap(body)
+        body.typeText("Review only.")
+        tap(element("prepare"))
+        reveal(element("approve"))
+        XCTAssertEqual(element("approve").label, "Send email")
+        XCTAssertFalse(element("confirm").exists)
+        capture("Email ready for review")
+        tap(element("convertMail"))
+        XCTAssertTrue(element("to").waitForExistence(timeout: 6))
+        XCTAssertEqual(element("to").value as? String, "owner@controlled.example")
+        tap(element("prepare"))
+        reveal(element("approve"))
+        XCTAssertEqual(element("approve").label, "Save to Gmail drafts")
+        XCTAssertFalse(element("confirm").exists)
+        tap(element("discard"))
+        XCTAssertTrue(app.staticTexts["Canceled"].firstMatch.waitForExistence(timeout: 8))
     }
 
     func testInboxBriefingOptInAndRemoval() throws {
@@ -170,9 +255,8 @@ final class DeskUITests: XCTestCase {
         guard ProcessInfo.processInfo.environment["GAIA_DESK_CONTROLLED_CONTACTS"] == "1" else {
             throw XCTSkip("Requires the controlled Google address book.")
         }
-        tap(element("activity"))
-        XCTAssertTrue(element("new").waitForExistence(timeout: 12))
-        tap(app.buttons["People"].firstMatch)
+        openDesk()
+        chooseSection("People")
         tap(element("linkContact"))
         tap(app.buttons["Browse"].firstMatch)
         chooseLookupResult()
@@ -212,10 +296,9 @@ final class DeskUITests: XCTestCase {
     }
 
     func testPrivateContact() {
-        tap(element("activity"))
-        XCTAssertTrue(element("new").waitForExistence(timeout: 12))
-        tap(element("new"))
-        tap(app.buttons["Contact"].firstMatch)
+        openDesk()
+        chooseSection("People")
+        tap(app.buttons["New contact"].firstMatch)
         let name = element("title")
         tap(name)
         name.typeText("Desk fixture\n")
@@ -241,10 +324,9 @@ final class DeskUITests: XCTestCase {
     }
 
     func testDocumentTreatsInstructionsAsContent() {
-        tap(element("activity"))
-        XCTAssertTrue(element("new").waitForExistence(timeout: 12))
-        tap(element("new"))
-        tap(app.buttons["New document"].firstMatch)
+        openDesk()
+        chooseSection("Files")
+        tap(element("file.document"))
         let name = element("title")
         tap(name)
         name.typeText("Desk test report\n")
@@ -272,15 +354,14 @@ final class DeskUITests: XCTestCase {
               let message = env["GAIA_DESK_HANDOFF_BODY"] else {
             throw XCTSkip("Requires an existing private voice document with a suggested email.")
         }
-        tap(element("activity"))
-        XCTAssertTrue(element("new").waitForExistence(timeout: 12))
-        tap(app.buttons["History"].firstMatch)
+        openDesk()
+        chooseSection("Files")
         let search = app.searchFields.firstMatch
         tap(search)
         search.typeText(title + "\n")
         let report = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "desk.open", title)).firstMatch
         reveal(report)
-        capture("Voice report in History")
+        capture("Voice report in Files")
         report.tap()
         XCTAssertTrue(app.navigationBars["Desk review"].waitForExistence(timeout: 6))
         reveal(app.staticTexts[subject].firstMatch)
@@ -295,7 +376,7 @@ final class DeskUITests: XCTestCase {
         capture("Voice report in a separate private draft")
         tap(element("prepare"))
         reveal(app.staticTexts[message].firstMatch)
-        tap(app.buttons["Cancel request"].firstMatch)
+        tap(element("discard"))
         XCTAssertTrue(app.staticTexts["Canceled"].firstMatch.waitForExistence(timeout: 8))
     }
 
@@ -305,9 +386,7 @@ final class DeskUITests: XCTestCase {
               let message = env["GAIA_DESK_HANDOFF_BODY"], let document = env["GAIA_DESK_HANDOFF_TITLE"] else {
             throw XCTSkip("Requires one completed synthetic private draft saved from another client.")
         }
-        tap(element("activity"))
-        XCTAssertTrue(element("new").waitForExistence(timeout: 12))
-        tap(app.buttons["History"].firstMatch)
+        openDesk()
         let search = app.searchFields.firstMatch
         tap(search)
         search.typeText(subject + "\n")

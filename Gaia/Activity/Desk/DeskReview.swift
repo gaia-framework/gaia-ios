@@ -143,7 +143,7 @@ struct DeskReview: View {
             }
         } else if let item, item.id == itemID {
             Section {
-                Label(item.input.kind.title, systemImage: item.input.kind.symbol).font(.headline)
+                Label(reviewTitle(item), systemImage: item.input.kind.symbol).font(.headline)
                 Text(verbatim: item.input.title).font(.title3.bold()).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
                 Text("\(item.stateLabel) · Revision \(item.revision)").foregroundStyle(.secondary)
@@ -156,6 +156,7 @@ struct DeskReview: View {
                 }
             }
             DeskPreview(item: item, account: model.account(for: item.input), snapshot: model.snapshot)
+            originalMessages(item)
             switch item.status {
             case "pending":
                 reviewButtons(item)
@@ -172,33 +173,56 @@ struct DeskReview: View {
         }
     }
 
+    private func reviewTitle(_ reviewed: DeskItem) -> String {
+        guard reviewed.input.kind.isEmail, reviewed.reviewable(at: Date()) else { return reviewed.input.kind.title }
+        return reviewed.input.kind == .send ? "Email ready for review" : "Draft ready for review"
+    }
+
+    @ViewBuilder private func originalMessages(_ reviewed: DeskItem) -> some View {
+        let ids = reviewed.input.originalMessageIDs
+        if !ids.isEmpty, let account = model.account(for: reviewed.input), account.canRead(.mail) {
+            Section(ids.count == 1 ? "Original message" : "Original messages") {
+                ForEach(ids.indices, id: \.self) { index in
+                    DeskMessageLink(model: model, account: account, messageID: ids[index],
+                                    position: ids.count > 1 ? index + 1 : nil)
+                }
+            }
+        }
+    }
+
     private func reviewButtons(_ reviewed: DeskItem) -> some View {
         let account = model.account(for: reviewed.input)
-        let available = reviewed.input.provider == .local || account?.permits(reviewed.input) == true
+        let available = DeskAccount.permitsReview(reviewed.input, account: account, connected: model.accounts)
+        let timedOut = expired || reviewed.expiration.map { $0 <= Date() } == true
         return Section {
-            if expired || reviewed.expiration.map({ $0 <= Date() }) == true {
+            if timedOut {
                 Label("Prepare a new request to make this change.", systemImage: "clock.badge.exclamationmark")
             } else if !reviewed.reviewable(at: Date()) {
                 Text("This version can’t review all the details. Refresh or prepare a new request.")
-            } else if available {
-                Button(reviewed.button) { confirming = DeskConfirmation(item: reviewed, account: account) }
-                    .accessibilityIdentifier("desk.approve")
-                Button("Edit and review again") {
-                    var input = reviewed.input
-                    input.id = reviewed.id
-                    input.revision = reviewed.revision
-                    editor = DeskEditorRoute(input: input)
-                }
-            } else if model.loading {
-                ProgressView("Checking connected accounts…")
             } else {
-                Text("Check access to the original account in Settings → Integrations.").foregroundStyle(.secondary)
-                Button("Check access again", systemImage: "arrow.clockwise") {
-                    Task { await model.load() }
+                if available {
+                    Button(reviewed.button) { confirming = DeskConfirmation(item: reviewed, account: account) }
+                        .accessibilityIdentifier("desk.approve")
+                    Button(reviewed.input.kind.isEmail ? "Edit" : "Edit and review again", systemImage: "pencil") {
+                        edit(reviewed)
+                    }
+                    .accessibilityIdentifier("desk.edit")
+                } else if model.loading {
+                    ProgressView("Checking connected accounts…")
+                } else {
+                    Text("Check access to the original account and any linked contacts in Settings → Integrations.")
+                        .foregroundStyle(.secondary)
+                    Button("Check access again", systemImage: "arrow.clockwise") {
+                        Task { await model.load() }
+                    }
                 }
+                if reviewed.input.kind.isEmail { mailConversion(reviewed, account: account) }
             }
-            Button("Cancel request", role: .destructive) {
-                submit(.cancel, reviewed: DeskConfirmation(item: reviewed, account: account))
+            if !timedOut {
+                Button(reviewed.input.kind.isEmail ? "Discard" : "Cancel request", role: .destructive) {
+                    submit(.cancel, reviewed: DeskConfirmation(item: reviewed, account: account))
+                }
+                .accessibilityIdentifier("desk.discard")
             }
         } footer: {
             if reviewed.input.kind == .draft {
@@ -207,6 +231,30 @@ struct DeskReview: View {
                 Text("Only this revision can be approved. Changes on another device require a new review.")
             }
         }
+    }
+
+    @ViewBuilder private func mailConversion(_ reviewed: DeskItem, account: DeskAccount?) -> some View {
+        let save = reviewed.input.kind == .send
+        let action: DeskKind = save ? .draft : .send
+        if let replacement = reviewed.revisionInput(at: Date(), mailKind: action) {
+            let available = replacement.provider == .local
+                ? model.accounts.contains { $0.allows(.send) }
+                : account?.permits(replacement) == true
+            if available {
+                Button(save ? "Save as draft instead" : "Prepare to send", systemImage: action.symbol) {
+                    edit(reviewed, mailKind: action)
+                }
+                .accessibilityHint("Review the new version before confirming. Nothing is sent or saved yet.")
+                .accessibilityIdentifier("desk.convertMail")
+            }
+        }
+    }
+
+    private func edit(_ reviewed: DeskItem, mailKind: DeskKind? = nil) {
+        guard model.current, phase == .active, !loading, submission == nil, item == reviewed, itemID == reviewed.id,
+              let input = reviewed.revisionInput(at: Date(), mailKind: mailKind) else { return }
+        confirming = nil
+        editor = DeskEditorRoute(input: input)
     }
 
     @ViewBuilder private func completion(_ item: DeskItem) -> some View {
@@ -261,7 +309,7 @@ struct DeskReview: View {
                               systemImage: "person.crop.circle.badge.exclamationmark")
                     }
                 } else {
-                    Text("This draft is missing details needed to create a new email. Start a new message from Desk.")
+                    Text("This draft is missing details. Ask GAIA to prepare a new email.")
                 }
             } footer: {
                 Text("Start from the text you reviewed here. Any draft in a mailbox remains there. Later edits in your mail app aren’t included.")
@@ -356,6 +404,76 @@ struct DeskReview: View {
     }
 }
 
+/// Resolve only after a tap. Switching rows or leaving the screen cancels the opening request.
+struct DeskMessageLink: View {
+    @ObservedObject var model: DeskModel
+    let account: DeskAccount
+    let messageID: String
+    var position: Int?
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.isEnabled) private var enabled
+    @State private var request: UUID?
+    @State private var failed = false
+
+    private var mailbox: String { account.provider == .google ? "Gmail" : "Outlook" }
+    private var title: String {
+        if request != nil { return "Opening \(mailbox)…" }
+        if let position { return "Open message \(position) in \(mailbox)" }
+        return "Open in \(mailbox)"
+    }
+
+    var body: some View {
+        if account.canRead(.mail), !messageID.isEmpty {
+            Button {
+                failed = false
+                request = UUID()
+            } label: {
+                Label(title, systemImage: "arrow.up.right.square")
+                    .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(request != nil || phase != .active || !model.current)
+            .accessibilityIdentifier("desk.originalMessage")
+            .task(id: request) {
+                guard let token = request else { return }
+                await open(token)
+            }
+            .onChange(of: account) { _, _ in reset() }
+            .onChange(of: messageID) { _, _ in reset() }
+            .onChange(of: phase) { _, next in if next != .active { reset() } }
+            .onChange(of: enabled) { _, next in if !next { reset() } }
+            .onDisappear { reset() }
+            if failed {
+                Label("Couldn’t open this message. Check your \(mailbox) access or open it in your mail app.",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func reset() {
+        request = nil
+        failed = false
+    }
+
+    private func open(_ token: UUID) async {
+        do {
+            let url = try await model.messageLink(account: account, messageID: messageID)
+            guard token == request, !Task.isCancelled, model.current, phase == .active, enabled else { return }
+            openURL(url) { accepted in
+                guard token == request else { return }
+                request = nil
+                failed = !accepted
+            }
+        } catch {
+            guard token == request, !Task.isCancelled else { return }
+            request = nil
+            failed = true
+        }
+    }
+}
+
 private struct DeskMailboxCheck: View {
     @ObservedObject var model: DeskModel
     let item: DeskItem
@@ -402,9 +520,13 @@ private struct DeskPreview: View {
     }
 
     var body: some View {
-        Section("Account and content") {
-            field("Provider", input.provider.name)
-            field("Account", account?.label)
+        Section(input.kind.isEmail ? "Email" : "Account and content") {
+            if input.kind.isEmail {
+                field(input.kind == .send ? "From" : "Save to", account?.name ?? input.provider.name)
+            } else {
+                field("Provider", input.provider.name)
+                field("Account", account?.label)
+            }
             field("Email", input.email)
             field("Other addresses", input.otherEmails?.joined(separator: "\n"))
             field("Relationship", input.relationship)
@@ -416,21 +538,14 @@ private struct DeskPreview: View {
             field("Bcc · Hidden recipients", input.bcc?.joined(separator: "\n"))
             field("Format", input.format?.name)
             field("Action", input.action?.title)
-            field("Content", input.body)
+            field(input.kind.isEmail ? "Message" : "Content", input.body)
+            if let attachment = input.attachmentId {
+                field("Attachment", document(attachment))
+            }
             field("Suggested email subject", input.replySubject)
             field("Suggested message · not sent", input.replyBody)
         }
         Section("Review details") {
-            field("Account ID", input.providerAccountId)
-            if let recipients = input.recipientSources {
-                ForEach(recipients.indices, id: \.self) { index in
-                    let entry = recipients[index]
-                    field("Contact source", [entry.email, entry.provider.name, entry.providerAccountId, entry.id,
-                                             entry.version].compactMap { $0 }.joined(separator: "\n"))
-                }
-            }
-            field("Original", input.resourceId)
-            field("Version", input.version)
             field("Destination", input.destinationId)
             if input.kind == .compare, input.provider == .local, let ids = input.ids, ids.count == 2 {
                 field("Original document", document(ids[0]))
@@ -438,13 +553,30 @@ private struct DeskPreview: View {
             } else {
                 field("Selected items", input.ids?.joined(separator: "\n"))
             }
-            field("Attachment", document(input.attachmentId))
             field("Private original", document(input.sourceDocumentId))
             ForEach(item.details.indices, id: \.self) { index in
                 Text(verbatim: item.details[index]).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if input.kind.isEmail, input.providerAccountId != nil || input.recipientSources != nil {
+                DisclosureGroup("Verification details") { references }
+            } else {
+                references
+            }
         }
+    }
+
+    @ViewBuilder private var references: some View {
+        field("Account ID", input.providerAccountId)
+        if let recipients = input.recipientSources {
+            ForEach(recipients.indices, id: \.self) { index in
+                let entry = recipients[index]
+                field("Contact source", [entry.email, entry.provider.name, entry.providerAccountId, entry.id,
+                                         entry.version].compactMap { $0 }.joined(separator: "\n"))
+            }
+        }
+        field("Original", input.resourceId)
+        field("Version", input.version)
     }
 
     @ViewBuilder private func field(_ name: String, _ value: String?) -> some View {

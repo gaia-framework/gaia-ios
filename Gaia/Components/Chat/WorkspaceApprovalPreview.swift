@@ -12,7 +12,9 @@ struct WorkspaceApprovalPreview: View {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.red)
             } else if let value = arguments.value.objectValue {
-                if call.calendarReview != nil {
+                if let review = call.mailTrackingReview {
+                    MailSchedulePreview(callID: call.id, review: review)
+                } else if call.calendarReview != nil {
                     calendar(value)
                 } else {
                     mail(value)

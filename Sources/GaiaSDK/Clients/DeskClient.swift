@@ -40,6 +40,15 @@ public struct DeskClient: Sendable {
         return try await request(.searchDesk, body: api.encode(payload))
     }
 
+    /// Resolve a single original on demand. Never open URLs taken from message content.
+    public func messageLink(provider: DeskProvider, account: String, messageID: String) async throws -> URL {
+        let reference = DeskMessageReference(provider: provider, providerAccountId: account, messageId: messageID)
+        guard reference.valid else { throw DeskError.invalidInput }
+        let response: DeskMessageLinkResponse = try await request(.getDeskMessageLink, body: api.encode(reference))
+        guard let link = response.readURL(for: reference) else { throw NetworkError.invalidResponse }
+        return link
+    }
+
     public func prepare(_ input: DeskInput) async throws -> DeskItem {
         try verify()
         guard input.canPrepare else { throw DeskError.invalidInput }

@@ -8,6 +8,8 @@ struct ToolApprovalCard: View {
     let onReject: (() -> Void)?
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.mailTrackingService) private var mailTrackingService
+    @State private var verifiedSchedules = Set<VerifiedMailSchedule>()
     @State private var isShowingCompletedCalls = false
 
     private var completedToolCalls: [RunApprovalCompletedToolCall] {
@@ -21,7 +23,8 @@ struct ToolApprovalCard: View {
     }
 
     private var approveLabel: String {
-        decisionInFlight == .approving ? "Approving…" : (singleWorkspaceCall?.workspaceActionTitle ?? "Approve")
+        if decisionInFlight == .approving { return "Approving…" }
+        return approval.mailTrackingButtonTitle ?? singleWorkspaceCall?.workspaceActionTitle ?? "Approve"
     }
 
     private var rejectLabel: String {
@@ -115,7 +118,10 @@ struct ToolApprovalCard: View {
                     .tint(.secondary)
                     .disabled(decisionInFlight != nil)
 
-                    Button(action: onApprove) {
+                    Button {
+                        guard approval.canApprove(verified: verifiedSchedules, service: mailTrackingService) else { return }
+                        onApprove()
+                    } label: {
                         HStack(spacing: 8) {
                             if decisionInFlight == .approving {
                                 ProgressView()
@@ -132,10 +138,11 @@ struct ToolApprovalCard: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.primary)
-                    .disabled(decisionInFlight != nil || approval.approvalPreviewError != nil)
+                    .disabled(decisionInFlight != nil || !approval.canApprove(verified: verifiedSchedules, service: mailTrackingService))
                 }
             }
         }
+        .onPreferenceChange(VerifiedMailSchedules.self) { verifiedSchedules = $0 }
         .padding(16)
         .background(
             RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -318,6 +325,7 @@ private struct GatedToolCallCardView: View {
     }
 
     private var iconName: String {
+        if toolCall.isMailTracking { return "clock" }
         if toolCall.calendarReview != nil { return "calendar" }
         if toolCall.requiresFullIntegrationPreview { return "envelope" }
         guard let category = toolCall.approvalCategory?.lowercased() else {
@@ -632,6 +640,9 @@ private extension RunApprovalGatedToolCall {
         switch toolName {
         case "gmail_send": return "Send with Gmail"
         case "outlook_send": return "Send with Outlook"
+        case "schedule_mail_briefing": return "Schedule an inbox briefing"
+        case "track_mail_reply": return "Track a reply"
+        case "cancel_mail_tracking": return "Stop mail tracking"
         case "google_calendar_create", "microsoft_calendar_create": return "Create event"
         case "google_calendar_update", "microsoft_calendar_update": return "Update event"
         case "google_calendar_cancel", "microsoft_calendar_cancel":

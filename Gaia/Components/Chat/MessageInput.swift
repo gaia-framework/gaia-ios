@@ -6,6 +6,7 @@ struct MessageInput: View {
     @ObservedObject var viewModel: ChatViewModel
     @Binding var isShowingPhotoPicker: Bool
     @Binding var isShowingCamera: Bool
+    @Binding var composerText: String
     
     let services: ServiceBundle
     var instructions: String?
@@ -31,7 +32,6 @@ struct MessageInput: View {
     @State private var isShowingAssistantPicker = false
     @State private var isShowingImageToolSettings = false
     @State private var selectedAssistantDetails: Assistant?
-    @State private var composerText: String = ""
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var verticalSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

@@ -70,6 +70,7 @@ struct ChatView: View {
     @State private var initialConversationScrollTask: Task<Void, Never>?
     @State private var scrollToBottomTask: Task<Void, Never>?
     @State private var messageInputHeight: CGFloat = 0
+    @State private var composerText: String
     @StateObject private var inlineVoiceCallManager: VoiceSessionManager
     @ObservedObject private var companion: CompanionCenter
     @State private var companionStarted = Date()
@@ -106,6 +107,7 @@ struct ChatView: View {
         viewModel: ChatViewModel,
         services: ServiceBundle,
         initialConversation: Chat? = nil,
+        initialComposerText: String = "",
         sourceMessageID: String? = nil,
         draftAssistant: Assistant? = nil,
         draftInstructions: String? = nil,
@@ -118,6 +120,8 @@ struct ChatView: View {
         _conversationRuns = StateObject(wrappedValue: ConversationRunsViewModel(service: services.runsService))
         self.services = services
         self.initialConversation = initialConversation
+        // Seed this chat once. Returning from a sheet must preserve edits, including an empty draft.
+        _composerText = State(initialValue: initialComposerText)
         self.sourceMessageID = sourceMessageID
         self.draftAssistant = draftAssistant
         self.draftInstructions = draftInstructions
@@ -155,7 +159,15 @@ struct ChatView: View {
                 }
             }
             .environment(\.openDeskReview, { id in deskSelection = DeskSelection(id: id) })
-            .sheet(item: $deskSelection) { selection in
+            .environment(\.mailTrackingService, services.integrationService)
+            .sheet(item: $deskSelection, onDismiss: {
+                // A chat opened inside Desk can temporarily own presence without
+                // the presenting chat ever receiving another onAppear.
+                if isChatVisible, appSession.activeConversationId == nil, let id = viewModel.currentChatId,
+                   appSession.services?.integrationService === services.integrationService {
+                    appSession.setActiveConversation(id)
+                }
+            }) { selection in
                 DeskSheet(service: services.integrationService, selection: selection)
             }
             .navigationBarItems(trailing: chatToolbarButtons)
@@ -931,6 +943,7 @@ struct ChatView: View {
                 viewModel: viewModel,
                 isShowingPhotoPicker: $isShowingPhotoPicker,
                 isShowingCamera: $isShowingCamera,
+                composerText: $composerText,
                 services: services,
                 instructions: resolvedInstructions,
                 onVoiceCall: {
@@ -1395,6 +1408,15 @@ struct ChatView: View {
             || isPreparingInlineVoiceCall
     }
 
+    // A chat opened from Desk can be presented over a call that still owns the microphone.
+    private func canStartInlineCall() -> Bool {
+        guard inlineVoiceCallManager.anotherCallInProgress else { return true }
+        inlineVoiceCallError = "Return to your current call or end it before starting another."
+        inlineVoiceCallManager.connectionError = true
+        expandInlineVoiceCallPanel()
+        return false
+    }
+
     private func startInlineVoiceCall() async {
         if companion.call != nil {
             companion.expanded = true
@@ -1404,7 +1426,7 @@ struct ChatView: View {
         isInlineVoiceCallExpanded = false
         inlineVoiceCallError = nil
 
-        guard !inlineVoiceCallManager.isConnected, !isPreparingInlineVoiceCall else {
+        guard !inlineVoiceCallManager.isConnected, !isPreparingInlineVoiceCall, canStartInlineCall() else {
             return
         }
 
@@ -1418,7 +1440,7 @@ struct ChatView: View {
             try await inlineVoiceCallManager.loadModels(provider: settingsManager.realtimeProvider,
                 legacyModel: nil, voice: settingsManager.realtimeVoice,
                 preferredLiveModel: settingsManager.callModelPreference, preferredLiveVoice: settingsManager.preferredLiveVoice)
-            guard expected == inlineVoiceGeneration, !Task.isCancelled else { return }
+            guard expected == inlineVoiceGeneration, !Task.isCancelled, canStartInlineCall() else { return }
             guard inlineVoiceCallManager.model != nil else {
                 inlineVoiceCallManager.connectionError = true
                 inlineVoiceCallError = inlineVoiceCallManager.catalog.unavailableReason
@@ -1434,7 +1456,7 @@ struct ChatView: View {
                 }
             )
             guard expected == inlineVoiceGeneration, !Task.isCancelled,
-                  viewModel.currentChatId == conversationId else { return }
+                  viewModel.currentChatId == conversationId, canStartInlineCall() else { return }
             appSession.setActiveConversation(conversationId)
 
             viewModel.resetRealtimeSessionState()

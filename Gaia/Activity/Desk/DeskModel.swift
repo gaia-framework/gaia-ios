@@ -12,6 +12,19 @@ struct DeskAccount: Identifiable, Equatable {
     var mail: String { provider == .google ? "gmail" : "outlook" }
     var drive: String { provider == .google ? "drive" : "onedrive" }
 
+    static func permitsReview(_ input: DeskInput, account: Self?, connected: [Self]) -> Bool {
+        if input.provider != .local {
+            guard let account, connected.contains(account), account.permits(input) else { return false }
+        }
+        return (input.recipientSources ?? []).allSatisfy { source in
+            if source.provider == .local { return true }
+            guard let id = source.providerAccountId else { return false }
+            return connected.contains {
+                $0.provider == source.provider && $0.accountId.utf8.elementsEqual(id.utf8) && $0.canRead(.contacts)
+            }
+        }
+    }
+
     func canRead(_ source: DeskSource) -> Bool {
         switch source {
         case .contacts: grants.contains("contacts.read")
@@ -51,6 +64,8 @@ struct DeskAccount: Identifiable, Equatable {
 }
 
 extension DeskKind {
+    var isEmail: Bool { self == .send || self == .draft }
+
     var title: String {
         switch self {
         case .contact: "Contact"
@@ -195,30 +210,39 @@ final class DeskModel: ObservableObject {
         accounts.first { input.matchesAccount(provider: $0.provider, id: $0.accountId) }
     }
 
+    /// Never open an earlier mailbox's link after refresh, disconnection or a session change.
+    func messageLink(account: DeskAccount, messageID: String) async throws -> URL {
+        guard current, account.canRead(.mail), accounts.contains(account) else { throw DeskError.unavailable }
+        let token = request
+        let link = try await api.messageLink(provider: account.provider, account: account.accountId, messageID: messageID)
+        try Task.checkCancellation()
+        guard current, token == request, accounts.contains(account) else { throw DeskError.unavailable }
+        return link
+    }
+
     /// A draft may outlive a connection or its permission to send. Recheck the exact mailbox.
     func verifyMailbox(_ input: DeskInput) async throws {
         guard [.draft, .send].contains(input.kind) else { return }
         try await verifyAccess(input, reviewedAccount: account(for: input))
     }
 
-    /// Before approving a connected change, recheck the exact account shown at confirmation.
+    /// A private draft can still depend on a connected address book. Fetch each involved
+    /// provider once, without waiting for unrelated services.
     func verifyAccess(_ input: DeskInput, reviewedAccount: DeskAccount?) async throws {
-        guard current else { throw DeskError.unavailable }
-        guard input.provider != .local else { return }
-        guard let selected = reviewedAccount, selected == account(for: input), selected.permits(input)
-        else { throw DeskError.unavailable }
-        let connected: [DeskAccount]
-        switch input.provider {
-        case .google:
-            connected = try await Self.googleAccounts(client.integrations.googleAccounts())
-        case .microsoft:
-            connected = try await Self.microsoftAccounts(client.integrations.microsoftAccounts())
-        case .local:
-            return
+        guard current, DeskAccount.permitsReview(input, account: reviewedAccount, connected: accounts) else {
+            throw DeskError.unavailable
+        }
+        var providers = Set((input.recipientSources ?? []).map(\.provider))
+        providers.insert(input.provider)
+        var connected: [DeskAccount] = []
+        for provider in providers where provider != .local {
+            try Task.checkCancellation()
+            guard current else { throw DeskError.unavailable }
+            connected += try await fetchAccounts(provider)
         }
         try Task.checkCancellation()
-        guard current, account(for: input) == selected,
-              connected.contains(where: { $0 == selected && $0.permits(input) }) else {
+        guard current, DeskAccount.permitsReview(input, account: reviewedAccount, connected: accounts),
+              DeskAccount.permitsReview(input, account: reviewedAccount, connected: connected) else {
             throw DeskError.unavailable
         }
     }
@@ -270,17 +294,17 @@ final class DeskModel: ObservableObject {
         }
     }
 
+    private func fetchAccounts(_ provider: DeskProvider) async throws -> [DeskAccount] {
+        switch provider {
+        case .google: try await Self.googleAccounts(client.integrations.googleAccounts())
+        case .microsoft: try await Self.microsoftAccounts(client.integrations.microsoftAccounts())
+        case .local: []
+        }
+    }
+
     /// Publish each provider independently so a slow mailbox cannot block unrelated accounts.
     private func loadAccounts(_ provider: DeskProvider, token: UUID) async {
-        let rows: [DeskAccount]?
-        switch provider {
-        case .google:
-            rows = try? await Self.googleAccounts(client.integrations.googleAccounts())
-        case .microsoft:
-            rows = try? await Self.microsoftAccounts(client.integrations.microsoftAccounts())
-        case .local:
-            return
-        }
+        let rows = try? await fetchAccounts(provider)
         guard current, request == token, !Task.isCancelled else { return }
         if rows == nil { partial = true }
         let retained = accounts.filter { $0.provider != provider }

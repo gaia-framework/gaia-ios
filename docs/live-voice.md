@@ -41,7 +41,11 @@ For proactive assignment offers, choose decisions or completions under **Assignm
 
 ## Reviewing Desk proposals
 
-When a call supports the selected `prepare_desk_item` tool, GAIA can prepare a private draft, contact or document. Open **Review in Desk** from call details, or use **Activity → Desk** after the call. Check the account, complete content and expiry on screen. Spoken agreement, a general tool approval or reconnecting to the call cannot approve a Desk change. Unsupported call modes keep their existing tools. Use the chat menu to prepare a request manually.
+In a personal chat or a call that supports the selected tools, ask GAIA to draft a message, revise a recipient, add a saved attachment or save a draft instead of sending. `list_integrations` and `find_desk_items` locate accounts and sources. `prepare_desk_mail` prepares or revises a mail review. `prepare_desk_action` supports summaries and changes such as mail organization. The original `prepare_desk_item` tool remains available for private proposals.
+
+Choose **Review in Desk** from chat or call details, or open **Activity → Desk** after the call. Check the exact current content, recipients, attachments and account. A spoken yes, a general tool approval or reconnecting does not approve a Desk change. Revisions need a new review. An active call stays in place when you open Desk. If a call mode lacks a needed tool, open **Mail → Ask GAIA** to continue in a new regular chat.
+
+Use `track_mail_reply` or `schedule_mail_briefing` to propose a mailbox check. `list_mail_tracking` lists existing checks and `cancel_mail_tracking` proposes stopping one. Review the schedule or message and confirm on screen. A cancellation must match a current check on the signed-in account. Use **Manage mail checks** to return to the Mail section.
 
 See [Desk in GaiaSDK](swift-sdk.md#desk) for the review and recovery contract.
 

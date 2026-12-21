@@ -32,6 +32,11 @@ import Foundation
     private static weak var active: VoiceSessionManager?
     static var hasActiveCall: Bool { active?.isConnected == true }
 
+    var anotherCallInProgress: Bool {
+        guard let active = Self.active, active !== self else { return false }
+        return active.isConnected || active.isReconnecting
+    }
+
     init(services: ServiceBundle) {
         self.services = services
         legacy.authorizationFactory = services.voiceService.authorizationFactory

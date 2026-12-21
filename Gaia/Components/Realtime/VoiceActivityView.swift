@@ -112,6 +112,7 @@ private struct VoiceActivityDetail: View {
     let services: ServiceBundle
     @Environment(\.dynamicTypeSize) private var dynamicType
     @State private var deskSelection: DeskSelection?
+    @State private var verifiedSchedules = Set<VerifiedMailSchedule>()
     private var item: VoiceTaskReviewItem? { tasks.items.first { $0.id == runId } }
     private var audioOpen: Bool { [.connecting, .active, .recovering, .closing].contains(session.state.connection) }
 
@@ -175,6 +176,8 @@ private struct VoiceActivityDetail: View {
             } else { ContentUnavailableView("Task unavailable", systemImage: "list.bullet") }
         }
         .environment(\.openDeskReview, { id in deskSelection = DeskSelection(id: id) })
+        .environment(\.mailTrackingService, services.integrationService)
+        .onPreferenceChange(VerifiedMailSchedules.self) { verifiedSchedules = $0 }
         .sheet(item: $deskSelection) { selection in
             DeskSheet(service: services.integrationService, selection: selection)
                 .modifier(LiveCallControlsInset(session: session))
@@ -191,11 +194,13 @@ private struct VoiceActivityDetail: View {
         }
         .buttonStyle(.bordered).frame(maxWidth: .infinity).disabled(item.decision != nil)
         .accessibilityIdentifier("voice.activity.reject")
-        Button(item.decision == .approving ? "Approving…" : "Approve") {
+        Button(item.decision == .approving ? "Approving…" : (approval.mailTrackingButtonTitle ?? "Approve")) {
+            guard self.item?.approvalForReview == approval,
+                  approval.canApprove(verified: verifiedSchedules, service: services.integrationService) else { return }
             Task { await tasks.decide(runId: runId, approvalId: approval.approvalRequestId, decision: .approving) }
         }
         .buttonStyle(.borderedProminent).frame(maxWidth: .infinity)
-        .disabled(item.decision != nil || approval.approvalPreviewError != nil)
+        .disabled(item.decision != nil || !approval.canApprove(verified: verifiedSchedules, service: services.integrationService))
         .accessibilityIdentifier("voice.activity.approve")
     }
     private func message(_ item: VoiceTaskReviewItem) -> ChatMessage {

@@ -133,8 +133,12 @@ public struct RunApprovalGatedToolCall: Codable, Equatable, Sendable, Identifiab
     public var isMCPInvocation: Bool { toolName == "user_mcp_call_tool" || toolName.hasPrefix("personal_mcp_call_") }
 
     public var approvalPreviewError: String? {
-        if toolName == "prepare_desk_item" || approvalCategory == "desk" {
+        if ["prepare_desk_item", "prepare_desk_mail", "prepare_desk_action", "find_desk_items", "list_mail_tracking"].contains(toolName)
+            || approvalCategory == "desk" {
             return "Open Desk to review the current details. A general tool approval can’t authorize this action."
+        }
+        if isMailTracking && mailTrackingReview == nil {
+            return "The exact mail settings are missing or invalid. Reject this request and ask GAIA to prepare it again."
         }
         if toolName == "user_mcp_call_tool" {
             guard let preview = argumentsForReview, preview.redactions.isEmpty,
@@ -148,7 +152,7 @@ public struct RunApprovalGatedToolCall: Codable, Equatable, Sendable, Identifiab
     }
 
     public var requiresFullIntegrationPreview: Bool {
-        [
+        isMailTracking || [
             "gmail_send", "outlook_send", "google_calendar_create", "google_calendar_update", "google_calendar_cancel",
             "google_calendar_respond", "microsoft_calendar_create", "microsoft_calendar_update",
             "microsoft_calendar_cancel", "microsoft_calendar_respond",
@@ -1764,6 +1768,7 @@ public struct UserConversationSummaryProjection: Decodable, Sendable {
     public let instructions: String?
     public let includesInstructions: Bool
     public let assistantId: String?
+    public let projectId: String?
     public let source: String?
     public let sourceConversationId: String?
     public let tools: [ToolReference]?
@@ -1785,6 +1790,7 @@ public struct UserConversationSummaryProjection: Decodable, Sendable {
         case model
         case instructions
         case assistantId
+        case projectId
         case source
         case sourceConversationId
         case tools, fresh, workUpdates, delegation
@@ -1806,6 +1812,7 @@ public struct UserConversationSummaryProjection: Decodable, Sendable {
         includesInstructions = container.contains(.instructions)
         instructions = try container.decodeIfPresent(String.self, forKey: .instructions)
         assistantId = try container.decodeIfPresent(String.self, forKey: .assistantId)
+        projectId = try container.decodeIfPresent(String.self, forKey: .projectId)
         source = try container.decodeIfPresent(String.self, forKey: .source)
         sourceConversationId = try container.decodeIfPresent(String.self, forKey: .sourceConversationId)
         fresh = try container.decodeIfPresent(Bool.self, forKey: .fresh)

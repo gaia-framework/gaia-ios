@@ -30,17 +30,11 @@ struct DeskView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var editor: DeskEditorRoute?
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var choosing = false
-    @State private var nextEditor: DeskEditorRoute?
     @State private var selected: String?
     @State private var initial: String?
-    @State private var page: Page = .reviews
+    @State private var page: DeskPage = .mail
     @State private var query = ""
     private var filter: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    private enum Page: String, CaseIterable {
-        case reviews = "Reviews", people = "People", history = "History"
-    }
 
     init(client: GaiaClient, initial: String? = nil) {
         _model = StateObject(wrappedValue: DeskModel(client: client))
@@ -62,25 +56,10 @@ struct DeskView: View {
                     }
                 }
             }
-            .sheet(isPresented: $choosing, onDismiss: {
-                editor = nextEditor
-                nextEditor = nil
-            }) {
-                NavigationStack {
-                    List { creationActions }
-                        .listSectionSpacing(.compact)
-                        .navigationTitle("New in Desk")
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("Cancel") { choosing = false }
-                            }
-                        }
-                }
-            }
             .sheet(item: $editor) { route in
                 DeskEditor(model: model, input: route.input) { item in
                     editor = nil
+                    page = DeskPage(kind: item.input.kind)
                     selected = item.id
                     Task { await model.load() }
                 }
@@ -115,20 +94,11 @@ struct DeskView: View {
                             .listRowBackground(Color.clear)
                     }
                 }
-                if page == .reviews && filter.isEmpty {
-                    Section {
-                        NavigationLink {
-                            DeskFollowUps(model: model)
-                        } label: {
-                            Label("Mail follow-ups", systemImage: "envelope.badge")
-                        }
-                        .accessibilityIdentifier("desk.followups")
-                        NavigationLink {
-                            DeskMailBriefings(model: model)
-                        } label: {
-                            Label("Inbox briefings", systemImage: "tray")
-                        }
-                        .accessibilityIdentifier("desk.briefings")
+                if filter.isEmpty {
+                    switch page {
+                    case .mail: mailActions
+                    case .files: fileActions
+                    case .people: contactActions
                     }
                 }
                 if model.loading {
@@ -141,18 +111,13 @@ struct DeskView: View {
                             .buttonStyle(.bordered)
                     }
                 }
-                if page == .people {
-                    people(snapshot.contacts)
-                } else {
-                    reviews(snapshot.items)
-                }
+                sections(snapshot)
             }
             .listSectionSpacing(.compact)
             .gaiaReadableListContent()
             .scrollDismissesKeyboard(.immediately)
-            .searchable(text: $query, prompt: page == .people ? "Find saved people" : "Filter by title")
+            .searchable(text: $query, prompt: page == .mail ? "Search mail in Desk" : page == .people ? "Find saved people" : "Search files in Desk")
             .onChange(of: page) { query = "" }
-            .toolbar { ToolbarItem(placement: .primaryAction) { createMenu } }
             .refreshable { await model.load() }
         } else if let error = model.error {
             ContentUnavailableView {
@@ -169,133 +134,133 @@ struct DeskView: View {
 
     private var pagePicker: some View {
         Picker("Desk section", selection: $page) {
-            ForEach(Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            ForEach(DeskPage.allCases, id: \.self) { Text($0.rawValue).tag($0) }
         }
     }
 
-    private var createMenu: some View {
-        Button("New in Desk", systemImage: "plus") { choosing = true }
-            .accessibilityIdentifier("desk.new")
-            .help("New in Desk")
-    }
-
-    @ViewBuilder private var creationActions: some View {
+    private var mailActions: some View {
         Section {
-            action(.draft, detail: "Write and save a draft without sending it.")
-            action(.send, detail: "Review the message and recipients before sending.")
-            action(.summary)
-            action(.organize)
-        } header: {
-            Text("Mail")
-        }
-        Section("People") { action(.contact) }
-        Section("Files") {
-            action(.document)
-            action(.folder)
-            action(.compare)
-            action(.edit)
-            action(.copy)
-            action(.move)
-            action(.rename)
-        }
-    }
-
-    private func action(_ kind: DeskKind, detail: String? = nil) -> some View {
-        Button {
-            let route = DeskEditorRoute(input: DeskInput(kind: kind, provider: .local, title: kind == .compare ? kind.title : ""))
-            nextEditor = route
-            choosing = false
-        } label: {
-            Label {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(kind.title).foregroundStyle(Color.primary)
-                    if let detail {
-                        Text(detail).font(.subheadline).foregroundStyle(Color.primary.opacity(0.72))
+            NavigationLink {
+                AskDesk()
+            } label: {
+                Label {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Ask GAIA").font(.headline)
+                        Text("Draft a reply, summarize email or organize your inbox.")
+                            .font(.subheadline).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    .padding(.vertical, 4)
+                } icon: {
+                    Image(systemName: "bubble.left.and.text.bubble.right")
                 }
-            } icon: {
-                Image(systemName: kind.symbol)
             }
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
+            .accessibilityIdentifier("desk.ask")
+            NavigationLink {
+                DeskFollowUps(model: model)
+            } label: {
+                Label("Waiting for replies", systemImage: "envelope.badge")
+            }
+            .accessibilityIdentifier("desk.followups")
+            NavigationLink {
+                DeskMailBriefings(model: model)
+            } label: {
+                Label("Scheduled briefings", systemImage: "calendar.badge.clock")
+            }
+            .accessibilityIdentifier("desk.briefings")
+        } footer: {
+            Text("You review each email before it’s sent. Private drafts stay in GAIA.")
         }
-        .accessibilityLabel(Text(kind.title))
-        .accessibilityHint(Text(detail ?? ""))
     }
 
-    private func reviews(_ all: [DeskItem]) -> some View {
-        let rows = all.filter { row in
-            let needsAttention = ["pending", "dispatching", "unknown"].contains(row.status)
-            return needsAttention == (page == .reviews) && (filter.isEmpty || row.input.title.localizedCaseInsensitiveContains(filter))
-        }
-        return Section {
-            if rows.isEmpty {
-                VStack(spacing: 12) {
-                    Image(systemName: filter.isEmpty ? "tray" : "magnifyingglass")
-                        .font(.largeTitle)
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                    Text(filter.isEmpty ? (page == .reviews ? "Nothing to review" : "No past actions") : "No matches")
-                        .font(.headline)
-                    if filter.isEmpty, page == .reviews {
-                        Text("Start a draft here or ask GAIA to prepare one in chat.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        Button("New email draft", systemImage: "square.and.pencil") {
-                            editor = DeskEditorRoute(input: DeskInput(kind: .draft, provider: .local, title: ""))
-                        }
-                        .labelStyle(.titleAndIcon)
-                        .buttonStyle(.bordered)
-                    } else if !filter.isEmpty {
-                        Button("Clear filter") { query = "" }
+    private var fileActions: some View {
+        Section {
+            fileAction(.document)
+            Menu {
+                fileAction(.compare)
+                ForEach([DeskKind.folder, .edit, .copy, .move, .rename], id: \.self) { kind in
+                    if model.accounts.contains(where: { $0.allows(kind) }) {
+                        fileAction(kind)
                     }
                 }
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 20)
+            } label: {
+                Label("More file actions", systemImage: "ellipsis.circle")
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            ForEach(rows) { item in
-                Button { selected = item.id } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        if !typeSize.isAccessibilitySize {
-                            Image(systemName: item.input.kind.symbol)
-                                .frame(width: 26)
-                                .foregroundStyle(Color.accentColor)
+        }
+    }
+
+    private func fileAction(_ kind: DeskKind) -> some View {
+        Button(kind.title, systemImage: kind.symbol) {
+            let input = DeskInput(kind: kind, provider: .local, title: kind == .compare ? kind.title : "")
+            editor = DeskEditorRoute(input: input)
+        }
+        .accessibilityIdentifier("desk.file.\(kind.rawValue)")
+    }
+
+    @ViewBuilder private func sections(_ snapshot: DeskSnapshot) -> some View {
+        let groups = DeskSections(snapshot.items, page: page, filter: filter)
+        reviews(groups.pending, title: "Awaiting your review")
+        reviews(groups.unresolved, title: "Check status")
+        if page == .people {
+            people(snapshot.contacts)
+        } else if groups.isEmpty {
+            Section {
+                if filter.isEmpty {
+                    Label(page == .mail ? "No email to review" : "No documents yet",
+                          systemImage: page == .mail ? "tray" : "doc")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ContentUnavailableView.search(text: filter)
+                }
+            }
+        }
+        reviews(groups.saved, title: page == .mail ? "Saved drafts" : "Saved documents")
+        reviews(groups.recent, title: "Recent activity")
+    }
+
+    @ViewBuilder private func reviews(_ rows: [DeskItem], title: String) -> some View {
+        if !rows.isEmpty {
+            Section {
+                ForEach(rows) { item in
+                    Button { selected = item.id } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            if !typeSize.isAccessibilitySize {
+                                Image(systemName: item.input.kind.symbol)
+                                    .frame(width: 26)
+                                    .foregroundStyle(Color.accentColor)
+                                    .accessibilityHidden(true)
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: item.input.title).font(.headline)
+                                Text("\(item.input.kind.title) · \(item.stateLabel)")
+                                    .font(.subheadline)
+                                if let recipients = item.input.to, !recipients.isEmpty {
+                                    Text("To \(recipients.joined(separator: ", "))")
+                                        .font(.subheadline).lineLimit(2)
+                                }
+                                Text(verbatim: model.account(for: item.input)?.name ?? item.input.provider.name)
+                                    .font(.footnote).foregroundStyle(Color.primary.opacity(0.72))
+                                Text(verbatim: item.savedDate).font(.caption).foregroundStyle(Color.primary.opacity(0.72))
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                                 .accessibilityHidden(true)
                         }
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(verbatim: item.input.title).font(.headline)
-                            Text("\(item.input.kind.title) · \(item.stateLabel)")
-                                .font(.subheadline)
-                            Text(verbatim: model.account(for: item.input)?.name ?? item.input.provider.name)
-                                .font(.footnote).foregroundStyle(Color.primary.opacity(0.72))
-                            Text(verbatim: item.savedDate).font(.caption).foregroundStyle(Color.primary.opacity(0.72))
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        Image(systemName: "chevron.right")
-                            .font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-                            .accessibilityHidden(true)
+                        .contentShape(Rectangle())
                     }
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("desk.open")
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("desk.open")
-            }
-        } header: {
-            if !rows.isEmpty {
-                Text(page == .reviews ? "Needs attention (\(rows.count))" : "Past actions (\(rows.count))")
-                    .foregroundStyle(Color.primary.opacity(0.72))
-            }
-        } footer: {
-            if page == .reviews {
-                Text("Private drafts stay in GAIA. Sending and saving to a connected account require separate reviews.")
+            } header: {
+                Text("\(title) (\(rows.count))").foregroundStyle(Color.primary.opacity(0.72))
             }
         }
     }
 
-    @ViewBuilder private func people(_ contacts: [DeskEntry]) -> some View {
+    private var contactActions: some View {
         Section {
             Button("New contact", systemImage: "person.badge.plus") {
                 editor = DeskEditorRoute(input: DeskInput(kind: .contact, provider: .local, title: ""))
@@ -325,6 +290,9 @@ struct DeskView: View {
                 .accessibilityIdentifier("desk.linkContact")
             }
         }
+    }
+
+    private func people(_ contacts: [DeskEntry]) -> some View {
         Section {
             let matches = contacts.filter { $0.matchesContact(filter) }
             if matches.isEmpty {
@@ -389,8 +357,6 @@ struct DeskView: View {
     private func close() {
         model.clear()
         selected = nil
-        nextEditor = nil
-        choosing = false
         editor = nil
         dismiss()
     }

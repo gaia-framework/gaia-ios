@@ -1,6 +1,6 @@
 import CryptoKit
 import Foundation
-import GaiaSDK
+@testable import GaiaSDK
 import XCTest
 
 final class DeskTests: XCTestCase {
@@ -69,6 +69,82 @@ final class DeskTests: XCTestCase {
         XCTAssertTrue(result.partial)
         XCTAssertEqual(result.entries.first?.detail, DeskTransport.inertText)
         XCTAssertEqual(result.entries.first?.email, "hello@example.test")
+    }
+
+    func testMessageLinksRequireBearerAndExactMailboxSelection() async throws {
+        let desk = try client().desk
+        let google = try await desk.messageLink(provider: .google, account: "mailbox", messageID: "ab45")
+        XCTAssertEqual(google.absoluteString, "https://mail.google.com/mail/u/?authuser=me%40example.test#all/ab45")
+        let outlook = try await desk.messageLink(provider: .microsoft, account: "mailbox", messageID: "test==")
+        XCTAssertEqual(outlook.absoluteString, "https://outlook.office.com/mail/deeplink/read/test%3D%3D")
+        do {
+            _ = try await desk.messageLink(provider: .google, account: "mailbox", messageID: "ab46")
+            XCTFail("A link for a different message was returned")
+        } catch NetworkError.invalidResponse {}
+        do {
+            _ = try await desk.messageLink(provider: .local, account: "mailbox", messageID: "ab45")
+            XCTFail("A local item cannot have a mailbox link")
+        } catch DeskError.invalidInput {}
+        let url = try XCTUnwrap(URL(string: "https://fixture.invalid/api/v1"))
+        do {
+            _ = try await GaiaClient(endpoint: url, apiKey: "fixture").desk
+                .messageLink(provider: .google, account: "mailbox", messageID: "ab45")
+            XCTFail("A key-only client attempted to open a private message")
+        } catch NetworkError.missingBearerToken {}
+    }
+
+    func testOnlySupportedProviderReadViewsCanBeOpened() {
+        let gmail = DeskMessageReference(provider: .google, providerAccountId: "one", messageId: "aa22")
+        let outlook = DeskMessageReference(provider: .microsoft, providerAccountId: "two", messageId: "Graph-ID")
+        for host in ["outlook.office.com", "outlook.office365.com", "outlook.live.com"] {
+            let link = DeskMessageLinkResponse(url: "https://\(host)/owa/?ItemID=abc%2B&viewmodel=ReadMessageItem")
+            XCTAssertNotNil(link.readURL(for: outlook))
+            XCTAssertNil(link.readURL(for: gmail))
+        }
+        let gmailURL = "https://mail.google.com/mail/u/?authuser=me%40example.test#all/aa22"
+        XCTAssertNotNil(DeskMessageLinkResponse(url: gmailURL).readURL(for: gmail))
+        XCTAssertNil(DeskMessageLinkResponse(url: gmailURL).readURL(for: outlook))
+        for url in [
+            "http://mail.google.com/mail/u/?authuser=me%40example.test#all/aa22",
+            "https://mail.google.com.invalid/mail/u/?authuser=me%40example.test#all/aa22",
+            "https://evil@mail.google.com/mail/u/?authuser=me%40example.test#all/aa22",
+            "https://mail.google.com:8443/mail/u/?authuser=me%40example.test#all/aa22",
+            "https://mail.google.com/mail/u/?authuser=me%40example.test&redirect=x#all/aa22",
+            "https://mail.google.com/mail/u/?authuser=me%40example.test#all/aa23",
+            "https://outlook.office.com/mail/deeplink/compose/abc",
+            "https://outlook.office.com/mail/deeplink/read/%2e%2e",
+            "https://outlook.office.com/mail/deeplink/read/abc?redirect=x",
+            "https://outlook.office.com/owa/?ItemID=abc&viewmodel=ReadMessageItem#fragment",
+            "https://outlook.office.com/owa/?ItemID=abc&viewmodel=ReadMessageItem&ItemID=other",
+            "https://outlook.live.com/owa/?ItemID=abc&viewmodel=Compose",
+        ] {
+            let link = DeskMessageLinkResponse(url: url)
+            XCTAssertNil(link.readURL(for: gmail), url)
+            XCTAssertNil(link.readURL(for: outlook), url)
+        }
+    }
+
+    func testOriginalMessageIDsNeverUseUnrelatedResourceReferences() {
+        var input = DeskInput(kind: .summary, provider: .google, title: "Summary")
+        input.providerAccountId = "account"
+        input.ids = ["a1", "a2"]
+        XCTAssertEqual(input.originalMessageIDs, ["a1", "a2"])
+        input.kind = .organize
+        XCTAssertEqual(input.originalMessageIDs, ["a1", "a2"])
+        input.kind = .draft
+        XCTAssertEqual(input.originalMessageIDs, [])
+        input.resourceId = "a4"
+        XCTAssertEqual(input.originalMessageIDs, ["a4"])
+        input.kind = .send
+        XCTAssertEqual(input.originalMessageIDs, ["a4"])
+        input.kind = .edit
+        XCTAssertEqual(input.originalMessageIDs, [])
+        input.kind = .summary
+        input.provider = .local
+        XCTAssertEqual(input.originalMessageIDs, [])
+        input.provider = .microsoft
+        input.ids = ["../wrong"]
+        XCTAssertEqual(input.originalMessageIDs, [])
     }
 
     func testRemovingLabelsRequiresAnExplicitGmailSelection() {
@@ -222,6 +298,85 @@ final class DeskTests: XCTestCase {
         mail.providerAccountId = nil
         let missing = try DeskTransport.payload(status: "completed", input: mail)
         XCTAssertNil(try JSONDecoder().decode(DeskItem.self, from: missing).emailCopy)
+    }
+
+    func testMailConversionsInvalidateApprovalAndKeepReplyAndAttachmentProofs() throws {
+        var mail = DeskInput(kind: .send, provider: .google, title: "Re: Review")
+        mail.providerAccountId = "work"
+        mail.resourceId = "abc123"
+        mail.version = "v4"
+        mail.body = "See the report"
+        mail.cc = ["other@example.test"]
+        mail.bcc = ["private@example.test"]
+        mail.attachmentId = UUID().uuidString
+        let contact = DeskEntry(id: "person", title: "Sam", detail: "", email: "sam@example.test", version: "v1")
+        XCTAssertTrue(mail.addSelectedRecipient(contact, provider: .google, accountID: "contacts"))
+        let details = ["Selected contacts", "Report.txt · 92 bytes · SHA-256 " + DeskTransport.digest]
+        let data = try DeskTransport.payload(revision: 3, details: details, input: mail)
+        let pending = try JSONDecoder().decode(DeskItem.self, from: data)
+        let replacement = try XCTUnwrap(pending.revisionInput(at: Date(), mailKind: .draft))
+        var expected = mail
+        expected.id = pending.id
+        expected.revision = pending.revision
+        XCTAssertEqual(pending.revisionInput(at: Date()), expected)
+        expected.kind = .draft
+        XCTAssertEqual(replacement, expected)
+        XCTAssertNil(pending.revisionInput(at: try XCTUnwrap(pending.expiration), mailKind: .draft))
+        XCTAssertNil(pending.revisionInput(at: Date(), mailKind: .contact))
+        mail.kind = .draft
+        let revisedData = try DeskTransport.payload(revision: 4, details: details, input: mail)
+        let revised = try JSONDecoder().decode(DeskItem.self, from: revisedData)
+        expected.kind = .send
+        expected.revision = 4
+        XCTAssertEqual(revised.revisionInput(at: Date(), mailKind: .send), expected)
+        let completedData = try DeskTransport.payload(status: "completed", details: details, input: mail)
+        let completed = try JSONDecoder().decode(DeskItem.self, from: completedData)
+        XCTAssertNil(completed.revisionInput(at: Date(), mailKind: .send))
+        XCTAssertNil(completed.emailCopy?.id)
+    }
+
+    func testSelectedAddressKeepsProofDuringCaseEditsAndDropsItForAnotherRecipient() throws {
+        let person = DeskEntry(id: "person", title: "Sam", detail: "", email: "Sam@example.test", version: "v2")
+        let source = try XCTUnwrap(DeskRecipientSource(contact: person, provider: .microsoft, accountID: "work"))
+        var input = DeskInput(kind: .draft, provider: .local, title: "Hello")
+        input.addRecipient(source)
+        input.to = ["Sam@EXAMPLE.TEST"]
+        input.retainSelectedSources()
+        XCTAssertEqual(input.to, [source.email])
+        XCTAssertEqual(input.recipientSources, [source])
+        input.to = ["sam@ex"]
+        input.retainSelectedSources(restoring: [source])
+        XCTAssertNil(input.recipientSources)
+        input.to = ["SAM@example.test"]
+        input.retainSelectedSources(restoring: [source])
+        XCTAssertEqual(input.to, ["SAM@example.test"])
+        XCTAssertNil(input.recipientSources)
+        input.to = ["Sam@Example.test", "other@example.test"]
+        input.retainSelectedSources(restoring: [source])
+        XCTAssertEqual(input.recipientSources, [source])
+        XCTAssertEqual(input.to, [source.email, "other@example.test"])
+        XCTAssertTrue(input.canPrepare)
+        input.to = ["other@example.test"]
+        input.retainSelectedSources(restoring: [source])
+        XCTAssertNil(input.recipientSources)
+    }
+
+    func testPendingPrivateDraftConversionRequiresChoosingASender() throws {
+        var draft = DeskInput(kind: .draft, provider: .local, title: "Review report")
+        draft.to = ["sam@example.test"]
+        draft.body = "Please review."
+        let data = try DeskTransport.payload(revision: 6, details: ["Private to GAIA"], input: draft)
+        let item = try JSONDecoder().decode(DeskItem.self, from: data)
+        var send = try XCTUnwrap(item.revisionInput(at: Date(), mailKind: .send))
+        XCTAssertFalse(send.canPrepare)
+        XCTAssertNil(send.providerAccountId)
+        send.provider = .microsoft
+        send.providerAccountId = "selected"
+        XCTAssertTrue(send.canPrepare)
+        XCTAssertEqual(send.id, item.id)
+        XCTAssertEqual(send.revision, 6)
+        XCTAssertEqual(send.to, draft.to)
+        XCTAssertEqual(send.body, draft.body)
     }
 
     func testAttachmentRequiresExactPrivateDocumentAndVisibleFingerprint() async throws {
@@ -612,6 +767,16 @@ private final class DeskTransport: URLProtocol {
             XCTAssertEqual(data["providerAccountId"] as? String, "a")
             XCTAssertEqual(data["query"] as? String, "Sam")
             return try JSONSerialization.data(withJSONObject: ["partial": true, "entries": contacts])
+        case ("POST", base + "/message-link"):
+            let data = try body()
+            XCTAssertEqual(Set(data.keys), ["provider", "providerAccountId", "messageId"])
+            XCTAssertEqual(data["providerAccountId"] as? String, "mailbox")
+            let gmail = data["provider"] as? String == "google"
+            let messageID = try XCTUnwrap(data["messageId"] as? String)
+            XCTAssertTrue(gmail ? ["ab45", "ab46"].contains(messageID) : messageID == "test==")
+            let link = gmail ? "https://mail.google.com/mail/u/?authuser=me%40example.test#all/ab45"
+                : "https://outlook.office.com/mail/deeplink/read/test%3D%3D"
+            return try JSONSerialization.data(withJSONObject: ["url": link])
         case ("POST", base + "/prepare"):
             let data = try body()
             XCTAssertEqual(data["body"] as? String, Self.inertText)

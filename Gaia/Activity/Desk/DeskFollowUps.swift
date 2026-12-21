@@ -192,6 +192,11 @@ struct DeskFollowUps: View {
                 Text("Last checked \(DeskMailTime.timestamp(checked, in: item.timeZone))")
                     .font(.footnote).foregroundStyle(.secondary)
             }
+            if let account = model.accounts.first(where: {
+                $0.provider == item.provider && $0.accountId == item.providerAccountId && $0.canRead(.mail)
+            }) {
+                DeskMessageLink(model: model, account: account, messageID: item.messageId)
+            }
             Button(role: .destructive) { stop = item } label: {
                 Text("Remove follow-up").frame(minHeight: 44).contentShape(Rectangle())
             }

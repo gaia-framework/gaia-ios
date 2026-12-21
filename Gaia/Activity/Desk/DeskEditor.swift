@@ -74,7 +74,10 @@ struct DeskEditor: View {
         return draft.provider.rawValue + ":" + id
     }
     private var accountLocked: Bool {
-        initial.id != nil || (initial.provider == .local && initial.resourceId != nil)
+        // A private draft has no sender. Choose one before preparing a new send review.
+        let choosingSender = initial.kind == .send && initial.provider == .local
+        return (initial.id != nil && !choosingSender)
+            || (initial.provider == .local && initial.resourceId != nil)
             || (initial.kind == .contact && initial.recipientSources != nil)
             || initial.replySubject != nil
             || (initial.kind == .send && initial.provider != .local)
@@ -294,7 +297,7 @@ struct DeskEditor: View {
                     if draft.resourceId != nil {
                         Text(account.provider == .microsoft
                              ? "Keep the original subject and sender. For other recipients, compose a separate message."
-                             : "Keep the subject and confirm the exact recipient before replying.")
+                             : "The original sender stays first. Remove the thread to change the sender or subject.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }

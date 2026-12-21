@@ -602,6 +602,9 @@ public extension GaiaOperation {
         Self(.GET, "/integrations/desk/items/\(try segment(id))", access: .bearer)
     }
 
+    /// Open the original message in the connected mailbox
+    static var getDeskMessageLink: Self { Self(.POST, "/integrations/desk/message-link", access: .bearer) }
+
     /// Read default for new chats
     static var getFreshChatDefault: Self { Self(.GET, "/memories/chat-default", access: .bearerOrKey) }
 

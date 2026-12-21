@@ -135,6 +135,7 @@ final class RunExperience {
     }
 
     func completed(run: String, messageID: String?) {
+        resumed(run)
         guard observing(run), sent != nil else { return }
         result = messageID
     }
@@ -150,6 +151,7 @@ final class RunExperience {
 
     func receivedApproval(_ id: String, run: String) {
         guard observing(run), lastShown != id, challenge?.id != id else { return }
+        resumed(run, nextApproval: id)
         challenge = (id, now())
     }
 
@@ -175,16 +177,33 @@ final class RunExperience {
         recovery = now()
     }
 
-    func recovered(_ run: String, pending: String?) {
+    func recovered(_ run: String, status: RunStatus, statusDetail: String? = nil, pending: String?) {
         guard observing(run), let scope else { return }
         if let recovery {
             reporter?.record(.caughtUp, since: recovery, scope: scope, now: now())
         }
-        if let decision, pending != decision.id {
-            reporter?.record(.approvalResume, since: decision.at, scope: scope, now: now())
-        }
         recovery = nil
-        decision = nil
+
+        switch status {
+        case .completed:
+            resumed(run)
+        case .failed, .cancelled:
+            decision = nil
+        case .running, .queued:
+            if let pending {
+                resumed(run, nextApproval: pending)
+            } else if status == .running && statusDetail != "waiting_for_approval" {
+                resumed(run)
+            }
+        }
+    }
+
+    /// A stale snapshot can repeat the same challenge while a decision is in flight.
+    /// Keep timing until new work appears, stopping before any subsequent user wait.
+    func resumed(_ run: String?, nextApproval: String? = nil) {
+        guard let decision, observing(run), let scope, nextApproval != decision.id else { return }
+        reporter?.record(.approvalResume, since: decision.at, scope: scope, now: now())
+        self.decision = nil
     }
 }
 

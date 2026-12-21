@@ -165,7 +165,11 @@ The snapshot distinguishes missing counts from zero, direct usage from whole-tas
 
 When a terminal run has `feedbackEnabled`, call `submitRunFeedback(_:feedback:)` only after the user chooses a rating. Negative feedback supports predefined reasons. The app only updates the displayed rating after acknowledgment. **Export evaluation sample** calls `getEvaluationSample(_:)` and encodes the typed result as JSON. The server replaces custom tool names with aliases and excludes prompts, message content, tool arguments, tool results and identifiers. Review files before sharing them.
 
-Client timing is independent of inspection. A missing configuration, a failed discovery or a zero `sampleRate` leaves reporting off. For sampled foreground runs, the app uses local uptime for intervals from run submission to first visible assistant activity, first text and the visible final response. It measures approval arrival to display, a decision to confirmed recovery, and reconnect start to recovered state. Native PCM voice playback measures first buffer admission to the completion callback for the first non-silent buffer. RTC lacks a matching enqueue timestamp and is omitted.
+Client timing is independent of inspection. A missing configuration, a failed discovery or a zero `sampleRate` leaves reporting off. For sampled foreground runs, the app uses local uptime for intervals from run submission to first visible assistant activity, first text and the visible final response. It also measures approval arrival to display and reconnect start to recovered state.
+
+An approval decision is timed until the first confirmed progress, completion or a different approval request. Repeated delivery of the same request keeps the timer running. Time spent deciding on the next request is excluded.
+
+Native PCM voice playback measures first buffer admission to the completion callback for the first non-silent buffer. RTC lacks a matching enqueue timestamp and is omitted.
 
 The app sends up to 24 stage and duration pairs with the platform `ios` to `POST /runs/experience`. It does not attach message content, identifiers or audio. Measurements are best effort. Batches stay in memory, drop on failure, and clear on session changes. SDK clients can call `reportExperience(_:)` under the same sampling policy.
 

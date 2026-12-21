@@ -1646,6 +1646,9 @@ class ChatViewModel: ObservableObject {
     }
 
     private func assignPendingApproval(_ approval: PendingRunApproval?, runId: String, messageId: String) {
+        if let approval {
+            runExperience.receivedApproval(approval.approvalRequestId, run: runId)
+        }
         if let approval, let submittedApprovalId, submittedApprovalId != approval.approvalRequestId {
             approvalDecisionInFlight = nil
             self.submittedApprovalId = nil
@@ -1878,8 +1881,8 @@ class ChatViewModel: ObservableObject {
         activeRunId = runId
         isStartingRun = false
         assignPendingApproval(approvalState.recover(snapshot.pendingApproval, runId: runId), runId: runId, messageId: placeholderId)
-        runExperience.recovered(runId, pending: snapshot.pendingApproval?.approvalRequestId)
-        if let pendingApproval { runExperience.receivedApproval(pendingApproval.approvalRequestId, run: runId) }
+        runExperience.recovered(runId, status: snapshot.status, statusDetail: snapshot.statusDetail,
+                                pending: snapshot.pendingApproval?.approvalRequestId)
         if let pendingApproval { clearApprovalRecoveryNotice(approvalId: pendingApproval.approvalRequestId, runId: runId) }
 
         if snapshot.status == .completed || snapshot.status == .cancelled || snapshot.status == .failed {
@@ -2658,6 +2661,7 @@ class ChatViewModel: ObservableObject {
             },
             onMessageDelta: { [weak self] delta, contentItem in
                 guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
+                self.runExperience.resumed(existingRunId ?? self.activeRunId)
                 self.executionPause = nil
                 self.updateMessage(id: placeholderId) { message in
                     message.upsertTextDelta(delta, contentItemId: contentItem?.contentItemId)
@@ -2708,12 +2712,16 @@ class ChatViewModel: ObservableObject {
                     self.updateMessage(id: placeholderId) { $0.upsertContentItem(item) }
                 }
                 if let runId {
+                    if item.status != "requires_approval", item.pendingApproval?.status != .pending {
+                        self.runExperience.resumed(runId)
+                    }
                     self.reconcileApprovalProgress([item], runId: runId, conversationId: conversationId)
                 }
             },
             onMessageCompleted: { [weak self] backendMessageId, content in
                 guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
                 let runId = existingRunId ?? self.activeRunId
+                self.runExperience.resumed(runId)
                 placeholderId = self.bindRunMessage(placeholderId: placeholderId, backendMessageId: backendMessageId, runId: runId)
                 if let content {
                     self.mergeRunContent(content.map(Self.messageContentItem(from:)), into: placeholderId, runId: runId)
@@ -2734,7 +2742,6 @@ class ChatViewModel: ObservableObject {
                 }
                 guard let runId = existingRunId ?? self.activeRunId,
                       let approval = self.approvalState.actionable(approval, runId: runId) else { return }
-                self.runExperience.receivedApproval(approval.approvalRequestId, run: runId)
                 self.assignPendingApproval(approval, runId: runId, messageId: placeholderId)
                 self.recoveryRunId = nil
                 self.isStartingRun = false
@@ -2763,6 +2770,7 @@ class ChatViewModel: ObservableObject {
             onRunCompleted: { [weak self] in
                 guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
                 if let runId = existingRunId ?? self.activeRunId {
+                    self.runExperience.resumed(runId)
                     self.settledRunStatuses[runId] = .completed
                 }
                 self.executionPause = nil

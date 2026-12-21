@@ -67,11 +67,65 @@ final class RunInspectorTests: XCTestCase {
         XCTAssertEqual(noReply.withoutReply["server-id"]?.first?.status, .cancelled)
     }
 
-    func testSamplingRequiresDiscoveryAndForegroundAndUsesOneEventPerStage() async throws {
+    private func experienceClient() -> RunsClient {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [ExperienceTransport.self]
-        let runs = GaiaClient(endpoint: URL(string: "https://example.test/api/v1")!,
-                              session: URLSession(configuration: config), bearerToken: { _ in "synthetic" }).runs
+        return GaiaClient(endpoint: URL(string: "https://example.test/api/v1")!,
+                          session: URLSession(configuration: config), bearerToken: { _ in "synthetic" }).runs
+    }
+
+    func testApprovalResumeIgnoresReplaysAndStopsBeforeTheNextUserWait() async {
+        let runs = experienceClient()
+        let reporter = RunExperienceReporter(client: runs)
+        defer { reporter.reset() }
+        let enabled = await reporter.discover()
+        XCTAssertTrue(enabled)
+
+        var ticks = 0.0
+        let observation = RunExperience(now: { ticks })
+        observation.attach(reporter)
+        observation.showing(true)
+        observation.beginSend()
+        observation.attachRun("a")
+        observation.deciding("first", run: "a")
+        ticks = 0.010
+        observation.recovered("a", status: .running, pending: "first")
+        observation.recovered("a", status: .running, statusDetail: "waiting_for_approval", pending: nil)
+        observation.recovered("a", status: .queued, pending: nil)
+        observation.resumed("other")
+        XCTAssertTrue(reporter.bufferedSamples.isEmpty)
+
+        ticks = 0.042
+        observation.recovered("a", status: .running, statusDetail: "waiting_for_approval", pending: "second")
+        ticks += 5
+        observation.deciding("second", run: "a")
+        ticks += 0.075
+        observation.recovered("a", status: .running, pending: nil)
+        observation.resumed("a")
+        observation.deciding("third", run: "a")
+        ticks += 0.015
+        observation.recovered("a", status: .completed, pending: nil)
+        observation.completed(run: "a", messageID: "result")
+        XCTAssertTrue(observation.isResult(run: "a", messageID: "result"))
+        XCTAssertEqual(reporter.bufferedSamples.map(\.stage), [.approvalResume, .approvalResume, .approvalResume])
+        XCTAssertEqual(reporter.bufferedSamples.map(\.durationMs), [42, 75, 15])
+
+        observation.recovering("b")
+        observation.deciding("fourth", run: "b")
+        ticks += 0.050
+        observation.receivedApproval("fourth", run: "b")
+        observation.resumed("b")
+        observation.deciding("fifth", run: "b")
+        ticks += 0.020
+        observation.receivedApproval("sixth", run: "b")
+        observation.deciding("sixth", run: "b")
+        observation.recovered("b", status: .failed, pending: nil)
+        XCTAssertEqual(reporter.bufferedSamples.filter { $0.stage == .approvalResume }.map(\.durationMs),
+                       [42, 75, 15, 50, 20])
+    }
+
+    func testSamplingRequiresDiscoveryAndForegroundAndUsesOneEventPerStage() async throws {
+        let runs = experienceClient()
         let reporter = RunExperienceReporter(client: runs)
         defer { reporter.reset() }
         var ticks = 1.0
@@ -98,7 +152,7 @@ final class RunInspectorTests: XCTestCase {
         observation.showedApproval("gate", run: "a")
         observation.deciding("gate", run: "a")
         ticks = 2.25
-        observation.recovered("a", pending: nil)
+        observation.recovered("a", status: .running, pending: nil)
         observation.completed(run: "a", messageID: "result")
         XCTAssertFalse(observation.isResult(run: "a", messageID: "intermediate"))
         XCTAssertTrue(observation.isResult(run: "a", messageID: "result"))
@@ -112,7 +166,7 @@ final class RunInspectorTests: XCTestCase {
         observation.showing(true)
         observation.recovering("b")
         ticks = 3
-        observation.recovered("b", pending: nil)
+        observation.recovered("b", status: .completed, pending: nil)
         observation.rendered(.firstText, run: "b")
         XCTAssertEqual(reporter.bufferedSamples.last?.stage, .caughtUp)
         XCTAssertEqual(reporter.bufferedSamples.last?.durationMs, 750)

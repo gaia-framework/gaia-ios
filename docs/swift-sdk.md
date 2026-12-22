@@ -101,12 +101,12 @@ Use `model.videoUnderstanding` to discover supported execution and review modes.
 
 ## Use it
 
-In Xcode, choose **File → Add Package Dependencies**, enter `https://github.com/gaia-framework/gaia-ios.git`, and add the **GaiaSDK** product to your target. Choose **Exact Version** and enter `0.8.0` to use the first stable SDK. For local development, choose **Add Local** and select the checkout instead.
+In Xcode, choose **File → Add Package Dependencies**, enter `https://github.com/gaia-framework/gaia-ios.git`, and add the **GaiaSDK** product to your target. Choose **Exact Version** and enter `0.21.0` for the features in GAIA Apple 1.15.0. For local development, choose **Add Local** and select the checkout instead.
 
 In a Swift package manifest, add the dependency below and include `.product(name: "GaiaSDK", package: "gaia-ios")` in the dependencies of the target that imports it.
 
 ```swift
-.package(url: "https://github.com/gaia-framework/gaia-ios.git", exact: "0.8.0")
+.package(url: "https://github.com/gaia-framework/gaia-ios.git", exact: "0.21.0")
 ```
 
 ```swift

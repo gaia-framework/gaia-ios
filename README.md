@@ -8,6 +8,22 @@ Open **Settings → AI Companion** to preview GAIA's optional character and choo
 
 When your server offers music generation, open **Media Library → Create music**. The app discovers music models through the authenticated `GET /api/v1/music/models` endpoint. You can start with a prompt, upload an instrumental, or edit a saved song. See [Creating music](docs/swift-sdk.md#creating-music) for the chat and Swift SDK workflows.
 
+## Inspect a conversation or a run
+
+On a compatible server, open **Conversation options → Inspect conversation** in a saved chat. The summary covers the current page of turns, including child runs. Select a turn to see its timeline, approval wait, model and tool activity, versions, token usage and costs. Use **Older** and **Newer** to change pages.
+
+You can also tap the chart next to a run status or choose **More → Inspect run** on an assistant reply. From there, open child runs, rate a finished response when enabled, or export a sanitized evaluation sample. See [Run inspection and client measurements](docs/swift-sdk.md#run-inspection-and-client-measurements) for availability and privacy details.
+
+## Interactive answers
+
+On a server that offers interactive answers, choose **Settings → Tools → Interactive answers**. The initial setting is **Off**. Use **On request** to turn on **Interactive** in the composer for one reply, or **Automatic** to let a tool-capable model decide. The setting is specific to your account and server. Voice calls and assistants do not inherit it. You can still use saved answers when the setting is off.
+
+Try “Make an interactive weekend planner with a slider for library hours, a total in minutes, and a checklist.” Change the hours to update the total locally. **Text view** shows the underlying answer. Some models may respond with ordinary chat instead. A tool call can add an extra model turn.
+
+In a saved chat, sliders, checkboxes, checklist progress and option choices can sync across devices. Text fields, dates, filters, chart selections and quiz answers stay in the current view. Changes are never silently sent to the model. Review a suggested follow-up before adding it to an empty draft. You still control when to send it.
+
+The iPhone, iPad and Apple silicon **Designed for iPad** app share the same SwiftUI renderer. See [the SDK guide](docs/swift-sdk.md#interactive-answers) for server configuration, state handling and simulator tests.
+
 ## iPhone demo
 
 <a href="docs/iphone-demo.md">

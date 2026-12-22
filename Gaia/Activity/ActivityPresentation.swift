@@ -4,11 +4,18 @@ import SwiftUI
 /// Keep personal work isolated from device, audio and account credentials.
 protocol ActivityServices {
     var activity: ActivityClient { get }
+    var deskIntegration: GaiaClient? { get }
     var insights: InsightsClient { get }
     var workflowsService: WorkflowsService { get }
 }
 
-extension ServiceBundle: ActivityServices {}
+extension ActivityServices {
+    var deskIntegration: GaiaClient? { nil }
+}
+
+extension ServiceBundle: ActivityServices {
+    var deskIntegration: GaiaClient? { integrationService.apiClient }
+}
 
 /// Refetch after a reconnect or a foreground transition, even without a socket hint.
 struct ActivityInvalidation: Equatable {

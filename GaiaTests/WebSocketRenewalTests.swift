@@ -13,10 +13,12 @@ final class WebSocketRenewalTests: XCTestCase {
     }
     func testDuplicateChallengeAndConcurrentRefreshUseOneExchange() async throws {
         let f = RenewalFixture(); let client = f.client()
+        // Keep the exchange in flight while both refresh notifications arrive.
+        await f.setDelay(80_000_000)
         _ = await client.consume(f.challenge())
         await client.credentialsRefreshed(); await client.credentialsRefreshed()
         _ = await client.consume(f.challenge())
-        try await Task.sleep(nanoseconds: 50_000_000)
+        try await f.waitForMessages(1)
         assertEqualValues(await f.exchangeCount(), 1)
         assertEqualValues(await f.messageCount(), 1)
         await client.dispose()
@@ -78,11 +80,11 @@ final class WebSocketRenewalTests: XCTestCase {
         let expiry = floor(Date().timeIntervalSince1970 * 1_000 + 300_000)
         _ = await client.consume(f.challenge(expiresAt: expiry))
         await client.credentialsRefreshed()
-        try await Task.sleep(nanoseconds: 20_000_000)
+        try await f.waitForMessages(1)
         let first = try await f.commandID()
         _ = await client.consume(f.challenge(type: "connection.auth.renewed", id: first, revision: 1, expiresAt: expiry + 300_000))
         await client.credentialsRefreshed()
-        try await Task.sleep(nanoseconds: 20_000_000)
+        try await f.waitForMessages(2)
         let messages = await f.messages
         XCTAssertEqual(messages.count, 2)
         let command = try JSONSerialization.jsonObject(with: Data(messages[1].utf8)) as! [String: Any]

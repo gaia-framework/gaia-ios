@@ -482,6 +482,7 @@ struct CallView: View {
                         submitStandaloneApprovalDecision(.rejecting, approvalRequestId: approval.approvalRequestId)
                     } : nil
                 )
+                .environment(\.mailTrackingService, services.integrationService)
             }
 
             if let realtimeApprovalErrorMessage {
@@ -739,7 +740,10 @@ struct CallView: View {
     }
 
     private func submitStandaloneApprovalDecision(_ decision: RunApprovalDecisionInFlight, approvalRequestId: String) {
-        guard realtimeApprovalDecisionInFlight == nil else {
+        guard realtimeApprovalDecisionInFlight == nil, let item = realtimeApprovalItem,
+              item.hasPendingToolApproval, let approval = item.pendingApproval,
+              approval.approvalRequestId == approvalRequestId,
+              decision != .approving || approval.approvalPreviewError == nil else {
             return
         }
 

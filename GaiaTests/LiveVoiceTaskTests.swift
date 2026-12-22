@@ -2,6 +2,70 @@ import GaiaSDK
 import XCTest
 @testable import Gaia
 
+@MainActor final class DeskReviewPresentationTests: XCTestCase {
+    func testReviewLinksRequireCompletedDeskToolMetadata() {
+        let first = UUID().uuidString
+        let second = UUID().uuidString
+        func result(_ id: String, status: String = "pending") -> JSONValue {
+            .object(["reviewId": .string(id), "status": .string(status)])
+        }
+        func item(_ data: JSONValue, type: String = "tool_invocation", status: String = "completed",
+                  function: String = "prepare_desk_item") -> MessageContentItem {
+            MessageContentItem(type: type, text: nil, url: nil, functionName: function,
+                               status: status, displayResult: data)
+        }
+        let ignored = UUID().uuidString
+        let inputs = [
+            item(result(ignored), type: "text"),
+            item(result(ignored), type: "image"),
+            item(result(ignored), function: "other"),
+            item(result(ignored), status: "failed"),
+            item(result(ignored, status: "completed")),
+            item(result("invalid")),
+            item(result(first)),
+            item(result(first.lowercased())),
+            item(.object(["value": result(second)]))
+        ]
+        XCTAssertEqual(DeskReviewLinks.reviewIDs(in: inputs), [first.lowercased(), second.lowercased()])
+    }
+
+    func testOnlySendingShowsTheFinalRecipientConfirmation() throws {
+        let account = DeskAccount(provider: .google, accountId: "mailbox", label: "Work",
+                                  grants: ["gmail.drafts", "gmail.send"])
+        func confirmation(_ kind: DeskKind) throws -> DeskConfirmation {
+            let fields: [String: Any] = [
+                "kind": kind.rawValue, "title": "Plan", "body": "Discuss supplies.",
+                "provider": "google", "providerAccountId": "mailbox",
+                "to": ["owner@example.test"], "cc": ["team@example.test"], "bcc": ["reviewer@example.test"]
+            ]
+            let payload: [String: Any] = [
+                "id": UUID().uuidString, "input": fields, "revision": 7, "status": "pending",
+                "createdAt": "2026-01-01T00:00:00Z", "expiresAt": "2026-01-02T00:00:00Z",
+                "details": ["Plan"], "digest": String(repeating: "a", count: 64)
+            ]
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            return DeskConfirmation(item: try JSONDecoder().decode(DeskItem.self, from: data), account: account)
+        }
+        let draft = try confirmation(.draft)
+        XCTAssertEqual(draft.title, "Save this draft?")
+        XCTAssertTrue(draft.message.contains("No email will be sent."))
+        let send = try confirmation(.send)
+        XCTAssertEqual(send.title, "Send this email now?")
+        for expected in ["Work · Google", "Revision 7", "To · owner@example.test",
+                         "Cc · team@example.test", "Bcc · reviewer@example.test"] {
+            XCTAssertTrue(send.message.contains(expected))
+        }
+        XCTAssertFalse(send.message.contains("No email will be sent."))
+    }
+
+    func testReviewTimestampDistinguishesBothOccurrencesOfARepeatedHour() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let before = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-01T05:30:00Z"))
+        let after = before.addingTimeInterval(3600)
+        XCTAssertNotEqual(DeskItem.localTimestamp(before, zone: zone), DeskItem.localTimestamp(after, zone: zone))
+    }
+}
+
 @MainActor final class LiveVoiceTaskTests: XCTestCase {
     func testScopedDecisionRecordsSeparateServersAccountsAndPreserveSameAccountUncertaintyAfterLogout() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -377,6 +441,23 @@ import XCTest
         let row = ChatMessage(id: reloaded.id, message: "", isUser: false, content: reloaded.content, voice: reloaded.voice)
         XCTAssertFalse(row.isRealtime)
         XCTAssertEqual(row.voice?.kind, "task_result")
+    }
+
+    func testPrivateDeskReviewCantBeApprovedFromVoiceOrRecoveredTask() async {
+        let runs = VoiceReviewFixture()
+        runs.decisionSucceeds = true
+        runs.gated = [RunApprovalGatedToolCall(
+            providerCallId: "prepare", toolName: "prepare_desk_item", toolArgumentsHash: "hash",
+            summary: "Approve by voice", approvalCategory: nil, displayArguments: nil,
+            requestedPayloadPreview: .object(["decision": .string("approve")]))]
+        let review = VoiceTaskReview(runs: runs, decisions: VoiceDecisionFixture())
+        await review.refresh(runIds: ["run"], conversationId: "conversation")
+        await review.decide(runId: "run", approvalId: "approval", decision: .approving)
+        await review.refresh(runIds: ["run"], conversationId: "conversation")
+        await review.decide(runId: "run", approvalId: "approval", decision: .approving)
+        XCTAssertEqual(runs.approvals, 0)
+        await review.decide(runId: "run", approvalId: "approval", decision: .rejecting)
+        XCTAssertEqual(runs.rejections, 1)
     }
 
     func testMalformedApprovalEnvelopeBlocksVoiceApprovalAndKeepsRejection() async throws {

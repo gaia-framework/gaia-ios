@@ -1,5 +1,15 @@
 import Foundation
 
+public struct InteractiveAnswerState: Codable, Equatable, Sendable {
+    public let revision: Int
+    public let values: [String: String]
+
+    public init(revision: Int, values: [String: String]) {
+        self.revision = revision
+        self.values = values
+    }
+}
+
 open class ConversationsClient: @unchecked Sendable {
     private let apiClient: GaiaClient
     public init(apiClient: GaiaClient) { self.apiClient = apiClient }
@@ -118,6 +128,28 @@ open class ConversationsClient: @unchecked Sendable {
         }
 
         return try decoder.decode([Message].self, from: data)
+    }
+
+    private func interactivePath(_ conversation: String, _ message: String, _ invocation: String) throws -> String {
+        func segment(_ id: String) throws -> String {
+            guard !id.isEmpty, id != ".", id != "..", id.utf8.count <= 512,
+                  !id.contains("\\"), !id.contains("/"),
+                  let value = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_.")))
+            else { throw NetworkError.invalidURL }
+            return value
+        }
+        return try "/conversations/\(segment(conversation))/messages/\(segment(message))/interactive-state/\(segment(invocation))"
+    }
+
+    public func getInteractiveState(conversation: String, message: String, invocation: String) async throws -> InteractiveAnswerState {
+        try await apiClient.requestJSON(interactivePath(conversation, message, invocation), headers: noCacheHeaders())
+    }
+
+    /// Only send validated selections. A 409 requires an explicit reload, never a blind retry.
+    public func putInteractiveState(conversation: String, message: String, invocation: String,
+                                    state: InteractiveAnswerState) async throws -> InteractiveAnswerState {
+        try await apiClient.requestJSON(interactivePath(conversation, message, invocation), method: .PUT,
+                                        payload: state, headers: noCacheHeaders())
     }
 
     private func noCacheHeaders() -> [String: String] {

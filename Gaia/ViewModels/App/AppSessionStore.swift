@@ -49,6 +49,8 @@ final class AppSessionStore: ObservableObject {
         return self.services?.notificationService === services.notificationService && status?.allowsNotifications == true
     }
     @Published private(set) var availableTools: [ToolInfo] = []
+    @Published private(set) var interactiveAccount: String?
+    private var toolsGeneration = UUID()
     @Published private(set) var isSessionConnected = false
     @Published private(set) var lastSessionEventAt: Date?
     @Published private(set) var lastSessionSequence: Int?
@@ -64,7 +66,7 @@ final class AppSessionStore: ObservableObject {
     }
 
     private let credentials: OAuthCredentialState
-    private var services: ServiceBundle?
+    private(set) var services: ServiceBundle?
     private var configuredServicesKey: ObjectIdentifier?
     private var conversationSession = UUID()
     private var deletedConversationIds: Set<String> = []
@@ -102,6 +104,8 @@ final class AppSessionStore: ObservableObject {
         conversationSession = UUID()
         deletedConversationIds.removeAll()
         configuredServicesKey = nextConfigurationKey
+        interactiveAccount = nil
+        availableTools = []
         self.services = services
         notificationPreferences = nil
         PushNotificationManager.shared.bind(services.notificationService)
@@ -149,6 +153,7 @@ final class AppSessionStore: ObservableObject {
         PushNotificationManager.shared.bind(nil)
         services = nil
         configuredServicesKey = nil
+        interactiveAccount = nil
         conversations = []
         notifications = []
         unreadNotificationCount = 0
@@ -175,6 +180,11 @@ final class AppSessionStore: ObservableObject {
     func setActiveConversation(_ conversationId: String?) {
         activeConversationId = conversationId
         publishConversationPresence()
+    }
+
+    func restoreActiveConversationIfVacant(_ conversationId: String?) {
+        guard activeConversationId == nil, let conversationId else { return }
+        setActiveConversation(conversationId)
     }
 
     func setPresentedVoiceConversation(_ conversationId: String?, owner: UUID) {
@@ -241,6 +251,7 @@ final class AppSessionStore: ObservableObject {
                 includesInstructions: current.includesInstructions,
                 instructionsVersion: current.instructionsVersion,
                 assistantId: activity.assistantId ?? current.assistantId,
+                projectId: current.projectId,
                 source: current.source,
                 sourceConversationId: current.sourceConversationId,
                 tools: current.tools,
@@ -349,13 +360,19 @@ final class AppSessionStore: ObservableObject {
               !deletedConversationIds.contains(context.id) else { throw CancellationError() }
     }
 
-    func hydrateConversation(_ id: String, using service: any ConversationPolicyServing, authority: UUID) async throws -> Chat {
+    func hydrateConversation(
+        _ id: String, using service: any ConversationPolicyServing, authority: UUID,
+        validate: (Chat) throws -> Void = { _ in }
+    ) async throws -> Chat {
         let context = try beginConversationLoad(id, authority: authority)
         let chat = try await service.fetchChat(chatId: id)
         try validateConversationLoad(context)
         guard chat.id == id else { throw NetworkError.invalidResponse }
+        try validate(chat)
         upsertConversation(chat, mergingDetail: true)
-        return conversation(withId: id) ?? chat
+        let current = conversation(withId: id) ?? chat
+        try validate(current)
+        return current
     }
 
     func refreshConversations() async {
@@ -446,9 +463,16 @@ final class AppSessionStore: ObservableObject {
     func refreshTools() async {
         guard let services else { return }
 
+        let request = UUID()
+        toolsGeneration = request
         do {
-            availableTools = try await services.toolService.listTools()
+            let tools = try await services.toolService.listTools()
+            guard toolsGeneration == request, self.services?.toolService === services.toolService else { return }
+            interactiveAccount = SettingsManager.offersAnswers(tools) ? AppConfig.answerScope : nil
+            availableTools = SettingsManager.ordinaryTools(tools)
         } catch {
+            guard toolsGeneration == request, self.services?.toolService === services.toolService else { return }
+            interactiveAccount = nil
             lastErrorMessage = error.localizedDescription
         }
     }
@@ -913,6 +937,7 @@ final class AppSessionStore: ObservableObject {
                 includesInstructions: conversation.includesInstructions,
                 instructionsVersion: conversation.instructionsVersion,
                 assistantId: conversation.assistantId,
+                projectId: conversation.projectId,
                 source: conversation.source,
                 sourceConversationId: conversation.sourceConversationId,
                 tools: conversation.tools,
@@ -1047,6 +1072,7 @@ final class AppSessionStore: ObservableObject {
             instructions: summary.instructions,
             includesInstructions: summary.includesInstructions,
             assistantId: summary.assistantId,
+            projectId: summary.projectId,
             source: summary.source,
             sourceConversationId: summary.sourceConversationId,
             tools: summary.tools,
@@ -1095,6 +1121,7 @@ final class AppSessionStore: ObservableObject {
             includesInstructions: conversation.includesInstructions,
             instructionsVersion: conversation.instructionsVersion,
             assistantId: localActivity.assistantId ?? conversation.assistantId,
+            projectId: conversation.projectId,
             source: conversation.source,
             sourceConversationId: conversation.sourceConversationId,
             tools: conversation.tools,

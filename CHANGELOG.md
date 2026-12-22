@@ -1,0 +1,13 @@
+# Changelog
+
+## GAIA Apple 1.15.0
+
+App 1.14 (build 15) and GaiaSDK 0.21.0
+
+- Added **Desk** for contacts, mail, follow-ups and documents. Review account-specific changes before sending mail or updating files.
+- Added interactive answers to personal text chats on supported servers. They start off. Choose **Settings → Tools → Interactive answers** to enable them for one reply at a time or automatically.
+- Added **Inspect run** for model and tool activity, approval waits, child runs, token usage and costs. Compatible servers can also offer feedback and sanitized evaluation exports.
+
+- Added **Inspect conversation** to the chat menu when supported by the server. Browse recent and older turns, check page totals and model costs, and open an individual run.
+- Added available instruction, tool, settings, agent and release revisions to **Inspect run**.
+- Added Swift SDK support for Desk, interactive answers, inspection and optional coverage counts. Compatible servers can opt into content-free stage counts alongside sampled timing batches. Older servers receive the existing timing format.

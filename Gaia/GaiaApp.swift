@@ -17,7 +17,9 @@ struct GaiaApp: App {
     var body: some Scene {
         WindowGroup {
             #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("--web-sources-acceptance") {
+            if let answerFixture {
+                answerFixture.environmentObject(settingsManager)
+            } else if ProcessInfo.processInfo.arguments.contains("--web-sources-acceptance") {
                 WebSourcesAcceptanceView()
                     .environmentObject(settingsManager)
             } else if ProcessInfo.processInfo.arguments.contains("--text-draft-acceptance") {
@@ -56,6 +58,21 @@ struct GaiaApp: App {
     }
 
     #if DEBUG
+    private var answerFixture: AnswerAcceptanceView? {
+        #if targetEnvironment(simulator)
+        let process = ProcessInfo.processInfo
+        guard process.arguments.contains("--answer-acceptance"),
+              let raw = process.environment["GAIA_ANSWER_UI_PORT"], let port = UInt16(raw), port > 0,
+              let conversation = process.environment["GAIA_ANSWER_CHAT"], UUID(uuidString: conversation) != nil,
+              let endpoint = URL(string: "http://127.0.0.1:\(port)/api/v1") else { return nil }
+        let session = URLSession(configuration: .ephemeral, delegate: RefuseRedirects(), delegateQueue: nil)
+        return AnswerAcceptanceView(client: GaiaClient(endpoint: endpoint, session: session) { _ in "simulator-fixture" },
+                                    conversation: conversation)
+        #else
+        return nil
+        #endif
+    }
+
     /// Simulator-only loopback entry point shared with the Activity UI fixture.
     private struct ContextFixture: View {
         let client: GaiaClient
@@ -100,6 +117,7 @@ struct GaiaApp: App {
     }
 
     private struct ActivityFixture: ActivityServices {
+        var deskIntegration: GaiaClient? { client }
         let client: GaiaClient
         var activity: ActivityClient { client.activity }
         var insights: InsightsClient { client.insights }

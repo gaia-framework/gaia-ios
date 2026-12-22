@@ -327,7 +327,7 @@ struct AssistantsView: View {
             model: draftAssistant.model,
             description: draftAssistant.trimmedDescription,
             instructions: draftAssistant.trimmedInstructions,
-            tools: draftAssistant.selectedToolNames.map { AssistantToolReference(name: $0) },
+            tools: draftAssistant.selectedToolNames.filter(SettingsManager.ordinaryTool).map { AssistantToolReference(name: $0) },
             delegation: DelegationSettings(enabled: draftAssistant.delegationEnabled)
         )
 

@@ -85,6 +85,19 @@ final class LiveVoiceAudio: @unchecked Sendable {
     private var ownsSession = false
     private var startup = LiveAudioStartup()
 
+    enum PlaybackMeasurement: Sendable {
+        case queued
+        case discarded
+        case played(TimeInterval, TimeInterval)
+    }
+
+    private var firstPlayback: (@Sendable (PlaybackMeasurement) -> Void)?
+    private var queuedAt: TimeInterval?
+
+    init(firstPlayback: (@Sendable (PlaybackMeasurement) -> Void)? = nil) {
+        self.firstPlayback = firstPlayback
+    }
+
     // Each connected session gets a new audio engine. Arm its microphone before
     // yielding so a concurrent mute or hang-up cannot be undone by startup.
     @MainActor func start(muted: Bool, onFailure: @escaping @Sendable (Error) -> Void) async throws -> AsyncStream<LiveAudioPacket> {
@@ -277,6 +290,10 @@ final class LiveVoiceAudio: @unchecked Sendable {
             lock.withLock {
                 guard generation == identity else { return .invalidated }
                 guard queued + pcm.count / 2 <= LivePlaybackAdmission.maximumSamples else { return .busy }
+                if let firstPlayback, queuedAt == nil {
+                    queuedAt = ProcessInfo.processInfo.systemUptime
+                    firstPlayback(.queued)
+                }
                 queued += pcm.count / 2
                 queue.async { [weak self] in self?.schedule(pcm, identity: identity) }
                 return .accepted
@@ -299,10 +316,15 @@ final class LiveVoiceAudio: @unchecked Sendable {
             }
         }
         outputLevel = min(1, sqrt(energy / Float(pcm.count / 2)) / 0.12)
+        let hasSignal = energy > 0
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             guard let self else { return }
             lock.lock(); defer { lock.unlock() }
             guard identity == generation else { return }
+            if hasSignal, let firstPlayback, let queuedAt {
+                self.firstPlayback = nil
+                firstPlayback(.played(queuedAt, ProcessInfo.processInfo.systemUptime))
+            }
             played += pcm.count / 2
             queued -= pcm.count / 2
             if queued == 0 { outputLevel = 0 }
@@ -327,6 +349,8 @@ final class LiveVoiceAudio: @unchecked Sendable {
     func clearPlayback() {
         lock.lock()
         generation = UUID()
+        if queuedAt != nil { firstPlayback?(.discarded) }
+        queuedAt = nil
         discarded += queued
         queued = 0
         outputLevel = 0

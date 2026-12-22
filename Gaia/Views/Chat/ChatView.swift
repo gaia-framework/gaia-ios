@@ -31,6 +31,7 @@ struct ChatView: View {
     }
 
     @StateObject var viewModel: ChatViewModel
+    @State private var answerHistory = AnswerHistory()
     @StateObject private var subagentActivity: SubagentActivityModel
     private struct ChatDesktop: Identifiable, Equatable {
         let id, parent: String
@@ -55,6 +56,10 @@ struct ChatView: View {
     @State private var activityConversationId: String?
     @StateObject private var conversationRuns: ConversationRunsViewModel
     @State private var isChatVisible = false
+    @State private var inspection: InspectRunSelection?
+    @State private var inspectionScope: RunAccountScope?
+    @State private var conversationInspectionEnabled = false
+    @State private var childSheetPresented = false
     @State private var isShowingChatSettings = false
     @State private var showReadAloudVoiceSelection = false
     @State private var pendingReadAloudMessage: ChatMessage?
@@ -79,6 +84,7 @@ struct ChatView: View {
     @State private var inlineVoiceGeneration = UUID()
     @State private var showLiveDetails = false
     @State private var showActivity = false
+    @State private var deskSelection: DeskSelection?
     @State private var voiceHistory: VoiceHistorySelection?
     @State private var showCallHistory = false
     @State private var isShowingInlineVoiceCall = false
@@ -147,11 +153,20 @@ struct ChatView: View {
                     activeDelegatedParent: { viewModel.delegationPolicyReady && viewModel.resolvedDelegationEnabled ? viewModel.activeRunId : nil },
                     parentTaskTitle: { parent in viewModel.messages.first { $0.id == parent.triggerMessageId }?.message })
             }
+            .sheet(item: $inspection) { selection in
+                RunInspector(selection: selection, client: services.runsService)
+                    .presentationSizing(.page)
+            }
             .sheet(item: $selectedDesktop) { desktop in
                 NavigationStack {
                     WorkspaceDesktopView(service: services.computers, workspaceId: desktop.id, expectedParent: desktop.parent, expectedGeneration: desktop.generation)
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { selectedDesktop = nil } } }
                 }
+            }
+            .environment(\.openDeskReview, { id in deskSelection = DeskSelection(id: id) })
+            .environment(\.mailTrackingService, services.integrationService)
+            .sheet(item: $deskSelection, onDismiss: restoreChatPresence) { selection in
+                DeskSheet(service: services.integrationService, selection: selection)
             }
             .navigationBarItems(trailing: chatToolbarButtons)
             .navigationTitle(chatNavigationTitle)
@@ -190,10 +205,14 @@ struct ChatView: View {
             )
     }
 
-    private var cameraPanelObscured: Bool {
-        !isShowingInlineVoiceCall || !isInlineVoiceCallExpanded || isShowingCamera || isShowingPhotoPicker ||
-        isShowingChatSettings || isShowingInlineVoiceOptions || showLiveDetails || showCallHistory || sharingIntegrationDownload ||
+    private var chatContentObscured: Bool {
+        inspection != nil || deskSelection != nil || isShowingCamera || isShowingPhotoPicker || isShowingChatSettings ||
+        isShowingInlineVoiceOptions || showLiveDetails || showCallHistory || sharingIntegrationDownload ||
         showReadAloudVoiceSelection || selectedDesktop != nil || selectedSubagentParent != nil || voiceHistory != nil
+    }
+
+    private var cameraPanelObscured: Bool {
+        !isShowingInlineVoiceCall || !isInlineVoiceCallExpanded || chatContentObscured
     }
 
     private var callPresentationContent: some View {
@@ -208,6 +227,7 @@ struct ChatView: View {
                 }
             }
             .onPreferenceChange(InlineCallCoverKey.self) { covered in
+                childSheetPresented = covered
                 if covered { inlineVoiceCallManager.liveSession?.camera.stop() }
             }
             .onChange(of: cameraPanelObscured) { _, hidden in
@@ -221,7 +241,7 @@ struct ChatView: View {
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
             }
-            .sheet(isPresented: $showLiveDetails) {
+            .sheet(isPresented: $showLiveDetails, onDismiss: restoreChatPresence) {
                 if let session = inlineVoiceCallManager.liveSession {
                     NavigationStack {
                         LiveCallDetails(session: session, services: services, initialPage: showActivity ? .activity : .conversation)
@@ -237,8 +257,10 @@ struct ChatView: View {
                 }
             }
             .onAppear(perform: handleChatAppear)
-            .sheet(item: $voiceHistory) { selection in VoiceSessionHistory(selection: selection, services: services) }
-            .sheet(isPresented: $showCallHistory) {
+            .sheet(item: $voiceHistory, onDismiss: restoreChatPresence) { selection in
+                VoiceSessionHistory(selection: selection, services: services)
+            }
+            .sheet(isPresented: $showCallHistory, onDismiss: restoreChatPresence) {
                 if let id = viewModel.currentChatId { VoiceConversationHistory(conversationId: id, services: services).id(id) }
             }
     }
@@ -327,8 +349,36 @@ struct ChatView: View {
         updateRunStatusObservation()
     }
 
-    private var lifecycleContent: some View {
+    private var canMeasureChat: Bool {
+        isChatVisible && scenePhase == .active && !chatContentObscured && !childSheetPresented
+            && !showingError && inlineVoiceCallManager.liveSession?.camera.coversCall != true
+    }
+
+    private var inspectedChat: some View {
         companionLifecycleContent
+            .task {
+                let scope = RunAccountScope()
+                let reporter = services.runsService.experienceReporter
+                viewModel.runExperience.attach(reporter)
+                let enabled = await reporter.discover()
+                guard scope.current, !Task.isCancelled else { return }
+                inspectionScope = enabled ? scope : nil
+                conversationInspectionEnabled = enabled && reporter.conversationInspectionEnabled
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .gaiaSessionEnding)) { _ in
+                inspection = nil
+                inspectionScope = nil
+                conversationInspectionEnabled = false
+                viewModel.runExperience.showing(false)
+                services.runsService.experienceReporter.reset()
+            }
+            .onChange(of: canMeasureChat, initial: true) { _, visible in
+                viewModel.runExperience.showing(visible)
+            }
+    }
+
+    private var lifecycleContent: some View {
+        inspectedChat
             .onChange(of: viewModel.settledRunStatuses) { _, _ in
                 updateRunStatusObservation()
             }
@@ -530,6 +580,10 @@ struct ChatView: View {
             .accessibilityLabel("Voice options")
 
             Menu {
+                Button("Desk · People, mail and files", systemImage: "tray.full") {
+                    deskSelection = DeskSelection()
+                }
+                .accessibilityIdentifier("desk.chat")
                 ForEach(Array(chatDesktops.enumerated()), id: \.element.id) { index, desktop in
                     Button(chatDesktops.count == 1 ? "Open desktop" : "Open desktop \(index + 1)", systemImage: "desktopcomputer") { selectedDesktop = desktop }
                 }
@@ -540,6 +594,13 @@ struct ChatView: View {
                         Label("Subagents", systemImage: "person.2")
                     }
                     .accessibilityIdentifier("subagents.open.conversation")
+                    if conversationInspectionEnabled {
+                        Button("Inspect conversation", systemImage: "chart.bar.xaxis") {
+                            guard inspectionScope?.current == true, conversationId == viewModel.currentChatId else { return }
+                            inspection = InspectRunSelection(id: conversationId, isConversation: true)
+                        }
+                        .accessibilityIdentifier("chat.conversation.inspect")
+                    }
                 }
                 Button {
                     isShowingChatSettings = true
@@ -595,6 +656,13 @@ struct ChatView: View {
             }
     }
 
+    // A chat launched through Desk, including from live or saved calls, can take
+    // over presence without the presenting chat receiving another onAppear.
+    private func restoreChatPresence() {
+        guard isChatVisible, appSession.services?.integrationService === services.integrationService else { return }
+        appSession.restoreActiveConversationIfVacant(viewModel.currentChatId)
+    }
+
     private func handleChatAppear() {
         guard !isChatVisible else { return }
         companion.remove(conversation: viewModel.currentChatId)
@@ -603,6 +671,7 @@ struct ChatView: View {
             isInlineVoiceCallExpanded = false
         }
         isChatVisible = true
+        viewModel.runExperience.showing(canMeasureChat)
         updateRunStatusObservation()
         historyWindow.synchronize(with: displayMessages.map(\.id))
         viewModel.resumeChatObservation()
@@ -641,6 +710,7 @@ struct ChatView: View {
     }
 
     private func handleConversationIdChange(_ conversationId: String?) {
+        inspection = nil
         updateRunStatusObservation()
         resetScrollStateForConversationChange()
 
@@ -661,7 +731,9 @@ struct ChatView: View {
         // Presenting the camera covers this chat without leaving its call.
         guard inlineVoiceCallManager.liveSession?.camera.coversCall != true else { return }
         isChatVisible = false
+        viewModel.runExperience.showing(false)
         conversationRuns.suspend()
+        guard inspection == nil else { return }
         // Hidden Run metadata stops even when same-chat inspection preserves the call owner.
         guard !ChatInspectionNavigation.preservesCall(liveDetails: showLiveDetails, subagentParent: selectedSubagentParent?.conversationId) else { return }
         if companion.prefs.tracksWork, !companionDismissed,
@@ -809,6 +881,27 @@ struct ChatView: View {
         .transition(.opacity)
     }
 
+    private func inspectAction(_ id: String?) -> (() -> Void)? {
+        guard inspectionScope != nil, let id, !id.isEmpty else { return nil }
+        return {
+            guard inspectionScope?.current == true else { return }
+            inspection = InspectRunSelection(id: id)
+        }
+    }
+
+    private func runRow(_ run: RunDTO) -> some View {
+        HStack(spacing: 8) {
+            RunStatusRow(run: run, context: runStatusContext)
+            if let action = inspectAction(run.id) {
+                Button("Inspect run", systemImage: "chart.bar.xaxis", action: action)
+                    .labelStyle(.iconOnly)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                    .accessibilityIdentifier("chat.run.inspect")
+            }
+        }
+    }
+
     private func messageList(proxy: ScrollViewProxy) -> some View {
         let messages = displayMessages
         let startIndex = historyWindow.startIndex(in: messages.map(\.id))
@@ -819,6 +912,7 @@ struct ChatView: View {
             }?.id
         }
         let visibleIds = Set(messages.dropFirst(startIndex).map(\.id))
+        let answers = answerHistory.index(messages.dropFirst(startIndex))
         let anchors = RunStatusAnchors(messages: viewModel.messages, runs: conversationRuns.runs) { message in
             visibleIds.contains(message.id) && ChatContentVisibility.isVisible(message,
                 intermediate: settingsManager.showIntermediateMessages, reasoning: settingsManager.showReasoningText,
@@ -848,7 +942,7 @@ struct ChatView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     if let work, workRowID == message.id { companionRow(work) }
                     if settingsManager.showRunStatusAndDuration, let run = anchors.rows[message.id], run.id != work?.id {
-                        RunStatusRow(run: run, context: runStatusContext)
+                        runRow(run)
                             .padding(.horizontal, 10)
                     }
                     if message.id == sourceMessageID {
@@ -856,8 +950,14 @@ struct ChatView: View {
                             .foregroundStyle(.tint)
                             .accessibilityIdentifier("identity.source." + message.id)
                     }
-                    chatRowView(for: message)
+                    chatRowView(for: message, run: anchors.rows[message.id], answers: answers[message.id], proxy: proxy)
                         .environment(\.companionShowsProgress, workRowID == message.id)
+                    if message.isUser, settingsManager.showRunStatusAndDuration, inspectionScope != nil {
+                        let trigger = message.backendMessageId ?? message.id
+                        ForEach(anchors.withoutReply[trigger] ?? []) { run in
+                            runRow(run).padding(.horizontal, 10)
+                        }
+                    }
                 }
                     .frame(maxWidth: .infinity)
                     // Keep row heights intrinsic when approval cards and Dynamic Type reflow.
@@ -873,7 +973,7 @@ struct ChatView: View {
             if let work, workRowID == nil { companionRow(work) }
             if settingsManager.showRunStatusAndDuration {
                 ForEach(anchors.unanchored.filter { $0.id != work?.id }) { run in
-                    RunStatusRow(run: run, context: runStatusContext)
+                    runRow(run)
                         .padding(.horizontal, 10)
                 }
             }
@@ -1108,7 +1208,7 @@ struct ChatView: View {
     }
 
     @ViewBuilder
-    private func chatRowView(for message: ChatMessage) -> some View {
+    private func chatRowView(for message: ChatMessage, run: RunDTO?, answers: MessageAnswers?, proxy: ScrollViewProxy) -> some View {
         let voiceName = settingsManager.selectedVoice
         let platform = settingsManager.selectedVoicePlatform
 
@@ -1155,10 +1255,26 @@ struct ChatView: View {
                     voiceHistory = VoiceHistorySelection(id: sessionId, conversationId: conversationId)
                 }
             },
+            inspectRun: message.isUser ? nil : inspectAction(message.runId ?? message.voice?.runId ?? run?.id),
+            runExperience: message.isUser || !message.isAssistantRole ? nil : viewModel.runExperience,
             voiceService: services.voiceService,
-            parentActivity: subagentActivityView(for: message)
+            parentActivity: subagentActivityView(for: message),
+            answers: answers,
+            answerContext: answers == nil ? nil : viewModel.currentChatId.map { conversation in
+                AnswerContext(conversation: conversation, client: services.messageService, services: AnswerServices(services),
+                    insertDraft: { text in
+                        guard liveComposerInput == nil, !isShowingInlineVoiceCall else { return false }
+                        return viewModel.insertAnswerDraft(text, in: conversation)
+                    },
+                    jump: { proxy.scrollTo($0, anchor: .top) })
+            }
         )
         .id(message.id)
+        .modifier(VisibleRunObservation(
+            experience: !message.isUser && message.isAssistantRole && !message.isPending
+                && viewModel.runExperience.isResult(run: message.runId ?? run?.id, messageID: message.backendMessageId ?? message.id)
+                ? viewModel.runExperience : nil,
+            run: message.runId ?? run?.id, stage: .finalRender))
     }
 
     private func subagentActivityView(for message: ChatMessage) -> AnyView? {
@@ -1386,6 +1502,15 @@ struct ChatView: View {
             || isPreparingInlineVoiceCall
     }
 
+    // A chat opened from Desk can be presented over a call that still owns the microphone.
+    private func canStartInlineCall() -> Bool {
+        guard inlineVoiceCallManager.anotherCallInProgress else { return true }
+        inlineVoiceCallError = "Return to your current call or end it before starting another."
+        inlineVoiceCallManager.connectionError = true
+        expandInlineVoiceCallPanel()
+        return false
+    }
+
     private func startInlineVoiceCall() async {
         if companion.call != nil {
             companion.expanded = true
@@ -1395,7 +1520,7 @@ struct ChatView: View {
         isInlineVoiceCallExpanded = false
         inlineVoiceCallError = nil
 
-        guard !inlineVoiceCallManager.isConnected, !isPreparingInlineVoiceCall else {
+        guard !inlineVoiceCallManager.isConnected, !isPreparingInlineVoiceCall, canStartInlineCall() else {
             return
         }
 
@@ -1409,7 +1534,7 @@ struct ChatView: View {
             try await inlineVoiceCallManager.loadModels(provider: settingsManager.realtimeProvider,
                 legacyModel: nil, voice: settingsManager.realtimeVoice,
                 preferredLiveModel: settingsManager.callModelPreference, preferredLiveVoice: settingsManager.preferredLiveVoice)
-            guard expected == inlineVoiceGeneration, !Task.isCancelled else { return }
+            guard expected == inlineVoiceGeneration, !Task.isCancelled, canStartInlineCall() else { return }
             guard inlineVoiceCallManager.model != nil else {
                 inlineVoiceCallManager.connectionError = true
                 inlineVoiceCallError = inlineVoiceCallManager.catalog.unavailableReason
@@ -1425,7 +1550,7 @@ struct ChatView: View {
                 }
             )
             guard expected == inlineVoiceGeneration, !Task.isCancelled,
-                  viewModel.currentChatId == conversationId else { return }
+                  viewModel.currentChatId == conversationId, canStartInlineCall() else { return }
             appSession.setActiveConversation(conversationId)
 
             viewModel.resetRealtimeSessionState()

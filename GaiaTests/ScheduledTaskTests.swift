@@ -403,3 +403,32 @@ private final class TasksOfflineProtocol: URLProtocol {
     override func startLoading() { Task { @MainActor in Self.receive?(self) } }
     override func stopLoading() {}
 }
+
+final class DeskMailTimeTests: XCTestCase {
+    func testCheckAndDueTimesRespectTheSavedZoneAcrossMidnight() throws {
+        let utc = "2030-03-10T23:15:00.000Z"
+        let instant = try XCTUnwrap(InsightClock.date(utc))
+        let tokyo = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+        let expected = DeskItem.localTimestamp(instant, zone: tokyo) + " · Asia/Tokyo"
+        XCTAssertEqual(DeskMailTime.timestamp(utc, in: "Asia/Tokyo"), expected)
+        XCTAssertEqual(DeskMailTime.timestamp("2030-03-10T23:15:00Z", in: "Asia/Tokyo"), expected)
+        XCTAssertNotEqual(DeskMailTime.timestamp(utc, in: "UTC"), expected)
+        XCTAssertTrue(DeskMailTime.timestamp(utc, in: "invalid").hasSuffix(" · UTC"))
+        XCTAssertEqual(DeskMailTime.timestamp("invalid", in: "Asia/Tokyo"), "Time unavailable")
+    }
+
+    func testFollowUpDeadlineDistinguishesRepeatedHour() {
+        let first = DeskMailTime.timestamp("2026-11-01T05:30:00Z", in: "America/New_York")
+        let second = DeskMailTime.timestamp("2026-11-01T06:30:00Z", in: "America/New_York")
+        XCTAssertNotEqual(first, second)
+        XCTAssertTrue(first.hasSuffix(" · America/New_York"))
+    }
+
+    func testBriefingUsesLocalWallTimeEvenWhenDeviceZoneDiffers() throws {
+        var clock = Date.FormatStyle(date: .omitted, time: .shortened)
+        clock.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+        let instant = try XCTUnwrap(InsightClock.date("2030-03-10T23:15:00Z"))
+        XCTAssertEqual(DeskMailTime.clock("08:15"), instant.formatted(clock))
+        XCTAssertEqual(DeskMailTime.clock("25:00"), "25:00")
+    }
+}

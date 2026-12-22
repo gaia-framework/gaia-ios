@@ -155,6 +155,16 @@ public extension GaiaOperation {
     /// Start or resume a private media upload
     static var beginMediaUpload: Self { Self(.POST, "/media/uploads", access: .bearerOrKey) }
 
+    /// Stop a scheduled Inbox briefing
+    static func cancelMailBriefing(id: String) throws -> Self {
+        Self(.DELETE, "/me/insights/mail-briefings/items/\(try segment(id))", access: .bearer)
+    }
+
+    /// Stop checking this mail thread
+    static func cancelMailFollowUp(id: String) throws -> Self {
+        Self(.DELETE, "/me/insights/mail-follow-ups/items/\(try segment(id))", access: .bearer)
+    }
+
     /// Request cancellation of an owned Run
     static func cancelRun(runId: String) throws -> Self {
         Self(.POST, "/runs/\(try segment(runId))/cancel", access: .bearerOrKey)
@@ -178,6 +188,11 @@ public extension GaiaOperation {
     /// Capture a still frame
     static func captureRealtimeMediaSnapshot(id: String) throws -> Self {
         Self(.POST, "/realtime-media/sessions/\(try segment(id))/snapshots", access: .bearerOrKey)
+    }
+
+    /// Compare a saved mailbox draft revision without fetching its body
+    static func checkDeskDraft(id: String) throws -> Self {
+        Self(.POST, "/integrations/desk/items/\(try segment(id))/check-draft", access: .bearer)
     }
 
     /// Claim on another signed-in device
@@ -328,6 +343,11 @@ public extension GaiaOperation {
         Self(.POST, "/workflows/\(try segment(id))/bindings", access: .bearerOrKey)
     }
 
+    /// Approve or cancel one exact reviewed revision
+    static func decideDesk(id: String) throws -> Self {
+        Self(.POST, "/integrations/desk/items/\(try segment(id))/decision", access: .bearer)
+    }
+
     /// Direct one optional companion reaction for an owned Run
     static func decideRunCompanion(runId: String) throws -> Self {
         Self(.POST, "/runs/\(try segment(runId))/companion/decisions", access: .bearerOrKey)
@@ -433,6 +453,11 @@ public extension GaiaOperation {
         Self(.POST, "/sessions/local-agent/\(try segment(sessionId))/disconnect", access: .bearerOrKey)
     }
 
+    /// Download a completed private document
+    static func downloadDeskDocument(id: String) throws -> Self {
+        Self(.GET, "/integrations/desk/items/\(try segment(id))/download", access: .bearer)
+    }
+
     /// Download an owned original document
     static func downloadKnowledgeDocument(id: String) throws -> Self {
         Self(.GET, "/embeddings/documents/\(try segment(id))/content", access: .bearerOrKey)
@@ -495,6 +520,9 @@ public extension GaiaOperation {
         Self(.POST, "/runs/\(try segment(runId))/budget/extend", access: .bearerOrKey)
     }
 
+    /// Watch one sent message for a reply
+    static var followMail: Self { Self(.POST, "/me/insights/mail-follow-ups", access: .bearer) }
+
     /// Forget an entry and its history
     static func forgetAssistantIdentityEntry(assistantId: String, id: String) throws -> Self {
         Self(.DELETE, "/assistants/\(try segment(assistantId))/identity/journal/\(try segment(id))", access: .bearerOrKey)
@@ -555,6 +583,11 @@ public extension GaiaOperation {
         Self(.GET, "/conversations/\(try segment(conversationId))", access: .bearerOrKey)
     }
 
+    /// Inspect one page of an owned conversation
+    static func getConversationInspection(conversationId: String) throws -> Self {
+        Self(.GET, "/runs/conversations/\(try segment(conversationId))/inspection", access: .bearerOrKey)
+    }
+
     /// Get conversation recall preferences
     static var getConversationRecallPreferences: Self { Self(.GET, "/conversations/recall/preferences", access: .bearerOrKey) }
 
@@ -568,6 +601,14 @@ public extension GaiaOperation {
 
     /// Check deployment limits
     static var getDelegationCapabilities: Self { Self(.GET, "/me/delegations/capabilities", access: .bearer) }
+
+    /// Refresh an owned desk item
+    static func getDeskItem(id: String) throws -> Self {
+        Self(.GET, "/integrations/desk/items/\(try segment(id))", access: .bearer)
+    }
+
+    /// Open the original message in the connected mailbox
+    static var getDeskMessageLink: Self { Self(.POST, "/integrations/desk/message-link", access: .bearer) }
 
     /// Read default for new chats
     static var getFreshChatDefault: Self { Self(.GET, "/memories/chat-default", access: .bearerOrKey) }
@@ -613,6 +654,11 @@ public extension GaiaOperation {
 
     /// Check worker and feature availability
     static var getInsightStatus: Self { Self(.GET, "/me/insights/status", access: .bearer) }
+
+    /// Read private selections for a saved interactive answer
+    static func getInteractiveState(conversationId: String, messageId: String, invocationId: String) throws -> Self {
+        Self(.GET, "/conversations/\(try segment(conversationId))/messages/\(try segment(messageId))/interactive-state/\(try segment(invocationId))", access: .bearerOrKey)
+    }
 
     /// Get an owned local-agent session
     static func getLocalAgentSession(sessionId: String) throws -> Self {
@@ -666,9 +712,22 @@ public extension GaiaOperation {
         Self(.GET, "/runs/\(try segment(runId))", access: .bearerOrKey)
     }
 
+    /// Export allowlisted evaluation evidence without content or identifiers
+    static func getRunEvaluationSample(runId: String) throws -> Self {
+        Self(.GET, "/runs/\(try segment(runId))/inspection/sample", access: .bearerOrKey)
+    }
+
     /// Read durable execution settings and recovery state
     static func getRunExecutionStatus(runId: String) throws -> Self {
         Self(.GET, "/runs/\(try segment(runId))/execution", access: .bearerOrKey)
+    }
+
+    /// Discover inspection availability and client sampling policy
+    static var getRunExperienceConfig: Self { Self(.GET, "/runs/experience/config", access: .bearerOrKey) }
+
+    /// Inspect retained execution metadata for an owned Run
+    static func getRunInspection(runId: String) throws -> Self {
+        Self(.GET, "/runs/\(try segment(runId))/inspection", access: .bearerOrKey)
     }
 
     /// Recover partial message and approval state
@@ -934,6 +993,9 @@ public extension GaiaOperation {
     /// Choose a personal appointment from selected calendars in the next seven days
     static var listDelegationAppointments: Self { Self(.GET, "/me/delegations/appointments", access: .bearer) }
 
+    /// List private reviews, recent outcomes and contacts
+    static var listDesk: Self { Self(.GET, "/integrations/desk", access: .bearer) }
+
     /// List action audit records
     static func listDeviceAudit(deviceId: String) throws -> Self {
         Self(.GET, "/connected-devices/\(try segment(deviceId))/audit", access: .bearerOrKey)
@@ -997,6 +1059,12 @@ public extension GaiaOperation {
 
     /// List the user’s local-agent sessions
     static var listLocalAgentSessions: Self { Self(.GET, "/sessions/local-agent", access: .bearerOrKey) }
+
+    /// List personal Inbox briefings
+    static var listMailBriefings: Self { Self(.GET, "/me/insights/mail-briefings", access: .bearer) }
+
+    /// List personal mail follow-ups
+    static var listMailFollowUps: Self { Self(.GET, "/me/insights/mail-follow-ups", access: .bearer) }
 
     /// List media
     static var listMedia: Self { Self(.GET, "/media", access: .bearerOrKey) }
@@ -1266,6 +1334,9 @@ public extension GaiaOperation {
         Self(.POST, "/watchers/\(try segment(id))/pause", access: .bearerOrKey)
     }
 
+    /// Prepare an exact screen review or compare selected sources
+    static var prepareDesk: Self { Self(.POST, "/integrations/desk/prepare", access: .bearer) }
+
     /// Preview forgetting this entry
     static func previewAssistantIdentityForget(assistantId: String, id: String) throws -> Self {
         Self(.GET, "/assistants/\(try segment(assistantId))/identity/journal/\(try segment(id))/impact", access: .bearerOrKey)
@@ -1300,9 +1371,19 @@ public extension GaiaOperation {
         Self(.POST, "/workflows/\(try segment(id))/versions", access: .bearerOrKey)
     }
 
+    /// Replace or reset private selections for a saved interactive answer
+    static func putInteractiveState(conversationId: String, messageId: String, invocationId: String) throws -> Self {
+        Self(.PUT, "/conversations/\(try segment(conversationId))/messages/\(try segment(messageId))/interactive-state/\(try segment(invocationId))", access: .bearerOrKey)
+    }
+
     /// Store a verified part
     static func putMediaUploadPart(uploadId: String, index: String) throws -> Self {
         Self(.PUT, "/media/uploads/\(try segment(uploadId))/parts/\(try segment(index))", access: .bearerOrKey)
+    }
+
+    /// Set or replace feedback on an owned terminal Run
+    static func rateRun(runId: String) throws -> Self {
+        Self(.POST, "/runs/\(try segment(runId))/feedback", access: .bearerOrKey)
     }
 
     /// Transcribe uploaded audio
@@ -1318,6 +1399,9 @@ public extension GaiaOperation {
     static func recordInsightFeedback(id: String) throws -> Self {
         Self(.POST, "/me/insights/\(try segment(id))/feedback", access: .bearer)
     }
+
+    /// Submit an opt-in batch of content-free client timings
+    static var recordRunExperience: Self { Self(.POST, "/runs/experience", access: .bearerOrKey) }
 
     /// Prioritize pending reflection
     static func reflectAssistantIdentity(assistantId: String) throws -> Self {
@@ -1426,6 +1510,12 @@ public extension GaiaOperation {
     static func rotateOwnedDeviceCredential(deviceId: String) throws -> Self {
         Self(.POST, "/connected-devices/\(try segment(deviceId))/credentials/rotate", access: .bearerOrKey)
     }
+
+    /// Schedule a daily unread Inbox count
+    static var scheduleMailBriefing: Self { Self(.POST, "/me/insights/mail-briefings", access: .bearer) }
+
+    /// Search a selected connected account
+    static var searchDesk: Self { Self(.POST, "/integrations/desk/search", access: .bearer) }
 
     /// Find similar owned embedding chunks
     static var searchEmbeddings: Self { Self(.POST, "/embeddings/search", access: .bearerOrKey) }

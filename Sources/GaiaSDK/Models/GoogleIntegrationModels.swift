@@ -5,7 +5,9 @@ public struct GoogleIntegrationCapability: Codable, Equatable, Identifiable, Sen
     public let name: String
     public let description: String
     public static let allowed: Set<String> = [
-        "gmail.read", "gmail.send", "drive.read", "calendar.read", "calendar.write",
+        "gmail.read", "gmail.send", "gmail.drafts", "gmail.organize",
+        "drive.read", "drive.create", "drive.write",
+        "calendar.read", "calendar.write", "contacts.read", "contacts.write",
     ]
 
     public init(id: String, name: String, description: String) {
@@ -15,31 +17,61 @@ public struct GoogleIntegrationCapability: Codable, Equatable, Identifiable, Sen
     }
 }
 
+// New permissions are separated on the wire so earlier account clients never see unknown enum values.
+private struct DeskPermissions: Codable, Equatable, Sendable {
+    let granted: [String]
+    let enabled: [String]
+    let missing: [String]
+    let isDefaultFor: [String]
+}
+
+private enum IntegrationAccountKeys: String, CodingKey {
+    case provider, providerAccountId, providerAccountUsername, email, displayName
+    case legacyGranted = "grantedCapabilities"
+    case legacyEnabled = "enabledCapabilities"
+    case legacyDefaults = "isDefaultFor"
+    case reconnectRequired, revocationPending, preferredCalendarId, tenantId, accountKind, deskPermissions
+}
+
+private func union(_ legacy: [String], _ additions: [String]?) -> [String] {
+    guard let additions else { return legacy }
+    var known = Set(legacy)
+    return legacy + additions.filter { known.insert($0).inserted }
+}
+
 public struct GoogleIntegrationAccount: Codable, Equatable, Identifiable, Sendable {
     public let provider: String
     public let providerAccountId: String
     public let providerAccountUsername: String
     public let email: String?
     public let displayName: String?
-    public let grantedCapabilities: [String]
-    public let enabledCapabilities: [String]
+    private typealias CodingKeys = IntegrationAccountKeys
+    private let deskPermissions: DeskPermissions?
+    private let legacyGranted: [String]
+    private let legacyEnabled: [String]
+    private let legacyDefaults: [String]
+
+    public var grantedCapabilities: [String] { union(legacyGranted, deskPermissions?.granted) }
+    public var enabledCapabilities: [String] { union(legacyEnabled, deskPermissions?.enabled) }
     public let reconnectRequired: Bool
     public let revocationPending: Bool?
-    public let isDefaultFor: [String]
+    public var isDefaultFor: [String] { union(legacyDefaults, deskPermissions?.isDefaultFor) }
     public var preferredCalendarId: String? = nil
     public var tenantId: String? = nil
     public var accountKind: String? = nil
 
     public var id: String { providerAccountId }
     public var label: String { email ?? providerAccountUsername }
-    public var missingCapabilities: [String] { enabledCapabilities.filter { !grantedCapabilities.contains($0) } }
+    public var missingCapabilities: [String] {
+        let granted = Set(grantedCapabilities)
+        return union(enabledCapabilities.filter { !granted.contains($0) }, deskPermissions?.missing)
+    }
     public func canDefault(for service: String) -> Bool {
         guard !reconnectRequired, revocationPending != true else { return false }
         let usable = Set(enabledCapabilities).intersection(grantedCapabilities)
-        return service == "gmail"
-            ? !usable.intersection(["gmail.read", "gmail.send"]).isEmpty
-            : service == "drive" && usable.contains("drive.read")
-                || service == "calendar" && !usable.intersection(["calendar.read", "calendar.write"]).isEmpty
+        guard ["gmail", "drive", "calendar", "contacts"].contains(service) else { return false }
+        return usable.intersection(GoogleIntegrationCapability.allowed)
+            .contains { $0.hasPrefix(service + ".") }
     }
 
     public init(
@@ -62,24 +94,42 @@ public struct GoogleIntegrationAccount: Codable, Equatable, Identifiable, Sendab
         self.providerAccountUsername = providerAccountUsername
         self.email = email
         self.displayName = displayName
-        self.grantedCapabilities = grantedCapabilities
-        self.enabledCapabilities = enabledCapabilities
+        deskPermissions = nil
+        legacyGranted = grantedCapabilities
+        legacyEnabled = enabledCapabilities
         self.reconnectRequired = reconnectRequired
         self.revocationPending = revocationPending
-        self.isDefaultFor = isDefaultFor
+        legacyDefaults = isDefaultFor
         self.preferredCalendarId = preferredCalendarId
         self.tenantId = tenantId
         self.accountKind = accountKind
     }
 }
 
+private enum AccountListKeys: String, CodingKey {
+    case accounts
+    case serviceDefaults = "defaults"
+}
+
+// Older responses supplied the contact default directly. Newer ones mark the selected account instead.
+private func accountDefaults(_ original: [String: String], contactIDs: [String]) -> [String: String] {
+    var result = original
+    if contactIDs.count == 1 { result["contacts"] = contactIDs[0] }
+    return result
+}
+
 public struct GoogleIntegrationAccountsResponse: Codable, Equatable, Sendable {
     public let accounts: [GoogleIntegrationAccount]
-    public let defaults: [String: String]
+    private typealias CodingKeys = AccountListKeys
+    private let serviceDefaults: [String: String]
+
+    public var defaults: [String: String] {
+        accountDefaults(serviceDefaults, contactIDs: accounts.filter { $0.isDefaultFor.contains("contacts") }.map(\.id))
+    }
 
     public init(accounts: [GoogleIntegrationAccount], defaults: [String: String]) {
         self.accounts = accounts
-        self.defaults = defaults
+        serviceDefaults = defaults
     }
 }
 
@@ -114,7 +164,9 @@ public struct MicrosoftIntegrationCapability: Codable, Equatable, Identifiable, 
     public let name: String
     public let description: String
     public static let allowed: Set<String> = [
-        "outlook.read", "outlook.send", "onedrive.read", "calendar.read", "calendar.write",
+        "outlook.read", "outlook.send", "outlook.drafts", "outlook.organize",
+        "onedrive.read", "onedrive.create", "onedrive.write",
+        "calendar.read", "calendar.write", "contacts.read", "contacts.write",
     ]
 
     public init(id: String, name: String, description: String) {
@@ -130,25 +182,33 @@ public struct MicrosoftIntegrationAccount: Codable, Equatable, Identifiable, Sen
     public let providerAccountUsername: String
     public let email: String?
     public let displayName: String?
-    public let grantedCapabilities: [String]
-    public let enabledCapabilities: [String]
+    private typealias CodingKeys = IntegrationAccountKeys
+    private let deskPermissions: DeskPermissions?
+    private let legacyGranted: [String]
+    private let legacyEnabled: [String]
+    private let legacyDefaults: [String]
+
+    public var grantedCapabilities: [String] { union(legacyGranted, deskPermissions?.granted) }
+    public var enabledCapabilities: [String] { union(legacyEnabled, deskPermissions?.enabled) }
     public let reconnectRequired: Bool
     public let revocationPending: Bool?
-    public let isDefaultFor: [String]
+    public var isDefaultFor: [String] { union(legacyDefaults, deskPermissions?.isDefaultFor) }
     public var preferredCalendarId: String? = nil
     public var tenantId: String? = nil
     public var accountKind: String? = nil
 
     public var id: String { providerAccountId }
     public var label: String { email ?? providerAccountUsername }
-    public var missingCapabilities: [String] { enabledCapabilities.filter { !grantedCapabilities.contains($0) } }
+    public var missingCapabilities: [String] {
+        let granted = Set(grantedCapabilities)
+        return union(enabledCapabilities.filter { !granted.contains($0) }, deskPermissions?.missing)
+    }
     public func canDefault(for service: String) -> Bool {
         guard !reconnectRequired, revocationPending != true else { return false }
         let usable = Set(enabledCapabilities).intersection(grantedCapabilities)
-        return service == "outlook"
-            ? !usable.intersection(["outlook.read", "outlook.send"]).isEmpty
-            : service == "onedrive" && usable.contains("onedrive.read")
-                || service == "calendar" && !usable.intersection(["calendar.read", "calendar.write"]).isEmpty
+        guard ["outlook", "onedrive", "calendar", "contacts"].contains(service) else { return false }
+        return usable.intersection(MicrosoftIntegrationCapability.allowed)
+            .contains { $0.hasPrefix(service + ".") }
     }
 
     public init(
@@ -171,11 +231,12 @@ public struct MicrosoftIntegrationAccount: Codable, Equatable, Identifiable, Sen
         self.providerAccountUsername = providerAccountUsername
         self.email = email
         self.displayName = displayName
-        self.grantedCapabilities = grantedCapabilities
-        self.enabledCapabilities = enabledCapabilities
+        deskPermissions = nil
+        legacyGranted = grantedCapabilities
+        legacyEnabled = enabledCapabilities
         self.reconnectRequired = reconnectRequired
         self.revocationPending = revocationPending
-        self.isDefaultFor = isDefaultFor
+        legacyDefaults = isDefaultFor
         self.preferredCalendarId = preferredCalendarId
         self.tenantId = tenantId
         self.accountKind = accountKind
@@ -184,11 +245,16 @@ public struct MicrosoftIntegrationAccount: Codable, Equatable, Identifiable, Sen
 
 public struct MicrosoftIntegrationAccountsResponse: Codable, Equatable, Sendable {
     public let accounts: [MicrosoftIntegrationAccount]
-    public let defaults: [String: String]
+    private typealias CodingKeys = AccountListKeys
+    private let serviceDefaults: [String: String]
+
+    public var defaults: [String: String] {
+        accountDefaults(serviceDefaults, contactIDs: accounts.filter { $0.isDefaultFor.contains("contacts") }.map(\.id))
+    }
 
     public init(accounts: [MicrosoftIntegrationAccount], defaults: [String: String]) {
         self.accounts = accounts
-        self.defaults = defaults
+        serviceDefaults = defaults
     }
 }
 

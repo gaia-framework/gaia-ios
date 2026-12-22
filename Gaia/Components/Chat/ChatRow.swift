@@ -228,10 +228,14 @@ struct ChatRow: View {
     var stopReadAloud: (() -> Void)? = nil
     var chooseReadAloudVoice: (() -> Void)? = nil
     var onVoiceHistory: ((String) -> Void)? = nil
+    var inspectRun: (() -> Void)? = nil
+    var runExperience: RunExperience? = nil
     var voiceService: VoiceService? = nil
     var collapseVoiceTaskResult = true
     var parentActivity: AnyView? = nil
     var highlightInstruction = false
+    var answers: MessageAnswers? = nil
+    var answerContext: AnswerContext? = nil
     
     let gridSpacing: CGFloat = 2
     let imagePadding: CGFloat = 1 // Padding between images
@@ -247,6 +251,7 @@ struct ChatRow: View {
         let id: String
         let item: MessageContentItem
         let index: Int
+        let answerOverflow: Bool
     }
 
     private var userBubbleColor: Color {
@@ -273,11 +278,16 @@ struct ChatRow: View {
     }
 
     private var renderableContentEntries: [RenderableContentEntry] {
-        Array(renderableContentItems.enumerated()).map { index, item in
-            RenderableContentEntry(
+        let overflow = (answers ?? MessageAnswers(message)).firstOverflow
+        var ordinal = 0
+        return renderableContentItems.enumerated().compactMap { index, item in
+            if item.isCompletedAnswer { ordinal += 1 }
+            if let overflow, item.isCompletedAnswer && ordinal > overflow { return nil }
+            return RenderableContentEntry(
                 id: stableContentKey(for: item, fallbackIndex: index),
                 item: item,
-                index: index
+                index: index,
+                answerOverflow: item.isCompletedAnswer && ordinal == overflow
             )
         }
     }
@@ -425,8 +435,15 @@ struct ChatRow: View {
                     Label("Task result", systemImage: "checklist").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 }
                 ForEach(renderableContentEntries) { entry in
-                    contentView(for: entry.item, index: entry.index)
+                    contentView(for: entry.item, index: entry.index, answerOverflow: entry.answerOverflow)
+                        .modifier(VisibleRunObservation(experience: runExperience, run: message.runId,
+                            stage: entry.item.type == "text" && !(entry.item.text?.isEmpty ?? true)
+                                ? .firstText : .firstActivity))
                         .frame(maxWidth: 680, alignment: .leading)
+                }
+
+                if !message.isUser {
+                    DeskReviewLinks(content: message.content)
                 }
 
                 ForEach(downloadReferences) { reference in
@@ -475,6 +492,8 @@ struct ChatRow: View {
                         onApprove: approveAction,
                         onReject: rejectAction
                     )
+                    .modifier(VisibleRunObservation(experience: runExperience, run: message.runId,
+                                                    stage: .approvalVisible, approval: pendingApproval.approvalRequestId))
                     .frame(maxWidth: 680, alignment: .leading)
                 } else if message.isPending && !companionShowsProgress && !message.isRunCancelled && !message.isRealtime && !hasVisibleMessageContent {
                     HStack(spacing: 8) {
@@ -497,14 +516,14 @@ struct ChatRow: View {
                     .padding(.bottom, 4)
             }
             let sourceCount = message.webSources?.viewableEntries.count ?? 0
-            if hasVisibleAssistantText || message.voiceSessionId != nil || sourceCount > 0 {
+            if hasVisibleAssistantText || message.voiceSessionId != nil || sourceCount > 0 || (inspectRun != nil && !message.isPending) {
                 ChatMessageActions(message: message, voice: voiceService, media: imageService,
                     playbackAllowed: audioPlaybackAllowed && !message.isPending && !message.isIncomplete,
                     readAloudIsPlaying: readAloudIsPlaying, readAloudIsPreparing: readAloudIsPreparing,
                     onReadAloud: { readAloudAction(message.message, voiceName, platform) },
                     onStopReadAloud: stopReadAloud,
                     onChooseReadAloudVoice: chooseReadAloudVoice,
-                    onVoiceHistory: onVoiceHistory,
+                    onVoiceHistory: onVoiceHistory, inspectRun: inspectRun,
                     sourceCount: sourceCount, onViewSources: sourceCount > 0 && !message.isPending ? { isShowingSources = true } : nil)
                     .padding(.leading, 10)
             }
@@ -512,7 +531,7 @@ struct ChatRow: View {
     }
 
     @ViewBuilder
-    private func contentView(for item: MessageContentItem, index: Int) -> some View {
+    private func contentView(for item: MessageContentItem, index: Int, answerOverflow: Bool) -> some View {
         switch item.type {
         case "intermediate_text":
             intermediateMessageView(text: item.text ?? "")
@@ -522,6 +541,8 @@ struct ChatRow: View {
                 key: item.contentItemId ?? "reasoning-\(index)",
                 labelSuffix: reasoningBlockCount > 1 ? " \(reasoningOrdinal(for: index))" : nil
             )
+        case "tool_invocation" where item.isCompletedAnswer && message.isAssistantRole && !message.isUser && !message.isVoiceMessage:
+            answerView(for: item, overflow: answerOverflow)
         case "tool_invocation":
             VStack(alignment: .leading, spacing: 8) {
                 if settingsManager.showToolInvocations || item.hasPendingToolApproval {
@@ -767,6 +788,33 @@ struct ChatRow: View {
         }
     }
 
+    @ViewBuilder
+    private func answerView(for item: MessageContentItem, overflow: Bool) -> some View {
+        let projection = answers ?? MessageAnswers(message)
+        let id = item.toolInvocationId ?? ""
+        if overflow {
+            Label("More interactive content was omitted. Ask for the remaining sections in another reply.",
+                  systemImage: "square.stack.3d.up").font(.footnote).foregroundStyle(.secondary)
+                .accessibilityIdentifier("answer.overflow")
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                if let entry = projection.entries[id] {
+                    AnswerSurface(entry: entry, context: answerContext)
+                        .id(answerContext?.authority)
+                        .id(entry.anchor)
+                } else if !projection.appended.contains(id) {
+                    Label("This interactive answer is unavailable.", systemImage: "exclamationmark.circle")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                if settingsManager.showToolInvocations {
+                    DisclosureGroup("Tool details") {
+                        ToolInvocationContentView(item: item, onApprovalDecision: realtimeToolApprovalDecisionAction)
+                    }.font(.footnote)
+                }
+            }
+        }
+    }
+
     private func stableContentKey(for item: MessageContentItem, fallbackIndex: Int) -> String {
         if let toolInvocationId = item.toolInvocationId, !toolInvocationId.isEmpty { return "tool-\(toolInvocationId)" }
         if item.type == "image", let mediaId = item.mediaId { return "image-\(mediaId)" }
@@ -979,10 +1027,17 @@ private struct ToolInvocationContentView: View {
         return item.displayResult
     }
 
-    private var invitationToolTitle: String? {
+    private var friendlyToolTitle: String? {
         switch item.functionName {
         case "microsoft_calendar_respond": "Outlook invitation response"
         case "google_calendar_respond": "Google Calendar invitation response"
+        case "prepare_desk_mail": "Prepare email"
+        case "prepare_desk_action", "prepare_desk_item": "Prepare Desk review"
+        case "find_desk_items": "Find Desk items"
+        case "list_mail_tracking": "Check mail schedules"
+        case "schedule_mail_briefing": "Schedule an inbox briefing"
+        case "track_mail_reply": "Track a reply"
+        case "cancel_mail_tracking": "Stop mail tracking"
         default: nil
         }
     }
@@ -1014,7 +1069,7 @@ private struct ToolInvocationContentView: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(statusColor)
 
-                ToolInvocationHeading(title: invitationToolTitle ?? item.functionName ?? item.toolId ?? "Tool", isExpanded: isExpanded) {
+                ToolInvocationHeading(title: friendlyToolTitle ?? item.functionName ?? item.toolId ?? "Tool", isExpanded: isExpanded) {
                     Text(statusLabel)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(statusColor)
@@ -1050,7 +1105,7 @@ private struct ToolInvocationContentView: View {
 
             if hasDetails && isExpanded {
                 VStack(alignment: .leading, spacing: 12) {
-                    if invitationToolTitle != nil, let name = item.functionName {
+                    if friendlyToolTitle != nil, let name = item.functionName {
                         LabeledContent("Tool") { Text(verbatim: name) }
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -1133,7 +1188,10 @@ private struct ToolInvocationContentView: View {
     }
 
     private func submitApprovalDecision(_ decision: RunApprovalDecisionInFlight, approvalRequestId: String) {
-        guard approvalDecisionInFlight == nil, let onApprovalDecision else {
+        guard approvalDecisionInFlight == nil, let onApprovalDecision,
+              item.hasPendingToolApproval, let approval = item.pendingApproval,
+              approval.approvalRequestId == approvalRequestId,
+              decision != .approving || approval.approvalPreviewError == nil else {
             return
         }
 

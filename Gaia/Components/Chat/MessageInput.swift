@@ -31,7 +31,28 @@ struct MessageInput: View {
     @State private var isShowingAssistantPicker = false
     @State private var isShowingImageToolSettings = false
     @State private var selectedAssistantDetails: Assistant?
-    @State private var composerText: String = ""
+    @State private var requestedAccount: String?
+
+    private var requestScope: String? {
+        guard !voiceOnly, voiceInput == nil, viewModel.supportsInteractiveAnswers,
+              let account = appSession.interactiveAccount,
+              settingsManager.answerMode(for: account) == .onRequest else { return nil }
+        return account
+    }
+
+    // Both editors share the same one-reply choice until the server accepts this draft.
+    private var interactiveRequest: Binding<Bool>? {
+        guard let scope = requestScope else { return nil }
+        return Binding(get: { requestedAccount == scope }, set: { enabled in
+            guard requestScope == scope else { return }
+            requestedAccount = enabled ? scope : nil
+        })
+    }
+
+    private var composerText: String {
+        get { viewModel.composerText }
+        nonmutating set { viewModel.composerText = newValue }
+    }
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var verticalSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -51,8 +72,9 @@ struct MessageInput: View {
         viewModel.currentChatId == nil
     }
     private var chooseAssistantInMenu: Bool {
-        shouldShowAssistantControls && viewModel.activeAssistant == nil && viewModel.attachmentCount > 0 &&
-            (typeSize.isAccessibilitySize || verticalSize == .compact)
+        shouldShowAssistantControls && viewModel.activeAssistant == nil &&
+            (typeSize.isAccessibilitySize || verticalSize == .compact) &&
+            (viewModel.attachmentCount > 0 || requestScope != nil)
     }
     private var isAwaitingApproval: Bool {
         voiceInput == nil && viewModel.pendingApproval != nil
@@ -67,18 +89,21 @@ struct MessageInput: View {
     }
 
     var body: some View {
-        if voiceOnly {
-            Label("Speak during this call. Typing returns when it ends.", systemImage: "waveform")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal)
-                .padding(.bottom, 8)
-        } else {
-            composer
-                .onChange(of: presentsSheet) { _, presented in
-                    if presented { onPresentSheet() }
-                }
+        Group {
+            if voiceOnly {
+                Label("Speak during this call. Typing returns when it ends.", systemImage: "waveform")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal)
+                    .padding(.bottom, 8)
+            } else {
+                composer
+                    .onChange(of: presentsSheet) { _, presented in
+                        if presented { onPresentSheet() }
+                    }
+            }
         }
+        .onChange(of: requestScope) { _, _ in requestedAccount = nil }
     }
 
     private var composer: some View {
@@ -125,7 +150,13 @@ struct MessageInput: View {
                 }
             }
             if let voiceInputError { Text(voiceInputError).font(.caption).foregroundStyle(.red) }
-            if shouldShowAssistantControls && !chooseAssistantInMenu {
+            if let request = interactiveRequest {
+                HStack(spacing: 8) {
+                    InteractiveReplyToggle(isOn: request, chat: viewModel)
+                    if shouldShowAssistantControls && !chooseAssistantInMenu { assistantAccessoryRow }
+                }
+                .padding(.leading, composerLeadingInset)
+            } else if shouldShowAssistantControls && !chooseAssistantInMenu {
                 assistantAccessoryRow
                     .padding(.leading, composerLeadingInset)
             }
@@ -158,7 +189,7 @@ struct MessageInput: View {
                 draftAfterCollapse = nil
             }) {
                 ExpandedComposerSheet(
-                    text: $composerText,
+                    text: $viewModel.composerText,
                     selectedImages: $viewModel.selectedImages,
                     isShowingPhotoPicker: $isShowingPhotoPicker,
                     isShowingCamera: $isShowingCamera,
@@ -167,6 +198,7 @@ struct MessageInput: View {
                     canSendMessage: canSendMessage && !isAwaitingApproval && !voiceInputPending,
                     onSend: handlePrimaryAction,
                     onCancelRun: viewModel.cancelActiveRun,
+                    interactiveRequest: interactiveRequest,
                     onDraftText: allowsTextDraft ? openTextDraft : nil,
                     computerName: viewModel.computerName,
                     computerIssue: voiceInput == nil ? viewModel.computerSelectionIssue : nil,
@@ -239,7 +271,7 @@ struct MessageInput: View {
                 HStack(spacing: 8) {
                     Image(systemName: "person.crop.circle.badge.plus")
                         .font(.system(size: 13, weight: .semibold))
-                    Text("Choose Assistant")
+                    Text(requestScope == nil ? "Choose Assistant" : "Assistant")
                         .font(.caption.weight(.semibold))
                     Spacer()
                     Image(systemName: "chevron.up.chevron.down")
@@ -255,6 +287,7 @@ struct MessageInput: View {
                 )
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Choose Assistant")
         }
     }
 
@@ -335,7 +368,7 @@ struct MessageInput: View {
                         .padding(.bottom, 12)
                         .frame(minHeight: 44, alignment: .topLeading)
                     } else {
-                        TextField("Ask GAIA", text: $composerText, axis: .vertical)
+                        TextField("Ask GAIA", text: $viewModel.composerText, axis: .vertical)
                             .accessibilityIdentifier("chat.composer")
                             .focused($isComposerFocused)
                             .lineLimit(1...((typeSize.isAccessibilitySize || verticalSize == .compact) ? 2 : 5))
@@ -744,7 +777,14 @@ struct MessageInput: View {
             instructions: instructions,
             settings: settingsManager,
             companionConsent: services.voiceService.companion.chatConsent(reduceMotion: reduceMotion),
+            answerScope: {
+                guard !voiceOnly, voiceInput == nil, let scope = appSession.interactiveAccount,
+                      scope == AppConfig.answerScope else { return nil }
+                return scope
+            },
+            requestedAccount: requestedAccount,
             onConsumeDraft: {
+                requestedAccount = nil
                 if composerText == submittedText { composerText = "" }
             },
             onLocalUserActivity: { activity in
@@ -755,6 +795,36 @@ struct MessageInput: View {
     }
 }
 
+struct InteractiveReplyToggle: View {
+    @Binding var isOn: Bool
+    @ObservedObject var chat: ChatViewModel
+
+    var body: some View {
+        Toggle(isOn: $isOn) {
+            ViewThatFits(in: .horizontal) {
+                Label("Interactive", systemImage: isOn ? "checkmark.circle.fill" : "square.stack.3d.up")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 12)
+                    .fixedSize()
+                Image(systemName: isOn ? "square.stack.3d.up.fill" : "square.stack.3d.up")
+                    .font(.body)
+            }
+            .frame(minWidth: 44, minHeight: 36)
+            .foregroundStyle(isOn ? Color.accentColor : Color.primary)
+            .background(isOn ? Color.accentColor.opacity(0.15) : Color(uiColor: .secondarySystemFill), in: Capsule())
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .toggleStyle(.button)
+        .buttonStyle(.plain)
+        .accessibilityLabel("Interactive")
+        .accessibilityValue(isOn ? "On" : "Off")
+        .accessibilityHint("Allow charts and controls for the next reply only.")
+        .accessibilityIdentifier("chat.composer.interactive")
+        .disabled(chat.isStartingRun || chat.activeRunId != nil || chat.pendingApproval != nil ||
+                  chat.isRecoveringRun || chat.isChangingChatModel || !chat.delegationPolicyReady)
+    }
+}
 
 struct VoicePaintedSelectionNotice: View {
     let chat: ChatViewModel

@@ -83,6 +83,7 @@ enum ChatContentVisibility {
             && !message.isPending && !message.isIncomplete && !message.isRunCancelled
             && message.pendingApproval == nil
             && !message.content.contains(where: \.hasPendingToolApproval)
+            && !message.content.contains { DeskReceipt($0) != nil }
             // Explicit parent updates stay inline, in their original order with the answer.
             && !message.content.contains { $0.type == "intermediate_text"
                 && $0.contentItemId?.hasPrefix("subagent_update_") == true && hasText($0) }
@@ -95,9 +96,9 @@ enum ChatContentVisibility {
             case "reasoning_text": return reasoning && hasText(item)
             case "tool_invocation":
                 return item.functionName != "submit_tool_approval_decision"
-                    && (tools || (message.isPending && generationProgress(item) != nil) || !ImageResultProjection.images(item).isEmpty
+                    && (tools || (!message.isUser && message.isAssistantRole && item.isCompletedAnswer) || (message.isPending && generationProgress(item) != nil) || !ImageResultProjection.images(item).isEmpty
                         || !VideoResultProjection.videos(item).isEmpty || (audio && !MusicResultProjection.tracks(item).isEmpty)
-                        || item.hasPendingToolApproval)
+                        || item.hasPendingToolApproval || (!message.isUser && DeskReceipt(item) != nil))
             case "image": return SavedImageReference(item) != nil
             case "video": return item.mediaId != nil || item.fileName != nil
             case "audio": return (audio && item.mediaId?.isEmpty == false) || (message.isUser && item.fileName != nil)
@@ -122,6 +123,7 @@ enum ChatContentVisibility {
 struct RunStatusAnchors {
     let rows: [String: RunDTO]
     let unanchored: [RunDTO]
+    let withoutReply: [String: [RunDTO]]
 
     init(messages: [ChatMessage], runs: [RunDTO], visible: (ChatMessage) -> Bool) {
         let byRun = Dictionary(runs.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
@@ -138,6 +140,13 @@ struct RunStatusAnchors {
             guard let run = run(for: message), !voiceRuns.contains(run.id), anchored.insert(run.id).inserted else { continue }
             rows[message.id] = run
         }
+        var missing: [String: [RunDTO]] = [:]
+        for run in runs where run.status == .cancelled || run.status == .failed {
+            guard let trigger = run.triggerMessageId,
+                  !anchored.contains(run.id), !voiceRuns.contains(run.id) else { continue }
+            missing[trigger, default: []].append(run)
+        }
+        self.withoutReply = missing
         self.rows = rows
         self.unanchored = runs.filter { $0.isActive && !anchored.contains($0.id) && !voiceRuns.contains($0.id) }
     }

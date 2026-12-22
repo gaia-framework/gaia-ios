@@ -152,6 +152,16 @@ struct ActivityView: View {
 
     @ToolbarContentBuilder
     private var activityToolbar: some ToolbarContent {
+        if let service = services.deskIntegration {
+            ToolbarItem(placement: .primaryAction) {
+                NavigationLink {
+                    DeskView(client: service)
+                } label: {
+                    Label("Desk reviews", systemImage: "tray.full")
+                }
+                .accessibilityIdentifier("desk.activity")
+            }
+        }
         if let access = model.capabilities, model.current, phase == .active {
             if model.changingPolicy {
                 ToolbarItem(placement: .primaryAction) {

@@ -164,14 +164,7 @@ struct ChatView: View {
             }
             .environment(\.openDeskReview, { id in deskSelection = DeskSelection(id: id) })
             .environment(\.mailTrackingService, services.integrationService)
-            .sheet(item: $deskSelection, onDismiss: {
-                // A chat opened inside Desk can temporarily own presence without
-                // the presenting chat ever receiving another onAppear.
-                if isChatVisible, appSession.activeConversationId == nil, let id = viewModel.currentChatId,
-                   appSession.services?.integrationService === services.integrationService {
-                    appSession.setActiveConversation(id)
-                }
-            }) { selection in
+            .sheet(item: $deskSelection, onDismiss: restoreChatPresence) { selection in
                 DeskSheet(service: services.integrationService, selection: selection)
             }
             .navigationBarItems(trailing: chatToolbarButtons)
@@ -247,7 +240,7 @@ struct ChatView: View {
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
             }
-            .sheet(isPresented: $showLiveDetails) {
+            .sheet(isPresented: $showLiveDetails, onDismiss: restoreChatPresence) {
                 if let session = inlineVoiceCallManager.liveSession {
                     NavigationStack {
                         LiveCallDetails(session: session, services: services, initialPage: showActivity ? .activity : .conversation)
@@ -649,6 +642,13 @@ struct ChatView: View {
                     dismissKeyboard()
                 }
             }
+    }
+
+    // A chat launched through Desk, including from inline call details, can take
+    // over presence without the presenting chat receiving another onAppear.
+    private func restoreChatPresence() {
+        guard isChatVisible, appSession.services?.integrationService === services.integrationService else { return }
+        appSession.restoreActiveConversationIfVacant(viewModel.currentChatId)
     }
 
     private func handleChatAppear() {

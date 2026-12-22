@@ -182,6 +182,11 @@ final class AppSessionStore: ObservableObject {
         publishConversationPresence()
     }
 
+    func restoreActiveConversationIfVacant(_ conversationId: String?) {
+        guard activeConversationId == nil, let conversationId else { return }
+        setActiveConversation(conversationId)
+    }
+
     func setPresentedVoiceConversation(_ conversationId: String?, owner: UUID) {
         if let conversationId {
             presentedVoiceConversation = (conversationId, owner)

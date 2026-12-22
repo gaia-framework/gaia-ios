@@ -396,6 +396,28 @@ final class LibraryLayerCanvasTests: XCTestCase {
 
 final class VoiceConversationPresenceTests: XCTestCase {
     @MainActor
+    func testDismissedDeskChatRestoresItsPresenterWithoutReplacingAnotherChatOrCall() {
+        let session = AppSessionStore()
+        let defaults = UserDefaults.standard
+        let key = PushNotificationManager.activeConversationIdDefaultsKey
+        let previous = defaults.string(forKey: key)
+        defer { defaults.set(previous, forKey: key) }
+
+        session.setActiveConversation("desk-chat")
+        session.restoreActiveConversationIfVacant("presenter")
+        XCTAssertEqual(session.activeConversationId, "desk-chat")
+
+        let call = UUID()
+        session.setPresentedVoiceConversation("call", owner: call)
+        session.setActiveConversation(nil)
+        session.restoreActiveConversationIfVacant("presenter")
+        XCTAssertEqual(session.activeConversationId, "presenter")
+        XCTAssertEqual(defaults.string(forKey: key), "call")
+        session.setPresentedVoiceConversation(nil, owner: call)
+        XCTAssertEqual(defaults.string(forKey: key), "presenter")
+    }
+
+    @MainActor
     func testStandaloneCallTakesPrecedenceOverChatUntilItEnds() {
         let session = AppSessionStore()
         let defaults = UserDefaults.standard

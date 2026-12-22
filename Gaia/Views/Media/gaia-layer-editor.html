@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-Fnl9HLspPATUXmzmG5lZd9QqY5Wi1+ahk4IsqVQjP9c='; style-src 'sha256-PL+7oDA79gKF33Ru5VEfE6/zg2qO9Hr+Hp34rWpr/mI='; img-src blob: data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-D8xn4PMLQT73G/F1uRzN04lHsMG2CgSvUiBCaTCO5is='; style-src 'sha256-PL+7oDA79gKF33Ru5VEfE6/zg2qO9Hr+Hp34rWpr/mI='; img-src blob: data:; base-uri 'none'; form-action 'none'">
 <title>Layer canvas</title>
 <style>
 html, body, #stage { margin: 0; width: 100%; height: 100%; overflow: hidden; }
@@ -805,7 +805,11 @@ surface.onpointerdown = async event => {
     const hit = scene.bitmaps
       ? await pickBitmap(scene.bitmaps, x * scene.width, y * scene.height, controller.signal)
       : await pickLayer(scene, edits, x, y, controller.signal, true);
-    if (gesture !== current || hit === undefined) return;
+    if (gesture !== current) return;
+    if (hit === undefined) {
+      gesture = undefined;
+      return;
+    }
     if (!linking) select(hit);
     const initial = edits;
     current.update = () => {
@@ -842,11 +846,13 @@ surface.onpointerdown = async event => {
     };
     current.update();
   } catch {
+    if (gesture === current) gesture = undefined;
     if (!controller.signal.aborted) say('Use the layer list to select this object.');
   }
 };
 surface.onpointermove = surface.onpointerup = event => {
-  if (!gesture || gesture.pointer !== event.pointerId) return;
+  // A Pencil or mouse may already be hovering while the async hit test finishes.
+  if (!gesture || gesture.released || gesture.pointer !== event.pointerId) return;
   // movementX/Y can be zero for a captured touch, so measure from its original point.
   const current = gesture;
   current.dx = event.clientX - current.origin.x;
@@ -864,7 +870,11 @@ document.addEventListener('pointerdown', event => {
 document.addEventListener('focusin', event => {
   if (event.target !== surface) notify({type:'canvasFocus', active:false});
 });
-surface.onpointercancel = () => { cancelGesture(); showImage(edits); };
+surface.onpointercancel = event => {
+  if (!gesture || gesture.released || gesture.pointer !== event.pointerId) return;
+  cancelGesture();
+  showImage(edits);
+};
 
 async function exportPNG() {
   const url = URL.createObjectURL(new Blob([renderScene(scene,edits)], {type:'image/svg+xml'}));

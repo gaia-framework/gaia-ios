@@ -468,6 +468,25 @@ final class LibraryLayerCanvasTests: XCTestCase {
             if (gaiaLayers.exportSVG().includes('data-bounds')) return false;
             const offsets = () => layers.map(image => image.style.transform).join('|');
             const before = offsets();
+            // Let the real async bitmap hit test resolve after the pointer has
+            // already moved away. Synthetic pointers have no system capture.
+            const picture = document.getElementById('picture');
+            surface.setPointerCapture = () => {};
+            picture.getBoundingClientRect = () => new DOMRect(0, 0, 100, 100);
+            try {
+                const point = {pointerId:9, clientX:20, clientY:20, isPrimary:true, button:0};
+                const picking = surface.onpointerdown(point);
+                surface.onpointerup({...point, type:'pointerup', clientX:25});
+                surface.onpointermove({...point, type:'pointermove', clientX:85});
+                await picking;
+                const final = gaiaLayers.snapshot().edits;
+                if (final[3].x !== 5 || final[5].x !== 5) return false;
+                gaiaLayers.command('undo');
+                if (before !== offsets()) return false;
+            } finally {
+                delete picture.getBoundingClientRect;
+                delete surface.setPointerCapture;
+            }
             gaiaLayers.nudge(5,0);
             if (!layers.every(image => image.isConnected && image.style.transform.includes('7%'))) return false;
             gaiaLayers.command('undo');

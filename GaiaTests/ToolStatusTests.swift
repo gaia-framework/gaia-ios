@@ -346,16 +346,16 @@ final class ToolStatusMergeTests: XCTestCase {
     func testEveryNativeImageModelOmitsToolsEvenWhenEditingIsEnabled() {
         for id in ["google/gemini-3.1-flash-lite-image", "google/gemini-3.1-flash-image", "google/gemini-3-pro-image"] {
             let model = Model(id: id, name: id, provider: "google", supportsTools: false, supportsConversationalImageEditing: true)
-            XCTAssertEqual(NativeImageToolPolicy.functions(["generate_image", "edit_image", "weather"], model: model,
+            XCTAssertEqual(NativeImageToolPolicy.functions(["generate_image", "edit_image", "layerize_image", "weather"], model: model,
                                                          editingEnabled: true, discoveryFailed: false), [])
         }
     }
 
     func testImageToolPolicyRespectsAssistantOwnershipAndFailsClosedWithoutLosingOtherTools() {
         let model = Model(id: "chat", name: "Chat", provider: "test", supportsTools: true)
-        let tools = ["generate_image", "edit_image", "weather", "edit_image"]
+        let tools = ["generate_image", "edit_image", "layerize_image", "weather", "edit_image", "layerize_image"]
         XCTAssertEqual(NativeImageToolPolicy.functions(tools, model: model, editingEnabled: true, discoveryFailed: false),
-                       ["generate_image", "edit_image", "weather"])
+                       ["generate_image", "edit_image", "layerize_image", "weather"])
         for failed in [false, true] {
             XCTAssertEqual(NativeImageToolPolicy.functions(tools, model: model, editingEnabled: !failed, discoveryFailed: failed,
                                                          assistantBound: true), [])

@@ -73,6 +73,7 @@ enum ChatContentVisibility {
         switch item.functionName {
         case "generate_image": return "Generating image…"
         case "edit_image": return "Editing image…"
+        case "layerize_image": return "Preparing editable layers…"
         case "generate_video": return "Generating video…"
         case "generate_music": return "Generating music…"
         default: return nil

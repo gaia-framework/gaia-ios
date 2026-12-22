@@ -260,6 +260,7 @@
 		6DE100042F50000100000002 /* MusicPlaybackControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6DE200042F50000100000002 /* MusicPlaybackControls.swift */; };
 		6DD100042F50000100000002 /* MusicGenerationComposer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6DD200042F50000100000002 /* MusicGenerationComposer.swift */; };
 		6CF100042F50000100000003 /* NativeLayerEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CF200042F50000100000003 /* NativeLayerEditor.swift */; };
+		6CF100042F50000100000023 /* LayerInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CF200042F50000100000023 /* LayerInspector.swift */; };
 		ED7100042F50000100000001 /* VideoReferencePlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED7200042F50000100000001 /* VideoReferencePlan.swift */; };
 		ED7100042F50000100000000 /* SavedImageViewer.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED7200042F50000100000000 /* SavedImageViewer.swift */; };
 		5BE000012F70000100000001 /* RealtimeTranslationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BE000022F70000100000002 /* RealtimeTranslationManager.swift */; };
@@ -592,6 +593,7 @@
 		6DE200042F50000100000002 /* MusicPlaybackControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicPlaybackControls.swift; sourceTree = "<group>"; };
 		6DD200042F50000100000002 /* MusicGenerationComposer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicGenerationComposer.swift; sourceTree = "<group>"; };
 		6CF200042F50000100000003 /* NativeLayerEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeLayerEditor.swift; sourceTree = "<group>"; };
+		6CF200042F50000100000023 /* LayerInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayerInspector.swift; sourceTree = "<group>"; };
 		ED7200042F50000100000001 /* VideoReferencePlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoReferencePlan.swift; sourceTree = "<group>"; };
 		ED7200042F50000100000000 /* SavedImageViewer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedImageViewer.swift; sourceTree = "<group>"; };
 		6CF200042F50000100000004 /* gaia-layer-editor.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = gaia-layer-editor.html; sourceTree = "<group>"; };
@@ -985,6 +987,7 @@
 				6DE200042F50000100000002 /* MusicPlaybackControls.swift */,
 				6DD200042F50000100000002 /* MusicGenerationComposer.swift */,
 				6CF200042F50000100000003 /* NativeLayerEditor.swift */,
+				6CF200042F50000100000023 /* LayerInspector.swift */,
 				ED7200042F50000100000001 /* VideoReferencePlan.swift */,
 				ED7200042F50000100000000 /* SavedImageViewer.swift */,
 				6CF200042F50000100000004 /* gaia-layer-editor.html */,
@@ -1709,6 +1712,7 @@
 				6DE100042F50000100000002 /* MusicPlaybackControls.swift in Sources */,
 				6DD100042F50000100000002 /* MusicGenerationComposer.swift in Sources */,
 				6CF100042F50000100000003 /* NativeLayerEditor.swift in Sources */,
+				6CF100042F50000100000023 /* LayerInspector.swift in Sources */,
 				ED7100042F50000100000001 /* VideoReferencePlan.swift in Sources */,
 				ED7100042F50000100000000 /* SavedImageViewer.swift in Sources */,
 				5BD100032F50000100000003 /* MediaLibraryViewModel.swift in Sources */,

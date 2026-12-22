@@ -75,6 +75,8 @@ final class LibraryLayerCanvasTests: XCTestCase {
         var item = MessageContentItem(type: "tool_invocation", text: nil, url: nil,
                                       functionName: "generate_image", status: "running")
         XCTAssertEqual(ChatContentVisibility.generationProgress(item), "Generating image…")
+        item.functionName = "layerize_image"
+        XCTAssertEqual(ChatContentVisibility.generationProgress(item), "Preparing editable layers…")
         item.functionName = "generate_video"
         XCTAssertEqual(ChatContentVisibility.generationProgress(item), "Generating video…")
         item.functionName = "generate_music"
@@ -128,9 +130,49 @@ final class LibraryLayerCanvasTests: XCTestCase {
         XCTAssertEqual(restored.phase, .editing)
     }
 
+    func testLayerChoicesRespectSourceModelMimeAndCatalogCapabilities() throws {
+        let catalog = #"""
+        [
+            {"id":"other","displayName":"Other","provider":"ideogram","capabilities":{"supportsLayerEditor":true}},
+            {"id":"text","displayName":"Text only","provider":"ideogram","capabilities":{"layerization":"text"}},
+            {"id":"design","displayName":"Design","provider":"ideogram","capabilities":{"layerization":"design"}},
+            {"id":"native","displayName":"Nano Banana 3","provider":"google","capabilities":{"supportsLayerEditor":true}},
+            {"id":"unknown","displayName":"Future","provider":"ideogram","capabilities":{"layerization":"other"}}
+        ]
+        """#
+        let models = try JSONDecoder().decode([GenerationModel].self, from: Data(catalog.utf8))
+        let image = #"{"id":"image","type":"image","mimeType":"image/webp","origin":"uploaded","createdAt":"2026-12-01T12:00:00Z"}"#
+        let upload = try JSONDecoder().decode(MediaItem.self, from: Data(image.utf8))
+        let choices = LayerChoice.available(for: upload, models: models)
+        XCTAssertEqual(choices.map(\.kind), [.design, .text])
+        XCTAssertEqual(choices.first?.request(prompt: "Boat", editableText: false),
+                       .design(model: "design", prompt: "Boat", editableText: false))
+        XCTAssertEqual(choices.last?.request(prompt: "Boat", editableText: false), .text(model: "text"))
+
+        var reference = SavedImageReference(mediaId: "image", mimeType: "image/jpeg")
+        reference.generationModel = "native"
+        let generated = LayerChoice.available(for: reference, models: models)
+        XCTAssertEqual(generated.map(\.kind), [.original, .design, .text])
+        XCTAssertEqual(generated.first?.request(prompt: "Boat", editableText: true), .original)
+        reference.generationModel = "other"
+        XCTAssertEqual(LayerChoice.available(for: reference, models: models).map(\.kind), [.design, .text])
+        XCTAssertEqual(LayerChoice.available(for: reference, models: [models[0]]).map(\.kind), [.original])
+        reference.generationModel = nil
+        reference.mimeType = "image/gif"
+        XCTAssertTrue(LayerChoice.available(for: reference, models: models).isEmpty)
+        reference.mimeType = "image/svg+xml"
+        XCTAssertTrue(LayerChoice.available(for: reference, models: models).isEmpty)
+        XCTAssertTrue(LayerChoice.available(for: upload, models: []).isEmpty)
+    }
+
     func testLayerDraftLocationSeparatesServerAccountAndMedia() throws {
         let base = ["https://one.example/api", "account", "image"]
         let url = try LayerDraft.location(base)
+        let prepared = try LayerDraft.location(base, documentId: "one")
+        XCTAssertNotEqual(prepared, url)
+        XCTAssertNotEqual(prepared, try LayerDraft.location(base, documentId: "two"))
+        XCTAssertEqual(prepared, try LayerDraft.location(base, documentId: "one"))
+        XCTAssertThrowsError(try LayerDraft.location(base, documentId: " "))
         XCTAssertThrowsError(try LayerDraft.location(["https://one.example/api", " ", "image"]))
         for index in base.indices {
             var other = base
@@ -173,6 +215,17 @@ final class LibraryLayerCanvasTests: XCTestCase {
         withExtendedLifetime(otherLease) {}
     }
 
+    func testClosingRetainedEditorImmediatelyReleasesOnlyItsOwnLease() async throws {
+        let registry = LayerEditorRegistry()
+        let file = try LayerDraft.location(["server", "account", "reopen"])
+        let first = try XCTUnwrap(registry.acquire(file, in: UUID()))
+        first.close()
+        let reopened = try XCTUnwrap(registry.acquire(file, in: UUID()))
+        first.close()
+        XCTAssertNil(registry.acquire(file, in: UUID()))
+        withExtendedLifetime(reopened) {}
+    }
+
     func testUnreadableLayerDraftDoesNotOfferPaidReplacement() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
@@ -201,23 +254,64 @@ final class LibraryLayerCanvasTests: XCTestCase {
         await fulfillment(of: [rejected], timeout: 30)
     }
 
-    func testFocusedLayerInputProtectsCloseAndSnapshotPreservesInheritedPaint() async throws {
+    func testInspectorAcceptsOnlyValidColorAndPositionEdits() throws {
+        XCTAssertEqual(LayerInspector.hexColor("#ab010c"), "#AB010C")
+        XCTAssertEqual(LayerInspector.hexColor("0088FF"), "#0088FF")
+        XCTAssertNil(LayerInspector.hexColor("#aabbccff"))
+        XCTAssertNil(LayerInspector.hexColor("#000"))
+        XCTAssertNil(LayerInspector.hexColor("url(#bad)"))
+
+        let update: [String: Any] = [
+            "dirty": false, "canUndo": false,
+            "fields": ["id": 1, "x": 0, "y": 1.2, "canMove": true, "linking": false,
+                       "companions": ["Sun"], "color": "#123456", "text": "Boat"]
+        ]
+        let inspector = LayerInspector()
+        let web = WKWebView()
+        try inspector.receive(update, from: web)
+        XCTAssertEqual(inspector.fields?.companions, ["Sun"])
+        XCTAssertEqual(inspector.selectedLabel, "Boat")
+        XCTAssertNil(inspector.problem)
+        inspector.x = "nan"
+        XCTAssertNotNil(inspector.problem)
+        inspector.x = "-4,5"
+        XCTAssertNil(inspector.problem)
+        inspector.hex = "#ABC"
+        XCTAssertNotNil(inspector.problem)
+        inspector.hex = "345678"
+        inspector.text = String(repeating: "a", count: 4001)
+        XCTAssertNotNil(inspector.problem)
+        inspector.text = "Harbor"
+        try inspector.receive(["dirty": true, "canUndo": true], from: web)
+        XCTAssertEqual(inspector.text, "Harbor")
+        XCTAssertEqual(inspector.x, "-4,5")
+        XCTAssertTrue(inspector.canUndo)
+        XCTAssertTrue(inspector.dirty)
+        XCTAssertNil(inspector.problem)
+    }
+
+    func testNativeInspectorProtectsCloseAndSnapshotPreservesInheritedPaint() async throws {
         let svg = """
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="9999" fill="none"
              style="stroke:#004488;stroke-width:3" onload="unexpected()">
-          <text x="4" y="40">Draft</text>
+          <rect width="100" height="100" fill="#fafafa"/>
+          <text x="4" y="40" textLength="80" lengthAdjust="spacingAndGlyphs">Draft</text>
           <path d="M5 5L95 95"/>
         </svg>
         """
         let opened = expectation(description: "Restored existing draft")
-        let pending = expectation(description: "Close is protected before the input loses focus")
+        let ready = expectation(description: "Native inspector received the editable title")
+        let inspector = LayerInspector()
         var browser: WKWebView?
-        let view = LayerCanvas(draft: try LayerDraft(svg: svg, edits: [:]), saveOnOpen: false, onMessage: { message, web in
+        let draft = try LayerDraft(svg: svg, edits: ["1": ["x": 3.45678]])
+        let view = LayerCanvas(draft: draft, saveOnOpen: false, onMessage: { message, web in
             if message["type"] as? String == "opened" {
                 browser = web
                 opened.fulfill()
-            } else if message["type"] as? String == "dirty", message["dirty"] as? Bool == true {
-                pending.fulfill()
+            } else if message["type"] as? String == "inspector" {
+                do { try inspector.receive(message, from: web) }
+                catch { XCTFail("Unexpected inspector state") }
+                if !inspector.dirty { ready.fulfill() }
             }
         }, onError: { XCTFail($0) })
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -226,19 +320,32 @@ final class LibraryLayerCanvasTests: XCTestCase {
         window.rootViewController = UIHostingController(rootView: view)
         window.makeKeyAndVisible()
         defer { window.isHidden = true; previous?.makeKey() }
-        await fulfillment(of: [opened], timeout: 30)
+        await fulfillment(of: [opened, ready], timeout: 30)
         let web = try XCTUnwrap(browser)
+        XCTAssertEqual(inspector.text, "Draft")
+        XCTAssertEqual(inspector.x, "3.46")
+        XCTAssertNil(inspector.problem)
+        inspector.editText("Work in progress")
         let result = try await web.callAsyncJavaScript("""
-            const field = document.getElementById('textValue');
-            field.focus();
-            field.value = 'Work in progress';
-            field.dispatchEvent(new Event('input', { bubbles: true }));
+            if (gaiaLayers.snapshot().edits[1].x !== 3.45678) throw Error('The stored offset lost precision');
+            if (gaiaLayers.snapshot().edits[1].text !== 'Work in progress') throw Error('Native text was lost');
+            const widthAfterEdit = value => {
+                gaiaLayers.command('text', value, 1);
+                const xml = new DOMParser().parseFromString(gaiaLayers.exportSVG(), 'image/svg+xml');
+                return xml.querySelector('text').getAttribute('textLength');
+            };
+            if (widthAfterEdit('Q🎨') !== '32') throw Error('A short replacement was stretched');
+            if (widthAfterEdit('Longer title') !== '80') throw Error('A long replacement overflowed');
+            if (widthAfterEdit('') !== null) throw Error('An empty label retained its width');
+            if (document.querySelector('input, select, aside, footer')) throw Error('Unexpected HTML controls');
             const svg = gaiaLayers.snapshot().svg;
             const root = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement;
-            return ['fill','stroke','stroke-width','width','onload'].map(k => root.getAttribute(k) || '');
+            const title = root.querySelector('text');
+            return ['fill','stroke','stroke-width','width','onload'].map(k => root.getAttribute(k) || '')
+                .concat(['textLength', 'lengthAdjust'].map(k => title.getAttribute(k) || ''));
             """, arguments: [:], in: nil, contentWorld: .page)
-        XCTAssertEqual(result as? [String], ["none", "#004488", "3", "100", ""])
-        await fulfillment(of: [pending], timeout: 5)
+        XCTAssertEqual(result as? [String], ["none", "#004488", "3", "100", "", "80", "spacingAndGlyphs"])
+        XCTAssertTrue(inspector.dirty)
     }
 
     func testNativeCanvasOpensPassiveLayersLinksAndExports() async throws {
@@ -292,54 +399,39 @@ final class LibraryLayerCanvasTests: XCTestCase {
         await fulfillment(of: [opened], timeout: 30)
         let web = try XCTUnwrap(browser)
         _ = try await web.evaluateJavaScript("""
-            const picker = document.getElementById('layer');
-            const options = Array.from(picker.options);
+            const options = gaiaLayers.choices();
             const selectLabel = label => {
-              const option = options.find(item => item.text.includes(label));
-              if (!option) throw Error('Missing layer: ' + label);
-              picker.value = option.value;
-              picker.dispatchEvent(new Event('change'));
+              const item = options.find(item => item.label.includes(label));
+              if (!item) throw Error('Missing layer: ' + label);
+              gaiaLayers.command('select', item.id);
             };
-            if (options.some(item => item.text === 'subject lamp')) throw Error('Template group is selectable');
-            if (Number(picker.value) < 6) throw Error('A definition was selected on open');
+            if (options.some(item => item.label === 'subject lamp')) throw Error('Template group is selectable');
+            if (gaiaLayers.inspector().id < 6) throw Error('A definition was selected on open');
             selectLabel('Studio');
-            const title = document.getElementById('textValue');
-            title.value = 'Edited title';
-            title.dispatchEvent(new Event('change'));
+            gaiaLayers.command('text', 'Edited title', gaiaLayers.inspector().id);
             selectLabel('glow');
-            document.getElementById('link').click();
+            gaiaLayers.command('link');
             selectLabel('pendant lamp');
-            const offset = document.getElementById('x');
-            offset.value = '8';
-            offset.dispatchEvent(new Event('change'));
+            gaiaLayers.command('x', 8, gaiaLayers.inspector().id);
             document.getElementById('surface').dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowRight', bubbles:true}));
-            document.getElementById('svg').click();
+            gaiaLayers.command('svg');
             """)
         await fulfillment(of: [exported], timeout: 10)
         // Select the text layer, edit its wording and fill, and undo only the color.
         let restoredText = try await web.callAsyncJavaScript("""
-            const byId = id => document.getElementById(id);
-            function change(id, value) {
-              const field = byId(id);
-              field.value = value;
-              field.dispatchEvent(new Event('change'));
-            }
-            const picker = byId('layer');
-            picker.value = Array.from(picker.options).find(item => item.text.includes('Studio')).value;
-            picker.dispatchEvent(new Event('change'));
-            change('textValue', 'Evening light');
-            change('hex', '#00ffaa');
-            byId('hex').dispatchEvent(new KeyboardEvent('keydown', {key:'z', metaKey:true, bubbles:true}));
-            if (byId('hex').value !== '#00ffaa') throw Error('Input undo affected the canvas');
-            document.dispatchEvent(new KeyboardEvent('keydown', {key:'z', metaKey:true, bubbles:true}));
-            const snapshot = window.gaiaLayers.snapshot();
-            if (!window.gaiaLayers.open(snapshot)) return null;
-            picker.value = Array.from(picker.options).find(item => item.text.includes('Studio')).value;
-            picker.dispatchEvent(new Event('change'));
-            return [byId('textValue').value, byId('hex').value];
+            const title = gaiaLayers.choices().find(item => item.label.includes('Studio'));
+            gaiaLayers.command('select', title.id);
+            gaiaLayers.command('text', 'Evening light', title.id);
+            gaiaLayers.command('color', '#00ffaa', title.id);
+            gaiaLayers.command('color', '#00bbff', title.id);
+            gaiaLayers.command('undo');
+            const snapshot = gaiaLayers.snapshot();
+            if (!gaiaLayers.open(snapshot)) return null;
+            gaiaLayers.command('select', title.id);
+            return [gaiaLayers.inspector().text, gaiaLayers.inspector().color];
             """, arguments: [:], in: nil, contentWorld: .page)
         XCTAssertEqual(restoredText as? [String], ["Evening light", "#111111"])
-        _ = try await web.evaluateJavaScript("document.getElementById('png').click()")
+        _ = try await web.evaluateJavaScript("gaiaLayers.command('png')")
         await fulfillment(of: [pngExported], timeout: 12)
 
         _ = try await web.callAsyncJavaScript("""
@@ -368,11 +460,17 @@ final class LibraryLayerCanvasTests: XCTestCase {
             const layers = [...document.querySelectorAll('#surface > .bitmap')];
             if (layers.length !== 2) return false;
             await Promise.all(layers.map(image => image.decode()));
+            const surface = document.getElementById('surface');
+            for (let attempt = 0; attempt < 60 && !surface.hasAttribute('data-bounds'); attempt++)
+                await new Promise(resolve => setTimeout(resolve, 30));
+            const measured = Number.parseFloat(surface.style.getPropertyValue('--w'));
+            if (!Number.isFinite(measured) || Math.abs(measured - 40) > 1) return false;
+            if (gaiaLayers.exportSVG().includes('data-bounds')) return false;
             const offsets = () => layers.map(image => image.style.transform).join('|');
             const before = offsets();
             gaiaLayers.nudge(5,0);
             if (!layers.every(image => image.isConnected && image.style.transform.includes('7%'))) return false;
-            document.getElementById('undo').click();
+            gaiaLayers.command('undo');
             if (before !== offsets()) return false;
             // Opacity needs the full SVG renderer, including when reopening from a bitmap stack.
             gaiaLayers.open({svg:svg.replace('id="lamp"', 'id="lamp" opacity="0.5"'), edits:{}});
@@ -2495,8 +2593,8 @@ final class ConnectedDeviceHTTPTests: ConfiguredServerTestCase {
         let draft = try LayerDraft(svg: "<svg><rect/></svg>", edits: [:])
         for file in files { try JSONSerialization.data(withJSONObject: draft.dictionary).write(to: file) }
 
-        let supported = await service.supportsLayers("retired-model")
-        XCTAssertFalse(supported)
+        let catalog = await service.layerModels()
+        XCTAssertTrue(catalog.isEmpty)
         async let mine = service.hasLayerDraft(for: id)
         async let unrelated = service.hasLayerDraft(for: other)
         let matches = await (mine, unrelated)

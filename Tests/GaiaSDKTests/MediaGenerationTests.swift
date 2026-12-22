@@ -70,7 +70,23 @@ private final class LibraryTransport: URLProtocol {
                 XCTAssertNil(json?["references"])
                 reply = #"{"media":[{"id":"large","type":"image","origin":"generated","createdAt":"2026-12-01T12:00:00Z"}]}"#
             case "/api/images/layer-documents":
-                XCTAssertEqual(json as? [String: String], ["sourceMediaId":"large"])
+                XCTAssertEqual(request.httpMethod, "POST")
+                switch json?["sourceMediaId"] as? String {
+                case "large":
+                    XCTAssertEqual(json as? [String: String], ["sourceMediaId":"large"])
+                case "automatic", "guided":
+                    let guided = json?["sourceMediaId"] as? String == "guided"
+                    XCTAssertEqual(json?["model"] as? String, "design")
+                    XCTAssertEqual(json?["editableText"] as? Bool, !guided)
+                    XCTAssertEqual(json?["prompt"] as? String, guided ? "Separate the boat" : nil)
+                    XCTAssertEqual(json?.count, guided ? 4 : 3)
+                case "text":
+                    XCTAssertEqual(json as? [String: String], ["sourceMediaId":"text", "model":"legacy"])
+                case "prepared":
+                    XCTAssertEqual(json as? [String: String], ["sourceMediaId":"prepared", "layerDocumentId":"document"])
+                default:
+                    XCTFail("Unexpected layer preparation")
+                }
                 reply = #"{"svg":"<svg/>"}"#
             case "/api/notifications":
                 XCTAssertEqual(json?["type"] as? String, "media.video_saved")
@@ -109,6 +125,49 @@ final class MediaGenerationTests: XCTestCase {
         let saved = try await client.media.generate(.image, request: image)
         let svg = try await client.media.createLayerDocument(sourceMediaId: try XCTUnwrap(saved.first?.id))
         XCTAssertEqual(svg, "<svg/>")
+    }
+
+    func testLayerRequestsKeepOriginalAndPreparedDocumentsSeparate() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [LibraryTransport.self]
+        let client = GaiaClient(endpoint: URL(string: "https://example.test/api")!,
+                                session: URLSession(configuration: configuration)) { _ in "fixture" }
+        let inputs: [(String, ImageLayerRequest)] = [
+            ("automatic", .design(model: "design", prompt: "   ")),
+            ("guided", .design(model: "design", prompt: "  Separate the boat\n", editableText: false)),
+            ("text", .text(model: "legacy")),
+            ("prepared", .prepared(layerDocumentId: "document"))
+        ]
+        for (id, option) in inputs {
+            let svg = try await client.media.createLayerDocument(sourceMediaId: id, request: option)
+            XCTAssertEqual(svg, "<svg/>")
+        }
+        XCTAssertThrowsError(try ImageLayerRequest.prepared(layerDocumentId: " ").body(sourceMediaId: "image"))
+        XCTAssertThrowsError(try ImageLayerRequest.text(model: "").body(sourceMediaId: "image"))
+        let guidance = String(repeating: "a", count: ImageLayerRequest.promptLimit)
+        XCTAssertNoThrow(try ImageLayerRequest.design(model: "m", prompt: guidance).body(sourceMediaId: "image"))
+        XCTAssertThrowsError(try ImageLayerRequest.design(model: "m", prompt: guidance + "a").body(sourceMediaId: "image"))
+    }
+
+    func testLayerResultRequiresCompletedDocumentWithoutASecondGeneration() throws {
+        let result = JSONValue.object(["images": .array([.object(["mediaId": .string("photo")])]),
+                                       "layerDocumentId": .string("document")])
+        var item = MessageContentItem(type: "tool_invocation", text: nil, url: nil, functionName: "layerize_image",
+                                      status: "running", displayResult: result)
+        XCTAssertNil(ImageResultProjection.layerDocumentId(item))
+        XCTAssertNil(ImageResultProjection.heading(item))
+        item.status = "completed"
+        for payload in [result, .object(["value": result])] {
+            item.displayResult = payload
+            XCTAssertEqual(ImageResultProjection.layerDocumentId(item), "document")
+            XCTAssertEqual(ImageResultProjection.heading(item), "Editable layers")
+            XCTAssertEqual(ImageResultProjection.images(item).map(\.mediaId), ["photo"])
+        }
+        item.functionName = "generate_image"
+        XCTAssertNil(ImageResultProjection.layerDocumentId(item))
+        item.functionName = "layerize_image"
+        item.displayResult = .object(["images": .array([.object(["mediaId": .string("photo")])])])
+        XCTAssertNil(ImageResultProjection.heading(item))
     }
 
     func testMusicCatalogReferenceAndDelivery() async throws {

@@ -13,8 +13,10 @@ enum NativeImageToolPolicy {
                           assistantBound: Bool = false) -> [String] {
         guard !assistantBound, model?.supportsConversationalImageEditing != true else { return [] }
         var seen = Set<String>()
-        return selected.filter {
-            seen.insert($0).inserted && ($0 != "edit_image" || (model?.supportsTools == true && editingEnabled && !discoveryFailed))
+        let canEdit = model?.supportsTools == true && editingEnabled && !discoveryFailed
+        return selected.filter { name in
+            guard seen.insert(name).inserted else { return false }
+            return (name != "edit_image" && name != "layerize_image") || canEdit
         }
     }
 }

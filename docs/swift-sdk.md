@@ -229,7 +229,11 @@ For the opt-in simulator checks, set `GAIA_DESK_UI=1` and `GAIA_ACTIVITY_UI_PORT
 
 On a server offering conversation inspection, choose **Conversation options → Inspect conversation** in a saved chat. **This page** summarizes the visible page of up to 100 turns, newest first. Select a turn to inspect that run. **Older** requests the next page using its opaque cursor. **Newer** returns to the preceding page. The app updates the page and its totals together after a successful load.
 
-Page costs and token counts already include owned child runs once. **Included child usage** shows the child portion. Tool requests may have been declined. Model switches count consecutive turns with known, different root models. A partial page can omit records. Each turn may include initial context tokens and history size. Open **Versions** in a run to compare the recorded revisions of instructions, tools, settings, agent and release when available. These labels do not contain the original instructions.
+Page costs and token counts already include owned child runs once. **Included child usage** shows the child portion. Tool requests may have been declined. Model switches count consecutive turns with known, different root models. A partial page can omit records.
+
+**First measured context** shows the first retained input token measurement for the turn’s root run. It excludes later tool totals and child runs. If older measurements have expired, this value may come from a later attempt. **History messages** counts messages retained at admission, so the two fields can describe different points in the run.
+
+Open **Versions** in a run to compare the recorded revisions of instructions, tools, settings, agent and release when available. These labels do not contain the original instructions.
 
 The app checks the signed-in server’s `GET /runs/experience/config` once per session. When `inspectionEnabled` is true, **Inspect run** opens a snapshot on demand. On iPhone, scroll from the summary through the timeline and expand the sections you need. Wider windows put the summary and child runs beside the timeline. Use **Refresh** for newer data. For failed and cancelled runs without replies, open the chart beside the triggering message with run statuses enabled. Older deployments without discovery continue to support ordinary chat.
 

@@ -236,7 +236,7 @@ private struct InspectionTurnRow: View {
             TokenSummary(usage: turn.usage)
             CostSummary(usage: turn.usage)
             if let context = turn.inputContextTokens {
-                Text("Initial context · \(context.formatted()) tokens")
+                Text("First measured context · \(context.formatted()) tokens")
             }
             if let history = turn.historyMessages {
                 Text("History messages · \(history.formatted())")

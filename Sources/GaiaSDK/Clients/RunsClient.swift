@@ -110,6 +110,14 @@ open class RunsClient: @unchecked Sendable {
         try await apiClient.requestJSON("/runs", method: .POST, payload: request)
     }
 
+    public func getConversationInspection(_ conversationId: String, before: String? = nil) async throws -> ConversationInspection {
+        let operation = try GaiaOperation.getConversationInspection(conversationId: conversationId)
+        let query = before.map { [URLQueryItem(name: "before", value: $0)] } ?? []
+        let page: ConversationInspection = try await apiClient.requestJSON(operation.path, queryItems: query)
+        guard page.conversationId == conversationId else { throw NetworkError.invalidResponse }
+        return page
+    }
+
     public func getRunInspection(_ runId: String) async throws -> RunInspection {
         let snapshot: RunInspection = try await apiClient.requestJSON(GaiaOperation.getRunInspection(runId: runId).path)
         guard snapshot.runId == runId else { throw NetworkError.invalidResponse }
@@ -131,13 +139,24 @@ open class RunsClient: @unchecked Sendable {
     }
 
     public func reportExperience(_ samples: [RunExperienceSample]) async throws {
+        try await reportExperience(samples, coverage: nil)
+    }
+
+    /// Nil omits coverage on older servers. Send an empty array for samples from an earlier coverage batch.
+    public func reportExperience(_ samples: [RunExperienceSample], coverage: [RunExperienceCoverage]?) async throws {
         struct Batch: Encodable {
             let platform = "ios"
             let samples: [RunExperienceSample]
+            let coverage: [RunExperienceCoverage]?
         }
 
-        guard (1...24).contains(samples.count) else { throw NetworkError.invalidResponse }
-        try await apiClient.requestVoid(GaiaOperation.recordRunExperience.path, method: .POST, payload: Batch(samples: samples))
+        let counts = coverage ?? []
+        guard samples.count <= 24, counts.count <= 21, !samples.isEmpty || !counts.isEmpty,
+              Set(counts.map { [$0.stage.rawValue, $0.outcome.rawValue] }).count == counts.count
+        else { throw NetworkError.invalidResponse }
+
+        let batch = Batch(samples: samples, coverage: coverage)
+        try await apiClient.requestVoid(GaiaOperation.recordRunExperience.path, method: .POST, payload: batch)
     }
 
     private func encodedRunId(_ value: String) throws -> String {

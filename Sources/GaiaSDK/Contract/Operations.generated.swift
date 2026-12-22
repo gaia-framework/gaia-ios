@@ -555,6 +555,11 @@ public extension GaiaOperation {
         Self(.GET, "/conversations/\(try segment(conversationId))", access: .bearerOrKey)
     }
 
+    /// Inspect one page of an owned conversation
+    static func getConversationInspection(conversationId: String) throws -> Self {
+        Self(.GET, "/runs/conversations/\(try segment(conversationId))/inspection", access: .bearerOrKey)
+    }
+
     /// Get conversation recall preferences
     static var getConversationRecallPreferences: Self { Self(.GET, "/conversations/recall/preferences", access: .bearerOrKey) }
 

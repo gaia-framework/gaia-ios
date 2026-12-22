@@ -13,6 +13,12 @@ public struct RunInspection: Decodable, Sendable, Identifiable {
     public let tree: Tree?
     public let feedback: RunFeedback?
     public let feedbackEnabled: Bool?
+    public let versions: Versions?
+
+    /// Opaque revision labels from admission. These never include the instruction or tool content.
+    public struct Versions: Decodable, Sendable {
+        public let instructions, tools, settings, agent, release: String?
+    }
 
     public struct Context: Decodable, Sendable {
         public let historyMessages, availableTools, memoryClaims, compactions, contextCountingSkips: Int?
@@ -61,6 +67,32 @@ public struct RunInspection: Decodable, Sendable, Identifiable {
     }
 }
 
+/// A newest-first page. Totals include each owned descendant once. Child usage is a subset.
+public struct ConversationInspection: Decodable, Sendable {
+    public let conversationId: String
+    public let turns: [Turn]
+    public let usage, childUsage: RunInspection.Usage
+    public let models: [ModelUsage]
+    public let toolCalls, childRuns, modelSwitches: Int
+    public let partial: Bool
+    public let nextBefore: String?
+
+    public struct Turn: Decodable, Sendable, Identifiable {
+        public var id: String { runId }
+        public let runId, status, createdAt: String
+        public let completedAt, model: String?
+        public let historyMessages, inputContextTokens: Int?
+        public let toolCalls, childRuns: Int
+        public let usage: RunInspection.Usage
+        public let versions: RunInspection.Versions?
+    }
+
+    public struct ModelUsage: Decodable, Sendable {
+        public let model: String?
+        public let usage: RunInspection.Usage
+    }
+}
+
 public struct RunFeedback: Codable, Sendable, Equatable {
     public enum Rating: String, Codable, Sendable {
         case positive, negative
@@ -92,6 +124,20 @@ public struct RunFeedback: Codable, Sendable, Equatable {
 public struct RunExperienceConfiguration: Decodable, Sendable {
     public let sampleRate: Double
     public let inspectionEnabled: Bool
+    public let conversationInspectionEnabled: Bool
+    public let coverageEnabled: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case sampleRate, inspectionEnabled, conversationInspectionEnabled, coverageEnabled
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        sampleRate = try values.decode(Double.self, forKey: .sampleRate)
+        inspectionEnabled = try values.decode(Bool.self, forKey: .inspectionEnabled)
+        conversationInspectionEnabled = try values.decodeIfPresent(Bool.self, forKey: .conversationInspectionEnabled) ?? false
+        coverageEnabled = try values.decodeIfPresent(Bool.self, forKey: .coverageEnabled) ?? false
+    }
 }
 
 /// Local intervals only. Does not carry user, message, run or trace identifiers.
@@ -113,6 +159,24 @@ public struct RunExperienceSample: Encodable, Sendable {
         guard (0...3_600_000).contains(durationMs) else { return nil }
         self.stage = stage
         self.durationMs = durationMs
+    }
+}
+
+/// Counts for sampled intervals only. Received measurements are counted by the server.
+public struct RunExperienceCoverage: Encodable, Sendable {
+    public enum Outcome: String, Encodable, Sendable {
+        case started, discarded, dropped
+    }
+
+    public let stage: RunExperienceSample.Stage
+    public let outcome: Outcome
+    public let count: Int
+
+    public init?(stage: RunExperienceSample.Stage, outcome: Outcome, count: Int) {
+        guard (1...1_000_000).contains(count) else { return nil }
+        self.stage = stage
+        self.outcome = outcome
+        self.count = count
     }
 }
 

@@ -422,10 +422,20 @@ extension LiveVoiceState {
         // RTC does not expose the local enqueue timestamp. Measure only native PCM playout.
         let activeAudio: LiveVoiceAudio
         if let scope = reporter.sample() {
-            activeAudio = LiveVoiceAudio { [weak self] start, finish in
+            activeAudio = LiveVoiceAudio { [weak self] measurement in
                 Task { @MainActor in
-                    guard let self, self.current(expected, epoch), !self.state.outputMuted else { return }
-                    reporter.record(.voicePlayback, since: start, scope: scope, now: finish)
+                    switch measurement {
+                    case .queued:
+                        reporter.count(.voicePlayback, .started, scope: scope)
+                    case .discarded:
+                        reporter.count(.voicePlayback, .discarded, scope: scope)
+                    case .played(let start, let finish):
+                        guard let self, self.current(expected, epoch), !self.state.outputMuted else {
+                            reporter.count(.voicePlayback, .discarded, scope: scope)
+                            return
+                        }
+                        reporter.record(.voicePlayback, since: start, scope: scope, now: finish)
+                    }
                 }
             }
         } else {

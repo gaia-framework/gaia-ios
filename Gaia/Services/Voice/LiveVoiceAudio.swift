@@ -84,10 +84,17 @@ final class LiveVoiceAudio: @unchecked Sendable {
     private var observations: [NSObjectProtocol] = []
     private var ownsSession = false
     private var startup = LiveAudioStartup()
-    private var firstPlayback: (@Sendable (TimeInterval, TimeInterval) -> Void)?
+
+    enum PlaybackMeasurement: Sendable {
+        case queued
+        case discarded
+        case played(TimeInterval, TimeInterval)
+    }
+
+    private var firstPlayback: (@Sendable (PlaybackMeasurement) -> Void)?
     private var queuedAt: TimeInterval?
 
-    init(firstPlayback: (@Sendable (TimeInterval, TimeInterval) -> Void)? = nil) {
+    init(firstPlayback: (@Sendable (PlaybackMeasurement) -> Void)? = nil) {
         self.firstPlayback = firstPlayback
     }
 
@@ -283,7 +290,10 @@ final class LiveVoiceAudio: @unchecked Sendable {
             lock.withLock {
                 guard generation == identity else { return .invalidated }
                 guard queued + pcm.count / 2 <= LivePlaybackAdmission.maximumSamples else { return .busy }
-                if firstPlayback != nil, queuedAt == nil { queuedAt = ProcessInfo.processInfo.systemUptime }
+                if let firstPlayback, queuedAt == nil {
+                    queuedAt = ProcessInfo.processInfo.systemUptime
+                    firstPlayback(.queued)
+                }
                 queued += pcm.count / 2
                 queue.async { [weak self] in self?.schedule(pcm, identity: identity) }
                 return .accepted
@@ -313,7 +323,7 @@ final class LiveVoiceAudio: @unchecked Sendable {
             guard identity == generation else { return }
             if hasSignal, let firstPlayback, let queuedAt {
                 self.firstPlayback = nil
-                firstPlayback(queuedAt, ProcessInfo.processInfo.systemUptime)
+                firstPlayback(.played(queuedAt, ProcessInfo.processInfo.systemUptime))
             }
             played += pcm.count / 2
             queued -= pcm.count / 2
@@ -339,6 +349,7 @@ final class LiveVoiceAudio: @unchecked Sendable {
     func clearPlayback() {
         lock.lock()
         generation = UUID()
+        if queuedAt != nil { firstPlayback?(.discarded) }
         queuedAt = nil
         discarded += queued
         queued = 0

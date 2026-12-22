@@ -15,6 +15,8 @@ final class RunInspectionTests: XCTestCase {
         let config = try await runs.getExperienceConfiguration()
         XCTAssertTrue(config.inspectionEnabled)
         XCTAssertEqual(config.sampleRate, 0.5)
+        XCTAssertFalse(config.coverageEnabled)
+        XCTAssertFalse(config.conversationInspectionEnabled)
 
         let value = try await runs.getRunInspection("test")
         XCTAssertEqual(value.timeline.first?.kind, "future")
@@ -30,10 +32,57 @@ final class RunInspectionTests: XCTestCase {
         XCTAssertEqual(value.tree?.nodes.first?.parentRunId, "test")
         XCTAssertTrue(value.tree?.partial == true)
         XCTAssertEqual(value.feedback, .init(rating: .negative, reason: .wrongTool))
+        XCTAssertEqual(value.versions?.instructions, "inst-revision")
 
         let older = try await runs.getRunInspection("legacy")
         XCTAssertNil(older.diagnostics)
         XCTAssertNil(older.feedbackEnabled)
+        XCTAssertNil(older.versions)
+    }
+
+    func testConversationInspectionPagesAndUsage() async throws {
+        let runs = client()
+        let page = try await runs.getConversationInspection("thread")
+        XCTAssertEqual(page.nextBefore, "older")
+        XCTAssertEqual(page.turns.map(\.runId), ["latest"])
+        XCTAssertEqual(page.usage.inputTokens, 48)
+        XCTAssertEqual(page.childUsage.inputTokens, 15)
+        XCTAssertEqual(page.usage.reportedCostMicroUnits, 0)
+        XCTAssertEqual(page.usage.estimatedCostMicroUnits, 17)
+        XCTAssertEqual(page.turns.first?.inputContextTokens, 33)
+        XCTAssertEqual(page.turns.first?.historyMessages, 0)
+        XCTAssertEqual(page.turns.first?.versions?.settings, "settings-revision")
+        XCTAssertEqual(page.models.first?.usage.unpriced, 1)
+        XCTAssertNil(page.models.first?.model)
+
+        let older = try await runs.getConversationInspection("thread", before: page.nextBefore)
+        XCTAssertTrue(older.partial)
+        XCTAssertTrue(older.turns.isEmpty)
+        XCTAssertNil(older.nextBefore)
+        XCTAssertNil(older.usage.inputTokens)
+
+        do {
+            _ = try await runs.getConversationInspection("different")
+            XCTFail("Expected a mismatched conversation to fail")
+        } catch NetworkError.invalidResponse {}
+    }
+
+    func testBoundedCoverageWithAndWithoutMeasurements() async throws {
+        let runs = client()
+        let item = try XCTUnwrap(RunExperienceCoverage(stage: .firstText, outcome: .started, count: 2))
+        let measurement = try XCTUnwrap(RunExperienceSample(stage: .firstText, durationMs: 0))
+        let delayed = try XCTUnwrap(RunExperienceSample(stage: .firstText, durationMs: 2001))
+        try await runs.reportExperience([], coverage: [item])
+        try await runs.reportExperience([measurement], coverage: [item])
+        try await runs.reportExperience([delayed], coverage: [])
+        XCTAssertNil(RunExperienceCoverage(stage: .caughtUp, outcome: .dropped, count: 0))
+        XCTAssertNil(RunExperienceCoverage(stage: .approvalResume, outcome: .discarded, count: 1_000_001))
+        for count in [2, 22] {
+            do {
+                try await runs.reportExperience([], coverage: Array(repeating: item, count: count))
+                XCTFail("Expected duplicate or excessive counters to fail")
+            } catch NetworkError.invalidResponse {}
+        }
     }
 
     func testOnlyNegativeRatingsCanIncludeAReason() throws {
@@ -93,12 +142,35 @@ private final class InspectionTransport: URLProtocol {
         switch (request.httpMethod, url.path) {
         case ("GET", "/api/v1/runs/experience/config"):
             body = #"{"inspectionEnabled":true,"sampleRate":0.5}"#
+        case ("GET", "/api/v1/runs/conversations/thread/inspection"),
+             ("GET", "/api/v1/runs/conversations/different/inspection"):
+            if url.query == nil {
+                body = """
+                {
+                    "conversationId":"thread","turns":[
+                        {"runId":"latest","createdAt":"start","status":"completed","usage":{},
+                         "inputContextTokens":33,"historyMessages":0,"toolCalls":1,"childRuns":1,
+                         "versions":{"settings":"settings-revision"}}
+                    ],
+                    "usage":{"inputTokens":48,"reportedCostMicroUnits":0,"estimatedCostMicroUnits":17},
+                    "childUsage":{"inputTokens":15},"models":[{"usage":{"unpriced":1}}],
+                    "toolCalls":1,"childRuns":1,"modelSwitches":0,"partial":false,"nextBefore":"older"
+                }
+                """
+            } else {
+                XCTAssertEqual(url.query, "before=older")
+                body = """
+                {"conversationId":"thread","turns":[],"usage":{},"childUsage":{},"models":[],
+                 "toolCalls":0,"childRuns":0,"modelSwitches":0,"partial":true}
+                """
+            }
         case ("GET", "/api/v1/runs/legacy/inspection"):
             body = #"{"runId":"legacy","createdAt":"start","status":"failed","context":{},"usage":{},"timeline":[],"gaps":[]}"#
         case ("GET", "/api/v1/runs/test/inspection"), ("GET", "/api/v1/runs/wrong/inspection"):
             body = """
             {
                 "runId":"test", "createdAt":"start", "status":"completed", "context":{},
+                "versions":{"instructions":"inst-revision"},
                 "timeline":[{"kind":"future","at":"time"}], "gaps":["records_limited"], "usage":{"outputTokens":0},
                 "diagnostics":{"truncated":true, "context":{"sources":0}, "warnings":["limited"],
                     "operations":[{"at":"start","kind":"model","status":"failed","durationMs":10.25,"httpStatus":429,"retries":1,"waitMs":5}]},
@@ -117,13 +189,29 @@ private final class InspectionTransport: URLProtocol {
             body = #"{"ok":true}"#
         case ("POST", "/api/v1/runs/experience"):
             let batch = payload()
-            XCTAssertEqual(Set(batch.keys), ["platform", "samples"])
-            XCTAssertEqual(batch["platform"] as? String, "ios")
             let samples = batch["samples"] as? [[String: Any]]
-            XCTAssertEqual(samples?.count, 1)
-            XCTAssertEqual(samples?.first?.count, 2)
-            XCTAssertEqual(samples?.first?["stage"] as? String, "first_text")
-            XCTAssertEqual(samples?.first?["durationMs"] as? Int, 0)
+            let delayed = samples?.first?["durationMs"] as? Int == 2001
+            if delayed {
+                XCTAssertEqual((batch["coverage"] as? [[String: Any]])?.count, 0)
+            } else if let coverage = batch["coverage"] as? [[String: Any]] {
+                XCTAssertEqual(Set(batch.keys), ["platform", "samples", "coverage"])
+                XCTAssertEqual(coverage.count, 1)
+                XCTAssertEqual(coverage.first?.count, 3)
+                XCTAssertEqual(coverage.first?["count"] as? Int, 2)
+                XCTAssertEqual(coverage.first?["stage"] as? String, "first_text")
+                XCTAssertEqual(coverage.first?["outcome"] as? String, "started")
+            } else {
+                XCTAssertEqual(Set(batch.keys), ["platform", "samples"])
+            }
+            XCTAssertEqual(batch["platform"] as? String, "ios")
+            if samples?.isEmpty == true {
+                XCTAssertNotNil(batch["coverage"])
+            } else {
+                XCTAssertEqual(samples?.count, 1)
+                XCTAssertEqual(samples?.first?.count, 2)
+                XCTAssertEqual(samples?.first?["stage"] as? String, "first_text")
+                XCTAssertEqual(samples?.first?["durationMs"] as? Int, delayed ? 2001 : 0)
+            }
             body = ""
         default:
             XCTFail("Unexpected inspection request")

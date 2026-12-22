@@ -1440,10 +1440,13 @@ class ChatViewModel: ObservableObject {
                         // Retry inline media lookup without letting stale history replace the streamed answer.
                         loadSentMediaMessage(localID: chatMessage.id, receipt: acceptedRun)
                     }
+                } else {
+                    runExperience.clear()
                 }
 
             } catch {
                 guard isObservingChat, generation == runGeneration, !Task.isCancelled else { return }
+                runExperience.clear()
                 self.isStartingRun = false
                 if error is CancellationError && pausedUploadID != nil { return }
                 self.errorMessage = error.localizedDescription
@@ -1557,6 +1560,7 @@ class ChatViewModel: ObservableObject {
     }
 
     private func showRunRecovery(runId: String) {
+        if runExperience.observing(runId) { runExperience.clear() }
         let uncertainIds = approvalState.uncertainApprovalIds(for: runId)
         if let submittedApprovalId, uncertainIds.contains(submittedApprovalId) {
             approvalRecoveryNotice = (runId, submittedApprovalId)
@@ -1660,6 +1664,7 @@ class ChatViewModel: ObservableObject {
     }
 
     private func settleCancelledRun(runId: String, conversationId: String, placeholderId: String? = nil) {
+        if runExperience.observing(runId) { runExperience.clear() }
         settledRunStatuses[runId] = .cancelled
         if executionPause?.runId == runId { executionPause = nil }
         if activeRunId == runId {
@@ -1839,6 +1844,7 @@ class ChatViewModel: ObservableObject {
                     recoveryId = nil
                     recoveryId = try await discoverActiveRunId(conversationId: chatId, generation: generation)
                     if let latest = recoveryId, latest != runId, acceptsRunUpdate(generation, conversationId: chatId) {
+                        runExperience.recovering(latest)
                         _ = try await recoverRun(runId: latest, conversationId: chatId, generation: generation)
                     }
                 }
@@ -2787,6 +2793,7 @@ class ChatViewModel: ObservableObject {
             onRunFailed: { [weak self] error in
                 guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
                 if let runId = existingRunId ?? self.activeRunId {
+                    if self.runExperience.observing(runId) { self.runExperience.clear() }
                     self.settledRunStatuses[runId] = .failed
                 }
                 self.isStartingRun = false
@@ -2889,6 +2896,7 @@ class ChatViewModel: ObservableObject {
             settleCancelledRun(runId: streamResponse.runId, conversationId: conversationId, placeholderId: placeholderId)
         case .failed:
             executionPause = nil
+            if runExperience.observing(streamResponse.runId) { runExperience.clear() }
             settledRunStatuses[streamResponse.runId] = .failed
             clearPendingRun(conversationId: conversationId)
             activeRunId = nil

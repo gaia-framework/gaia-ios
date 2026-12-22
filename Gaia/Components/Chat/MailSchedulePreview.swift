@@ -88,7 +88,7 @@ struct MailSchedulePreview: View {
                                                       callID: callID, type: type, id: id)
                     ScheduleLookup(target: target, client: service.apiClient.desk).id(target)
                 } else {
-                    Text("Open Personal Desk to check this schedule.").foregroundStyle(.secondary)
+                    Text("Open Desk to check this schedule.").foregroundStyle(.secondary)
                 }
                 field("Schedule ID", id)
             }
@@ -139,7 +139,7 @@ private struct ScheduleLookup: View {
                 if let match {
                     detail = match
                 } else {
-                    error = "This schedule is no longer available. Reject this request and check Personal Desk."
+                    error = "This schedule is no longer available. Reject this request and review your schedules in Desk."
                 }
             } catch {
                 if !Task.isCancelled { self.error = "Couldn’t verify this schedule. Check your connection and try again." }

@@ -396,6 +396,28 @@ final class LibraryLayerCanvasTests: XCTestCase {
 
 final class VoiceConversationPresenceTests: XCTestCase {
     @MainActor
+    func testDismissedDeskChatRestoresItsPresenterWithoutReplacingAnotherChatOrCall() {
+        let session = AppSessionStore()
+        let defaults = UserDefaults.standard
+        let key = PushNotificationManager.activeConversationIdDefaultsKey
+        let previous = defaults.string(forKey: key)
+        defer { defaults.set(previous, forKey: key) }
+
+        session.setActiveConversation("desk-chat")
+        session.restoreActiveConversationIfVacant("presenter")
+        XCTAssertEqual(session.activeConversationId, "desk-chat")
+
+        let call = UUID()
+        session.setPresentedVoiceConversation("call", owner: call)
+        session.setActiveConversation(nil)
+        session.restoreActiveConversationIfVacant("presenter")
+        XCTAssertEqual(session.activeConversationId, "presenter")
+        XCTAssertEqual(defaults.string(forKey: key), "call")
+        session.setPresentedVoiceConversation(nil, owner: call)
+        XCTAssertEqual(defaults.string(forKey: key), "presenter")
+    }
+
+    @MainActor
     func testStandaloneCallTakesPrecedenceOverChatUntilItEnds() {
         let session = AppSessionStore()
         let defaults = UserDefaults.standard
@@ -4143,9 +4165,10 @@ final class ComputersContractTests: XCTestCase {
         let service = ComputersService(api: APIClient(configuration: .init(baseURL: "https://test.invalid", apiVersion: "", apiKey: "")),
                                       credentials: credentials)
         let joinStarted = expectation(description: "Room join is pending")
-        var resume: CheckedContinuation<Void, Never>?
+        let (pendingJoin, completeJoin) = AsyncStream<Void>.makeStream()
         let stream = DesktopStream { _,_ in
-            await withCheckedContinuation { resume = $0; joinStarted.fulfill() }
+            joinStarted.fulfill()
+            for await _ in pendingJoin { break }
         }
         let model = WorkspaceDesktopModel(service, "workspace", expectedParent: "parent", stream: stream)
         model.image = UIImage()
@@ -4153,14 +4176,15 @@ final class ComputersContractTests: XCTestCase {
         let grant = DesktopGrant(type: "session", url: "wss://test.invalid", token: "fixture", room: "room",
                                  identity: "viewer", publisherIdentity: "desktop-user", trackName: "desktop", frameRate: 30, localCursor: false)
         let join = Task { await stream.join(grant, ticket: previous, service: service) }
-        await fulfillment(of: [joinStarted], timeout: 2)
+        // LiveKit initializes simulator media before reaching the suspended connection.
+        await fulfillment(of: [joinStarted], timeout: 30)
         credentials.clear()
         model.credentialChanged()
         XCTAssertNil(model.image)
         XCTAssertNil(model.channel)
         XCTAssertNotEqual(stream.lifetime, previous)
         XCTAssertThrowsError(try service.checkAuthority())
-        resume?.resume()
+        completeJoin.finish()
         await join.value
         XCTAssertNil(stream.message)
         XCTAssertNil(stream.track)

@@ -83,6 +83,7 @@ struct ChatView: View {
     @State private var inlineVoiceGeneration = UUID()
     @State private var showLiveDetails = false
     @State private var showActivity = false
+    @State private var deskSelection: DeskSelection?
     @State private var voiceHistory: VoiceHistorySelection?
     @State private var showCallHistory = false
     @State private var isShowingInlineVoiceCall = false
@@ -161,6 +162,11 @@ struct ChatView: View {
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { selectedDesktop = nil } } }
                 }
             }
+            .environment(\.openDeskReview, { id in deskSelection = DeskSelection(id: id) })
+            .environment(\.mailTrackingService, services.integrationService)
+            .sheet(item: $deskSelection, onDismiss: restoreChatPresence) { selection in
+                DeskSheet(service: services.integrationService, selection: selection)
+            }
             .navigationBarItems(trailing: chatToolbarButtons)
             .navigationTitle(chatNavigationTitle)
             .toolbarBackground(ProcessInfo.processInfo.isiOSAppOnMac ? .visible : .automatic, for: .navigationBar)
@@ -199,7 +205,7 @@ struct ChatView: View {
     }
 
     private var chatContentObscured: Bool {
-        inspection != nil || isShowingCamera || isShowingPhotoPicker || isShowingChatSettings ||
+        inspection != nil || deskSelection != nil || isShowingCamera || isShowingPhotoPicker || isShowingChatSettings ||
         isShowingInlineVoiceOptions || showLiveDetails || showCallHistory || sharingIntegrationDownload ||
         showReadAloudVoiceSelection || selectedDesktop != nil || selectedSubagentParent != nil || voiceHistory != nil
     }
@@ -234,7 +240,7 @@ struct ChatView: View {
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
             }
-            .sheet(isPresented: $showLiveDetails) {
+            .sheet(isPresented: $showLiveDetails, onDismiss: restoreChatPresence) {
                 if let session = inlineVoiceCallManager.liveSession {
                     NavigationStack {
                         LiveCallDetails(session: session, services: services, initialPage: showActivity ? .activity : .conversation)
@@ -250,8 +256,10 @@ struct ChatView: View {
                 }
             }
             .onAppear(perform: handleChatAppear)
-            .sheet(item: $voiceHistory) { selection in VoiceSessionHistory(selection: selection, services: services) }
-            .sheet(isPresented: $showCallHistory) {
+            .sheet(item: $voiceHistory, onDismiss: restoreChatPresence) { selection in
+                VoiceSessionHistory(selection: selection, services: services)
+            }
+            .sheet(isPresented: $showCallHistory, onDismiss: restoreChatPresence) {
                 if let id = viewModel.currentChatId { VoiceConversationHistory(conversationId: id, services: services).id(id) }
             }
     }
@@ -569,6 +577,10 @@ struct ChatView: View {
             .accessibilityLabel("Voice options")
 
             Menu {
+                Button("Desk · People, mail and files", systemImage: "tray.full") {
+                    deskSelection = DeskSelection()
+                }
+                .accessibilityIdentifier("desk.chat")
                 ForEach(Array(chatDesktops.enumerated()), id: \.element.id) { index, desktop in
                     Button(chatDesktops.count == 1 ? "Open desktop" : "Open desktop \(index + 1)", systemImage: "desktopcomputer") { selectedDesktop = desktop }
                 }
@@ -632,6 +644,13 @@ struct ChatView: View {
                     dismissKeyboard()
                 }
             }
+    }
+
+    // A chat launched through Desk, including from live or saved calls, can take
+    // over presence without the presenting chat receiving another onAppear.
+    private func restoreChatPresence() {
+        guard isChatVisible, appSession.services?.integrationService === services.integrationService else { return }
+        appSession.restoreActiveConversationIfVacant(viewModel.currentChatId)
     }
 
     private func handleChatAppear() {
@@ -1472,6 +1491,15 @@ struct ChatView: View {
             || isPreparingInlineVoiceCall
     }
 
+    // A chat opened from Desk can be presented over a call that still owns the microphone.
+    private func canStartInlineCall() -> Bool {
+        guard inlineVoiceCallManager.anotherCallInProgress else { return true }
+        inlineVoiceCallError = "Return to your current call or end it before starting another."
+        inlineVoiceCallManager.connectionError = true
+        expandInlineVoiceCallPanel()
+        return false
+    }
+
     private func startInlineVoiceCall() async {
         if companion.call != nil {
             companion.expanded = true
@@ -1481,7 +1509,7 @@ struct ChatView: View {
         isInlineVoiceCallExpanded = false
         inlineVoiceCallError = nil
 
-        guard !inlineVoiceCallManager.isConnected, !isPreparingInlineVoiceCall else {
+        guard !inlineVoiceCallManager.isConnected, !isPreparingInlineVoiceCall, canStartInlineCall() else {
             return
         }
 
@@ -1495,7 +1523,7 @@ struct ChatView: View {
             try await inlineVoiceCallManager.loadModels(provider: settingsManager.realtimeProvider,
                 legacyModel: nil, voice: settingsManager.realtimeVoice,
                 preferredLiveModel: settingsManager.callModelPreference, preferredLiveVoice: settingsManager.preferredLiveVoice)
-            guard expected == inlineVoiceGeneration, !Task.isCancelled else { return }
+            guard expected == inlineVoiceGeneration, !Task.isCancelled, canStartInlineCall() else { return }
             guard inlineVoiceCallManager.model != nil else {
                 inlineVoiceCallManager.connectionError = true
                 inlineVoiceCallError = inlineVoiceCallManager.catalog.unavailableReason
@@ -1511,7 +1539,7 @@ struct ChatView: View {
                 }
             )
             guard expected == inlineVoiceGeneration, !Task.isCancelled,
-                  viewModel.currentChatId == conversationId else { return }
+                  viewModel.currentChatId == conversationId, canStartInlineCall() else { return }
             appSession.setActiveConversation(conversationId)
 
             viewModel.resetRealtimeSessionState()

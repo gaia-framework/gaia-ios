@@ -182,65 +182,78 @@ final class IntegrationsViewModel: ObservableObject {
                 || !microsoftAccounts.accounts.isEmpty || !unresolvedMicrosoftDisconnects.isEmpty
             if hasGoogle, accountStates["google"] != .loaded { accountStates["google"] = .loading }
             if hasMicrosoft, accountStates["microsoft"] != .loaded { accountStates["microsoft"] = .loading }
-            if hasGoogle {
-                do {
-                    let revisions = accountOperations.revisions
-                    let canonicalGoogle = try await integrationService.googleAccounts()
-                    guard refreshGeneration == generation else { return }
-                    for account in canonicalGoogle.accounts {
-                        let key = accountOperationKey(provider: "google", accountId: account.id)
-                        observedAccountRevisions[key] = revisions[key, default: 0]
-                        accountForms[AccountFormKey(provider: "google", accountId: account.id)]?.synchronize(
-                            saved: account.enabledCapabilities)
-                        accountForms[AccountFormKey(provider: "google", accountId: account.id)]?.synchronizeCalendar(
-                            saved: account.preferredCalendarId)
-                    }
-                    let retainedAccountIds = Set(canonicalGoogle.accounts.map(\.id))
-                    accountForms = accountForms.filter {
-                        $0.key.provider != "google" || retainedAccountIds.contains($0.key.accountId)
-                    }
-                    googleAccounts = canonicalGoogle
-                    accountStates["google"] = .loaded
-                    unresolvedGoogleDisconnects.removeAll()
-                } catch {
-                    guard refreshGeneration == generation else { return }
-                    accountStates["google"] = .unavailable
-                }
-            } else {
-                accountStates["google"] = nil
-            }
-            if hasMicrosoft {
-                do {
-                    let revisions = accountOperations.revisions
-                    let canonicalMicrosoft = try await integrationService.microsoftAccounts()
-                    guard refreshGeneration == generation else { return }
-                    for account in canonicalMicrosoft.accounts {
-                        let key = accountOperationKey(provider: "microsoft", accountId: account.id)
-                        observedAccountRevisions[key] = revisions[key, default: 0]
-                        accountForms[AccountFormKey(provider: "microsoft", accountId: account.id)]?.synchronize(
-                            saved: account.enabledCapabilities)
-                        accountForms[AccountFormKey(provider: "microsoft", accountId: account.id)]?.synchronizeCalendar(
-                            saved: account.preferredCalendarId)
-                    }
-                    let retainedAccountIds = Set(canonicalMicrosoft.accounts.map(\.id))
-                    accountForms = accountForms.filter {
-                        $0.key.provider != "microsoft" || retainedAccountIds.contains($0.key.accountId)
-                    }
-                    microsoftAccounts = canonicalMicrosoft
-                    accountStates["microsoft"] = .loaded
-                    unresolvedMicrosoftDisconnects.removeAll()
-                } catch {
-                    guard refreshGeneration == generation else { return }
-                    accountStates["microsoft"] = .unavailable
-                }
-            } else {
-                accountStates["microsoft"] = nil
-            }
+            // Each provider publishes its own account state as soon as its request completes.
+            async let google: Void = refreshGoogleAccounts(available: hasGoogle, generation: generation)
+            async let microsoft: Void = refreshMicrosoftAccounts(available: hasMicrosoft, generation: generation)
+            _ = await (google, microsoft)
+            guard refreshGeneration == generation else { return }
             awaitingExternalReturn = false
         } catch {
             guard refreshGeneration == generation else { return }
             catalogState = .unavailable
             if !providerOrder.isEmpty { errorMessage = error.localizedDescription }
+        }
+    }
+
+    private func refreshGoogleAccounts(available: Bool, generation: Int) async {
+        guard generation == refreshGeneration else { return }
+        guard available else {
+            accountStates["google"] = nil
+            return
+        }
+        do {
+            let revisions = accountOperations.revisions
+            let canonicalGoogle = try await integrationService.googleAccounts()
+            guard refreshGeneration == generation else { return }
+            for account in canonicalGoogle.accounts {
+                let key = accountOperationKey(provider: "google", accountId: account.id)
+                observedAccountRevisions[key] = revisions[key, default: 0]
+                accountForms[AccountFormKey(provider: "google", accountId: account.id)]?.synchronize(
+                    saved: account.enabledCapabilities)
+                accountForms[AccountFormKey(provider: "google", accountId: account.id)]?.synchronizeCalendar(
+                    saved: account.preferredCalendarId)
+            }
+            let retainedAccountIds = Set(canonicalGoogle.accounts.map(\.id))
+            accountForms = accountForms.filter {
+                $0.key.provider != "google" || retainedAccountIds.contains($0.key.accountId)
+            }
+            googleAccounts = canonicalGoogle
+            accountStates["google"] = .loaded
+            unresolvedGoogleDisconnects.removeAll()
+        } catch {
+            guard refreshGeneration == generation else { return }
+            accountStates["google"] = .unavailable
+        }
+    }
+
+    private func refreshMicrosoftAccounts(available: Bool, generation: Int) async {
+        guard generation == refreshGeneration else { return }
+        guard available else {
+            accountStates["microsoft"] = nil
+            return
+        }
+        do {
+            let revisions = accountOperations.revisions
+            let canonicalMicrosoft = try await integrationService.microsoftAccounts()
+            guard refreshGeneration == generation else { return }
+            for account in canonicalMicrosoft.accounts {
+                let key = accountOperationKey(provider: "microsoft", accountId: account.id)
+                observedAccountRevisions[key] = revisions[key, default: 0]
+                accountForms[AccountFormKey(provider: "microsoft", accountId: account.id)]?.synchronize(
+                    saved: account.enabledCapabilities)
+                accountForms[AccountFormKey(provider: "microsoft", accountId: account.id)]?.synchronizeCalendar(
+                    saved: account.preferredCalendarId)
+            }
+            let retainedAccountIds = Set(canonicalMicrosoft.accounts.map(\.id))
+            accountForms = accountForms.filter {
+                $0.key.provider != "microsoft" || retainedAccountIds.contains($0.key.accountId)
+            }
+            microsoftAccounts = canonicalMicrosoft
+            accountStates["microsoft"] = .loaded
+            unresolvedMicrosoftDisconnects.removeAll()
+        } catch {
+            guard refreshGeneration == generation else { return }
+            accountStates["microsoft"] = .unavailable
         }
     }
 
@@ -379,9 +392,20 @@ final class IntegrationsViewModel: ObservableObject {
         "disconnect-\(integration.id)"
     }
 
+    private func permissionVersion(for provider: String, selected: Set<String>, existing: [String]?) -> Int? {
+        let offered = availableIntegrations.first { $0.provider == provider }?.capabilities?.map(\.id) ?? []
+        let legacy: Set<String> = ["gmail.read", "gmail.send", "drive.read", "outlook.read", "outlook.send",
+                                   "onedrive.read", "calendar.read", "calendar.write"]
+        return selected.union(existing ?? []).union(offered).isSubset(of: legacy) ? nil : 2
+    }
+
     func beginGoogle(capabilities: Set<String>, accountId: String? = nil) async -> URL? {
         guard googleAuthorizationEnabled else {
             errorMessage = "Google connections are unavailable. Existing accounts can still be disconnected."
+            return nil
+        }
+        guard capabilities.isSubset(of: GoogleIntegrationCapability.allowed) else {
+            errorMessage = "Update GAIA before changing access for this account."
             return nil
         }
         guard !capabilities.isEmpty else {
@@ -406,7 +430,11 @@ final class IntegrationsViewModel: ObservableObject {
             let authorization = integrationService.googleAuthorizationGeneration
             if let accountId {
                 // Incremental consent adds grants; persist disabled access before requesting more.
-                try await integrationService.updateGoogleAccount(accountId, enabledCapabilities: selected)
+                let existing = googleAccounts.accounts.first { $0.id == accountId }?.enabledCapabilities
+                try await integrationService.updateGoogleAccount(
+                    accountId, enabledCapabilities: selected,
+                    capabilityVersion: permissionVersion(for: "google", selected: capabilities, existing: existing)
+                )
                 guard !Task.isCancelled, integrationService.googleAuthorizationGeneration == authorization else {
                     return nil
                 }
@@ -440,7 +468,9 @@ final class IntegrationsViewModel: ObservableObject {
         guard googleAuthorizationEnabled, !isGoogleRevocationPending(account) else { return }
         await googleAction(accountId: account.id) {
             try await self.integrationService.updateGoogleAccount(
-                account.id, enabledCapabilities: capabilities.sorted())
+                account.id, enabledCapabilities: capabilities.sorted(),
+                capabilityVersion: self.permissionVersion(for: "google", selected: capabilities, existing: account.enabledCapabilities)
+            )
         }
     }
 
@@ -485,6 +515,10 @@ final class IntegrationsViewModel: ObservableObject {
             errorMessage = "Microsoft connections are unavailable. Existing accounts can still be disconnected."
             return nil
         }
+        guard capabilities.isSubset(of: MicrosoftIntegrationCapability.allowed) else {
+            errorMessage = "Update GAIA before changing access for this account."
+            return nil
+        }
         guard !capabilities.isEmpty else {
             errorMessage = "Choose at least one Microsoft access permission before connecting."
             return nil
@@ -507,7 +541,11 @@ final class IntegrationsViewModel: ObservableObject {
             let authorization = integrationService.microsoftAuthorizationGeneration
             if let accountId {
                 // Incremental consent adds grants; persist disabled access before requesting more.
-                try await integrationService.updateMicrosoftAccount(accountId, enabledCapabilities: selected)
+                let existing = microsoftAccounts.accounts.first { $0.id == accountId }?.enabledCapabilities
+                try await integrationService.updateMicrosoftAccount(
+                    accountId, enabledCapabilities: selected,
+                    capabilityVersion: permissionVersion(for: "microsoft", selected: capabilities, existing: existing)
+                )
                 guard !Task.isCancelled, integrationService.microsoftAuthorizationGeneration == authorization else {
                     return nil
                 }
@@ -542,7 +580,9 @@ final class IntegrationsViewModel: ObservableObject {
         guard microsoftAuthorizationEnabled, !isMicrosoftRevocationPending(account) else { return }
         await microsoftAction(accountId: account.id) {
             try await self.integrationService.updateMicrosoftAccount(
-                account.id, enabledCapabilities: capabilities.sorted())
+                account.id, enabledCapabilities: capabilities.sorted(),
+                capabilityVersion: self.permissionVersion(for: "microsoft", selected: capabilities, existing: account.enabledCapabilities)
+            )
         }
     }
 
@@ -720,6 +760,12 @@ struct IntegrationsView: View {
                 }
             }
             Section("Tools") {
+                NavigationLink {
+                    DeskView(client: services.integrationService.apiClient)
+                } label: {
+                    WorkspaceSettingsLabel(title: "Desk", detail: "People, mail and documents", systemImage: "tray.full")
+                }
+                .accessibilityIdentifier("desk.integrations")
                 NavigationLink {
                     MCPServersView(services: services)
                 } label: {

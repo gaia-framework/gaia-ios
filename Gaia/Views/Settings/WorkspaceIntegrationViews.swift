@@ -8,13 +8,13 @@ enum WorkspaceProvider: String {
     func defaultSummary(_ defaults: [String: String], accountID: String) -> String {
         let mail = self == .google ? ("gmail", "Gmail") : ("outlook", "Outlook")
         let drive = self == .google ? ("drive", "Drive") : ("onedrive", "OneDrive")
-        let names = [mail, drive, ("calendar", "Calendar")].compactMap { key, name in
+        let names = [mail, drive, ("calendar", "Calendar"), ("contacts", "Contacts")].compactMap { key, name in
             defaults[key] == accountID ? name : nil
         }
         return names.isEmpty ? "No services use this account by default" : "Default for " + names.formatted(.list(type: .and))
     }
 
-    var services: String { self == .google ? "Gmail, Drive and Google Calendar" : "Outlook, OneDrive and Outlook Calendar" }
+    var services: String { self == .google ? "Gmail, Drive, Contacts and Google Calendar" : "Outlook, OneDrive, Contacts and Outlook Calendar" }
 }
 
 struct WorkspaceAccountStatus: View {
@@ -44,7 +44,7 @@ struct WorkspacePrivacySection: View {
 
     var body: some View {
         Section {
-            Text("Manage GAIA’s access to \(provider.services). You’ll review each email before sending and each calendar change before it’s made.")
+            Text("Manage GAIA’s access to \(provider.services). Review email, calendar, contact and file changes before they take effect.")
                 .fixedSize(horizontal: false, vertical: true)
             DisclosureGroup("Privacy and data use") {
                 Text("Your \(provider.name) credentials stay on GAIA’s server. Disconnecting removes access. Previous chats and saved memories remain.")

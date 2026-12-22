@@ -108,6 +108,15 @@ struct LiveCallDetails: View {
                 .modifier(LiveCallControlsInset(session: session))
         }
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    DeskView(client: services.integrationService.apiClient)
+                        .modifier(LiveCallControlsInset(session: session))
+                } label: {
+                    Label("Review in Desk", systemImage: "tray.full")
+                }
+                .accessibilityIdentifier("desk.voice")
+            }
             if !session.state.recordings.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {

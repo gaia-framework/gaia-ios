@@ -1874,6 +1874,66 @@ final class MicrosoftIntegrationTests: XCTestCase {
 
 @MainActor
 final class IntegrationAccountOperationTests: ConfiguredServerTestCase {
+    #if canImport(UIKit)
+    func testDeskContactCaptionOmitsRepeatedAddressesAndDatesButKeepsMessageDetails() {
+        let contact = DeskEntry(id: "entry", title: "Sam", detail: "S · a@example.test · b@example.test · Friend · 2000-03-02",
+                                email: "a@example.test", kind: "contact", alias: "S", otherEmails: ["b@example.test"],
+                                importantDate: "2000-03-02", relationship: "Friend")
+        XCTAssertEqual(contact.deskCaption, "S · Friend")
+        XCTAssertTrue(contact.matchesContact("b@example.test"))
+        XCTAssertTrue(contact.matchesContact("2000-03-02"))
+        let message = DeskEntry(id: "message", title: "Subject", detail: "From a@example.test", kind: "mail")
+        XCTAssertEqual(message.deskCaption, message.detail)
+    }
+
+    func testDeskPublishesPrivateSnapshotAndMicrosoftWhileGoogleIsPending() async throws {
+        let fixture = IntegrationMutationRaceFixture(provider: "google")
+        fixture.holdGoogleRead = true
+        IntegrationMutationURLProtocol.fixture = fixture
+        defer { IntegrationMutationURLProtocol.fixture = nil }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [IntegrationMutationURLProtocol.self]
+        let client = GaiaClient(endpoint: try XCTUnwrap(URL(string: "https://example.invalid/api/v1")),
+                                session: URLSession(configuration: configuration)) { _ in "fixture" }
+        let model = DeskModel(client: client)
+        let refresh = Task { await model.load() }
+        for _ in 0..<1000 {
+            if fixture.heldGoogle != nil, model.snapshot != nil, !model.accounts.isEmpty { break }
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertNotNil(fixture.heldGoogle)
+        XCTAssertNotNil(model.snapshot)
+        XCTAssertTrue(model.loading)
+        XCTAssertEqual(model.accounts.map(\.provider), [.microsoft])
+        fixture.heldGoogle?.respond([:], status: 503)
+        await refresh.value
+        XCTAssertTrue(model.partial)
+        XCTAssertFalse(model.loading)
+        XCTAssertEqual(model.accounts.map(\.provider), [.microsoft])
+    }
+
+    @MainActor
+    func testSlowGoogleAccountsCannotBlockMicrosoft() async throws {
+        let fixture = IntegrationMutationRaceFixture(provider: "google")
+        fixture.holdGoogleRead = true
+        IntegrationMutationURLProtocol.fixture = fixture
+        defer { IntegrationMutationURLProtocol.fixture = nil }
+        let model = IntegrationsViewModel(integrationService: IntegrationService(apiClient: fixture.client()))
+        let refresh = Task { await model.refresh() }
+        for _ in 0..<1000 {
+            if fixture.heldGoogle != nil && model.accountStates["microsoft"] == .loaded { break }
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertNotNil(fixture.heldGoogle)
+        XCTAssertEqual(model.accountStates["microsoft"], .loaded)
+        XCTAssertEqual(model.accountStates["google"], .loading)
+        fixture.heldGoogle?.respond([:], status: 503)
+        await refresh.value
+        XCTAssertEqual(model.accountStates["google"], .unavailable)
+        XCTAssertEqual(model.accountStates["microsoft"], .loaded)
+    }
+    #endif
+
     func testAccountWritesExcludeReplacementOwnersAndReleaseForExplicitRetry() async {
         let operations = IntegrationAccountOperations()
         for provider in ["google", "microsoft"] {
@@ -2006,6 +2066,8 @@ final class IntegrationAccountOperationTests: ConfiguredServerTestCase {
         var writes = 0
         var consentStarts = 0
         var failAccountReads = false
+        var holdGoogleRead = false
+        var heldGoogle: IntegrationMutationURLProtocol?
         var pending: (IntegrationMutationURLProtocol, [String])?
         private var holdNextWrite = true
 
@@ -2046,9 +2108,22 @@ final class IntegrationAccountOperationTests: ConfiguredServerTestCase {
 
         func handle(_ request: URLRequest, transport: IntegrationMutationURLProtocol) {
             switch request.url!.path {
-            case "/api/v1/integrations": transport.respond(["integrations": [["provider": provider, "enabled": true]]])
+            case "/api/v1/integrations":
+                let providers = holdGoogleRead ? ["google", "microsoft"] : [provider]
+                transport.respond(["integrations": providers.map { ["provider": $0, "enabled": true] as [String: Any] }])
             case "/api/v1/integrations/connected":
                 transport.respond(["integrations": [["provider": provider, "providerAccountId": "a"]]])
+            case "/api/v1/integrations/desk":
+                transport.respond(["items": [], "contacts": []])
+            case "/api/v1/integrations/google/accounts" where holdGoogleRead:
+                heldGoogle = transport
+            case "/api/v1/integrations/microsoft/accounts" where holdGoogleRead:
+                let mailbox: [String: Any] = [
+                    "provider": "microsoft", "providerAccountId": "b", "providerAccountUsername": "b@example.test",
+                    "grantedCapabilities": ["outlook.read"], "enabledCapabilities": ["outlook.read"],
+                    "reconnectRequired": false, "isDefaultFor": [],
+                ]
+                transport.respond(["accounts": [mailbox], "defaults": [:]])
             case "/api/v1/integrations/\(provider)/accounts":
                 if failAccountReads {
                     transport.respond([:], status: 503)
@@ -2335,5 +2410,130 @@ final class IntegrationAccountFormTests: XCTestCase {
         XCTAssertEqual(form.selection(for: ["calendar.read"]), ["calendar.read"])
         form.select([], saved: ["calendar.read"])
         XCTAssertEqual(form.selection(for: ["calendar.read"]), [])
+    }
+}
+
+final class DeskEditorReviewTests: XCTestCase {
+    private let google = DeskAccount(provider: .google, accountId: "one", label: "Team",
+                                     grants: ["contacts.read", "contacts.write", "gmail.read", "gmail.drafts"])
+    private let outlook = DeskAccount(provider: .microsoft, accountId: "two", label: "Team",
+                                      grants: ["contacts.write", "outlook.drafts"])
+
+    func testRemovingContactOrSwitchingProviderCannotCreateAnUnlinkedCopy() {
+        var contact = DeskInput(kind: .contact, provider: .google, title: "Alex")
+        contact.providerAccountId = google.accountId
+        contact.resourceId = "person"
+        contact.version = "v1"
+        contact.email = "alex@example.test"
+        contact.phone = "555-0123"
+        XCTAssertTrue(contact.canPrepare)
+
+        var detached = contact
+        detached.removeDeskSource()
+        XCTAssertFalse(detached.canPrepare)
+        XCTAssertNil(detached.email)
+        XCTAssertNil(detached.phone)
+        contact.changeDeskAccount(to: outlook)
+        XCTAssertEqual(contact.providerAccountId, outlook.accountId)
+        XCTAssertNil(contact.resourceId)
+        XCTAssertNil(contact.version)
+        XCTAssertEqual(contact.title, "")
+        XCTAssertNil(contact.email)
+        XCTAssertNil(contact.phone)
+        XCTAssertFalse(contact.canPrepare)
+    }
+
+    func testReenteringARecipientAfterRemovingAThreadRestoresOnlyThisRevisionsContact() throws {
+        let person = DeskEntry(id: "person", title: "Sam", detail: "", email: "Sam@example.test", version: "v1")
+        let proof = try XCTUnwrap(DeskRecipientSource(contact: person, provider: .google, accountID: "contacts"))
+        var original = DeskInput(kind: .draft, provider: .google, title: "Plan")
+        original.id = UUID().uuidString
+        original.revision = 3
+        original.providerAccountId = google.accountId
+        original.resourceId = "message"
+        original.version = "v2"
+        original.addRecipient(proof)
+
+        var edit = original
+        edit.removeDeskSource()
+        XCTAssertNil(edit.restoringRevisionContacts(from: original).recipientSources)
+        edit.cc = ["Sam@EXAMPLE.TEST"]
+        let restored = edit.restoringRevisionContacts(from: original)
+        XCTAssertEqual(restored.cc, [proof.email])
+        XCTAssertNil(restored.to)
+        XCTAssertEqual(restored.recipientSources, [proof])
+
+        var reselected = edit
+        let updated = try XCTUnwrap(DeskRecipientSource(contact: person, provider: .google, accountID: "other"))
+        reselected.addRecipient(updated)
+        XCTAssertEqual(reselected.restoringRevisionContacts(from: original).recipientSources, [updated])
+        edit.revision = 4
+        XCTAssertNil(edit.restoringRevisionContacts(from: original).recipientSources)
+        edit.revision = original.revision
+        edit.changeDeskAccount(to: outlook)
+        XCTAssertNil(edit.restoringRevisionContacts(from: original).recipientSources)
+    }
+
+    func testChangingMailboxClearsThreadAndRecipientsButKeepsDraftBodyAndAttachment() {
+        var reply = DeskInput(kind: .draft, provider: .google, title: "Thread subject")
+        reply.providerAccountId = google.accountId
+        reply.resourceId = "mail"
+        reply.version = "v1"
+        reply.body = "Written here"
+        reply.attachmentId = UUID().uuidString
+        reply.to = ["alex@example.test"]
+        reply.cc = ["cc@example.test"]
+        reply.bcc = ["hidden@example.test"]
+        XCTAssertTrue(reply.canPrepare)
+        let original = reply
+        reply.changeDeskAccount(to: google)
+        XCTAssertEqual(reply, original)
+        reply.changeDeskAccount(to: outlook)
+        XCTAssertNil(reply.to)
+        XCTAssertNil(reply.cc)
+        XCTAssertNil(reply.bcc)
+        XCTAssertNil(reply.resourceId)
+        XCTAssertNil(reply.version)
+        XCTAssertEqual(reply.title, "")
+        XCTAssertEqual(reply.attachmentId, original.attachmentId)
+        XCTAssertEqual(reply.body, original.body)
+        XCTAssertFalse(reply.canPrepare)
+    }
+
+    func testChangingDriveClearsOnlyAccountBoundFileSelections() {
+        var compare = DeskInput(kind: .compare, provider: .google, title: "Compare")
+        compare.providerAccountId = google.accountId
+        compare.ids = ["original", "revised"]
+        XCTAssertTrue(compare.canPrepare)
+        compare.changeDeskAccount(to: nil)
+        XCTAssertNil(compare.ids)
+        XCTAssertFalse(compare.canPrepare)
+
+        var document = DeskInput(kind: .document, provider: .google, title: "Notes")
+        document.providerAccountId = google.accountId
+        document.body = "Private notes"
+        document.format = .googleDoc
+        document.destinationId = "work"
+        document.changeDeskAccount(to: nil)
+        XCTAssertNil(document.destinationId)
+        XCTAssertEqual(document.format, .text)
+        XCTAssertEqual(document.title, "Notes")
+        XCTAssertEqual(document.body, "Private notes")
+    }
+
+    func testLookupRejectsPreviousSearchAndRevokedReadGrant() {
+        let token = DeskLookupRequest(source: .contacts, account: google, query: "Alex")
+        let repeated = DeskLookupRequest(source: .contacts, account: google, query: "Alex")
+        XCTAssertNotEqual(token, repeated)
+        XCTAssertTrue(token.matches(source: .contacts, account: google, query: "Alex"))
+        XCTAssertFalse(token.matches(source: .contacts, account: google, query: "Sam"))
+        XCTAssertFalse(token.matches(source: .contacts, account: outlook, query: "Alex"))
+        XCTAssertFalse(token.matches(source: .mail, account: google, query: "Alex"))
+        XCTAssertFalse(token.matches(source: .contacts, account: nil, query: "Alex"))
+        let noRead = DeskAccount(provider: google.provider, accountId: google.accountId, label: google.label,
+                                 grants: ["contacts.write"])
+        XCTAssertFalse(token.matches(source: .contacts, account: noRead, query: "Alex"))
+        let noAccess = DeskLookupRequest(source: .contacts, account: noRead, query: "Alex")
+        XCTAssertFalse(noAccess.matches(source: .contacts, account: noRead, query: "Alex"))
     }
 }

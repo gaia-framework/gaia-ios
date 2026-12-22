@@ -47,7 +47,7 @@ struct InsightTimeZoneField: View {
     }
 }
 
-private struct InsightTimeZonePicker: View {
+struct InsightTimeZonePicker: View {
     @Binding var selection: String
     @Environment(\.timeZone) private var device
     @Environment(\.dismiss) private var dismiss

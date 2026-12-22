@@ -1,5 +1,7 @@
 # GAIA for iOS
 
+[![CI](https://github.com/gaia-framework/gaia-ios/actions/workflows/objective-c-xcode.yml/badge.svg?branch=main)](https://github.com/gaia-framework/gaia-ios/actions/workflows/objective-c-xcode.yml) [![SonarQube Cloud Quality Gate](https://sonarcloud.io/api/project_badges/measure?project=gaia-framework_gaia-ios&metric=alert_status)](https://sonarcloud.io/dashboard?id=gaia-framework_gaia-ios)
+
 GAIA is a SwiftUI client for your own GAIA server. Use it on iPhone, iPad, or an Apple silicon Mac running the iPad app. You can chat with an assistant, review tool approvals, make voice calls, organize conversations into projects, and use tasks and remote Computers. The features and providers available to you depend on the server you connect to.
 
 This repository contains the Apple app and **GaiaSDK**, the Swift package the app uses to talk to GAIA. To sign in, you need a running GAIA Framework deployment with a website, an API, and an account on that deployment. You can build the app and run the default tests before you have a server.

@@ -58,6 +58,7 @@ struct ChatView: View {
     @State private var isChatVisible = false
     @State private var inspection: InspectRunSelection?
     @State private var inspectionScope: RunAccountScope?
+    @State private var conversationInspectionEnabled = false
     @State private var childSheetPresented = false
     @State private var isShowingChatSettings = false
     @State private var showReadAloudVoiceSelection = false
@@ -362,10 +363,12 @@ struct ChatView: View {
                 let enabled = await reporter.discover()
                 guard scope.current, !Task.isCancelled else { return }
                 inspectionScope = enabled ? scope : nil
+                conversationInspectionEnabled = enabled && reporter.conversationInspectionEnabled
             }
             .onReceive(NotificationCenter.default.publisher(for: .gaiaSessionEnding)) { _ in
                 inspection = nil
                 inspectionScope = nil
+                conversationInspectionEnabled = false
                 viewModel.runExperience.showing(false)
                 services.runsService.experienceReporter.reset()
             }
@@ -591,6 +594,13 @@ struct ChatView: View {
                         Label("Subagents", systemImage: "person.2")
                     }
                     .accessibilityIdentifier("subagents.open.conversation")
+                    if conversationInspectionEnabled {
+                        Button("Inspect conversation", systemImage: "chart.bar.xaxis") {
+                            guard inspectionScope?.current == true, conversationId == viewModel.currentChatId else { return }
+                            inspection = InspectRunSelection(id: conversationId, isConversation: true)
+                        }
+                        .accessibilityIdentifier("chat.conversation.inspect")
+                    }
                 }
                 Button {
                     isShowingChatSettings = true
@@ -700,6 +710,7 @@ struct ChatView: View {
     }
 
     private func handleConversationIdChange(_ conversationId: String?) {
+        inspection = nil
         updateRunStatusObservation()
         resetScrollStateForConversationChange()
 

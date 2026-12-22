@@ -67,11 +67,93 @@ final class RunInspectorTests: XCTestCase {
         XCTAssertEqual(noReply.withoutReply["server-id"]?.first?.status, .cancelled)
     }
 
-    private func experienceClient() -> RunsClient {
+    func testPagingKeepsScopedCursorsAndRejectsCycles() throws {
+        let first = InspectionPages()
+        XCTAssertNil(first.target(.newer, next: nil))
+        XCTAssertNil(first.target(.older, next: ""))
+        let second = try XCTUnwrap(first.target(.older, next: "cursor-one"))
+        let third = try XCTUnwrap(second.target(.older, next: "cursor-two"))
+        XCTAssertEqual(third.number, 3)
+        XCTAssertNil(third.target(.older, next: "cursor-one"))
+        XCTAssertEqual(third.target(.refresh, next: nil)?.before, "cursor-two")
+        XCTAssertEqual(third.target(.newer, next: nil)?.before, "cursor-one")
+        XCTAssertNil(second.target(.newer, next: "cursor-two")?.before)
+        XCTAssertNil(first.before)
+    }
+
+    private func experienceClient(host: String = "example.test") -> RunsClient {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [ExperienceTransport.self]
-        return GaiaClient(endpoint: URL(string: "https://example.test/api/v1")!,
+        return GaiaClient(endpoint: URL(string: "https://\(host)/api/v1")!,
                           session: URLSession(configuration: config), bearerToken: { _ in "synthetic" }).runs
+    }
+
+    func testCoverageSeparatesSkippedSamplingFromLostIntervals() async throws {
+        for host in ["disabled.test", "example.test"] {
+            let runs = experienceClient(host: host)
+            let reporter = RunExperienceReporter(client: runs)
+            defer { reporter.reset() }
+            _ = await reporter.discover()
+            let observation = RunExperience()
+            observation.attach(reporter)
+            observation.showing(true)
+            observation.beginSend()
+            observation.attachRun("test")
+            observation.rendered(.firstActivity, run: "test")
+            observation.showing(false)
+            XCTAssertTrue(reporter.bufferedCoverage.isEmpty)
+            XCTAssertEqual(reporter.bufferedSamples.count, host == "disabled.test" ? 0 : 1)
+            XCTAssertFalse(reporter.conversationInspectionEnabled)
+        }
+    }
+
+    func testCoverageCountsAbandonmentOverflowAndInvalidIntervalsOnce() async throws {
+        let runs = experienceClient(host: "coverage.test")
+        let reporter = RunExperienceReporter(client: runs)
+        defer { reporter.reset() }
+        _ = await reporter.discover()
+        XCTAssertTrue(reporter.conversationInspectionEnabled)
+        let scope = try XCTUnwrap(reporter.sample())
+        let observation = RunExperience()
+        observation.attach(reporter)
+        observation.showing(true)
+        observation.beginSend()
+        observation.attachRun("a")
+        observation.rendered(.firstActivity, run: "a")
+        observation.rendered(.firstActivity, run: "a")
+        observation.receivedApproval("first", run: "a")
+        observation.receivedApproval("second", run: "a")
+        observation.showedApproval("second", run: "a")
+        observation.deciding("second", run: "a")
+        observation.showing(false)
+        observation.showing(false)
+        XCTAssertEqual(reporter.bufferedSamples.map(\.stage), [.firstActivity, .approvalVisible])
+
+        func count(_ stage: RunExperienceSample.Stage, _ outcome: RunExperienceCoverage.Outcome) -> Int {
+            reporter.bufferedCoverage.first { $0.stage == stage && $0.outcome == outcome }?.count ?? 0
+        }
+        XCTAssertEqual(count(.firstActivity, .started), 1)
+        XCTAssertEqual(count(.firstActivity, .discarded), 0)
+        XCTAssertEqual(count(.firstText, .discarded), 1)
+        XCTAssertEqual(count(.finalRender, .discarded), 1)
+        XCTAssertEqual(count(.approvalVisible, .started), 2)
+        XCTAssertEqual(count(.approvalVisible, .discarded), 1)
+        XCTAssertEqual(count(.approvalResume, .discarded), 1)
+
+        for _ in 0..<25 {
+            reporter.count(.voicePlayback, .started, scope: scope)
+            reporter.record(.voicePlayback, since: 0, scope: scope, now: 0.3)
+        }
+        reporter.count(.caughtUp, .started, scope: scope)
+        reporter.record(.caughtUp, since: 0, scope: scope, now: 3601)
+        XCTAssertEqual(reporter.bufferedSamples.count, 24)
+        XCTAssertEqual(count(.voicePlayback, .started), 25)
+        XCTAssertEqual(count(.voicePlayback, .dropped), 3)
+        XCTAssertEqual(count(.caughtUp, .discarded), 1)
+        XCTAssertLessThanOrEqual(reporter.bufferedCoverage.count, 21)
+        reporter.reset()
+        reporter.count(.voicePlayback, .started, scope: scope)
+        XCTAssertTrue(reporter.bufferedCoverage.isEmpty)
     }
 
     func testApprovalResumeIgnoresReplaysAndStopsBeforeTheNextUserWait() async {
@@ -191,7 +273,16 @@ private final class ExperienceTransport: URLProtocol {
         XCTAssertEqual(url.path, "/api/v1/runs/experience/config")
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(#"{"inspectionEnabled":true,"sampleRate":1}"#.utf8))
+        let body: String
+        switch url.host {
+        case "coverage.test":
+            body = #"{"inspectionEnabled":true,"sampleRate":1,"coverageEnabled":true,"conversationInspectionEnabled":true}"#
+        case "disabled.test":
+            body = #"{"inspectionEnabled":true,"sampleRate":0,"coverageEnabled":true}"#
+        default:
+            body = #"{"inspectionEnabled":true,"sampleRate":1}"#
+        }
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
 }

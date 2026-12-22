@@ -227,10 +227,26 @@ For the opt-in simulator checks, set `GAIA_DESK_UI=1` and `GAIA_ACTIVITY_UI_PORT
 
 ## Run inspection and client measurements
 
+On a server offering conversation inspection, choose **Conversation options → Inspect conversation** in a saved chat. **This page** summarizes the visible page of up to 100 turns, newest first. Select a turn to inspect that run. **Older** requests the next page using its opaque cursor. **Newer** returns to the preceding page. The app updates the page and its totals together after a successful load.
+
+Page costs and token counts already include owned child runs once. **Included child usage** shows the child portion. Tool requests may have been declined. Model switches count consecutive turns with known, different root models. A partial page can omit records.
+
+**First measured context** shows the first retained input token measurement for the turn’s root run. It excludes later tool totals and child runs. If older measurements have expired, this value may come from a later attempt. **History messages** counts messages retained at admission, so the two fields can describe different points in the run.
+
+Open **Versions** in a run to compare the recorded revisions of instructions, tools, settings, agent and release when available. These labels do not contain the original instructions.
+
 The app checks the signed-in server’s `GET /runs/experience/config` once per session. When `inspectionEnabled` is true, **Inspect run** opens a snapshot on demand. On iPhone, scroll from the summary through the timeline and expand the sections you need. Wider windows put the summary and child runs beside the timeline. Use **Refresh** for newer data. For failed and cancelled runs without replies, open the chart beside the triggering message with run statuses enabled. Older deployments without discovery continue to support ordinary chat.
 
 ```swift
 let settings = try await gaia.runs.getExperienceConfiguration()
+if settings.conversationInspectionEnabled && settings.inspectionEnabled {
+    let page = try await gaia.runs.getConversationInspection(conversationID)
+    if let cursor = page.nextBefore {
+        let older = try await gaia.runs.getConversationInspection(conversationID, before: cursor)
+        print(older.turns.count)
+    }
+}
+
 if settings.inspectionEnabled {
     let run = try await gaia.runs.getRunInspection(runID)
     if let tokens = run.usage.outputTokens {
@@ -250,6 +266,10 @@ An approval decision is timed until the first confirmed progress, completion or 
 Native PCM voice playback measures first buffer admission to the completion callback for the first non-silent buffer. RTC lacks a matching enqueue timestamp and is omitted.
 
 The app sends up to 24 stage and duration pairs with the platform `ios` to `POST /runs/experience`. It does not attach message content, identifiers or audio. Measurements are best effort. Batches stay in memory, drop on failure, and clear on session changes. SDK clients can call `reportExperience(_:)` under the same sampling policy.
+
+When `coverageEnabled` and sampling are both active, the Apple app also groups counts by stage and outcome. A sampled measurement starts once. A hidden chat, replacement, interrupted playback or invalid interval can discard it. A valid timing that does not fit the 24-sample buffer is dropped. The server counts received timings. The buffer holds at most 21 stage and outcome combinations. A session change or transport failure can lose an unsent batch, so these counts describe observed coverage rather than every device event.
+
+Use `reportExperience(_:coverage:)` only with this capability. Pass an empty array when a previous batch already reported the start of a measurement. A coverage-only batch may have zero samples. For older servers use `reportExperience(_:)` to omit the coverage field entirely.
 
 Run `swift test --filter RunInspectionTests` for SDK coverage and `GaiaTests/RunInspectorTests` for timing, run anchoring, incomplete histories and sampling checks.
 

@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct InspectRunSelection: Identifiable {
     let id: String
+    var isConversation = false
     let scope = RunAccountScope()
 }
 
@@ -35,8 +36,17 @@ struct RunInspector: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            page(selection.id)
-                .navigationDestination(for: String.self) { page($0) }
+            Group {
+                if selection.isConversation {
+                    ConversationInspector(conversationId: selection.id, scope: selection.scope, client: client)
+                        .navigationTitle("Inspect conversation")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar { closeButton }
+                } else {
+                    page(selection.id)
+                }
+            }
+            .navigationDestination(for: String.self) { page($0) }
         }
         .presentationDetents([.medium, .large], selection: $detent)
         .presentationDragIndicator(.visible)
@@ -49,11 +59,13 @@ struct RunInspector: View {
     private func page(_ id: String) -> some View {
         RunInspectorPage(runId: id, scope: selection.scope, client: client)
             .id(id)
-            .navigationTitle(path.isEmpty ? "Inspect run" : "Inspect subagent")
+            .navigationTitle(id == selection.id || (selection.isConversation && path.first == id) ? "Inspect run" : "Inspect subagent")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-            }
+            .toolbar { closeButton }
+    }
+
+    private var closeButton: some ToolbarContent {
+        ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
     }
 }
 
@@ -101,6 +113,9 @@ private struct RunInspectorPage: View {
                             }
                             timeline(run)
                             costs(run)
+                            if let versions = run.versions {
+                                InspectionVersions(versions: versions)
+                            }
                             context(run)
                             actions(run)
                         }

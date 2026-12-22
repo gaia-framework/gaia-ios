@@ -8,9 +8,11 @@ Open **Settings → AI Companion** to preview GAIA's optional character and choo
 
 When your server offers music generation, open **Media Library → Create music**. The app discovers music models through the authenticated `GET /api/v1/music/models` endpoint. You can start with a prompt, upload an instrumental, or edit a saved song. See [Creating music](docs/swift-sdk.md#creating-music) for the chat and Swift SDK workflows.
 
-## Inspect a run
+## Inspect a conversation or a run
 
-On a compatible server, tap the chart next to a run status or choose **More → Inspect run** on an assistant reply. Check the timeline, approval time, model and tool activity, token usage and costs. You can open child runs, rate a finished response when enabled, or export a sanitized evaluation sample. See [Run inspection and client measurements](docs/swift-sdk.md#run-inspection-and-client-measurements) for availability and privacy details.
+On a compatible server, open **Conversation options → Inspect conversation** in a saved chat. The summary covers the current page of turns, including child runs. Select a turn to see its timeline, approval wait, model and tool activity, versions, token usage and costs. Use **Older** and **Newer** to change pages.
+
+You can also tap the chart next to a run status or choose **More → Inspect run** on an assistant reply. From there, open child runs, rate a finished response when enabled, or export a sanitized evaluation sample. See [Run inspection and client measurements](docs/swift-sdk.md#run-inspection-and-client-measurements) for availability and privacy details.
 
 ## Interactive answers
 

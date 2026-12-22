@@ -291,6 +291,7 @@
 		A71021000000000000000007 /* RunStatusRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A71021000000000000000006 /* RunStatusRow.swift */; };
 		1CC0FFEE0000000000000012 /* RunExperience.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CC0FFEE0000000000000011 /* RunExperience.swift */; };
 		1CC0FFEE0000000000000022 /* RunInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CC0FFEE0000000000000021 /* RunInspector.swift */; };
+		1CC0FFEE0000000000000052 /* ConversationInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CC0FFEE0000000000000051 /* ConversationInspector.swift */; };
 		1CC0FFEE0000000000000032 /* RunInspectorDetails.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CC0FFEE0000000000000031 /* RunInspectorDetails.swift */; };
 		A71021000000000000000009 /* RunStatusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A71021000000000000000008 /* RunStatusTests.swift */; };
 		AC230ADD0000000000000086 /* WorkflowCanvasTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC230AEE0000000000000086 /* WorkflowCanvasTests.swift */; };
@@ -640,6 +641,7 @@
 		A71021000000000000000006 /* RunStatusRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunStatusRow.swift; sourceTree = "<group>"; };
 		1CC0FFEE0000000000000011 /* RunExperience.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunExperience.swift; sourceTree = "<group>"; };
 		1CC0FFEE0000000000000021 /* RunInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunInspector.swift; sourceTree = "<group>"; };
+		1CC0FFEE0000000000000051 /* ConversationInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationInspector.swift; sourceTree = "<group>"; };
 		1CC0FFEE0000000000000031 /* RunInspectorDetails.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunInspectorDetails.swift; sourceTree = "<group>"; };
 		A71021000000000000000008 /* RunStatusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunStatusTests.swift; sourceTree = "<group>"; };
 		AC230AEE0000000000000086 /* WorkflowCanvasTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkflowCanvasTests.swift; sourceTree = "<group>"; };
@@ -1353,6 +1355,7 @@
 				A71021000000000000000006 /* RunStatusRow.swift */,
 				1CC0FFEE0000000000000011 /* RunExperience.swift */,
 				1CC0FFEE0000000000000021 /* RunInspector.swift */,
+				1CC0FFEE0000000000000051 /* ConversationInspector.swift */,
 				1CC0FFEE0000000000000031 /* RunInspectorDetails.swift */,
 				5B6000022F60000100000002 /* ChatScrollToBottomButton.swift */,
 				5AA4501B2C36412300595A2F /* CustomImageProvider.swift */,
@@ -1798,6 +1801,7 @@
 				A71021000000000000000007 /* RunStatusRow.swift in Sources */,
 				1CC0FFEE0000000000000012 /* RunExperience.swift in Sources */,
 				1CC0FFEE0000000000000022 /* RunInspector.swift in Sources */,
+				1CC0FFEE0000000000000052 /* ConversationInspector.swift in Sources */,
 				1CC0FFEE0000000000000032 /* RunInspectorDetails.swift in Sources */,
 				5B6000032F60000100000003 /* InitialBottomScrollCorrector.swift in Sources */,
 				5A638F422D7E68E500DEC253 /* GrowingTextView.swift in Sources */,

@@ -256,8 +256,10 @@ struct ChatView: View {
                 }
             }
             .onAppear(perform: handleChatAppear)
-            .sheet(item: $voiceHistory) { selection in VoiceSessionHistory(selection: selection, services: services) }
-            .sheet(isPresented: $showCallHistory) {
+            .sheet(item: $voiceHistory, onDismiss: restoreChatPresence) { selection in
+                VoiceSessionHistory(selection: selection, services: services)
+            }
+            .sheet(isPresented: $showCallHistory, onDismiss: restoreChatPresence) {
                 if let id = viewModel.currentChatId { VoiceConversationHistory(conversationId: id, services: services).id(id) }
             }
     }
@@ -644,7 +646,7 @@ struct ChatView: View {
             }
     }
 
-    // A chat launched through Desk, including from inline call details, can take
+    // A chat launched through Desk, including from live or saved calls, can take
     // over presence without the presenting chat receiving another onAppear.
     private func restoreChatPresence() {
         guard isChatVisible, appSession.services?.integrationService === services.integrationService else { return }

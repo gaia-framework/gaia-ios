@@ -55,7 +55,7 @@ try {
     writeFileSync(join(temporary, 'native', `${file.split('/').at(-1)}.swift`), read(`Gaia/${file}.swift`));
   }
   writeFileSync(join(temporary, 'RunModels.swift'), read('Gaia/Models/Chat/RunModels.swift').split('enum UserEventPayloadMapper')[0] + sdk('Models/RunModels').split('struct NotificationChannelPreference:')[0]);
-  for (const model of ['DeskModels', 'DeskMessageLink', 'InsightTimeZone', 'MailTrackingReview']) {
+  for (const model of ['DeskModels', 'DeskMessageLink', 'ExactDate', 'InsightTimeZone', 'MailTrackingReview']) {
     writeFileSync(join(temporary, model + '.swift'), sdk('Models/' + model));
   }
   const desk = (file, start, end) => {

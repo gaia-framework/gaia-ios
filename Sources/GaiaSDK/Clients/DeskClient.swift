@@ -107,7 +107,8 @@ public struct DeskClient: Sendable {
         try verify()
         guard item.downloadable, let proof = item.attachmentProof else { throw DeskError.unavailable }
         guard UUID(uuidString: item.id) != nil else { throw NetworkError.invalidURL }
-        let (bytes, _) = try await api.stream(.downloadDeskDocument(id: item.id))
+        let request = try authorizedRequest(.downloadDeskDocument(id: item.id))
+        let (bytes, _) = try await api.loadStream(request, verify: verify)
         defer { bytes.task.cancel() }
         var data = Data(capacity: proof.length)
         for try await byte in bytes {
@@ -194,11 +195,22 @@ public struct DeskClient: Sendable {
         guard result.cancelled else { throw NetworkError.invalidResponse }
     }
 
-    private func request<T: Decodable>(_ operation: GaiaOperation, body: Data? = nil) async throws -> T {
+    private func authorizedRequest(_ operation: GaiaOperation, body: Data? = nil) throws -> URLRequest {
+        try Task.checkCancellation()
         try verify()
         guard operation.access == .bearer else { throw NetworkError.missingBearerToken }
-        let (data, _) = try await api.perform(operation, body: body)
+        let request = try api.operationRequest(operation, query: [], headers: [:], body: body)
+        // A sign-in can change during bearer lookup. Check the original Desk session
+        // again after the credential is attached, before sending any private data.
+        try Task.checkCancellation()
         try verify()
+        return request
+    }
+
+    private func request<T: Decodable>(_ operation: GaiaOperation, body: Data? = nil) async throws -> T {
+        let request = try authorizedRequest(operation, body: body)
+        let (data, response) = try await api.loadData(request, verify: verify)
+        _ = try api.validate(response: response, data: data)
         return try api.decode(T.self, from: data)
     }
 }

@@ -495,11 +495,7 @@ public struct DeskItem: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
-    public var expiration: Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: expiresAt) ?? ISO8601DateFormatter().date(from: expiresAt)
-    }
+    public var expiration: Date? { ExactDate.instant(expiresAt) }
 
     public func reviewable(at date: Date) -> Bool {
         guard fieldsUnderstood, status == "pending", let expiration, expiration > date, revision > 0,

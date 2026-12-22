@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 @testable import GaiaSDK
+import os
 import XCTest
 
 final class DeskTests: XCTestCase {
@@ -23,6 +24,36 @@ final class DeskTests: XCTestCase {
         XCTAssertTrue(receipt.downloadable)
         let bytes = try await api.download(receipt)
         XCTAssertEqual(String(decoding: bytes, as: UTF8.self), DeskTransport.inertText)
+    }
+
+    func testSessionSwitchDuringCredentialLookupPreventsDeskTransmission() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [DeskTransport.self]
+        let endpoint = try XCTUnwrap(URL(string: "https://fixture.invalid/api/v1"))
+        let reviewed = try JSONDecoder().decode(DeskItem.self, from: DeskTransport.payload())
+        let saved = try JSONDecoder().decode(DeskItem.self, from: DeskTransport.payload(status: "completed"))
+        for operation in ["prepare", "decision", "download"] {
+            let switched = OSAllocatedUnfairLock(initialState: false)
+            let desk = GaiaClient(endpoint: endpoint, session: URLSession(configuration: config), captureSession: {
+                let original = switched.withLock { $0 }
+                return {
+                    if switched.withLock({ $0 }) != original { throw CancellationError() }
+                }
+            }, bearerToken: { url in
+                if url.lastPathComponent == operation { switched.withLock { $0 = true } }
+                // DeskTransport fails the test if this token reaches it.
+                return switched.withLock { $0 } ? "replacement" : "fixture"
+            }).desk
+            do {
+                switch operation {
+                case "prepare": _ = try await desk.prepare(DeskTransport.draft)
+                case "decision": _ = try await desk.decide(.approve, reviewed: reviewed)
+                default: _ = try await desk.download(saved)
+                }
+                XCTFail("A replacement account must never receive an earlier session's \(operation)")
+            } catch is CancellationError {}
+            XCTAssertTrue(switched.withLock { $0 })
+        }
     }
 
     func testExportRejectsAlteredTruncatedAndOversizedResponses() async throws {
@@ -216,6 +247,8 @@ final class DeskTests: XCTestCase {
             try DeskTransport.payload(details: ["Private", "Fixture.txt · 1000001 bytes · SHA-256 " + DeskTransport.digest]),
             try DeskTransport.payload(expiresAt: "2018-11-02T12:00:00Z"),
             try DeskTransport.payload(expiresAt: "not a date"),
+            try DeskTransport.payload(expiresAt: "2099-02-29T12:00:00Z"),
+            try DeskTransport.payload(expiresAt: "2099-01-01T12:00:00.000Zextra"),
             try DeskTransport.payload(status: "unknown"),
             try DeskTransport.payload(status: "dispatching"),
             try DeskTransport.payload(digest: "short"),

@@ -66,8 +66,12 @@ final class LayerInspector {
     }
 
     func receive(_ message: [String: Any], from web: WKWebView) throws {
-        let update = try JSONDecoder().decode(Update.self, from: JSONSerialization.data(withJSONObject: message))
+        try apply(message)
         canvas = web
+    }
+
+    func apply(_ message: [String: Any]) throws {
+        let update = try JSONDecoder().decode(Update.self, from: JSONSerialization.data(withJSONObject: message))
         dirty = update.dirty
         canUndo = update.canUndo
         if let choices = update.choices { self.choices = choices }
@@ -138,7 +142,7 @@ final class LayerInspector {
 
     static func hexColor(_ value: String) -> String? {
         let digits = value.hasPrefix("#") ? String(value.dropFirst()) : value
-        guard digits.count == 6, digits.allSatisfy(\.isHexDigit) else { return nil }
+        guard digits.count == 6, digits.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
         return "#" + digits.uppercased()
     }
 }

@@ -259,6 +259,7 @@ final class LibraryLayerCanvasTests: XCTestCase {
         XCTAssertEqual(LayerInspector.hexColor("0088FF"), "#0088FF")
         XCTAssertNil(LayerInspector.hexColor("#aabbccff"))
         XCTAssertNil(LayerInspector.hexColor("#000"))
+        XCTAssertNil(LayerInspector.hexColor("#ＡＢＣＤＥＦ"))
         XCTAssertNil(LayerInspector.hexColor("url(#bad)"))
 
         let update: [String: Any] = [
@@ -267,8 +268,7 @@ final class LibraryLayerCanvasTests: XCTestCase {
                        "companions": ["Sun"], "color": "#123456", "text": "Boat"]
         ]
         let inspector = LayerInspector()
-        let web = WKWebView()
-        try inspector.receive(update, from: web)
+        try inspector.apply(update)
         XCTAssertEqual(inspector.fields?.companions, ["Sun"])
         XCTAssertEqual(inspector.selectedLabel, "Boat")
         XCTAssertNil(inspector.problem)
@@ -282,7 +282,7 @@ final class LibraryLayerCanvasTests: XCTestCase {
         inspector.text = String(repeating: "a", count: 4001)
         XCTAssertNotNil(inspector.problem)
         inspector.text = "Harbor"
-        try inspector.receive(["dirty": true, "canUndo": true], from: web)
+        try inspector.apply(["dirty": true, "canUndo": true])
         XCTAssertEqual(inspector.text, "Harbor")
         XCTAssertEqual(inspector.x, "-4,5")
         XCTAssertTrue(inspector.canUndo)

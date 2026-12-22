@@ -110,6 +110,36 @@ open class RunsClient: @unchecked Sendable {
         try await apiClient.requestJSON("/runs", method: .POST, payload: request)
     }
 
+    public func getRunInspection(_ runId: String) async throws -> RunInspection {
+        let snapshot: RunInspection = try await apiClient.requestJSON(GaiaOperation.getRunInspection(runId: runId).path)
+        guard snapshot.runId == runId else { throw NetworkError.invalidResponse }
+        return snapshot
+    }
+
+    public func getEvaluationSample(_ runId: String) async throws -> RunEvaluationSample {
+        try await apiClient.requestJSON(GaiaOperation.getRunEvaluationSample(runId: runId).path)
+    }
+
+    public func submitRunFeedback(_ runId: String, feedback: RunFeedback) async throws {
+        let result: [String: Bool] = try await apiClient.requestJSON(
+            GaiaOperation.rateRun(runId: runId).path, method: .POST, payload: feedback)
+        guard result["ok"] == true else { throw NetworkError.invalidResponse }
+    }
+
+    public func getExperienceConfiguration() async throws -> RunExperienceConfiguration {
+        try await apiClient.requestJSON(GaiaOperation.getRunExperienceConfig.path)
+    }
+
+    public func reportExperience(_ samples: [RunExperienceSample]) async throws {
+        struct Batch: Encodable {
+            let platform = "ios"
+            let samples: [RunExperienceSample]
+        }
+
+        guard (1...24).contains(samples.count) else { throw NetworkError.invalidResponse }
+        try await apiClient.requestVoid(GaiaOperation.recordRunExperience.path, method: .POST, payload: Batch(samples: samples))
+    }
+
     private func encodedRunId(_ value: String) throws -> String {
         guard !value.isEmpty, let encoded = value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else {
             throw NetworkError.invalidURL

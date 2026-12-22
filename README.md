@@ -8,6 +8,10 @@ Open **Settings → AI Companion** to preview GAIA's optional character and choo
 
 When your server offers music generation, open **Media Library → Create music**. The app discovers music models through the authenticated `GET /api/v1/music/models` endpoint. You can start with a prompt, upload an instrumental, or edit a saved song. See [Creating music](docs/swift-sdk.md#creating-music) for the chat and Swift SDK workflows.
 
+## Inspect a run
+
+On a compatible server, tap the chart next to a run status or choose **More → Inspect run** on an assistant reply. Check the timeline, approval time, model and tool activity, token usage and costs. You can open child runs, rate a finished response when enabled, or export a sanitized evaluation sample. See [Run inspection and client measurements](docs/swift-sdk.md#run-inspection-and-client-measurements) for availability and privacy details.
+
 ## Interactive answers
 
 On a server that offers interactive answers, choose **Settings → Tools → Interactive answers**. The initial setting is **Off**. Use **On request** to turn on **Interactive** in the composer for one reply, or **Automatic** to let a tool-capable model decide. The setting is specific to your account and server. Voice calls and assistants do not inherit it. You can still use saved answers when the setting is off.

@@ -421,6 +421,7 @@ class ChatViewModel: ObservableObject {
     
     private var chatId: String?
     private var hasLoadedInitialState = false
+    let runExperience = RunExperience()
     private var runsService: (any RunServing)?
     private var runTask: Task<Void, Never>?
     private var pendingApprovalObservationTask: Task<Void, Never>?
@@ -1379,7 +1380,7 @@ class ChatViewModel: ObservableObject {
                 messages.append(ChatMessage(id: placeholderId, message: "", isUser: false, content: [], isPending: true))
                 let saved = savedImages.map(\.runContent)
                 var stream = makeRunStreamHandlers(placeholderId: placeholderId, conversationId: chatId,
-                                                   companionConsent: companionConsent)
+                                                   triggerLocalID: chatMessage.id, companionConsent: companionConsent)
                 if waitForReceipt {
                     let handleCreated = stream.handlers.onRunCreated
                     let needsMediaIDs = media.contains { $0.mediaId == nil }
@@ -1391,7 +1392,6 @@ class ChatViewModel: ObservableObject {
                         // A changed paint selection must not carry a one-reply opt-in to the next send.
                         defer { onConsumeDraft?() }
                         if !clipIDs.isEmpty {
-                            self.updateMessage(id: chatMessage.id) { $0.backendMessageId = receipt.triggerMessageId }
                             if needsMediaIDs { self.loadSentMediaMessage(localID: chatMessage.id, receipt: receipt) }
                             self.mediaAttachments.removeAll { clipIDs.contains($0.id) }
                         }
@@ -1411,6 +1411,7 @@ class ChatViewModel: ObservableObject {
                     || selectedModel != runModel || !supportsInteractiveAnswers) {
                     runTools.removeAll { $0 == "present_ui" }
                 }
+                runExperience.beginSend()
                 let streamResponse = try await runsService?.sendMessageWithRunStream(
                     message: userMessage,
                     conversationId: chatId,
@@ -1503,6 +1504,7 @@ class ChatViewModel: ObservableObject {
         let approvalId = approval.approvalRequestId
         let toolIdentities = approvalToolIdentities(approvalId: approvalId, runId: activeRunId)
         approvalState.begin(approvalId, runId: activeRunId, tools: toolIdentities, expectedToolCount: approval.gatedToolCalls.count)
+        runExperience.deciding(approvalId, run: activeRunId)
         submittedApprovalId = approvalId
         approvalDecisionInFlight = decision
         clearApproval(matching: approvalId, runId: activeRunId)
@@ -1644,6 +1646,9 @@ class ChatViewModel: ObservableObject {
     }
 
     private func assignPendingApproval(_ approval: PendingRunApproval?, runId: String, messageId: String) {
+        if let approval {
+            runExperience.receivedApproval(approval.approvalRequestId, run: runId)
+        }
         if let approval, let submittedApprovalId, submittedApprovalId != approval.approvalRequestId {
             approvalDecisionInFlight = nil
             self.submittedApprovalId = nil
@@ -1826,6 +1831,7 @@ class ChatViewModel: ObservableObject {
                     recoveryId = try await discoverActiveRunId(conversationId: chatId, generation: generation)
                 }
                 guard let runId = recoveryId, acceptsRunUpdate(generation, conversationId: chatId) else { return }
+                runExperience.recovering(runId)
                 let status = try await recoverRun(runId: runId, conversationId: chatId, generation: generation)
                 // Another client may have started a new run while this cached run was settling.
                 if restoringCachedRun, let status, [.completed, .failed, .cancelled].contains(status),
@@ -1875,10 +1881,15 @@ class ChatViewModel: ObservableObject {
         activeRunId = runId
         isStartingRun = false
         assignPendingApproval(approvalState.recover(snapshot.pendingApproval, runId: runId), runId: runId, messageId: placeholderId)
+        runExperience.recovered(runId, status: snapshot.status, statusDetail: snapshot.statusDetail,
+                                pending: snapshot.pendingApproval?.approvalRequestId)
         if let pendingApproval { clearApprovalRecoveryNotice(approvalId: pendingApproval.approvalRequestId, runId: runId) }
 
         if snapshot.status == .completed || snapshot.status == .cancelled || snapshot.status == .failed {
             if executionPause?.runId == runId { executionPause = nil }
+            if snapshot.status == .completed {
+                runExperience.completed(run: runId, messageID: snapshot.resultMessageId)
+            }
             settledRunStatuses[runId] = snapshot.status
             if snapshot.status == .cancelled {
                 settleCancelledRun(runId: runId, conversationId: conversationId, placeholderId: placeholderId)
@@ -2621,6 +2632,7 @@ class ChatViewModel: ObservableObject {
         placeholderId initialPlaceholderId: String,
         conversationId: String,
         existingRunId: String? = nil,
+        triggerLocalID: String? = nil,
         companionConsent: UUID? = nil
     ) -> (handlers: RunStreamHandlers, currentPlaceholder: @MainActor () -> String) {
         let generation = runGeneration
@@ -2634,6 +2646,10 @@ class ChatViewModel: ObservableObject {
                 if existingRunId == nil {
                     self.submittedCompanionConsent = companionConsent
                     self.latestSubmittedRunId = runId
+                    self.runExperience.attachRun(runId)
+                    if let triggerLocalID {
+                        self.updateMessage(id: triggerLocalID) { $0.backendMessageId = receipt.triggerMessageId }
+                    }
                 }
                 self.activeRunId = runId
                 self.isStartingRun = false
@@ -2645,6 +2661,7 @@ class ChatViewModel: ObservableObject {
             },
             onMessageDelta: { [weak self] delta, contentItem in
                 guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
+                self.runExperience.resumed(existingRunId ?? self.activeRunId)
                 self.executionPause = nil
                 self.updateMessage(id: placeholderId) { message in
                     message.upsertTextDelta(delta, contentItemId: contentItem?.contentItemId)
@@ -2695,12 +2712,16 @@ class ChatViewModel: ObservableObject {
                     self.updateMessage(id: placeholderId) { $0.upsertContentItem(item) }
                 }
                 if let runId {
+                    if item.status != "requires_approval", item.pendingApproval?.status != .pending {
+                        self.runExperience.resumed(runId)
+                    }
                     self.reconcileApprovalProgress([item], runId: runId, conversationId: conversationId)
                 }
             },
             onMessageCompleted: { [weak self] backendMessageId, content in
                 guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
                 let runId = existingRunId ?? self.activeRunId
+                self.runExperience.resumed(runId)
                 placeholderId = self.bindRunMessage(placeholderId: placeholderId, backendMessageId: backendMessageId, runId: runId)
                 if let content {
                     self.mergeRunContent(content.map(Self.messageContentItem(from:)), into: placeholderId, runId: runId)
@@ -2749,6 +2770,7 @@ class ChatViewModel: ObservableObject {
             onRunCompleted: { [weak self] in
                 guard let self, self.acceptsRunUpdate(generation, conversationId: conversationId) else { return }
                 if let runId = existingRunId ?? self.activeRunId {
+                    self.runExperience.resumed(runId)
                     self.settledRunStatuses[runId] = .completed
                 }
                 self.executionPause = nil
@@ -2808,6 +2830,7 @@ class ChatViewModel: ObservableObject {
         switch streamResponse.finalStatus {
         case .completed:
             executionPause = nil
+            runExperience.completed(run: streamResponse.runId, messageID: streamResponse.resultMessageId)
             settledRunStatuses[streamResponse.runId] = .completed
             // Earlier saved answers in a multi-message run can now sync against their own IDs.
             for index in messages.indices where messages[index].runId == streamResponse.runId

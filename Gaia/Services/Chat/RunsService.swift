@@ -85,6 +85,7 @@ final class RunsService: RunsClient, RunServing, RunStatusServing, @unchecked Se
         super.init(apiClient: apiClient)
     }
 
+    @MainActor lazy var experienceReporter = RunExperienceReporter(client: self)
     var authorizationGeneration: UUID? { apiClient.authorizationGeneration }
     func approvalDecisionScope() async throws -> VoiceApprovalDecisionScope { try await apiClient.approvalDecisionScope() }
 

@@ -707,9 +707,22 @@ public extension GaiaOperation {
         Self(.GET, "/runs/\(try segment(runId))", access: .bearerOrKey)
     }
 
+    /// Export allowlisted evaluation evidence without content or identifiers
+    static func getRunEvaluationSample(runId: String) throws -> Self {
+        Self(.GET, "/runs/\(try segment(runId))/inspection/sample", access: .bearerOrKey)
+    }
+
     /// Read durable execution settings and recovery state
     static func getRunExecutionStatus(runId: String) throws -> Self {
         Self(.GET, "/runs/\(try segment(runId))/execution", access: .bearerOrKey)
+    }
+
+    /// Discover inspection availability and client sampling policy
+    static var getRunExperienceConfig: Self { Self(.GET, "/runs/experience/config", access: .bearerOrKey) }
+
+    /// Inspect retained execution metadata for an owned Run
+    static func getRunInspection(runId: String) throws -> Self {
+        Self(.GET, "/runs/\(try segment(runId))/inspection", access: .bearerOrKey)
     }
 
     /// Recover partial message and approval state
@@ -1363,6 +1376,11 @@ public extension GaiaOperation {
         Self(.PUT, "/media/uploads/\(try segment(uploadId))/parts/\(try segment(index))", access: .bearerOrKey)
     }
 
+    /// Set or replace feedback on an owned terminal Run
+    static func rateRun(runId: String) throws -> Self {
+        Self(.POST, "/runs/\(try segment(runId))/feedback", access: .bearerOrKey)
+    }
+
     /// Transcribe uploaded audio
     static var recognizeSpeech: Self { Self(.POST, "/speech/stt/recognize", access: .bearerOrKey) }
 
@@ -1376,6 +1394,9 @@ public extension GaiaOperation {
     static func recordInsightFeedback(id: String) throws -> Self {
         Self(.POST, "/me/insights/\(try segment(id))/feedback", access: .bearer)
     }
+
+    /// Submit an opt-in batch of content-free client timings
+    static var recordRunExperience: Self { Self(.POST, "/runs/experience", access: .bearerOrKey) }
 
     /// Prioritize pending reflection
     static func reflectAssistantIdentity(assistantId: String) throws -> Self {

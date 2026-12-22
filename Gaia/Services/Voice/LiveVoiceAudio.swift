@@ -84,6 +84,12 @@ final class LiveVoiceAudio: @unchecked Sendable {
     private var observations: [NSObjectProtocol] = []
     private var ownsSession = false
     private var startup = LiveAudioStartup()
+    private var firstPlayback: (@Sendable (TimeInterval, TimeInterval) -> Void)?
+    private var queuedAt: TimeInterval?
+
+    init(firstPlayback: (@Sendable (TimeInterval, TimeInterval) -> Void)? = nil) {
+        self.firstPlayback = firstPlayback
+    }
 
     // Each connected session gets a new audio engine. Arm its microphone before
     // yielding so a concurrent mute or hang-up cannot be undone by startup.
@@ -277,6 +283,7 @@ final class LiveVoiceAudio: @unchecked Sendable {
             lock.withLock {
                 guard generation == identity else { return .invalidated }
                 guard queued + pcm.count / 2 <= LivePlaybackAdmission.maximumSamples else { return .busy }
+                if firstPlayback != nil, queuedAt == nil { queuedAt = ProcessInfo.processInfo.systemUptime }
                 queued += pcm.count / 2
                 queue.async { [weak self] in self?.schedule(pcm, identity: identity) }
                 return .accepted
@@ -299,10 +306,15 @@ final class LiveVoiceAudio: @unchecked Sendable {
             }
         }
         outputLevel = min(1, sqrt(energy / Float(pcm.count / 2)) / 0.12)
+        let hasSignal = energy > 0
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             guard let self else { return }
             lock.lock(); defer { lock.unlock() }
             guard identity == generation else { return }
+            if hasSignal, let firstPlayback, let queuedAt {
+                self.firstPlayback = nil
+                firstPlayback(queuedAt, ProcessInfo.processInfo.systemUptime)
+            }
             played += pcm.count / 2
             queued -= pcm.count / 2
             if queued == 0 { outputLevel = 0 }
@@ -327,6 +339,7 @@ final class LiveVoiceAudio: @unchecked Sendable {
     func clearPlayback() {
         lock.lock()
         generation = UUID()
+        queuedAt = nil
         discarded += queued
         queued = 0
         outputLevel = 0

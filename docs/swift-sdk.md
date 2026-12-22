@@ -31,6 +31,18 @@ Run `GaiaTests/InteractiveAnswerTests` for offline schema, arithmetic, history, 
 - `GAIA_ANSWER_SEND_PORT` and `GAIA_ANSWER_MODEL` enable the opt-in planner test. This creates a synthetic conversation and a real model run through the Swift SDK.
 - `GAIA_ANSWER_UI_PORT` and each corresponding chat UUID enable the UI cases. `GAIA_ANSWER_PLANNER` uses an editable lodging choice with four-night totals of 440 and 720 followed by a revision. `GAIA_ANSWER_TABS` uses a Star Catalog & Flashcards tab with Sirius and a quiz. `GAIA_ANSWER_DASHBOARD` includes task, pending approval, workflow, media and device panels. The UI fixture uses the production transcript rows, with an isolated draft and no send button.
 
+## Editing image layers
+
+Open a PNG, JPEG or WebP in **Media Library → Edit layers**. The app uses the image model catalog. If the original model supports layers, such as Nano Banana 3, it stays selected. Otherwise the app prefers design extraction. With Ideogram 4.6, leave the instructions blank for automatic extraction or name objects to separate. **Editable text** starts on. Ideogram 3 separates text only. Preparing layers can incur a charge. The original stays intact.
+
+In chat, enable the `layerize_image` tool and ask a tool-capable model to separate a saved image into layers. **Open layers** retrieves the prepared document without starting another generation. Local edits are scoped to the server, account, image and prepared document on that device.
+
+In the full-screen editor, tap a layer or pick it from the list. Drag to move it, enter precise offsets, or use the arrow keys while the canvas is focused. Hold Shift to move ten units at a time. Choose **Link layers** and select another object to move both together. Text and color controls appear only where the document supports them. Switch between **Layers** and **Original** to compare without leaving the editor.
+
+**Save** keeps edits on this device. **Export** shares an edited SVG or a flattened PNG. The selection outline only appears while editing.
+
+In GaiaSDK, inspect `capabilities.layerization` on image generation models. Pass `.design(model:prompt:editableText:)` for `design` or `.text(model:)` for `text` to `createLayerDocument(sourceMediaId:request:)`. Use `.prepared(layerDocumentId:)` with a completed chat result from `ImageResultProjection.layerDocumentId(_:)`. The original `createLayerDocument(sourceMediaId:)` method remains available for a matching source model with `supportsLayerEditor`. Treat returned SVG as untrusted content.
+
 ## Creating music
 
 Open **Media Library → Create music** (under **Add media** when space is limited). The option appears when the signed-in server lists a music model through `GET /api/v1/music/models`. An empty catalog or an older server without that route leaves music creation hidden. The existing `GET /api/v1/models` catalog stays unchanged. Choose an output format, describe the style and instrumentation, and add lyrics, time marks or a target length in the prompt. Tap **Generate** and follow progress in the library. **Stop waiting** stops local progress tracking. Generation may still complete.

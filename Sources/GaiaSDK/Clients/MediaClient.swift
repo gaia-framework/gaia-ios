@@ -98,8 +98,13 @@ open class MediaClient: @unchecked Sendable {
     }
 
     public func createLayerDocument(sourceMediaId: String) async throws -> String {
+        try await createLayerDocument(sourceMediaId: sourceMediaId, request: .original)
+    }
+
+    public func createLayerDocument(sourceMediaId: String, request: ImageLayerRequest) async throws -> String {
         struct Response: Decodable { let svg: String }
-        let result: Response = try await providerRequest("/images/layer-documents", ["sourceMediaId": sourceMediaId])
+        let body = try request.body(sourceMediaId: sourceMediaId)
+        let result: Response = try await providerRequest("/images/layer-documents", body)
         return result.svg
     }
 

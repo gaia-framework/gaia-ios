@@ -13,6 +13,7 @@ public struct GenerationCapabilities: Decodable, Sendable {
     public let sizes, qualities, backgrounds, outputFormats, sourceOperations, upscaleSizes: [String]?
     public let customSize: NativeImageModelCapabilities.CustomSize?
     public let supportsLayerEditor: Bool?
+    public let layerization: String?
     public let textToVideo, imageToVideo, referenceImages, firstLastFrames, startFrameOnly: Bool?
     public let aspectRatios, resolutions, renderModes: [String]?
     public let maxReferences, maxDuration: Int?
@@ -45,6 +46,53 @@ public struct GenerationCapabilities: Decodable, Sendable {
         let maximum = range?.max ?? maxDuration ?? minimum
         let values = range?.allowedValues ?? (minimum > 0 && maximum >= minimum && maximum <= 600 ? Array(minimum...maximum) : [])
         return (automaticDuration == true || range == nil ? [-1] : []) + values
+    }
+}
+
+/// Only design models support extraction instructions and optional editable text.
+/// Prepared documents are retrieved by ID without submitting a generation.
+public enum ImageLayerRequest: Sendable, Equatable {
+    case original
+    case design(model: String, prompt: String? = nil, editableText: Bool = true)
+    case text(model: String)
+    case prepared(layerDocumentId: String)
+
+    public static let promptLimit = 1000
+
+    struct Body: Encodable {
+        let sourceMediaId: String
+        var model: String?
+        var prompt: String?
+        var editableText: Bool?
+        var layerDocumentId: String?
+    }
+
+    func body(sourceMediaId: String) throws -> Body {
+        var request = Body(sourceMediaId: sourceMediaId)
+        switch self {
+        case .original:
+            break
+        case .design(let model, let prompt, let editableText):
+            request.model = model
+            request.editableText = editableText
+            if let guidance = prompt?.trimmingCharacters(in: .whitespacesAndNewlines), !guidance.isEmpty {
+                guard guidance.utf16.count <= Self.promptLimit else {
+                    throw NetworkError.invalidResponse
+                }
+                request.prompt = guidance
+            }
+        case .text(let model):
+            request.model = model
+        case .prepared(let id):
+            request.layerDocumentId = id
+        }
+
+        for value in [sourceMediaId, request.model, request.layerDocumentId].compactMap({ $0 }) {
+            guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw NetworkError.invalidResponse
+            }
+        }
+        return request
     }
 }
 

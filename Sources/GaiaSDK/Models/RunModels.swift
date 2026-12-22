@@ -878,8 +878,17 @@ public struct SavedImageReference: Codable, Equatable, Identifiable, Sendable {
 }
 
 public enum ImageResultProjection: Sendable {
+    public static func layerDocumentId(_ item: MessageContentItem) -> String? {
+        guard item.status == "completed", item.functionName == "layerize_image",
+              let outer = item.displayResult?.objectValue,
+              let id = (outer["value"]?.objectValue ?? outer)["layerDocumentId"]?.stringValue,
+              !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return id
+    }
+
     public static func images(_ item: MessageContentItem) -> [SavedImageReference] {
-        guard item.status == "completed", ["generate_image", "edit_image"].contains(item.functionName),
+        guard item.status == "completed",
+            ["generate_image", "edit_image"].contains(item.functionName) || layerDocumentId(item) != nil,
             let outer = item.displayResult?.objectValue
         else { return [] }
         let result = outer["value"]?.objectValue ?? outer
@@ -909,6 +918,7 @@ public enum ImageResultProjection: Sendable {
     public static func heading(_ item: MessageContentItem) -> String? {
         let count = images(item).count
         guard count > 0 else { return nil }
+        if item.functionName == "layerize_image" { return "Editable layers" }
         return item.functionName == "edit_image"
             ? (count == 1 ? "Edited image" : "Edited images")
             : (count == 1 ? "Generated image" : "Generated images")

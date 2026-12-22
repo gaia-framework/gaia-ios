@@ -7,9 +7,11 @@ struct GoogleIntegrationSection: View {
     @Environment(\.openURL) private var openURL
 
     private var capabilities: [GoogleIntegrationCapability] {
-        GoogleIntegrationPresentation.capabilities.map { fallback in
+        let baseline = GoogleIntegrationPresentation.capabilities
+        let known = Set(baseline.map(\.id))
+        return baseline.map { fallback in
             available?.capabilities?.first { $0.id == fallback.id } ?? fallback
-        }
+        } + newAccountCapabilities.filter { !known.contains($0.id) }
     }
 
     private var authorizationEnabled: Bool {
@@ -269,8 +271,10 @@ private struct GoogleIntegrationAccountRow: View {
         Group {
             Text("Each service can use a different account. Save permission changes before changing a default.")
                 .foregroundStyle(.secondary)
-            ForEach(["gmail", "drive", "calendar"], id: \.self) { service in
-                defaultRow(service)
+            ForEach(["gmail", "drive", "calendar", "contacts"], id: \.self) { service in
+                if service != "contacts" || capabilities.contains(where: { $0.id == "contacts.read" }) {
+                    defaultRow(service)
+                }
             }
         }
     }
@@ -312,7 +316,7 @@ private struct GoogleIntegrationAccountRow: View {
     }
 
     private func defaultRow(_ service: String) -> some View {
-        let name = service == "gmail" ? "Gmail" : service == "calendar" ? "Calendar" : "Drive"
+        let name = ["gmail": "Gmail", "calendar": "Calendar", "contacts": "Contacts"][service] ?? "Drive"
         return WorkspaceDefaultRow(
             service: name,
             isDefault: defaults[service] == account.id,
@@ -356,9 +360,11 @@ struct MicrosoftIntegrationSection: View {
     @Environment(\.openURL) private var openURL
 
     private var capabilities: [GoogleIntegrationCapability] {
-        MicrosoftIntegrationPresentation.capabilities.map { fallback in
+        let baseline = MicrosoftIntegrationPresentation.capabilities
+        let known = Set(baseline.map(\.id))
+        return baseline.map { fallback in
             available?.capabilities?.first { $0.id == fallback.id } ?? fallback
-        }
+        } + newAccountCapabilities.filter { !known.contains($0.id) }
     }
 
     private var authorizationEnabled: Bool {
@@ -623,8 +629,10 @@ private struct MicrosoftIntegrationAccountRow: View {
         Group {
             Text("Each service can use a different account. Save permission changes before changing a default.")
                 .foregroundStyle(.secondary)
-            ForEach(["outlook", "onedrive", "calendar"], id: \.self) { service in
-                defaultRow(service)
+            ForEach(["outlook", "onedrive", "calendar", "contacts"], id: \.self) { service in
+                if service != "contacts" || capabilities.contains(where: { $0.id == "contacts.read" }) {
+                    defaultRow(service)
+                }
             }
         }
     }
@@ -666,7 +674,7 @@ private struct MicrosoftIntegrationAccountRow: View {
     }
 
     private func defaultRow(_ service: String) -> some View {
-        let name = service == "outlook" ? "Outlook" : service == "calendar" ? "Calendar" : "OneDrive"
+        let name = ["outlook": "Outlook", "calendar": "Calendar", "contacts": "Contacts"][service] ?? "OneDrive"
         return WorkspaceDefaultRow(
             service: name,
             isDefault: defaults[service] == account.id,

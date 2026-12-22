@@ -39,6 +39,16 @@ Use `plan_next_steps` or `use_routine` to preview a plan. A spoken preview leave
 
 For proactive assignment offers, choose decisions or completions under **Assignment alerts & learning**. In Insights, enable **Offer updates during voice calls** and switch on **Spoken briefings** under **Goals, situations & learning**. Offers require an eligible personal call and a private audio route. GAIA waits for consent before speaking details. Project or named-assistant updates stay out of the call.
 
+## Reviewing Desk proposals
+
+In a personal chat or a call that supports the selected tools, ask GAIA to draft a message, revise a recipient, add a saved attachment or save a draft instead of sending. `list_integrations` and `find_desk_items` locate accounts and sources. `prepare_desk_mail` prepares or revises a mail review. `prepare_desk_action` supports summaries and changes such as mail organization. The original `prepare_desk_item` tool remains available for private proposals.
+
+Choose **Review in Desk** from chat or call details, or open **Activity → Desk** after the call. Check the exact current content, recipients, attachments and account. A spoken yes, a general tool approval or reconnecting does not approve a Desk change. Revisions need a new review. An active call stays in place when you open Desk. If a call mode lacks a needed tool, open **Mail → Ask GAIA** to continue in a new regular chat.
+
+Use `track_mail_reply` or `schedule_mail_briefing` to propose a mailbox check. `list_mail_tracking` lists existing checks and `cancel_mail_tracking` proposes stopping one. Review the schedule or message and confirm on screen. A cancellation must match a current check on the signed-in account. Use **Manage mail checks** to return to the Mail section.
+
+See [Desk in GaiaSDK](swift-sdk.md#desk) for the review and recovery contract.
+
 ## Transport and audio
 
 The [voice service](../Gaia/Services/Voice/VoiceService.swift) reads the selected server’s authenticated model catalog. Both runtimes connect to GAIA. The iOS app does not open a WebRTC session directly with a model provider.

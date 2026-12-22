@@ -55,6 +55,22 @@ try {
     writeFileSync(join(temporary, 'native', `${file.split('/').at(-1)}.swift`), read(`Gaia/${file}.swift`));
   }
   writeFileSync(join(temporary, 'RunModels.swift'), read('Gaia/Models/Chat/RunModels.swift').split('enum UserEventPayloadMapper')[0] + sdk('Models/RunModels').split('struct NotificationChannelPreference:')[0]);
+  for (const model of ['DeskModels', 'DeskMessageLink', 'ExactDate', 'InsightTimeZone', 'MailTrackingReview']) {
+    writeFileSync(join(temporary, model + '.swift'), sdk('Models/' + model));
+  }
+  const desk = (file, start, end) => {
+    const text = read('Gaia/Activity/Desk/' + file + '.swift');
+    const from = text.indexOf(start), to = text.indexOf(end, from);
+    assert(from >= 0 && to > from, 'Missing portable Desk section in ' + file);
+    return text.slice(from, to);
+  };
+  writeFileSync(join(temporary, 'DeskReview.swift'),
+    desk('DeskModel', 'import Foundation', '@MainActor\nfinal class DeskModel')
+    + desk('DeskEditor', 'extension DeskInput', 'struct DeskEditor:')
+    + desk('DeskLookup', 'struct DeskLookupRequest:', 'struct DeskLookup:')
+    + desk('DeskReview', 'struct DeskConfirmation', 'struct DeskReview:')
+    + desk('DeskReviewLinks', 'struct DeskReceipt:', 'struct DeskReviewLinks:')
+    + 'enum DeskReviewLinks {\n' + desk('DeskReviewLinks', '    static func receipts', '    var body:') + '}\n');
   const integrationsView = read('Gaia/Views/Settings/IntegrationsView.swift');
   writeFileSync(join(temporary, 'IntegrationAccountOperations.swift'), 'import Foundation\n'
     + integrationsView.slice(integrationsView.indexOf('/// Account mutations'), integrationsView.indexOf('@MainActor\nfinal class IntegrationsViewModel:')));
@@ -178,14 +194,13 @@ class GaiaClient {
       '$1\n        throw XCTSkip("Uses the native Keychain and server profile")\n    }');
   const integrationTests = read('GaiaTests/GoogleIntegrationTests.swift');
   const operationStart = integrationTests.indexOf('@MainActor\nfinal class IntegrationAccountOperationTests:');
-  const operationEnd = integrationTests.indexOf('#if canImport(UIKit)', operationStart);
+  const operationEnd = integrationTests.indexOf('\n#if canImport(UIKit)', operationStart);
   assert(operationStart >= 0 && operationEnd > operationStart, 'Shared account operation tests must have a bounded source section');
   const operationCases = integrationTests.slice(operationStart, operationEnd);
   const calendarCases = 'final class CalendarApprovalContractTests: XCTestCase {\n'
     + integrationTests.slice(integrationTests.indexOf('    func testCalendarSafetyReview'), integrationTests.indexOf('    func testGmailSendReview')) + '}\n'
     + integrationTests.slice(integrationTests.indexOf('final class CalendarApprovalScopeTests:'));
   const voiceTests = read('GaiaTests/LiveVoiceTaskTests.swift').replace('@testable import Gaia', '');
-  const voiceMethods = [...voiceTests.matchAll(/    func (test\w+)\(/g)].map(match => match[1]);
   writeFileSync(join(temporary, 'native', 'ToolStatusTests.swift'), tests);
   const contractSection = tests.slice(0, tests.indexOf('@MainActor\nfinal class ToolStatusViewModelTests'));
   const stateSection = tests.slice(tests.indexOf('final class ToolStatusViewModelTests'), tests.indexOf('private func waitingModel'));
@@ -195,8 +210,16 @@ class GaiaClient {
   const formStart = calendarCases.indexOf('final class IntegrationAccountFormTests:');
   assert(formStart > 0, 'Retained account form tests must remain part of the portable checks');
   const calendarScopes = methods(calendarCases.slice(calendarCases.indexOf('final class CalendarApprovalScopeTests:'), formStart));
-  const formMethods = methods(calendarCases.slice(formStart));
-  const operationMethods = methods(operationCases);
+  const editorStart = calendarCases.indexOf('final class DeskEditorReviewTests:');
+  const voiceStart = voiceTests.indexOf('@MainActor final class LiveVoiceTaskTests:');
+  assert(editorStart > formStart && voiceStart > 0, 'Expected separate Desk test classes');
+  const formMethods = methods(calendarCases.slice(formStart, editorStart));
+  const editorMethods = methods(calendarCases.slice(editorStart));
+  const presentationMethods = methods(voiceTests.slice(0, voiceStart));
+  const voiceMethods = methods(voiceTests.slice(voiceStart));
+  assert(editorMethods.length && presentationMethods.length, 'Expected portable Desk editor and presentation tests');
+  // Keep UIKit-gated methods in the source, but register only the operations available to Linux XCTest.
+  const operationMethods = methods(operationCases.replace(/#if canImport\(UIKit\)[\s\S]*?#endif/g, ''));
   const runStatusTests = read('GaiaTests/RunStatusTests.swift').replace('@testable import Gaia', '');
   writeFileSync(join(temporary, 'native', 'RunStatusTests.swift'), runStatusTests);
   const statusPolicies = methods(runStatusTests.slice(0, runStatusTests.indexOf('@MainActor')));
@@ -227,12 +250,15 @@ class GaiaClient {
     const reference = contractSection.includes(`@MainActor func ${name}(`) ? `asyncTest(${method})` : method;
     return `("${name}", ${reference})`;
   });
-  writeFileSync(join(temporary, 'main.swift'), `${tests}\n${voiceTests}\n${runStatusTests}\n${inspectionCases}\n${approvalCases}\n${groupCases}\n${nameCases}\n${calendarCases}\n${operationCases}\nXCTMain([testCase([${formMethods.map(name => `("${name}", asyncTest(IntegrationAccountFormTests.${name}))`).join(",")}]), testCase([${operationMethods.map(name => `("${name}", asyncTest(IntegrationAccountOperationTests.${name}))`).join(',')}]), testCase([${calendarContracts.map(name => `("${name}", CalendarApprovalContractTests.${name})`).join(',')}]), testCase([${calendarScopes.map(name => `("${name}", CalendarApprovalScopeTests.${name})`).join(',')}]), testCase([${nameMethods.map(name => `("${name}", SubagentNameTests.${name})`).join(',')}]), testCase([${contractCases.join(',')}]), testCase([${states.map(name => `("${name}", asyncTest(ToolStatusViewModelTests.${name}))`).join(',')}]), testCase([${discovery.map(name => `("${name}", asyncTest(RunDiscoveryServiceTests.${name}))`).join(',')}]), testCase([${voiceMethods.map(name => `("${name}", asyncTest(LiveVoiceTaskTests.${name}))`).join(',')}]), testCase([${statusPolicies.map(name => `("${name}", RunStatusPresentationTests.${name})`).join(',')}]), testCase([${statusMetadata.map(name => `("${name}", asyncTest(ConversationRunsTests.${name}))`).join(',')}]), testCase([${inspectionMethods.map(name => `("${name}", asyncTest(SubagentStateTests.${name}))`).join(',')}]), testCase([${groupMethods.map(name => `("${name}", asyncTest(SubagentAcknowledgmentStateTests.${name}))`).join(',')}]), testCase([${approvalMethods.map(name => `("${name}", SubagentApprovalPresentationTests.${name})`).join(',')}])])\n`);
+  writeFileSync(join(temporary, 'main.swift'), `${tests}\n${voiceTests}\n${runStatusTests}\n${inspectionCases}\n${approvalCases}\n${groupCases}\n${nameCases}\n${calendarCases}\n${operationCases}\nXCTMain([
+    testCase([${editorMethods.map(name => `("${name}", DeskEditorReviewTests.${name})`).join(",")}]),
+    testCase([${presentationMethods.map(name => `("${name}", asyncTest(DeskReviewPresentationTests.${name}))`).join(",")}]),
+    testCase([${formMethods.map(name => `("${name}", asyncTest(IntegrationAccountFormTests.${name}))`).join(",")}]), testCase([${operationMethods.map(name => `("${name}", asyncTest(IntegrationAccountOperationTests.${name}))`).join(',')}]), testCase([${calendarContracts.map(name => `("${name}", CalendarApprovalContractTests.${name})`).join(',')}]), testCase([${calendarScopes.map(name => `("${name}", CalendarApprovalScopeTests.${name})`).join(',')}]), testCase([${nameMethods.map(name => `("${name}", SubagentNameTests.${name})`).join(',')}]), testCase([${contractCases.join(',')}]), testCase([${states.map(name => `("${name}", asyncTest(ToolStatusViewModelTests.${name}))`).join(',')}]), testCase([${discovery.map(name => `("${name}", asyncTest(RunDiscoveryServiceTests.${name}))`).join(',')}]), testCase([${voiceMethods.map(name => `("${name}", asyncTest(LiveVoiceTaskTests.${name}))`).join(',')}]), testCase([${statusPolicies.map(name => `("${name}", RunStatusPresentationTests.${name})`).join(',')}]), testCase([${statusMetadata.map(name => `("${name}", asyncTest(ConversationRunsTests.${name}))`).join(',')}]), testCase([${inspectionMethods.map(name => `("${name}", asyncTest(SubagentStateTests.${name}))`).join(',')}]), testCase([${groupMethods.map(name => `("${name}", asyncTest(SubagentAcknowledgmentStateTests.${name}))`).join(',')}]), testCase([${approvalMethods.map(name => `("${name}", SubagentApprovalPresentationTests.${name})`).join(',')}])])\n`);
   // Docker Desktop can stall swift-corelibs XCTest with many CPUs; keep affinity optional.
   const cpuSet = process.env.GAIA_PORTABLE_CPUSET;
   const result = spawnSync(docker, ['run', '--rm', '--network', 'none', ...(cpuSet ? ['--cpuset-cpus', cpuSet] : []), '--mount', `type=bind,source=${temporary},target=/checks,readonly`, 'swift:6.1.3-noble', 'bash', '-lc', 'swiftc -frontend -parse /checks/native/*.swift && swiftc -swift-version 5 /checks/*.swift -o /tmp/tool-status-tests && /tmp/tool-status-tests'], { stdio: 'inherit' });
   assert.equal(result.status, 0, 'Portable tool-status tests failed');
-  console.log(`PASS: ${formMethods.length} retained account form, ${operationMethods.length} shared account operation, ${calendarContracts.length} Calendar contract and ${calendarScopes.length} Calendar scope, ${contracts.length} merge/policy, ${states.length} view-model, ${discovery.length} Run service, ${voiceMethods.length} Live task/provenance, ${statusPolicies.length} Run status/policy/preference, ${statusMetadata.length} metadata lifecycle, ${inspectionMethods.length} subagent Run inspection, ${groupMethods.length} group acknowledgment and ${approvalMethods.length} subagent approval presentation and ${nameMethods.length} subagent name tests. Changed Swift sources parsed; RunsService typechecked. Run service tests exercise the actual SSE reconnect/recovery loop with a portable HTTP/byte-stream shim; Apple UI/media and native authenticated network transport remain untested.`);
+  console.log(`PASS: ${editorMethods.length + presentationMethods.length} Desk editor and review, ${formMethods.length} retained account form, ${operationMethods.length} shared account operation, ${calendarContracts.length} Calendar contract and ${calendarScopes.length} Calendar scope, ${contracts.length} merge/policy, ${states.length} view-model, ${discovery.length} Run service, ${voiceMethods.length} Live task/provenance, ${statusPolicies.length} Run status/policy/preference, ${statusMetadata.length} metadata lifecycle, ${inspectionMethods.length} subagent Run inspection, ${groupMethods.length} group acknowledgment and ${approvalMethods.length} subagent approval presentation and ${nameMethods.length} subagent name tests. Changed Swift sources parsed; RunsService typechecked. Run service tests exercise the actual SSE reconnect/recovery loop with a portable HTTP/byte-stream shim; Apple UI/media and native authenticated network transport remain untested.`);
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }

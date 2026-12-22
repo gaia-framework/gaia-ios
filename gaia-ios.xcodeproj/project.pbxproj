@@ -91,6 +91,9 @@
 		5A56299A2BF950740008B12C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5A5629992BF950740008B12C /* Assets.xcassets */; };
 		5A56299D2BF950740008B12C /* Preview Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5A56299C2BF950740008B12C /* Preview Assets.xcassets */; };
 		5A5629A72BF950740008B12C /* GaiaTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A5629A62BF950740008B12C /* GaiaTests.swift */; };
+		AD66A1000000000000000021 /* DeskToolReviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD66A1000000000000000022 /* DeskToolReviewTests.swift */; };
+		AD66A1000000000000000011 /* DeskSectionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD66A1000000000000000012 /* DeskSectionsTests.swift */; };
+		AD66A1000000000000000001 /* AskDeskTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD66A1000000000000000002 /* AskDeskTests.swift */; };
 		ED7100042F50000100000003 /* VideoReferencePlanTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED7200042F50000100000003 /* VideoReferencePlanTests.swift */; };
 		ED7100042F50000100000002 /* SavedGIFTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED7200042F50000100000002 /* SavedGIFTests.swift */; };
 		6E2609260000000000000003 /* SpeechAudioTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E2609260000000000000004 /* SpeechAudioTests.swift */; };
@@ -221,6 +224,7 @@
 		5B10000D2E9000010000000D /* SystemStatusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B20000D2E9000010000000D /* SystemStatusView.swift */; };
 		5B10000E2E9000010000000E /* ToolApprovalCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B20000E2E9000010000000E /* ToolApprovalCard.swift */; };
 		F1A500000000000000000001 /* WorkspaceApprovalPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A500000000000000000002 /* WorkspaceApprovalPreview.swift */; };
+		AD66A1000000000000000031 /* MailSchedulePreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD66A1000000000000000032 /* MailSchedulePreview.swift */; };
 		5B10000F2E9000010000000F /* ApprovalArgumentsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B20000F2E9000010000000F /* ApprovalArgumentsView.swift */; };
 		5B3000022F10000100000002 /* ExpandedComposerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B3000012F10000100000001 /* ExpandedComposerSheet.swift */; };
 		AEC20261211A000000000011 /* ChatRecordingSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEC20261211B000000000011 /* ChatRecordingSheet.swift */; };
@@ -426,6 +430,9 @@
 		5A56299C2BF950740008B12C /* Preview Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Preview Assets.xcassets"; sourceTree = "<group>"; };
 		5A5629A22BF950740008B12C /* GaiaTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = GaiaTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		5A5629A62BF950740008B12C /* GaiaTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GaiaTests.swift; sourceTree = "<group>"; };
+		AD66A1000000000000000022 /* DeskToolReviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeskToolReviewTests.swift; sourceTree = "<group>"; };
+		AD66A1000000000000000012 /* DeskSectionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeskSectionsTests.swift; sourceTree = "<group>"; };
+		AD66A1000000000000000002 /* AskDeskTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AskDeskTests.swift; sourceTree = "<group>"; };
 		ED7200042F50000100000003 /* VideoReferencePlanTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoReferencePlanTests.swift; sourceTree = "<group>"; };
 		ED7200042F50000100000002 /* SavedGIFTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedGIFTests.swift; sourceTree = "<group>"; };
 		6E2609260000000000000004 /* SpeechAudioTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechAudioTests.swift; sourceTree = "<group>"; };
@@ -549,6 +556,7 @@
 		5B20000D2E9000010000000D /* SystemStatusView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemStatusView.swift; sourceTree = "<group>"; };
 		5B20000E2E9000010000000E /* ToolApprovalCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolApprovalCard.swift; sourceTree = "<group>"; };
 		F1A500000000000000000002 /* WorkspaceApprovalPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceApprovalPreview.swift; sourceTree = "<group>"; };
+		AD66A1000000000000000032 /* MailSchedulePreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MailSchedulePreview.swift; sourceTree = "<group>"; };
 		5B20000F2E9000010000000F /* ApprovalArgumentsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApprovalArgumentsView.swift; sourceTree = "<group>"; };
 		5B3000012F10000100000001 /* ExpandedComposerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExpandedComposerSheet.swift; sourceTree = "<group>"; };
 		AEC20261211B000000000011 /* ChatRecordingSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatRecordingSheet.swift; sourceTree = "<group>"; };
@@ -828,6 +836,9 @@
 				A254E376461F5A0EC732B706 /* CompanionIntegrationTests.swift */,
 				86850FC2F4B37BC0A4D11679 /* LiveRunExecutionAcceptanceTests.swift */,
 				5A5629A62BF950740008B12C /* GaiaTests.swift */,
+				AD66A1000000000000000022 /* DeskToolReviewTests.swift */,
+				AD66A1000000000000000012 /* DeskSectionsTests.swift */,
+				AD66A1000000000000000002 /* AskDeskTests.swift */,
 				ED7200042F50000100000003 /* VideoReferencePlanTests.swift */,
 				ED7200042F50000100000002 /* SavedGIFTests.swift */,
 				6E2609260000000000000004 /* SpeechAudioTests.swift */,
@@ -1358,6 +1369,7 @@
 				BB6EB13CF46244CA8C1D8720 /* TextMessageDraft.swift */,
 				5B20000E2E9000010000000E /* ToolApprovalCard.swift */,
 				F1A500000000000000000002 /* WorkspaceApprovalPreview.swift */,
+				AD66A1000000000000000032 /* MailSchedulePreview.swift */,
 				5A66546B2C045CD7006F90AA /* TypingIndicator.swift */,
 			);
 			path = Chat;
@@ -1796,6 +1808,7 @@
 				5A75EA132C5352B100C25442 /* ChatSettingsViewModel.swift in Sources */,
 				5B10000E2E9000010000000E /* ToolApprovalCard.swift in Sources */,
 				F1A500000000000000000001 /* WorkspaceApprovalPreview.swift in Sources */,
+				AD66A1000000000000000031 /* MailSchedulePreview.swift in Sources */,
 				5B10000F2E9000010000000F /* ApprovalArgumentsView.swift in Sources */,
 				5A676B3E2C06C13E005F1B53 /* VoiceSelectionView.swift in Sources */,
 				5A68BADA2BFA6D3100740E22 /* ChatService.swift in Sources */,
@@ -1891,6 +1904,9 @@
 				A254E376461F5A0EC732B716 /* CompanionIntegrationTests.swift in Sources */,
 				FE2D3659185D818871C57C46 /* LiveRunExecutionAcceptanceTests.swift in Sources */,
 				5A5629A72BF950740008B12C /* GaiaTests.swift in Sources */,
+				AD66A1000000000000000021 /* DeskToolReviewTests.swift in Sources */,
+				AD66A1000000000000000011 /* DeskSectionsTests.swift in Sources */,
+				AD66A1000000000000000001 /* AskDeskTests.swift in Sources */,
 				ED7100042F50000100000003 /* VideoReferencePlanTests.swift in Sources */,
 				ED7100042F50000100000002 /* SavedGIFTests.swift in Sources */,
 				6E2609260000000000000003 /* SpeechAudioTests.swift in Sources */,

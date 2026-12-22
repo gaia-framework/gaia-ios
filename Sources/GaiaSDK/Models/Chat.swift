@@ -22,6 +22,7 @@ public struct Chat: Identifiable, Codable, Sendable {
     // Instruction details may be older than the latest metadata-only summary.
     public private(set) var instructionsVersion: Int?
     public let assistantId: String?
+    public let projectId: String?
     public let source: String?
     public let sourceConversationId: String?
     public let tools: [ToolReference]?
@@ -45,6 +46,7 @@ public struct Chat: Identifiable, Codable, Sendable {
         case userId
         case instructions
         case assistantId
+        case projectId
         case source
         case sourceConversationId
         case tools
@@ -77,6 +79,7 @@ public struct Chat: Identifiable, Codable, Sendable {
         self.instructions = try container.decodeIfPresent(String.self, forKey: .instructions)
         self.instructionsVersion = includesInstructions ? summaryVersion : nil
         self.assistantId = try container.decodeIfPresent(String.self, forKey: .assistantId)
+        self.projectId = try container.decodeIfPresent(String.self, forKey: .projectId)
         self.source = try container.decodeIfPresent(String.self, forKey: .source)
         self.sourceConversationId = try container.decodeIfPresent(String.self, forKey: .sourceConversationId)
         self.tools = try container.decodeIfPresent([ToolReference].self, forKey: .tools)
@@ -101,6 +104,7 @@ public struct Chat: Identifiable, Codable, Sendable {
         includesInstructions: Bool = true,
         instructionsVersion: Int? = nil,
         assistantId: String? = nil,
+        projectId: String? = nil,
         source: String? = nil,
         sourceConversationId: String? = nil,
         tools: [ToolReference]? = nil,
@@ -123,6 +127,7 @@ public struct Chat: Identifiable, Codable, Sendable {
         self.instructions = instructions
         self.instructionsVersion = includesInstructions ? instructionsVersion ?? summaryVersion : nil
         self.assistantId = assistantId
+        self.projectId = projectId
         self.source = source
         self.sourceConversationId = sourceConversationId
         self.tools = tools
@@ -185,6 +190,7 @@ public struct Chat: Identifiable, Codable, Sendable {
         try container.encodeIfPresent(userId, forKey: .userId)
         if includesInstructions { try container.encode(instructions, forKey: .instructions) }
         try container.encodeIfPresent(assistantId, forKey: .assistantId)
+        try container.encodeIfPresent(projectId, forKey: .projectId)
         try container.encodeIfPresent(source, forKey: .source)
         try container.encodeIfPresent(sourceConversationId, forKey: .sourceConversationId)
         try container.encodeIfPresent(tools, forKey: .tools)

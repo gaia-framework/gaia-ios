@@ -147,6 +147,84 @@ swift test
 bash scripts/test-swift-sdk-consumer.sh
 ```
 
+## Desk
+
+**Activity → Desk** and **Integrations → Desk** open the same account-bound reviews. Chat options and call details also have a Desk shortcut.
+
+- **Mail → Ask GAIA** starts an editable request in a new regular chat. Pick a starter for drafting, summarizing, organizing, tracking a reply or managing briefings. Opening the chat sends no message. It can use memory even when the user normally starts Fresh. The original chat and its draft are left intact. Tool switches affect the device’s other chats too. They do not grant provider permissions.
+- **Mail** separates pending reviews, unresolved operations, saved drafts and recent activity. Open a prepared email to check the account, To, Cc, Bcc, subject, body, thread and attachment. **Edit**, **Save as draft instead** and **Prepare to send** prepare a new review. **Discard** cancels a pending proposal. Approving a draft never sends it.
+- **People** keeps private contacts, nicknames and connected address books. Pick a specific recipient to start a contextual draft. The system contact picker returns the chosen address without syncing contacts.
+- **Files** keeps document creation, comparison, editing, cloud actions and downloads. A completed private report can start a separate draft with a verified attachment.
+
+The server must expose `/integrations/desk`. Enable the desired Google or Microsoft permissions separately. Choose **Review access** if the account needs additional consent. Contact, draft, organization, file creation, editing and sending are independent capabilities. The client sends capability version 2 when these options are available. Older servers retain the original permissions payload.
+
+Use a signed-in user session. Recreate account-specific clients after a server or account change.
+
+```swift
+let desk = gaia.desk
+var request = DeskInput(kind: .document, provider: .local, title: "Release notes")
+request.format = .docx
+request.body = "Summarize the changes here."
+let prepared = try await desk.prepare(request)
+let current = try await desk.item(prepared.id)
+// Present the entire current.input and current.details to the signed-in owner.
+// Only in the handler of an explicit on-screen confirmation, invoke
+// try await desk.decide(.approve, reviewed: current)
+```
+
+Reopen the item by ID to see the current outcome. The SDK checks the latest revision and payload before submission. A stale review requires another decision. If the provider outcome is unknown, check with the provider before retrying. Never replay a decision after a disconnect. Creating an email from a saved draft prepares a new action, leaving the provider draft intact.
+
+Desk treats source text, recipient names and provider results as inert content. Do not put them into executable tool arguments or untrusted links. File export uses the system Files picker. Creating a new Word report differs from editing an arbitrary Word file. Review any Google Docs replacement carefully, including its effect on formatting. Unsupported file changes should be made in the provider’s own editor.
+
+Use **Mail → Waiting for replies** to choose a message from Sent and confirm one recipient and deadline. The mailbox needs a read grant and must be an authorized source in Personal Insights with Follow-ups enabled. Checking for replies does not send email. The server rechecks grants and message versions. If the server cannot confirm the outcome, refresh the list before trying again.
+
+**Mail → Scheduled briefings** uses the same Personal Insights and mailbox permissions. Each schedule requires a separate confirmation. Pick one account, a local time and time zone, weekdays or every day, and the last 12 or 24 hours. GAIA reports an unread Inbox count in private Insights. A partial count is a lower bound. Unknown counts stay unavailable. Removing a schedule stops those checks without changing any messages. At most five mailboxes can have schedules, one per mailbox.
+
+For a controlled test, set `GAIA_DESK_BRIEFING_FIXTURE=1` alongside `GAIA_DESK_UI=1` and the loopback port. Supply a synthetic “Mailbox fixture” Google account with read permission, active Personal Insights, a mailbox source and the Follow-ups category. The test confirms the proposed schedule and removes it. Run `DeskLocalBackendTests/testBriefingRefusesAnUnauthorizedMailbox` with `GAIA_DESK_LOCAL=1`, `GAIA_DESK_NO_MAIL_ACCESS=1` and a disposable account with no authorized mailbox to verify that denial preserves existing schedules.
+
+Selected contact addresses carry the contact ID, originating account and version in `recipientSources`. To, Cc and Bcc share a limit of 25 linked contacts. Each address can appear only once across those fields. Changing a contact invalidates the previous review. The account that supplied each connected contact must still allow reading contacts. Device picker addresses stay separate and do not grant access to the device address book.
+
+After each address edit, use `history = input.retainSelectedSources(restoring: history)` to keep contact verification when moving an address between fields. Start with an empty `[DeskRecipientSource]` and discard it when switching accounts or threads, or closing the editor. Domain capitalization preserves verification. Changing the part before `@` clears it. Use `setReplyRecipient` when changing the reply thread. It keeps only the selected sender and any matching contact verification.
+
+When revising a pending email in the same mailbox, use `input.retainSelectedSources(restoring: current.input.recipientSources ?? [])` after changing threads or re-entering an address. The server retains these links for recipients still on the message. A newly selected contact takes precedence.
+
+To revise a pending proposal, obtain `current.revisionInput(at: Date(), mailKind: .send)` or `.draft`. Choose a permitted sending account when converting a private draft. Submit the edited input to `desk.prepare`, then show the returned revision and digest for a separate approval. Never reuse the earlier approval. Consult [voice review behavior](live-voice.md#reviewing-desk-proposals) for chat and call receipts.
+
+For a message referenced by a reply, summary, organization review or follow-up, use `try await desk.messageLink(provider:account:messageID:)` with the original read-enabled account. The server resolves the message on request. The SDK checks the HTTPS host and message path, and the app checks the active session again before opening Gmail or Outlook. A missing link leaves the review available.
+
+Use **Files → More file actions → Compare two files** with two saved personal documents or two single-tab Google Docs for a text comparison. Word export creates a new file. The Swift SDK bounds downloads to the reviewed size and verifies the SHA-256 digest before offering the file to the system picker. If the bytes differ, open the latest review and check the original document.
+
+### Desk handoffs
+
+On a server with the extended Desk contract, contacts can carry a primary address and up to nine additional addresses. Outlook permits three in total. `DeskEntry.selectingAddress(_:)` keeps the chosen address bound to the contact ID, source account and revision. Use **Link a private nickname** to reference one connected address. Nicknames, relationships and important dates stay in GAIA. Dates are calendar days in `YYYY-MM-DD` form. Edit a contact with several existing Google addresses in Google to preserve those fields.
+
+In **People**, choose the specific address when several are available. In a reply, choose the original thread. Results with `canReply == false` or `mailState == .draft` cannot start a reply. Outlook replies permit a reviewed attachment and only the original recipient. The server checks these rules again on approval.
+
+For a completed mailbox draft, `try await desk.checkDraft(saved)` compares the provider revision with the receipt. Both mail read and draft grants are required. The result (`unchanged`, `changed` or `unavailable`) describes the moment of that check. **Edit as a new draft** and **Prepare a separate email** use the previously reviewed text. Neither imports later edits nor overwrites the mailbox draft.
+
+After approving a private report, use **Revise or save to a drive**. A private revision has a new ID and preserves the original. A cloud copy must match the original title, text, format and file evidence. In OneDrive, browse the root or enter a path such as `/Reports/Plan.docx`. The SDK verifies the source again before approving a connected copy.
+
+```swift
+// savedReport is a completed private document returned by Desk.
+if let draft = savedReport.attachedDraft {
+    let pendingDraft = try await desk.prepare(draft)
+    // Show the entire draft, the attachment evidence and a separate approval.
+    print(pendingDraft.status)
+}
+```
+
+`attachedDraft` copies the suggested subject and body if supplied by a document preparation request, with no recipients or sending authority. Saving this draft never sends it. Voice and chat can prepare content, while confirmation stays on screen.
+
+To check a cross-device voice handoff, prepare a synthetic private document with suggested email text in a disposable account. Save only the document. Supply its exact title, subject and message to the simulator test runner as `GAIA_DESK_HANDOFF_TITLE`, `GAIA_DESK_HANDOFF_SUBJECT` and `GAIA_DESK_HANDOFF_BODY`. The opt-in `DeskUITests/testVoiceDocumentToPrivateEmailReview` opens it from **Files**, checks the separate draft and cancels the pending review. Use synthetic values because test reports can record them.
+
+To also test revising a saved draft, save a single private draft with that subject, attachment and a synthetic recipient from a second client. Set `GAIA_DESK_PRIVATE_REVISION=1`. The simulator verifies its recipient and attachment, adds a line in a new private copy and uses **Keep in GAIA**. A repeated test needs a new unique subject.
+
+Set `GAIA_DESK_CONTROLLED_CONTACTS=1` for the local backend test with synthetic address books named `sample-google` and `sample-microsoft`. Each should return an address with a version for the query “Reviewer”. The test checks that each selected address and its evidence stay together through preparation of a private draft, then cancels it. For the simulator test with this flag, configure the synthetic Google mailbox as `owner@controlled.example` with a single contact at `reviewer@controlled.example`. The test opens a private draft from **People** without submitting it. The intent-change test also needs the synthetic mailbox to grant drafting and sending. It prepares a send, switches to a draft, then discards it without delivery.
+
+With the controlled contacts flag enabled, the briefing and follow-up tests also use that synthetic Google mailbox and recipient. The nickname test selects the connected address, verifies the visible source details and cancels the private review.
+
+For the opt-in simulator checks, set `GAIA_DESK_UI=1` and `GAIA_ACTIVITY_UI_PORT` to the port of an isolated local test relay, then run `GaiaUITests/DeskUITests`. These checks create private test contacts, drafts and documents. Use only a disposable account. Keep the session credential in the relay. The fixture uses the existing simulator-only Activity entry point. Set `GAIA_DESK_LOCAL=1` and the same port for `swift test --filter DeskLocalBackendTests` to verify comparisons, stale contact and document versions, and private attachments against a disposable backend. The separate `GAIA_DESK_FOLLOW_UP_FIXTURE=1` test expects a synthetic read-enabled Google mailbox named “Mailbox fixture” with a single message to `recipient@example.test`. It creates and then removes the synthetic follow-up.
+
 ## Run inspection and client measurements
 
 On a server offering conversation inspection, choose **Conversation options → Inspect conversation** in a saved chat. **This page** summarizes the visible page of up to 100 turns, newest first. Select a turn to inspect that run. **Older** requests the next page using its opaque cursor. **Newer** returns to the preceding page. The app updates the page and its totals together after a successful load.

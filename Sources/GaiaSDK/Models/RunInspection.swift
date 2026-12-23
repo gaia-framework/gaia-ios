@@ -186,6 +186,18 @@ public struct RunEvaluationSample: Codable, Sendable {
         public let tool, status: String
     }
 
+    public struct Team: Codable, Sendable {
+        public struct TreeUsage: Codable, Sendable {
+            public let partial: Bool
+            public let inputTokens, outputTokens, reportedCostMicroUnits: Int?
+        }
+
+        public let status: String
+        public let tasks, accepted, abandoned, attempts, retries, dependencies, messages, delivered: Int
+        public let tree: TreeUsage
+    }
+
+    public let team: Team?
     public let version: Int
     public let status: String
     public let partial: Bool

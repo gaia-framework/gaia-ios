@@ -8,6 +8,7 @@ struct SubagentSummaryRow: View {
     var headingOnly = false
     var showsMetadata = true
     var showsAssignment = false
+    var showsRetention = true
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var title: some View {
@@ -63,7 +64,7 @@ struct SubagentSummaryRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            if !headingOnly, let notice = worker.retentionNotice(status: status, compact: !expanded) {
+            if !headingOnly, showsRetention, let notice = worker.retentionNotice(status: status, compact: !expanded) {
                 Text(notice)
                     .font(.caption)
                     .foregroundStyle(.secondary)

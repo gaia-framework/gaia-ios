@@ -1,0 +1,100 @@
+import Foundation
+
+/// Commands are scoped to the authenticated owner and root run. Reuse operationKey for an exact retry.
+public struct AgentTeamsClient: Sendable {
+    private let api: GaiaClient
+
+    public init(api: GaiaClient) { self.api = api }
+
+    public func catalog() async throws -> AgentTeamCatalog {
+        try await api.requestJSON("/agent-teams")
+    }
+
+    public func createPreset(name: String, roles: [AgentTeamRole], operationKey: String) async throws -> AgentTeamPreset {
+        try await api.requestJSON(
+            "/agent-teams", method: .POST, payload: PresetBody(name: name, roles: roles, expectedRevision: nil),
+            headers: headers(operationKey))
+    }
+
+    public func updatePreset(
+        id: String, name: String, roles: [AgentTeamRole], expectedRevision: Int, operationKey: String
+    ) async throws -> AgentTeamPreset {
+        try await api.requestJSON(
+            "/agent-teams/\(GaiaOperation.segment(id))", method: .PUT,
+            payload: PresetBody(name: name, roles: roles, expectedRevision: expectedRevision),
+            headers: headers(operationKey))
+    }
+
+    public func deletePreset(id: String, expectedRevision: Int, operationKey: String) async throws {
+        _ = try await api.request(
+            "/agent-teams/\(GaiaOperation.segment(id))", method: .DELETE,
+            queryItems: [.init(name: "expectedRevision", value: String(expectedRevision))],
+            headers: headers(operationKey))
+    }
+
+    public func board(rootRunId: String) async throws -> AgentTeam {
+        let board: AgentTeam = try await api.requestJSON(path(rootRunId))
+        guard board.rootRunId == rootRunId else { throw NetworkError.invalidResponse }
+        return board
+    }
+
+    public func events(rootRunId: String, after: Int = 0, limit: Int = 50) async throws -> AgentTeamEvents {
+        try await api.requestJSON(
+            path(rootRunId) + "/events",
+            queryItems: [.init(name: "after", value: String(after)), .init(name: "limit", value: String(limit))])
+    }
+
+    public func task(rootRunId: String, key: String) async throws -> AgentTeamTask {
+        let task: AgentTeamTask = try await api.requestJSON(taskPath(rootRunId, key))
+        guard task.key == key else { throw NetworkError.invalidResponse }
+        return task
+    }
+
+    public func plan(rootRunId: String, plan: AgentTeamPlan, operationKey: String) async throws -> AgentTeam {
+        try await api.requestJSON(path(rootRunId), method: .POST, payload: plan, headers: headers(operationKey))
+    }
+
+    public func edit(rootRunId: String, edit: AgentTeamEdit, operationKey: String) async throws -> AgentTeam {
+        try await api.requestJSON(path(rootRunId) + "/edits", method: .POST, payload: edit, headers: headers(operationKey))
+    }
+
+    public func assign(
+        rootRunId: String, key: String, assignment: AgentTeamAssignment, operationKey: String
+    ) async throws -> AgentTeamReceipt {
+        try await api.requestJSON(
+            taskPath(rootRunId, key) + "/attempts", method: .POST, payload: assignment, headers: headers(operationKey))
+    }
+
+    public func decide(
+        rootRunId: String, key: String, review: AgentTeamReview, operationKey: String
+    ) async throws -> AgentTeam {
+        try await api.requestJSON(
+            taskPath(rootRunId, key) + "/decisions", method: .POST, payload: review, headers: headers(operationKey))
+    }
+
+    private func headers(_ key: String) throws -> [String: String] {
+        guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !key.contains(where: \.isNewline) else { throw NetworkError.invalidURL }
+        return ["Idempotency-Key": key]
+    }
+
+    private func path(_ root: String) throws -> String {
+        "/runs/\(try GaiaOperation.segment(root))/team"
+    }
+
+    private func taskPath(_ root: String, _ key: String) throws -> String {
+        try path(root) + "/tasks/" + GaiaOperation.segment(key)
+    }
+
+    private struct PresetBody: Encodable {
+        let name: String
+        let roles: [AgentTeamRole]
+        let expectedRevision: Int?
+
+        init(name: String, roles: [AgentTeamRole], expectedRevision: Int?) {
+            self.name = name
+            self.roles = roles.map { .init(key: $0.key, name: $0.name, assistantId: $0.assistantId) }
+            self.expectedRevision = expectedRevision
+        }
+    }
+}

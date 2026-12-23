@@ -2732,6 +2732,36 @@ final class GaiaPresentationReviewTests: XCTestCase {
         XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 15))
     }
 
+    // Servers without Agent Teams retain the switch. On newer servers exercise
+    // standard Subagents explicitly so these tests never opt into team work.
+    private func delegationControl(_ identifier: String = "chat.delegation") -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
+    private func standardDelegation(_ control: XCUIElement) -> Bool? {
+        guard control.exists else { return nil }
+        switch control.value as? String {
+        case "1", "Subagents": return true
+        case "0", "Off": return false
+        default: return nil
+        }
+    }
+
+    private func setStandardDelegation(_ control: XCUIElement, enabled: Bool = true) {
+        XCTAssertTrue(control.waitForExistence(timeout: 10))
+        guard standardDelegation(control) != enabled else { return }
+        if control.elementType == .switch {
+            control.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        } else {
+            control.tap()
+            tap(enabled ? "Subagents" : "Off")
+        }
+        let saved = NSPredicate { _, _ in
+            self.standardDelegation(control) == enabled && control.isEnabled
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: saved, object: nil)], timeout: 20), .completed)
+    }
+
     private func openConversationSubagents() {
         tap("Conversation options")
         let entry = app.buttons["subagents.open.conversation"]
@@ -2804,9 +2834,7 @@ final class GaiaPresentationReviewTests: XCTestCase {
         if resumeIndex > 0 { tap("Continue,") }
         else { tap("New chat") }
         tap("Conversation options"); tap("Chat settings")
-        let allow = app.switches["Allow subagents"].firstMatch
-        XCTAssertTrue(allow.waitForExistence(timeout: 5))
-        if allow.value as? String != "1" { allow.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap() }
+        setStandardDelegation(delegationControl())
         if app.buttons["Done"].exists { tap("Done") } else { tap("Close") }
         let composer = app.textFields["Ask GAIA"].firstMatch
         let marker = ProcessInfo.processInfo.environment["GAIA_SUBAGENT_MARKER"] ?? "M" + String(UUID().uuidString.prefix(8))
@@ -3029,11 +3057,7 @@ final class GaiaPresentationReviewTests: XCTestCase {
         if resuming { tap("Continue,") } else {
             tap("New chat")
             tap("Conversation options"); tap("Chat settings")
-            let allow = app.switches["Allow subagents"].firstMatch
-            XCTAssertTrue(allow.waitForExistence(timeout: 10))
-            if allow.value as? String != "1" {
-                allow.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-            }
+            setStandardDelegation(delegationControl())
             if app.buttons["Close"].isHittable { tap("Close") } else { tap("Done") }
             let prompt = strictConcurrency
                 ? "Spawn Atlas, Birch, Cedar together. Each: subagent_report START; write 400 ocean words; report DONE. Summarize all; retain."
@@ -3441,14 +3465,13 @@ final class GaiaPresentationReviewTests: XCTestCase {
         let start = app.buttons["Start conversation"]
         XCTAssertTrue(start.isHittable)
         XCTAssertLessThan(start.frame.maxY, app.frame.maxY)
-        let delegation = app.switches["voice.call.delegation"]
+        let delegation = delegationControl("voice.call.delegation")
         XCTAssertTrue(delegation.waitForExistence(timeout: 10))
-        XCTAssertEqual(delegation.value as? String, "0")
+        XCTAssertEqual(standardDelegation(delegation), false)
         for _ in 0..<10 where !delegation.isHittable || delegation.frame.maxY > start.frame.minY {
             app.scrollViews.firstMatch.swipeUp()
         }
-        delegation.tap()
-        XCTAssertEqual(delegation.value as? String, "1")
+        setStandardDelegation(delegation)
         snapshot("Standalone-setup-enabled")
         for _ in 0..<6 where !app.buttons["Start conversation"].isHittable { app.swipeUp() }
         XCTAssertTrue(app.buttons["Start conversation"].isEnabled)
@@ -3468,7 +3491,8 @@ final class GaiaPresentationReviewTests: XCTestCase {
         tap("Model")
         for _ in 0..<8 where !live.exists || !live.isHittable { app.swipeUp() }
         XCTAssertTrue(live.waitForExistence(timeout: 10)); live.tap()
-        XCTAssertEqual(delegation.value as? String, "1", "Switching models should preserve the draft choice")
+        XCTAssertTrue(delegation.waitForExistence(timeout: 10))
+        XCTAssertEqual(standardDelegation(delegation), true, "Switching models should preserve the draft choice")
         snapshot("Standalone-setup-choice-retained")
     }
 
@@ -3491,18 +3515,17 @@ final class GaiaPresentationReviewTests: XCTestCase {
         XCTAssertTrue(live.waitForExistence(timeout: 10))
         live.tap()
         if standalone {
-            let delegation = app.switches["voice.call.delegation"]
+            let delegation = delegationControl("voice.call.delegation")
             XCTAssertTrue(delegation.waitForExistence(timeout: 10))
-            XCTAssertEqual(delegation.value as? String, "0", "New calls must not silently opt into delegation")
+            XCTAssertEqual(standardDelegation(delegation), false, "New calls must not silently opt into delegation")
             for _ in 0..<4 where !delegation.isHittable { app.swipeUp() }
-            delegation.tap()
-            XCTAssertEqual(delegation.value as? String, "1")
+            setStandardDelegation(delegation)
             snapshot("Standalone-subagents-enabled")
             tap("voice.call.taskModel")
             let taskModel = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'voice.call.taskModel.choice.' AND identifier CONTAINS[c] 'gpt-6.1-sol'")).firstMatch
             XCTAssertTrue(taskModel.waitForExistence(timeout: 20))
             taskModel.tap()
-            XCTAssertEqual(app.switches["voice.call.delegation"].value as? String, "1")
+            XCTAssertEqual(standardDelegation(delegation), true)
             for _ in 0..<5 where !app.buttons["Start conversation"].isHittable { app.swipeUp() }
         }
         tap("Start conversation")
@@ -3631,9 +3654,9 @@ final class GaiaPresentationReviewTests: XCTestCase {
             snapshot("Standalone-worker-restored-from-chat")
             back(); back()
             tap("Conversation options"); tap("Chat settings")
-            let savedPolicy = app.switches["chat.delegation"]
+            let savedPolicy = delegationControl()
             for _ in 0..<5 where !savedPolicy.isHittable { app.swipeUp() }
-            XCTAssertEqual(savedPolicy.value as? String, "1", "The standalone opt-in belongs to the saved conversation")
+            XCTAssertEqual(standardDelegation(savedPolicy), true, "The standalone opt-in belongs to the saved conversation")
             snapshot("Standalone-delegation-persisted")
             tap("Close")
         }
@@ -3650,9 +3673,9 @@ final class GaiaPresentationReviewTests: XCTestCase {
         snapshot("Standalone-saved-worker-confirmed")
         back(); back()
         tap("Conversation options"); tap("Chat settings")
-        let policy = app.switches["chat.delegation"]
+        let policy = delegationControl()
         XCTAssertTrue(policy.waitForExistence(timeout: 15))
-        XCTAssertEqual(policy.value as? String, "1")
+        XCTAssertEqual(standardDelegation(policy), true)
         snapshot("Standalone-saved-policy-confirmed")
         tap("Close")
         XCTAssertTrue(app.buttons["Conversation options"].waitForExistence(timeout: 10))
@@ -3686,8 +3709,8 @@ final class GaiaPresentationReviewTests: XCTestCase {
         let expectsNullRejection = ProcessInfo.processInfo.environment["GAIA_SUBAGENT_EXPECT_NULL_REJECTION"] == "1"
         let existingName = ProcessInfo.processInfo.environment["GAIA_SUBAGENT_ASSISTANT_NAME"]
         let name = existingName ?? "Subagent policy " + String(UUID().uuidString.prefix(6))
-        let assistantAllow = app.switches["assistant.delegation"].firstMatch
-        let allow = app.switches["chat.delegation"].firstMatch
+        let assistantAllow = delegationControl("assistant.delegation")
+        let allow = delegationControl()
         if existingName == nil {
             tap("Create"); tap("Assistants"); tap("Create assistant")
             app.textFields["Name"].tap(); app.textFields["Name"].typeText(name + "\n")
@@ -3702,7 +3725,7 @@ final class GaiaPresentationReviewTests: XCTestCase {
             }
             snapshot("Subagent-assistant-create")
             XCTAssertTrue(assistantAllow.exists)
-            assistantAllow.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+            setStandardDelegation(assistantAllow)
             app.navigationBars["Create Assistant"].buttons["Create"].press(forDuration: 0.15)
             XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch.waitForExistence(timeout: 20))
         } else {
@@ -3713,16 +3736,10 @@ final class GaiaPresentationReviewTests: XCTestCase {
         for inherited in [true, false] {
             for _ in 0..<8 where !assistantAllow.exists { app.swipeUp() }
             XCTAssertTrue(assistantAllow.waitForExistence(timeout: 10))
-            if (assistantAllow.value as? String == "1") != inherited {
-                assistantAllow.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-                let saved = NSPredicate { _, _ in
-                    assistantAllow.isEnabled && (assistantAllow.value as? String == "1") == inherited
-                }
-                XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: saved, object: nil)], timeout: 20), .completed)
-            }
+            setStandardDelegation(assistantAllow, enabled: inherited)
             snapshot("Subagent-assistant-saved-\(inherited)")
             tap("Start Chat"); tap("Conversation options"); tap("Chat settings")
-            XCTAssertTrue(app.staticTexts["New assistant chats start with their assistant’s saved subagent setting."].exists)
+            XCTAssertTrue(app.staticTexts["New assistant chats use the assistant’s saved delegation setting."].exists)
             tap("Done")
             let composer = app.textFields["Ask GAIA"].firstMatch
             composer.tap(); composer.typeText("Do not use any tools. Reply exactly POLICY_OK.")
@@ -3736,13 +3753,13 @@ final class GaiaPresentationReviewTests: XCTestCase {
                 if allow.isHittable && allow.frame.maxY < app.frame.maxY - 180 { break }
                 app.swipeUp()
             }
-            XCTAssertEqual(allow.value as? String, inherited ? "1" : "0")
+            XCTAssertEqual(standardDelegation(allow), inherited)
             // Creation snapshots the assistant policy on the backend; explicitly clear it to inherit.
             XCTAssertTrue(app.staticTexts["Overrides the assistant setting."].waitForExistence(timeout: 15))
             tap("Use assistant setting")
             if expectsNullRejection {
                 XCTAssertTrue(app.staticTexts["Save was not confirmed. The displayed current value was recovered from GAIA."].waitForExistence(timeout: 15))
-                XCTAssertEqual(allow.value as? String, inherited ? "1" : "0")
+                XCTAssertEqual(standardDelegation(allow), inherited)
                 snapshot("Subagent-policy-null-rejected-\(inherited)")
             } else {
                 XCTAssertTrue(app.staticTexts["Inherits the assistant setting."].waitForExistence(timeout: 15))
@@ -3753,29 +3770,29 @@ final class GaiaPresentationReviewTests: XCTestCase {
                     app.swipeUp()
                 }
                 XCTAssertTrue(app.staticTexts["Inherits the assistant setting."].waitForExistence(timeout: 15))
-                XCTAssertEqual(allow.value as? String, inherited ? "1" : "0")
+                XCTAssertEqual(standardDelegation(allow), inherited)
                 XCTAssertFalse(app.buttons["Use assistant setting"].exists)
                 snapshot("Subagent-policy-inherited-reopened-\(inherited)")
             }
             if inherited {
-                allow.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+                setStandardDelegation(allow, enabled: false)
                 XCTAssertTrue(app.buttons["Use assistant setting"].waitForExistence(timeout: 15))
                 tap("Close"); tap("Conversation options"); tap("Chat settings")
                 for _ in 0..<8 where !allow.isHittable { app.swipeUp() }
-                XCTAssertEqual(allow.value as? String, "0")
+                XCTAssertEqual(standardDelegation(allow), false)
                 for _ in 0..<8 where !app.buttons["Use assistant setting"].exists { app.swipeUp() }
                 XCTAssertTrue(app.buttons["Use assistant setting"].waitForExistence(timeout: 10))
                 snapshot("Subagent-policy-override-reopened")
                 if !expectsNullRejection {
                     tap("Use assistant setting")
                     XCTAssertTrue(app.staticTexts["Inherits the assistant setting."].waitForExistence(timeout: 15))
-                    XCTAssertEqual(allow.value as? String, "1")
+                    XCTAssertEqual(standardDelegation(allow), true)
                 }
             }
             tap("Close"); back(); tap(name)
         }
         // Leave the dedicated test assistant with delegation enabled for manual review.
-        if assistantAllow.value as? String != "1" { assistantAllow.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap() }
+        setStandardDelegation(assistantAllow)
         snapshot("Subagent-assistant-policy-restored")
         back(); tap("Home")
     }
@@ -3807,9 +3824,7 @@ final class GaiaPresentationReviewTests: XCTestCase {
             if app.buttons["close"].firstMatch.isHittable { app.buttons["close"].firstMatch.tap() }
             else if app.buttons["Cancel"].isHittable { tap("Cancel") }
             tap("Done"); tap("Home"); tap("New chat"); tap("Conversation options"); tap("Chat settings")
-            let allow = app.switches["Allow subagents"].firstMatch
-            XCTAssertTrue(allow.waitForExistence(timeout: 10))
-            if allow.value as? String != "1" { allow.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap() }
+            setStandardDelegation(delegationControl())
             tap("Done")
             let composer = app.textFields["Ask GAIA"].firstMatch
             composer.tap()

@@ -136,7 +136,10 @@ import SwiftUI
         guard chatId == id else { return }
         // Recover after both acknowledgement and uncertainty; never blindly restore the old toggle.
         await reload()
-        if uncertain, delegationResolved {
+        guard chatId == id, delegationResolved else { return }
+        if value?.usesTeam == true && delegation != value {
+            errorMessage = "The selected team wasn’t saved. Check the current delegation setting."
+        } else if uncertain {
             errorMessage = "Save was not confirmed. The displayed current value was recovered from GAIA."
         }
     }

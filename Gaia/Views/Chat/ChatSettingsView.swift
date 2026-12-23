@@ -97,11 +97,11 @@ struct ChatSettingsView: View {
                     .disabled(!viewModel.canEditMemory)
                 }
 
-                Section("Subagents") {
+                Section("Delegation") {
                     if let openSubagents {
                         Button(action: openSubagents) {
                             HStack(spacing: 12) {
-                                Label("View subagents", systemImage: "person.2")
+                                Label("View plans and workers", systemImage: "person.2")
                                 Spacer(minLength: 8)
                                 Image(systemName: "chevron.right")
                                     .font(.caption.weight(.semibold))
@@ -114,10 +114,10 @@ struct ChatSettingsView: View {
                     }
 
                     if viewModel.delegationResolved {
-                        Toggle("Allow subagents", isOn: Binding(
-                            get: { viewModel.effectiveDelegationEnabled },
-                            set: { enabled in Task { await viewModel.saveDelegation(DelegationSettings(enabled: enabled)) } }))
-                            .accessibilityIdentifier("chat.delegation")
+                        AgentTeamSettings(services: services, value: Binding(
+                            get: { viewModel.delegation ?? viewModel.assistant?.delegation
+                                ?? DelegationSettings(enabled: viewModel.effectiveDelegationEnabled) },
+                            set: { value in Task { await viewModel.saveDelegation(value) } }))
                             .disabled(!viewModel.canEditDelegation)
                         if viewModel.assistantId != nil {
                             Text(viewModel.delegation == nil ? "Inherits the assistant setting." : "Overrides the assistant setting.")
@@ -127,8 +127,10 @@ struct ChatSettingsView: View {
                                     .disabled(!viewModel.canEditDelegation)
                             }
                         }
+                    } else if viewModel.isSavingDelegation || viewModel.isLoading {
+                        ProgressView("Checking delegation…")
                     } else {
-                        Text("Subagent setting unavailable. Refresh before changing it or sending.")
+                        Text("Delegation setting unavailable. Refresh before changing it or sending.")
                         Button("Refresh setting") { viewModel.fetchChatSettings() }.disabled(viewModel.isLoading || viewModel.isSavingDelegation)
                     }
                     if let error = viewModel.errorMessage { Text(error).foregroundStyle(.red) }

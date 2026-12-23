@@ -17,7 +17,7 @@ struct CallView: View {
     @State private var showLiveDetails = false
     @State private var showActivity = false
     @State private var taskModel: Model?
-    @State private var allowSubagents = false
+    @State private var callDelegation = DelegationSettings(enabled: false)
     @State private var activityAvailable = false
     @State private var realtimeApprovalItem: MessageContentItem?
     @State private var realtimeApprovalDecisionInFlight: RunApprovalDecisionInFlight?
@@ -357,10 +357,9 @@ struct CallView: View {
 
             if webSocketManager.model?.capabilities.delegatedWork == true {
                 Divider()
-                Toggle("Allow subagents", isOn: $allowSubagents)
-                    .font(.headline)
-                    .accessibilityIdentifier("voice.call.delegation")
-                Text("Let GAIA delegate work during this call. Review subagents in Call details or the saved conversation. Your approval settings still apply.")
+                Text("Agent delegation").font(.headline)
+                AgentTeamSettings(services: services, value: $callDelegation, controlID: "voice.call.delegation")
+                Text("Review plans and workers in Call details or the saved conversation. Your approval settings still apply.")
                     .font(.footnote).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -661,7 +660,7 @@ struct CallView: View {
             instructions: webSocketManager.model?.isLive == true ? settingsManager.instructions : settingsManager.resolvedRealtimeInstructions(),
             toolNames: settingsManager.realtimeUseSelectedTools ? settingsManager.selectedToolNames : nil,
             delegation: webSocketManager.model?.isLive == true && webSocketManager.model?.capabilities.delegatedWork == true
-                ? DelegationSettings(enabled: allowSubagents) : nil,
+                ? callDelegation : nil,
             voiceInstructions: settingsManager.resolvedRealtimeInstructions(),
             handlers: makeStandaloneRealtimeHandlers())
     }

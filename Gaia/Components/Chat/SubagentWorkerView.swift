@@ -8,21 +8,27 @@ struct SubagentWorkerView: View {
     let audioPlaybackAllowed: Bool
     let parentTaskTitle: (RunDTO) -> String?
     let focusedParentRunId: String?
+    let focusedChildRunId: String?
 
     init(
         worker: Subagent, activityOwner: SubagentActivityModel, services: ServiceBundle,
         audioPlaybackAllowed: Bool = true, activeDelegatedParent: (() -> String?)? = nil,
-        parentTaskTitle: @escaping (RunDTO) -> String? = { _ in nil }, focusedParentRunId: String? = nil
+        parentTaskTitle: @escaping (RunDTO) -> String? = { _ in nil }, focusedParentRunId: String? = nil,
+        focusedChildRunId: String? = nil
     ) {
         _model = StateObject(
             wrappedValue: SubagentWorkerModel(
                 worker: worker, service: services.subagentsService, runs: services.runsService,
                 activeParentRunId: { [weak activityOwner] in
-                    if let activeDelegatedParent { return activeDelegatedParent() }
+                    if let activeDelegatedParent {
+                        let id = activeDelegatedParent()
+                        if activityOwner?.activities.contains(where: { $0.id == id && $0.teamMode }) == true { return nil }
+                        return id
+                    }
                     return activityOwner?.activities.first {
                         (worker.parentConversationId == nil
                             || $0.parent.conversationId == worker.parentConversationId)
-                            && $0.parent.subagentId == nil && [.queued, .running].contains($0.parent.status)
+                            && !$0.teamMode && $0.parent.subagentId == nil && [.queued, .running].contains($0.parent.status)
                     }?.id
                 },
                 inspectionUpdated: { [weak activityOwner] worker, recovery, receipt in
@@ -33,12 +39,14 @@ struct SubagentWorkerView: View {
         self.audioPlaybackAllowed = audioPlaybackAllowed
         self.parentTaskTitle = parentTaskTitle
         self.focusedParentRunId = focusedParentRunId
+        self.focusedChildRunId = focusedChildRunId
     }
 
     var body: some View {
         SubagentWorkerContent(
             model: model, activityOwner: activityOwner, services: services,
-            audioPlaybackAllowed: audioPlaybackAllowed, parentTaskTitle: parentTaskTitle, focusedParentRunId: focusedParentRunId)
+            audioPlaybackAllowed: audioPlaybackAllowed, parentTaskTitle: parentTaskTitle, focusedParentRunId: focusedParentRunId,
+            focusedChildRunId: focusedChildRunId)
     }
 }
 
@@ -54,6 +62,8 @@ private struct SubagentWorkerContent: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showVoiceSelection = false
+    @State private var inspectionScope: RunAccountScope?
+    @State private var inspection: InspectRunSelection?
     @State private var showCloseConfirmation = false
     @State private var showFollowUp = false
     @State private var selectedAssignmentId: String?
@@ -65,13 +75,14 @@ private struct SubagentWorkerContent: View {
     let audioPlaybackAllowed: Bool
     let parentTaskTitle: (RunDTO) -> String?
     let focusedParentRunId: String?
+    let focusedChildRunId: String?
 
     private var page: String { activityOwner.page(workerId: model.worker.id) }
 
     init(
         model: SubagentWorkerModel, activityOwner: SubagentActivityModel,
         services: ServiceBundle, audioPlaybackAllowed: Bool,
-        parentTaskTitle: @escaping (RunDTO) -> String?, focusedParentRunId: String?
+        parentTaskTitle: @escaping (RunDTO) -> String?, focusedParentRunId: String?, focusedChildRunId: String?
     ) {
         self.model = model
         self.activityOwner = activityOwner
@@ -82,6 +93,12 @@ private struct SubagentWorkerContent: View {
         self.audioPlaybackAllowed = audioPlaybackAllowed
         self.parentTaskTitle = parentTaskTitle
         self.focusedParentRunId = focusedParentRunId
+        self.focusedChildRunId = focusedChildRunId
+        _selectedAssignmentId = State(initialValue: focusedChildRunId)
+    }
+
+    private var showingCurrent: Bool {
+        selectedAssignmentId == nil || selectedAssignmentId == model.worker.currentRunId
     }
 
     private var approvalItem: VoiceTaskReviewItem? {
@@ -93,7 +110,7 @@ private struct SubagentWorkerContent: View {
             List {
                 switch page {
                 case "Chat":
-                    if selectedAssignmentId == nil { activity }
+                    if showingCurrent { activity }
                     transcript
                 case "Context": context
                 case "Runs": history
@@ -129,7 +146,7 @@ private struct SubagentWorkerContent: View {
                 focusMessageId = nil
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if model.worker.state == "open" && page == "Chat" && selectedAssignmentId == nil { actionBar }
+                if model.worker.state == "open" && page == "Chat" && showingCurrent { actionBar }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 10) {
@@ -192,20 +209,41 @@ private struct SubagentWorkerContent: View {
         .navigationTitle(model.worker.displayName)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if let id = selectedAssignmentId, page == "Chat", inspectionScope?.current == true,
+               model.runs.contains(where: { $0.id == id }) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Inspect run", systemImage: "chart.bar.xaxis") {
+                        guard inspectionScope?.current == true else { return }
+                        inspection = InspectRunSelection(id: id)
+                    }
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Refresh", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
             }
         }
+        .sheet(item: $inspection) { selected in
+            RunInspector(selection: selected, client: services.runsService).presentationSizing(.page)
+        }
+        .task(id: selectedAssignmentId) {
+            guard selectedAssignmentId != nil else { return }
+            let scope = RunAccountScope()
+            let enabled = await services.runsService.experienceReporter.discover()
+            guard !Task.isCancelled, scope.current else { return }
+            inspectionScope = enabled ? scope : nil
+        }
         .task {
+            if focusedChildRunId != nil && !entryFocusHandled { activityOwner.selectPage("Chat", workerId: model.worker.id) }
             while !Task.isCancelled {
                 await model.refresh()
                 if !entryFocusHandled {
                     if let parent = focusedParentRunId {
-                        if let run = model.runs.first(where: { $0.parentRunId == parent }),
-                           let message = instructionMessage(for: run) {
+                        if let run = model.runs.first(where: {
+                            $0.parentRunId == parent && (focusedChildRunId == nil || $0.id == focusedChildRunId)
+                        }) {
                             entryFocusHandled = true
                             activityOwner.selectPage("Chat", workerId: model.worker.id)
-                            focusInstruction(message.id)
+                            focusInstruction(instructionMessage(for: run)?.id)
                         }
                     } else { entryFocusHandled = true }
                 }
@@ -230,41 +268,57 @@ private struct SubagentWorkerContent: View {
 
     private var actionBar: some View {
         HStack(spacing: 12) {
-            Button {
-                showFollowUp = true
-            } label: {
-                Group {
-                    if typeSize.isAccessibilitySize {
-                        Text(model.pendingOperation == nil ? "Follow up" : "Recover instruction")
-                    } else {
-                        Label(model.pendingOperation == nil ? "Follow up" : "Recover instruction", systemImage: "square.and.pencil")
-                    }
-                }
-                .frame(maxWidth: .infinity, minHeight: 44)
+            if model.pendingOperation == nil && (focusedChildRunId != nil || activityOwner.activities.contains {
+                $0.id == focusedParentRunId && $0.teamMode
+            }) {
+                Text("Use Add task in Plan for follow-up work.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                followUpButton
             }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("subagents.followup.open")
-            Menu {
-                Button("Stop current work", systemImage: "stop", role: .destructive) {
-                    Task { await model.stop() }
-                }
-                .disabled(!model.canStop)
-                .accessibilityIdentifier("subagents.stop")
-                Button("Close subagent", systemImage: "xmark.circle", role: .destructive) {
-                    showCloseConfirmation = true
-                }
-                .disabled(!model.canClose)
-                .accessibilityIdentifier("subagents.close")
-            } label: {
-                Image(systemName: "ellipsis")
-                    .frame(minWidth: 44, minHeight: 44)
-            }
-            .buttonStyle(.bordered)
-            .accessibilityLabel("Worker actions")
+            workerMenu
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 8)
         .background(.bar)
+    }
+
+    private var followUpButton: some View {
+        Button {
+            showFollowUp = true
+        } label: {
+            Group {
+                if typeSize.isAccessibilitySize {
+                    Text(model.pendingOperation == nil ? "Follow up" : "Recover instruction")
+                } else {
+                    Label(model.pendingOperation == nil ? "Follow up" : "Recover instruction", systemImage: "square.and.pencil")
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("subagents.followup.open")
+    }
+
+    private var workerMenu: some View {
+        Menu {
+            Button("Stop current work", systemImage: "stop", role: .destructive) {
+                Task { await model.stop() }
+            }
+            .disabled(!model.canStop)
+            .accessibilityIdentifier("subagents.stop")
+            Button("Close subagent", systemImage: "xmark.circle", role: .destructive) {
+                showCloseConfirmation = true
+            }
+            .disabled(!model.canClose)
+            .accessibilityIdentifier("subagents.close")
+        } label: {
+            Image(systemName: "ellipsis")
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .buttonStyle(.bordered)
+        .accessibilityLabel("Worker actions")
     }
 
     private var pagePicker: some View {

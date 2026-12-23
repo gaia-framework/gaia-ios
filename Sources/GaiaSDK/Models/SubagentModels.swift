@@ -3,9 +3,16 @@ import Foundation
 public struct DelegationSettings: Codable, Equatable, Sendable {
     public let enabled: Bool
 
-    public init(enabled: Bool) {
+    public let mode: String?
+    public let teamId: String?
+
+    public init(enabled: Bool, mode: String? = nil, teamId: String? = nil) {
         self.enabled = enabled
+        self.mode = enabled ? mode : nil
+        self.teamId = enabled && mode == "team" ? teamId : nil
     }
+
+    public var usesTeam: Bool { enabled && mode == "team" }
 }
 
 /// Canonical owner-readable worker. Unknown lifecycle/status strings remain displayable.
@@ -159,7 +166,12 @@ public struct SubagentPage: Decodable, Sendable {
     public let subagents: [Subagent]
     public let nextCursor: String?
 
-    public init(subagents: [Subagent], nextCursor: String?) {
+    public let team: AgentTeamSummary?
+    public let teamMode: Bool?
+
+    public init(subagents: [Subagent], nextCursor: String?, team: AgentTeamSummary? = nil, teamMode: Bool? = nil) {
+        self.team = team
+        self.teamMode = teamMode
         self.subagents = subagents
         self.nextCursor = nextCursor
     }

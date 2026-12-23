@@ -96,10 +96,37 @@ final class RunInspectionTests: XCTestCase {
         }
     }
 
+    func testTeamExportOnlyIncludesAggregateEvidence() throws {
+        let response = """
+        {"version":1,"status":"completed","partial":false,"prompt":"private","approvals":[],"children":[],
+        "tools":[{"tool":"team_decide","status":"completed","input":"private"}],
+        "team":{"status":"partial","tasks":3,"accepted":2,"abandoned":1,"attempts":4,"retries":1,
+        "dependencies":2,"messages":3,"delivered":1,"taskDescriptions":["private"],"findings":["private"],
+        "reasoning":"private","notes":["private"],"tree":{"partial":false,"runId":"private","inputTokens":82,"outputTokens":14,"reportedCostMicroUnits":0}}}
+        """
+        let sample = try JSONDecoder().decode(RunEvaluationSample.self, from: Data(response.utf8))
+        let team = try XCTUnwrap(sample.team)
+        XCTAssertEqual(team.status, "partial")
+        XCTAssertEqual([team.tasks, team.accepted, team.abandoned, team.attempts, team.retries], [3, 2, 1, 4, 1])
+        XCTAssertEqual([team.dependencies, team.messages, team.delivered], [2, 3, 1])
+        XCTAssertEqual(team.tree.inputTokens, 82)
+        XCTAssertEqual(team.tree.outputTokens, 14)
+        XCTAssertEqual(team.tree.reportedCostMicroUnits, 0)
+        XCTAssertEqual(sample.tools.first?.tool, "team_decide")
+        let exported = String(decoding: try JSONEncoder().encode(sample), as: UTF8.self)
+        XCTAssertFalse(exported.contains("private"))
+
+        let usage = try JSONDecoder().decode(RunEvaluationSample.Team.TreeUsage.self, from: Data(#"{"partial":true}"#.utf8))
+        XCTAssertTrue(usage.partial)
+        XCTAssertNil(usage.inputTokens)
+        XCTAssertNil(usage.reportedCostMicroUnits)
+    }
+
     func testPrivatePayloadsAndExport() async throws {
         let runs = client()
         try await runs.submitRunFeedback("test", feedback: .init(rating: .negative, reason: .wrongTool))
         let sample = try await runs.getEvaluationSample("test")
+        XCTAssertNil(sample.team)
         XCTAssertEqual(sample.tools.first?.tool, "custom_1")
         let exported = String(decoding: try JSONEncoder().encode(sample), as: UTF8.self)
         XCTAssertFalse(exported.contains("private-field"))

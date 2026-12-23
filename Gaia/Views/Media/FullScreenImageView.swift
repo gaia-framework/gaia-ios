@@ -47,6 +47,8 @@ struct SavedImageView: View {
     var squarePreview = false
     var centersPreview = false
     var showsSentSelection = false
+    var loadWhenVisible = false
+    @State private var isVisibleInScroll = false
     @State private var bitmap: UIImage?
     @State private var isGIF = false
     @State private var selectedBitmap: UIImage?
@@ -134,7 +136,11 @@ struct SavedImageView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: "\(reference.mediaId):\(maskID ?? ""):\(loadAttempt)") {
+        .onScrollVisibilityChange(threshold: 0.01) { visible in
+            if loadWhenVisible { isVisibleInScroll = visible }
+        }
+        .task(id: "\(reference.mediaId):\(maskID ?? ""):\(loadAttempt):\(isVisibleInScroll)") {
+            guard !loadWhenVisible || isVisibleInScroll else { return }
             let key = "\(reference.mediaId):\(maskID ?? ""):\(loadAttempt)"
             guard loadedKey != key else { return }
             loadedKey = nil

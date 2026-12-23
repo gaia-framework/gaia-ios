@@ -446,6 +446,7 @@ public struct ImageData: Codable, Sendable {
 }
 
 public struct Message: Identifiable, Codable, Sendable {
+    let hasStableIdentifier: Bool
     public var id: String
     public var sequence: Int?
     public var role: String
@@ -456,6 +457,7 @@ public struct Message: Identifiable, Codable, Sendable {
     public var conversationId: String?
     public var source: String?
     public var realtime: MessageRealtimeMetadata?
+    public var conversationSources: [ConversationSource]? = nil
     public var webSources: MessageWebSources?
     public var runId: String?
     public var voice: MessageVoiceMetadata?
@@ -471,7 +473,7 @@ public struct Message: Identifiable, Codable, Sendable {
         case conversationId
         case source
         case realtime
-        case webSources
+        case webSources, conversationSources
         case runId
         case voice
     }
@@ -479,7 +481,9 @@ public struct Message: Identifiable, Codable, Sendable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
 
-        id = try container.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        let stableID = try container.decodeIfPresent(String.self, forKey: .id)
+        hasStableIdentifier = stableID?.isEmpty == false
+        id = stableID ?? UUID().uuidString
         sequence = try Self.decodeFlexibleIntIfPresent(from: container, forKey: .sequence)
         role = try container.decode(String.self, forKey: .role)
         name = try container.decodeIfPresent(String.self, forKey: .name)
@@ -488,6 +492,7 @@ public struct Message: Identifiable, Codable, Sendable {
         conversationId = try container.decodeIfPresent(String.self, forKey: .conversationId)
         source = try container.decodeIfPresent(String.self, forKey: .source)
         realtime = try container.decodeIfPresent(MessageRealtimeMetadata.self, forKey: .realtime)
+        conversationSources = try? container.decodeIfPresent([ConversationSource].self, forKey: .conversationSources)
         webSources = try? container.decodeIfPresent(MessageWebSources.self, forKey: .webSources)
         // Supplementary associations must not prevent otherwise valid message history from loading.
         runId = try? container.decode(String.self, forKey: .runId)
@@ -516,6 +521,7 @@ public struct Message: Identifiable, Codable, Sendable {
         try container.encodeIfPresent(conversationId, forKey: .conversationId)
         try container.encodeIfPresent(source, forKey: .source)
         try container.encodeIfPresent(realtime, forKey: .realtime)
+        try container.encodeIfPresent(conversationSources, forKey: .conversationSources)
         try container.encodeIfPresent(webSources, forKey: .webSources)
         try container.encodeIfPresent(runId, forKey: .runId)
         try container.encodeIfPresent(voice, forKey: .voice)

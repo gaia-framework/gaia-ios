@@ -43,6 +43,8 @@ struct ChatMessage: Identifiable, Equatable {
     var realtimeReceivedSequence: Int?
     var realtimeDisplayMessageId: String?
     var realtimeInteractionUserItemId: String?
+    var legacyImageURLs: [URL] = []
+    var conversationSources: [ConversationSource]?
     var webSources: MessageWebSources?
 
     var isVoiceMessage: Bool { isRealtime || voice != nil }
@@ -92,7 +94,7 @@ struct ChatMessage: Identifiable, Equatable {
     var isEmptySettledRunRow: Bool {
         !isUser && !isRealtime && runId != nil
             && !isPending && !isIncomplete && !isRunCancelled && pendingApproval == nil
-            && images.isEmpty && content.isEmpty && (webSources?.viewableEntries.isEmpty ?? true)
+            && images.isEmpty && legacyImageURLs.isEmpty && (conversationSources?.isEmpty ?? true) && content.isEmpty && (webSources?.viewableEntries.isEmpty ?? true)
             && streamingReasoningText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -125,7 +127,8 @@ struct ChatMessage: Identifiable, Equatable {
         realtimeReceivedSequence: Int? = nil,
         realtimeDisplayMessageId: String? = nil,
         realtimeInteractionUserItemId: String? = nil,
-        webSources: MessageWebSources? = nil
+        webSources: MessageWebSources? = nil,
+        conversationSources: [ConversationSource]? = nil
     ) {
         self.id = id
         self.isUser = isUser
@@ -174,6 +177,7 @@ struct ChatMessage: Identifiable, Equatable {
         self.realtimeDisplayMessageId = realtimeDisplayMessageId
         self.realtimeInteractionUserItemId = realtimeInteractionUserItemId
         self.webSources = webSources
+        self.conversationSources = conversationSources
     }
 
     init(apiMessage: Message, images: [UIImage] = []) {
@@ -183,6 +187,13 @@ struct ChatMessage: Identifiable, Equatable {
                   content: apiMessage.content, runId: apiMessage.runId, backendMessageId: apiMessage.id,
                   realtime: apiMessage.realtime, voice: apiMessage.voice, webSources: apiMessage.webSources)
         isAssistantRole = apiMessage.role == "assistant"
+        conversationSources = apiMessage.conversationSources
+        if images.isEmpty {
+            let items = apiMessage.content.filter { $0.type == "image" }
+            var seen = Set(items.filter { $0.mediaId != nil }.compactMap(\.url))
+            let paths = items.filter { $0.mediaId == nil }.compactMap(\.url) + (apiMessage.images?.compactMap(\.path) ?? [])
+            legacyImageURLs = paths.filter { seen.insert($0).inserted }.compactMap(URL.init(string:))
+        }
         // Saved duplicates must not be conflated with live deltas for one invocation.
         let ids = Set(apiMessage.content.lazy.filter(\.isCompletedAnswer).prefix(4).compactMap(\.toolInvocationId))
         if !ids.isEmpty {

@@ -159,6 +159,11 @@ private struct VoiceActivityDetail: View {
                             approvalDecisionInFlight: nil, approveAction: nil, rejectAction: nil,
                             realtimeToolApprovalDecisionAction: nil, imageService: services.mediaLibraryService,
                             audioPlaybackAllowed: !audioOpen, collapseVoiceTaskResult: false)
+                        if let references = message(item).conversationSources, !references.isEmpty,
+                           let answerID = item.result?.message?.id ?? item.recovery.partialMessage?.messageId {
+                            ConversationReferences(references: references, conversationID: item.recovery.conversationId,
+                                                   answerID: answerID, services: services)
+                        }
                         if let error = item.error ?? item.result?.errorMessage ?? tasks.error {
                             Text(error).foregroundStyle(.red).accessibilityIdentifier("voice.activity.error")
                         }
@@ -210,9 +215,13 @@ private struct VoiceActivityDetail: View {
         let sources = MessageWebSources.matchingSnapshot(
             incoming: item.result?.message?.webSources, incomingMessageId: item.result?.message?.id,
             retained: item.recovery.partialMessage?.webSources, retainedMessageId: item.recovery.partialMessage?.messageId)
+        let references = ConversationSource.matchingSnapshot(
+            incoming: item.result?.message?.conversationSources,
+            incomingMessageId: item.result?.message?.id ?? item.recovery.partialMessage?.messageId,
+            retained: item.recovery.partialMessage?.conversationSources, retainedMessageId: item.recovery.partialMessage?.messageId)
         let message = ChatMessage(id: item.result?.message?.id ?? item.recovery.partialMessage?.messageId ?? item.id,
             message: "", isUser: false, content: content, runId: item.id,
-            voice: MessageVoiceMetadata(sessionId: session.state.sessionId ?? "", kind: "task_result", taskId: nil, runId: item.id), webSources: sources)
+            voice: MessageVoiceMetadata(sessionId: session.state.sessionId ?? "", kind: "task_result", taskId: nil, runId: item.id), webSources: sources, conversationSources: references)
         return tasks.applyingAcknowledgments(to: [message])[0]
     }
 }

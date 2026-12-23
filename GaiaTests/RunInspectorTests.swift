@@ -134,18 +134,26 @@ final class RunInspectorTests: XCTestCase {
     }
 
     func testTeamMessageStatusTracksOriginalRecipientAcrossRetries() throws {
-        let data = """
-        {"rootRunId":"lead","objective":"Test","status":"active","sequence":1,"revision":1,"roles":[],
-         "tasks":[{"key":"B","role":"qa","state":"assigned","revision":1,"dependsOn":[],"instructions":"","acceptance":"",
-            "attempts":[{"attempt":1,"subagentId":"worker","childRunId":"old","status":"completed","inputs":[]},
-                        {"attempt":2,"subagentId":"worker","childRunId":"new","status":"running","inputs":[]}]}],
-         "notes":[{"id":"1","from":"A","to":"B","text":"","createdAt":"start","recipientRunId":"old"},
-                  {"id":"2","from":"A","to":"B","text":"","createdAt":"start","recipientRunId":"new"},
-                  {"id":"3","from":"A","to":"B","text":"","createdAt":"start"},
-                  {"id":"4","from":"A","to":"B","text":"","createdAt":"start","deliveredAt":"end"}]}
-        """
-        let board = try JSONDecoder().decode(AgentTeam.self, from: Data(data.utf8))
-        XCTAssertEqual(board.notes.map(board.deliveryStatus), ["Not retrieved", "Pending", "Unknown", "Retrieved"])
+        func statuses(_ status: String) throws -> [String] {
+            let snapshot = """
+            {"rootRunId":"lead","objective":"Test","status":"\(status)","sequence":1,"revision":1,"roles":[],
+             "tasks":[{"key":"B","role":"qa","state":"assigned","revision":1,"dependsOn":[],"instructions":"","acceptance":"",
+                "attempts":[{"attempt":1,"subagentId":"worker","childRunId":"old","status":"completed","inputs":[]},
+                            {"attempt":2,"subagentId":"worker","childRunId":"new","status":"running","inputs":[]}]}],
+             "notes":[{"id":"1","from":"A","to":"B","text":"","createdAt":"start","recipientRunId":"old"},
+                      {"id":"2","from":"A","to":"B","text":"","createdAt":"start","recipientRunId":"new"},
+                      {"id":"3","from":"A","to":"B","text":"","createdAt":"start"},
+                      {"id":"4","from":"A","to":"B","text":"","createdAt":"start","deliveredAt":"end"}]}
+            """
+            let board = try JSONDecoder().decode(AgentTeam.self, from: Data(snapshot.utf8))
+            return board.notes.map(board.deliveryStatus)
+        }
+        for state in ["active", "sealed"] {
+            XCTAssertEqual(try statuses(state), ["Not retrieved", "Pending", "Unknown", "Retrieved"])
+        }
+        for state in ["complete", "partial", "failed", "cancelled"] {
+            XCTAssertEqual(try statuses(state), ["Not retrieved", "Not retrieved", "Not retrieved", "Retrieved"])
+        }
     }
 
     func testTreeAndWaterfallAreSafeForIncompleteOrUnorderedData() throws {

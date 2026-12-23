@@ -18,6 +18,10 @@ protocol ConversationPolicyServing {
 class ConversationService: ConversationsClient, ConversationPolicyServing, @unchecked Sendable {
 
     
+    #if DEBUG && targetEnvironment(simulator)
+    init(continuityFixture: APIClient) { super.init(apiClient: continuityFixture) }
+    #endif
+
     init(baseURL: String, apiVersion: String, apiKey: String, bearerToken: String) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData

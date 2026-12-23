@@ -4,19 +4,22 @@ import Foundation
 struct SubagentActivity: Identifiable, Sendable {
     let parent: RunDTO
     let workers: [Subagent]
+    var team: AgentTeamSummary? = nil
+    var teamMode = false
     var id: String { parent.id }
     func heading(parentTitle: String?) -> String {
         if let title = parentTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
             return title
         }
+        if let created = parent.createdAt, let date = Self.timestamp(created) { return "Task · " + date }
+        return "Task"
+    }
+
+    static func timestamp(_ instant: String) -> String? {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let created = parent.createdAt,
-            let date = formatter.date(from: created) ?? ISO8601DateFormatter().date(from: created)
-        {
-            return "Task · " + date.formatted(date: .abbreviated, time: .shortened)
-        }
-        return "Task"
+        let date = formatter.date(from: instant) ?? ISO8601DateFormatter().date(from: instant)
+        return date?.formatted(date: .abbreviated, time: .shortened)
     }
 }
 
@@ -29,7 +32,7 @@ struct SubagentInspectionSelection: Identifiable, Hashable {
     func groups(in activities: [SubagentActivity]) -> [SubagentActivity] {
         activities.filter {
             $0.parent.conversationId == conversationId && (parentRunId == nil || $0.id == parentRunId)
-                && !$0.workers.isEmpty
+                && ($0.teamMode || !$0.workers.isEmpty)
         }
     }
 

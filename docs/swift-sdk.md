@@ -12,6 +12,110 @@ On servers with Watchers enabled, use `gaia.watchers.list()` to load the current
 
 In the app, open a completed watcher and choose **Watch again** to review its settings. **Create watcher** starts a separate watcher with a quiet first check. The completed watcher retains its history.
 
+## Agent Teams
+
+Use `try await gaia.agentTeams.catalog()` before offering team mode. Set
+`DelegationSettings(enabled: true, mode: "team", teamId: presetID)` on a
+conversation or assistant. Omit the preset ID to let the lead choose roles.
+For standard delegation, use `DelegationSettings(enabled: true)` as before.
+
+```swift
+let board = try await gaia.agentTeams.board(rootRunId: parent.id)
+for task in board.tasks where task.state == "review" {
+    let detail = try await gaia.agentTeams.task(rootRunId: parent.id, key: task.key)
+    // Present detail.acceptance, detail.attempts and detail.findings together.
+}
+```
+
+Keep the board sequence separate from the run sequence. Page events with
+`events(rootRunId:after:limit:)` using the returned cursor. For each change,
+retain its exact payload, root and operation key through an uncertain response.
+A revision conflict requires a new read and a fresh decision. Approval of a tool
+call is independent of acceptance of a task. When an event includes a task,
+attempt and child run, match all three before navigating to a worker. Older
+events can omit these fields.
+
+When present, `catalog.limits` sets deployment limits for new plans. Enforce
+the board’s own `limits` on active work. `maxDependencies` counts edges across
+the entire plan. Editing a task replaces its edges. Use a fresh role key for
+a new worker and keep saved Assistant role keys stable on edits.
+
+A decision can share up to four findings with four media references each.
+Choose up to eight findings from accepted prerequisites when assigning work.
+The input revision must match the accepted source task. Peer messages are
+worker actions. In **Activity**, retrieval means the recipient fetched the note from its inbox. Its response to the note is unknown.
+
+## Pinning chats and reading earlier messages
+
+In **Chats**, touch and hold a row or swipe from the leading edge and choose **Pin chat**. Pinned chats appear once, newest pin first. Tap the **Pinned** heading to collapse or expand it. Search and **Select Chats** include collapsed pins. Choose **Unpin chat** to return the chat to its place by activity. Pinning is private. It leaves Home’s **Continue** order, unread status, Fresh, model input and recall settings unchanged.
+
+**Edit → Select Chats → Delete** removes only the selected chats that match the current search. Confirming permanently deletes them across devices and closes their delegated work. When using `deleteConversation(chatId:isCurrent:)` in a batch, capture the account at confirmation and use the closure to recheck it. Process one chat at a time. On an uncertain response, stop and refresh the list before offering another confirmation. Earlier successful deletions remain in effect.
+
+When two chats have the same title, Chats, conversation headings and source previews show a local number. Search for `Launch` to find all matching chats or `Launch (2)` to find the numbered one. Numbers follow creation order, with the ID as a tie breaker. Removing a match can change the remaining numbers. Always use the conversation ID for navigation.
+
+Choose **Show earlier messages** or **Show newer messages** to move through history. **Jump to latest** returns to the live end. You can draft a reply while browsing history. Return to the latest messages before sending it. When an answer cites another chat, tap **From …** to preview the saved turn. **Open chat** centers on that turn. Return to the preview and choose **Back to answer** to resume the draft. Neither previewing a source nor reading a historical window acknowledges the latest unread messages. A missing or inaccessible source shows **Source unavailable**. If GAIA picked the wrong conversation, clarify the title, date or decision in the next message.
+
+### SDK contract
+
+Use the optional capabilities on the current chat. A missing `pinRevision` on a full list or an event with a `messagePagingSupported` flag hides the action. Preserve the previous state for partial events that omit both. With an advertised revision, `pinnedAt == nil` indicates an unpinned chat.
+
+After a pin request, verify the session and apply `currentChat.mergingPinReceipt(saved)` to the latest local summary. This updates just the pin and only for the same owner and chat while pinning is still enabled. It preserves concurrent changes such as switching to Fresh. On conflict or uncertain delivery, fetch the current version before asking the user to retry.
+
+```swift
+if let revision = chat.pinRevision, !chat.isPinned {
+    let saved = try await gaia.conversations.setPin(chatId: chat.id, pinned: true, pinRevision: revision)
+    print(saved.isPinned)
+}
+if chat.messagePagingSupported == true {
+    var window = MessagePageWindow()
+    let page = try await gaia.conversations.fetchMessagePage(chatId: chat.id, includeIntermediate: true)
+    try window.apply(page, for: .latest)
+    if let cursor = window.olderCursor {
+        let anchor = MessagePageAnchor.before(cursor)
+        let older = try await gaia.conversations.fetchMessagePage(
+            chatId: chat.id, anchor: anchor, includeIntermediate: true)
+        try window.apply(older, for: anchor)
+    }
+}
+```
+
+The SDK default is 50 messages per request with a maximum of 100. The app keeps three pages per open view. It loads text before images and reconciles active Runs separately. Keep the same visibility options on adjacent requests. Use `.after(cursor)` to move forward and `.around(messageID)` for a stable saved message. On HTTP 409, replace the window around a retained message ID. Use `fetchMessages` for older servers. A failure on the paged endpoint alone does not establish that the deployment is old. The app checks chat detail for absent support after a 404 or 405. Authorization failures and service errors never switch to an unbounded read.
+
+For an answer’s `conversationSources`, request the referenced chat with `.source(messageId:sourceConversationId:answerMessageId:)`. Supply the referenced message ID, the conversation containing the answer and the answer’s saved message ID. The server rechecks access on each open. Keep these internal references separate from `webSources`, copied text and shared links. Do not send a read receipt for a source preview. Use `ConversationSource.displayDate(for:)` when presenting a citation or preview timestamp. It returns `nil` for an absent or invalid timestamp and for the Unix epoch placeholder from older servers. Omit the date in those cases.
+
+### Simulator checks for conversation history
+
+Run `swift test --filter ConversationPagingTests` to verify transport errors, ordered paging and eviction through 100,000 synthetic messages. This measures SDK work only.
+
+For the native UI test, run `python3 scripts/continuity-fixture.py` and put its printed loopback port in `GAIA_CONTINUITY_UI_PORT` in the UI test environment. From a shell with `PORT` and `SIMULATOR_ID` set, run the following command.
+
+```sh
+TEST_RUNNER_GAIA_CONTINUITY_UI_PORT="$PORT" xcodebuild test \
+  -project gaia-ios.xcodeproj -scheme gaia-ios -configuration Debug \
+  -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -parallel-testing-enabled NO \
+  -only-testing:GaiaUITests/GaiaUITests/testContinuityAcrossChats
+```
+
+The fixture stores everything in memory, uses a placeholder token and needs no account. Inspect the screenshot attachments, check that the server logged no unexpected receipts, then stop the fixture. The separate `testContinuitySharedSandbox` requires a disposable local relay and seeded chats **iOS testing** and **Atlas release journal**. It changes pins on **iOS testing**. Supply `GAIA_CONTINUITY_SANDBOX_PORT`, `GAIA_CONTINUITY_CHAT` and `GAIA_CONTINUITY_MESSAGE` for the relay port, journal UUID and target message UUID. Keep real credentials on the relay.
+
+For `testPinnedDeletionRequiresConfirmation`, start a separate instance of `scripts/continuity-fixture.py` and supply its loopback port as `GAIA_CONTINUITY_DELETE_FIXTURE_PORT`. The test cancels once, then confirms deletion of the in-memory Android release chat. Never point this test at a real account.
+
+For handoff checks against a disposable account, set `GAIA_HANDOFF_PORT` to the loopback relay port and select one test at a time. Keep writes disabled except for the named pin change.
+
+| UI test | Additional environment variables | What it checks |
+| --- | --- | --- |
+| `testHandoffRevokedSourceAfterBackground` | `GAIA_HANDOFF_REVOKE=1` | Run the loopback fixture with `--revoke-after-open`. Returning to the app after revocation must close the original chat and remove its preview. |
+| `testHandoffAnchor` | `GAIA_HANDOFF_CHAT`, `GAIA_HANDOFF_MESSAGE` | Opens the supplied message in the middle of the transcript on two launches. |
+| `testHandoffSourceAndReturn` | `GAIA_HANDOFF_ANSWER_CHAT`, `GAIA_HANDOFF_SOURCE`, optional zero-based `GAIA_HANDOFF_INDEX` | Follows an answer in the latest window to the expected source message ID, checks visibility, then returns. |
+| `testHandoffUnpin` or `testHandoffPin` | `GAIA_HANDOFF_UNPIN` or `GAIA_HANDOFF_PIN` | Changes only the chosen test conversation and confirms a single row with the inverse action after relaunch. |
+
+For an iOS-originated handoff, run the following simulator tests individually with a disposable relay. The creation check makes **one new conversation and one billable model request**. Do not run it on a personal account. The remaining checks are read-only.
+
+- Set `GAIA_HANDOFF_CREATE_PORT` and `GAIA_HANDOFF_MODEL` for `GaiaTests/ConversationHandoffTests/testCreatePinnedDecision`. The Swift SDK creates a regular Launch chat, pins it, sends a synthetic decision and verifies the completed run, messages and pin revision.
+- Set `GAIA_HANDOFF_READ_PORT` and `GAIA_HANDOFF_TRANSCRIPTS` to the port and comma-separated conversation IDs for `GaiaTests/ConversationHandoffTests/testBoundedTranscriptReads`. Use stable, contiguous transcripts. One warm-up and eleven measured latest-page reads per conversation include transport and decoding.
+- Set `GAIA_HANDOFF_PORT`, `GAIA_HANDOFF_CHAT` and `GAIA_HANDOFF_EXPECT_PIN` (`1` for pinned, `0` for recent) for `testHandoffRestoredPinAndDecision`. It checks the pin action and reopens the synthetic iOS decision after relaunch. Keep read receipts disabled on the relay if other clients depend on their unread state.
+- Optionally set `GAIA_HANDOFF_DRAFT=1` when running `testHandoffSourceAndReturn`. It enters an unsent draft before opening the source and checks for the same text after returning.
+
 ## Interactive answers
 
 The standard GAIA backend offers interactive answers by default. Administrators can disable them by setting `tools.capabilities.interactiveAnswers.enabled` to `false` in the YAML configuration for the API and all Runs workers.
@@ -30,6 +134,18 @@ Run `GaiaTests/InteractiveAnswerTests` for offline schema, arithmetic, history, 
 
 - `GAIA_ANSWER_SEND_PORT` and `GAIA_ANSWER_MODEL` enable the opt-in planner test. This creates a synthetic conversation and a real model run through the Swift SDK.
 - `GAIA_ANSWER_UI_PORT` and each corresponding chat UUID enable the UI cases. `GAIA_ANSWER_PLANNER` uses an editable lodging choice with four-night totals of 440 and 720 followed by a revision. `GAIA_ANSWER_TABS` uses a Star Catalog & Flashcards tab with Sirius and a quiz. `GAIA_ANSWER_DASHBOARD` includes task, pending approval, workflow, media and device panels. The UI fixture uses the production transcript rows, with an isolated draft and no send button.
+
+## Editing image layers
+
+Open a PNG, JPEG or WebP in **Media Library → Edit layers**. The app uses the image model catalog. If the original model supports layers, such as Nano Banana 3, it stays selected. Otherwise the app prefers design extraction. With Ideogram 4.6, leave the instructions blank for automatic extraction or name objects to separate. **Editable text** starts on. Ideogram 3 separates text only. Preparing layers can incur a charge. The original stays intact.
+
+In chat, enable the `layerize_image` tool and ask a tool-capable model to separate a saved image into layers. **Open layers** retrieves the prepared document without starting another generation. Local edits are scoped to the server, account, image and prepared document on that device.
+
+In the full-screen editor, tap a layer or pick it from the list. Drag to move it, enter precise offsets, or use the arrow keys while the canvas is focused. Hold Shift to move ten units at a time. Choose **Link layers** and select another object to move both together. Text and color controls appear only where the document supports them. Switch between **Layers** and **Original** to compare without leaving the editor.
+
+**Save** keeps edits on this device. **Export** shares an edited SVG or a flattened PNG. The selection outline only appears while editing.
+
+In GaiaSDK, inspect `capabilities.layerization` on image generation models. Pass `.design(model:prompt:editableText:)` for `design` or `.text(model:)` for `text` to `createLayerDocument(sourceMediaId:request:)`. Use `.prepared(layerDocumentId:)` with a completed chat result from `ImageResultProjection.layerDocumentId(_:)`. The original `createLayerDocument(sourceMediaId:)` method remains available for a matching source model with `supportsLayerEditor`. Treat returned SVG as untrusted content.
 
 ## Creating music
 
@@ -101,12 +217,12 @@ Use `model.videoUnderstanding` to discover supported execution and review modes.
 
 ## Use it
 
-In Xcode, choose **File → Add Package Dependencies**, enter `https://github.com/gaia-framework/gaia-ios.git`, and add the **GaiaSDK** product to your target. Choose **Exact Version** and enter `0.21.0` for the features in GAIA Apple 1.15.0. For local development, choose **Add Local** and select the checkout instead.
+In Xcode, choose **File → Add Package Dependencies**, enter `https://github.com/gaia-framework/gaia-ios.git`, and add the **GaiaSDK** product to your target. Choose **Exact Version** and enter `0.22.0` for the features in GAIA Apple 1.16.0. For local development, choose **Add Local** and select the checkout instead.
 
 In a Swift package manifest, add the dependency below and include `.product(name: "GaiaSDK", package: "gaia-ios")` in the dependencies of the target that imports it.
 
 ```swift
-.package(url: "https://github.com/gaia-framework/gaia-ios.git", exact: "0.21.0")
+.package(url: "https://github.com/gaia-framework/gaia-ios.git", exact: "0.22.0")
 ```
 
 ```swift
@@ -256,6 +372,17 @@ if settings.inspectionEnabled {
 ```
 
 The snapshot distinguishes missing counts from zero, direct usage from whole-task totals and estimated from reported costs. Approval wait counts overlapping recorded intervals once. It is omitted if timestamps are incomplete or the timeline is limited. Parallel operation times can overlap. Subagents open their own snapshots. Use **Context and identifiers** to copy the run ID and available trace information for troubleshooting. Treat copied identifiers and log queries as private.
+
+For servers that include team inspection, each turn can have a **Team turns** entry with its status, accepted tasks and attempt count. Select the entry to open the lead run. Older servers omit the optional `team` fields on both responses. Reading the plan, worker history and peer message bodies is unnecessary for inspection.
+
+- In **Worker timeline**, bars show the elapsed interval from admission to completion. Peak concurrency includes queue time and human waits. Missing timestamps leave the interval undrawn.
+- Expand a task to see prerequisites, attempts and **Review history**. The optional `reviews` array preserves task decisions before assignment and multiple decisions for the same attempt. The app shows them in chronological order with the actor and timestamp. If the history is absent, inspect the decision on each attempt. Each attempt links to the exact retained child run. Approval time covers completed waits. A pending approval is shown separately.
+- **Usage by worker** groups direct usage by the plan’s worker number. Attempts without worker numbers are grouped by task key. The current role may have changed since assignment. Requested revisions are a subset. Use `run.tree?.usage` for the lead and all descendants once. Never add the lead, worker or revision rows to that total. Reported and estimated costs are in micro-units. A dash means unknown. Partial history, missing token reports and unpriced reservations limit comparisons.
+- **Budget and allowances** shows consumption against configured reservation limits. **Peer messages** shows queue and retrieval times and the delay between them. Team inspection excludes peer message bodies. Evaluation exports retain aggregate team evidence only.
+
+To replay the synthetic Framework team inspector integration case on an iOS simulator, place its four JSON responses in a private directory as `live-conversation.json`, `live-run.json`, `live-child.json` and `live-sample.json`. Use the two-task fixture with the capacity worker and revised costs task. Keep real account data out of the fixture. Run `python3 scripts/continuity-fixture.py --team-inspection /path/to/fixtures` and set `GAIA_TEAM_INSPECTION_PORT` to the printed port in the test environment. Run `GaiaUITests/GaiaUITests/testInspectTeamAttempt` and inspect its screenshot attachments. The test uses loopback HTTP, a placeholder token and the normal inspector navigation.
+
+For the dependency case, use the same fixture layout with two accepted tasks A and B, role `rev` on B, B depending on A, unpriced reservations and B’s inspection as `live-child.json`. Set `GAIA_TEAM_DEPENDENCY_PORT` and run `GaiaUITests/GaiaUITests/testInspectTeamDependency`. Both cases expect a Gemini Flash child. Stop the fixture when finished.
 
 When a terminal run has `feedbackEnabled`, call `submitRunFeedback(_:feedback:)` only after the user chooses a rating. Negative feedback supports predefined reasons. The app only updates the displayed rating after acknowledgment. **Export evaluation sample** calls `getEvaluationSample(_:)` and encodes the typed result as JSON. The server replaces custom tool names with aliases and excludes prompts, message content, tool arguments, tool results and identifiers. Review files before sharing them.
 

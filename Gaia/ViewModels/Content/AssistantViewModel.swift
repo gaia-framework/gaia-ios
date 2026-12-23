@@ -76,12 +76,12 @@ class AssistantViewModel: ObservableObject {
         }
     }
     
-    func setDelegation(id: String, enabled: Bool) async {
+    func setDelegation(id: String, value: DelegationSettings) async {
         guard !savingDelegation.contains(id), let assistantService else { return }
         savingDelegation.insert(id)
         defer { savingDelegation.remove(id) }
         do {
-            let saved = try await assistantService.updateDelegation(id: id, enabled: enabled)
+            let saved = try await assistantService.updateDelegation(id: id, value: value)
             guard saved.id == id else { throw NetworkError.invalidResponse }
             listRevision += 1
             if let index = assistants.firstIndex(where: { $0.id == id }) { assistants[index] = saved }

@@ -151,6 +151,9 @@ final class RunsService: RunsClient, RunServing, RunStatusServing, @unchecked Se
             pendingApproval: stream.approvalRequired,
             webSources: MessageWebSources.matchingSnapshot(incoming: result?.message?.webSources,
                 incomingMessageId: result?.message?.id, retained: stream.webSources, retainedMessageId: stream.resultMessageId),
+            conversationSources: ConversationSource.matchingSnapshot(incoming: result?.message?.conversationSources,
+                incomingMessageId: result?.message?.id ?? stream.resultMessageId,
+                retained: stream.conversationSources, retainedMessageId: stream.resultMessageId),
             pause: stream.pause
         )
     }
@@ -160,6 +163,9 @@ final class RunsService: RunsClient, RunServing, RunStatusServing, @unchecked Se
         handlers: RunStreamHandlers = .init()
     ) async throws -> RunChatStreamResponse {
         let seedMessageId = snapshot.resultMessageId ?? snapshot.partialMessage?.messageId
+        let seedReferences = ConversationSource.matchingSnapshot(
+            incoming: nil, incomingMessageId: seedMessageId, retained: snapshot.partialMessage?.conversationSources,
+            retainedMessageId: snapshot.partialMessage?.messageId)
         let seedSources = MessageWebSources.matchingSnapshot(
             incoming: nil, incomingMessageId: seedMessageId,
             retained: snapshot.partialMessage?.webSources, retainedMessageId: snapshot.partialMessage?.messageId
@@ -170,7 +176,8 @@ final class RunsService: RunsClient, RunServing, RunStatusServing, @unchecked Se
             stream = StreamRunEventsResult(lastSequence: snapshot.latestSequence, terminalEvent: nil, terminalPayload: nil,
                 approvalRequired: snapshot.pendingApproval, resultMessageId: seedMessageId,
                 assistantText: Self.extractText(from: snapshot.partialMessage?.contentItems ?? []) ?? "",
-                content: snapshot.partialMessage?.contentItems ?? [], reasoningText: "", webSources: seedSources, pause: pause)
+                content: snapshot.partialMessage?.contentItems ?? [], reasoningText: "", webSources: seedSources,
+                conversationSources: seedReferences, pause: pause)
         } else {
             stream = try await streamRunWithFallback(
                 runId: snapshot.runId,
@@ -180,7 +187,7 @@ final class RunsService: RunsClient, RunServing, RunStatusServing, @unchecked Se
                 seedContent: snapshot.partialMessage?.contentItems ?? [],
                 seedReasoningText: "",
                 seedResultMessageId: seedMessageId,
-                seedWebSources: seedSources
+                seedWebSources: seedSources, seedReferences: seedReferences
             )
         }
 
@@ -206,6 +213,9 @@ final class RunsService: RunsClient, RunServing, RunStatusServing, @unchecked Se
             pendingApproval: finalStatus == .waitingForApproval || finalStatus == .paused ? stream.approvalRequired : nil,
             webSources: MessageWebSources.matchingSnapshot(incoming: result?.message?.webSources,
                 incomingMessageId: result?.message?.id, retained: stream.webSources, retainedMessageId: stream.resultMessageId),
+            conversationSources: ConversationSource.matchingSnapshot(incoming: result?.message?.conversationSources,
+                incomingMessageId: result?.message?.id ?? stream.resultMessageId,
+                retained: stream.conversationSources, retainedMessageId: stream.resultMessageId),
             pause: stream.pause
         )
     }
@@ -262,7 +272,8 @@ final class RunsService: RunsClient, RunServing, RunStatusServing, @unchecked Se
             approvalRequired: pendingApproval, resultMessageId: snapshot.resultMessageId ?? (isOlderProjection ? nil : snapshot.partialMessage?.messageId) ?? seeded.resultMessageId,
             assistantText: Self.extractText(from: content) ?? seeded.assistantText,
             content: content, reasoningText: seeded.reasoningText,
-            webSources: recoverySources(snapshot, retaining: seeded, older: isOlderProjection), pause: pause
+            webSources: recoverySources(snapshot, retaining: seeded, older: isOlderProjection),
+            conversationSources: recoveryReferences(snapshot, retaining: seeded, older: isOlderProjection), pause: pause
         )
     }
 
@@ -293,7 +304,8 @@ final class RunsService: RunsClient, RunServing, RunStatusServing, @unchecked Se
         seedContent: [RunContentItem] = [],
         seedReasoningText: String = "",
         seedResultMessageId: String? = nil,
-        seedWebSources: MessageWebSources? = nil
+        seedWebSources: MessageWebSources? = nil,
+        seedReferences: [ConversationSource]? = nil
     ) async throws -> StreamRunEventsResult {
         var accumulator = StreamRunEventsResult(
             lastSequence: after,
@@ -304,7 +316,7 @@ final class RunsService: RunsClient, RunServing, RunStatusServing, @unchecked Se
             assistantText: seedAssistantText,
             content: seedContent,
             reasoningText: seedReasoningText,
-            webSources: seedWebSources
+            webSources: seedWebSources, conversationSources: seedReferences
         )
 
         for attempt in 1...maxSseAttempts {
@@ -328,7 +340,8 @@ final class RunsService: RunsClient, RunServing, RunStatusServing, @unchecked Se
                         assistantText: Self.extractText(from: recovery.partialMessage?.contentItems ?? []) ?? stream.assistantText,
                         content: recovery.partialMessage?.contentItems ?? stream.content,
                         reasoningText: stream.reasoningText,
-                        webSources: recoverySources(recovery, retaining: stream)
+                        webSources: recoverySources(recovery, retaining: stream),
+                        conversationSources: recoveryReferences(recovery, retaining: stream)
                     )
                 }
 
@@ -369,7 +382,10 @@ final class RunsService: RunsClient, RunServing, RunStatusServing, @unchecked Se
                         content: accumulator.content,
                         reasoningText: accumulator.reasoningText,
                         webSources: MessageWebSources.matchingSnapshot(incoming: nil, incomingMessageId: run.resultMessageId,
-                            retained: accumulator.webSources, retainedMessageId: accumulator.resultMessageId)
+                            retained: accumulator.webSources, retainedMessageId: accumulator.resultMessageId),
+                        conversationSources: ConversationSource.matchingSnapshot(incoming: nil,
+                            incomingMessageId: run.resultMessageId ?? accumulator.resultMessageId,
+                            retained: accumulator.conversationSources, retainedMessageId: accumulator.resultMessageId)
                     )
                 }
 
@@ -385,7 +401,8 @@ final class RunsService: RunsClient, RunServing, RunStatusServing, @unchecked Se
                         assistantText: Self.extractText(from: recovery.partialMessage?.contentItems ?? []) ?? accumulator.assistantText,
                         content: recovery.partialMessage?.contentItems ?? accumulator.content,
                         reasoningText: accumulator.reasoningText,
-                        webSources: recoverySources(recovery, retaining: accumulator)
+                        webSources: recoverySources(recovery, retaining: accumulator),
+                        conversationSources: recoveryReferences(recovery, retaining: accumulator)
                     )
                 }
 
@@ -418,6 +435,7 @@ final class RunsService: RunsClient, RunServing, RunStatusServing, @unchecked Se
         var reasoningText = seeded.reasoningText
         var savedMessage = seeded.message
         var webSources = seeded.webSources
+        var references = seeded.conversationSources
 
         func currentContent() -> [RunContentItem] {
             let trimmedActive = activeIntermediateMessage.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -504,6 +522,10 @@ final class RunsService: RunsClient, RunServing, RunStatusServing, @unchecked Se
                 let messagePayload = payload?.objectValue?["message"]
                 let messageId = messagePayload?.objectValue?["id"]?.stringValue
                 let incomingSources = decodeSavedSources(from: messagePayload)
+                let data = messagePayload?.objectValue?["conversationSources"].flatMap { try? JSONEncoder().encode($0) }
+                references = ConversationSource.matchingSnapshot(
+                    incoming: data.flatMap { try? JSONDecoder().decode([ConversationSource].self, from: $0) },
+                    incomingMessageId: messageId, retained: references, retainedMessageId: resultMessageId)
                 webSources = MessageWebSources.matchingSnapshot(incoming: incomingSources, incomingMessageId: messageId,
                     retained: webSources, retainedMessageId: resultMessageId)
                 resultMessageId = messageId ?? resultMessageId
@@ -544,6 +566,8 @@ final class RunsService: RunsClient, RunServing, RunStatusServing, @unchecked Se
                 terminalPayload = payload
                 let previousMessageId = resultMessageId
                 resultMessageId = payload?.objectValue?["resultMessageId"]?.stringValue ?? resultMessageId
+                references = ConversationSource.matchingSnapshot(incoming: nil, incomingMessageId: resultMessageId,
+                    retained: references, retainedMessageId: previousMessageId)
                 webSources = MessageWebSources.matchingSnapshot(incoming: nil, incomingMessageId: resultMessageId,
                     retained: webSources, retainedMessageId: previousMessageId)
                 if let message = decodeSavedMessage(from: payload?.objectValue?["message"], expectedId: payload?.objectValue?["resultMessageId"]?.stringValue) {
@@ -555,6 +579,8 @@ final class RunsService: RunsClient, RunServing, RunStatusServing, @unchecked Se
                     activeIntermediateContentItemId = nil
                     reasoningText = ""
                     assistantText = Self.extractText(from: content) ?? ""
+                    references = ConversationSource.matchingSnapshot(incoming: message.conversationSources, incomingMessageId: message.id,
+                        retained: references, retainedMessageId: previousMessageId)
                     webSources = MessageWebSources.matchingSnapshot(incoming: message.webSources, incomingMessageId: message.id,
                         retained: webSources, retainedMessageId: previousMessageId)
                 }
@@ -588,7 +614,7 @@ final class RunsService: RunsClient, RunServing, RunStatusServing, @unchecked Se
             content: currentContent(),
             reasoningText: reasoningText,
             message: savedMessage,
-            webSources: webSources, pause: pause
+            webSources: webSources, conversationSources: references, pause: pause
         )
     }
 
@@ -636,6 +662,15 @@ final class RunsService: RunsClient, RunServing, RunStatusServing, @unchecked Se
               !message.content.isEmpty || content == .array([]) || content == .string("") else { return nil }
 
         return message
+    }
+
+    private func recoveryReferences(_ snapshot: RunRecoveryResponse, retaining seeded: StreamRunEventsResult,
+                                    older: Bool = false) -> [ConversationSource]? {
+        let partial = older ? nil : snapshot.partialMessage
+        let resultID = snapshot.resultMessageId ?? partial?.messageId ?? seeded.resultMessageId
+        return ConversationSource.matchingSnapshot(
+            incoming: partial?.messageId == resultID ? partial?.conversationSources : nil,
+            incomingMessageId: resultID, retained: seeded.conversationSources, retainedMessageId: seeded.resultMessageId)
     }
 
     private func recoverySources(_ snapshot: RunRecoveryResponse, retaining seeded: StreamRunEventsResult, older: Bool = false) -> MessageWebSources? {

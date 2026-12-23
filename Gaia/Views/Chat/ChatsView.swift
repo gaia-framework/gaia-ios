@@ -1,6 +1,19 @@
 import GaiaSDK
 import SwiftUI
 
+struct ChatSections {
+    let pinned: [Chat]
+    let recent: [Chat]
+
+    init(filtered chats: [Chat]) {
+        pinned = chats.filter(\.isPinned).sorted {
+            if $0.pinnedAt == $1.pinnedAt { return $0.id < $1.id }
+            return ($0.pinnedAt ?? "") > ($1.pinnedAt ?? "")
+        }
+        recent = chats.filter { !$0.isPinned }
+    }
+}
+
 struct ChatsView: View {
     private struct ConversationDestination: Hashable, Identifiable {
         let id: String
@@ -11,8 +24,10 @@ struct ChatsView: View {
     let services: ServiceBundle
     @State private var isShowingSettings = false
     @State private var isEditing = false
+    @State private var pinsExpanded = true
+    @AccessibilityFocusState private var focusedChat: String?
     @State private var selectedChats = Set<String>()
-    @State private var isShowingDeleteConfirmation = false
+    @State private var pendingDeletion: AppSessionStore.ChatDeletion?
     @State private var searchText = ""
     @State private var selectedConversation: ConversationDestination?
     @State private var isPresentingNewConversation = false
@@ -23,6 +38,7 @@ struct ChatsView: View {
     }
 
     var body: some View {
+        let filteredChats = appSession.conversations(matching: searchText)
         ZStack {
             // Main content
             List {
@@ -36,32 +52,28 @@ struct ChatsView: View {
                     ContentUnavailableView.search(text: searchText)
                         .listRowBackground(Color.clear)
                 } else {
-                    ForEach(filteredChats) { chat in
-                        if isEditing {
-                            ChatItem(
-                                chat: chat,
-                                isEditing: true,
-                                isSelected: selectedChats.contains(chat.id),
-                                toggleSelection: { toggleSelection(for: chat.id) }
-                            )
-                            .listRowBackground(Color.clear)
-                        } else {
-                            Button(action: {
-                                selectedConversation = ConversationDestination(id: chat.id)
-                            }) {
-                                ChatItem(
-                                    chat: chat,
-                                    isEditing: false,
-                                    isSelected: false,
-                                    toggleSelection: {}
-                                )
+                    let sections = ChatSections(filtered: filteredChats)
+                    if !sections.pinned.isEmpty {
+                        Section {
+                            if showPinned {
+                                chatRows(sections.pinned)
                             }
-                            .buttonStyle(.plain)
-                            .listRowBackground(Color.clear)
+                        } header: {
+                            pinnedHeader(count: sections.pinned.count)
+                        }
+                    }
+                    if sections.pinned.isEmpty {
+                        chatRows(sections.recent)
+                    } else if !sections.recent.isEmpty {
+                        Section {
+                            chatRows(sections.recent)
+                        } header: {
+                            sectionTitle("Recent", symbol: "clock")
                         }
                     }
                 }
             }
+            .listStyle(.insetGrouped)
             .gaiaReadableListContent()
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("Chats")
@@ -119,10 +131,10 @@ struct ChatsView: View {
             if isEditing {
                 ViewThatFits(in: .horizontal) {
                     HStack {
-                        selectionButtons
+                        selectionButtons(for: filteredChats)
                     }
                     VStack(spacing: 8) {
-                        selectionButtons
+                        selectionButtons(for: filteredChats)
                     }
                 }
                 .buttonStyle(.bordered)
@@ -132,6 +144,15 @@ struct ChatsView: View {
                 .gaiaReadableContent()
                 .background(.bar)
             }
+        }
+        .disabled(appSession.deletingChats)
+        .onChange(of: filteredChats.map(\.id)) { _, visible in
+            selectedChats.formIntersection(visible)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .gaiaSessionEnding)) { _ in
+            pendingDeletion = nil
+            selectedChats.removeAll()
+            isEditing = false
         }
         .sheet(isPresented: $isShowingSettings) {
             NavigationStack {
@@ -149,28 +170,153 @@ struct ChatsView: View {
         .navigationDestination(isPresented: $isPresentingNewConversation) {
             ChatView(viewModel: ChatViewModel(services: services, id: nil), services: services).id(newConversationGeneration)
         }
-        .alert(isPresented: $isShowingDeleteConfirmation) {
-            Alert(
-                title: Text("Delete Chats"),
-                message: Text("Are you sure you want to delete the selected chats?"),
-                primaryButton: .destructive(Text("Delete")) {
-                    selectedChats.removeAll()
-                    isEditing.toggle()
-                },
-                secondaryButton: .cancel()
-            )
+        .alert("Couldn’t update pin", isPresented: Binding(get: { appSession.pinNotice != nil },
+            set: { if !$0 { appSession.pinNotice = nil } })) {
+            Button("OK") { appSession.pinNotice = nil }
+        } message: { Text(appSession.pinNotice ?? "") }
+        .alert("Deletion stopped", isPresented: Binding(get: { appSession.deletionNotice != nil },
+            set: { if !$0 { appSession.deletionNotice = nil } })) {
+            Button("OK") { appSession.deletionNotice = nil }
+        } message: { Text(appSession.deletionNotice ?? "") }
+        .alert(item: $pendingDeletion) { proposal in
+            deletionConfirmation(proposal)
+        }
+    }
+
+    private func deletionConfirmation(_ proposal: AppSessionStore.ChatDeletion) -> Alert {
+        let count = proposal.ids.count
+        return Alert(
+            title: count == 1 ? Text("Delete this chat?") : Text("Delete \(count) chats?"),
+            message: Text("This removes the selected chats from all your devices and closes their delegated work. You can’t undo this."),
+            primaryButton: .destructive(Text("Delete")) {
+                guard isEditing, searchText == proposal.query, selectedChats == Set(proposal.ids) else {
+                    appSession.cancelDeletion(proposal)
+                    return
+                }
+                Task {
+                    if await appSession.deleteChats(proposal, using: services.messageService) {
+                        selectedChats.removeAll()
+                        isEditing = false
+                    }
+                }
+            },
+            secondaryButton: .cancel { appSession.cancelDeletion(proposal) }
+        )
+    }
+
+    private var showPinned: Bool {
+        pinsExpanded || !searchText.isEmpty || isEditing
+    }
+
+    private func sectionTitle(_ title: LocalizedStringKey, symbol: String) -> some View {
+        Label(title, systemImage: symbol)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Color(uiColor: .secondaryLabel))
+            .textCase(nil)
+    }
+
+    @ViewBuilder
+    private func pinnedHeader(count: Int) -> some View {
+        let title = sectionTitle("Pinned", symbol: "pin.fill")
+        if isEditing || !searchText.isEmpty {
+            title
+        } else {
+            Button {
+                pinsExpanded.toggle()
+            } label: {
+                HStack(spacing: 8) {
+                    title
+                    Text(count, format: .number)
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(Color(uiColor: .secondaryLabel))
+                    Spacer()
+                    Image(systemName: pinsExpanded ? "chevron.down" : "chevron.forward")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color(uiColor: .secondaryLabel))
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Pinned chats, \(count)")
+            .accessibilityValue(pinsExpanded ? Text("Expanded") : Text("Collapsed"))
+            .accessibilityIdentifier("chats.togglePins")
+        }
+    }
+
+    private func chatRows(_ chats: [Chat]) -> some View {
+        ForEach(chats) { chat in
+            if isEditing {
+                let selected = selectedChats.contains(chat.id)
+                Button { toggleSelection(for: chat.id) } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            .font(.title3)
+                            .foregroundStyle(selected ? Color.accentColor : .secondary)
+                            .accessibilityHidden(true)
+                        ChatItem(chat: chat, title: appSession.displayTitle(for: chat))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            } else {
+                Button { selectedConversation = ConversationDestination(id: chat.id) } label: {
+                    HStack {
+                        ChatItem(chat: chat, title: appSession.displayTitle(for: chat))
+                        if appSession.pendingPins[chat.id] != nil {
+                            ProgressView().accessibilityLabel("Updating pin")
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("chats.row." + chat.id)
+                .accessibilityFocused($focusedChat, equals: chat.id)
+                .contextMenu { pinAction(chat) }
+                .swipeActions(edge: .leading, allowsFullSwipe: false) { pinAction(chat) }
+            }
         }
     }
 
     @ViewBuilder
-    private var selectionButtons: some View {
+    private func pinAction(_ chat: Chat) -> some View {
+        if chat.pinRevision != nil {
+            Button {
+                Task {
+                    await appSession.setPin(chat.id, pinned: !chat.isPinned)
+                    guard let saved = appSession.conversations.first(where: { $0.id == chat.id }),
+                          saved.isPinned != chat.isPinned else { return }
+                    if !chat.isPinned { pinsExpanded = true }
+                    await Task.yield()
+                    focusedChat = chat.id
+                }
+            } label: {
+                if chat.isPinned {
+                    Label("Unpin chat", systemImage: "pin.slash")
+                } else {
+                    Label("Pin chat", systemImage: "pin")
+                }
+            }
+            .disabled(appSession.pendingPins[chat.id] != nil)
+            .tint(.accentColor)
+        }
+    }
+
+    @ViewBuilder
+    private func selectionButtons(for filteredChats: [Chat]) -> some View {
         Button("Select All") {
             selectedChats = Set(filteredChats.map { $0.id })
         }
+        .disabled(filteredChats.isEmpty)
         .frame(maxWidth: .infinity)
-        Button("Delete", role: .destructive) {
-            isShowingDeleteConfirmation = true
+        Button(role: .destructive) {
+            pendingDeletion = appSession.prepareDeletion(selected: selectedChats, matching: searchText)
+        } label: {
+            if appSession.deletingChats { ProgressView().accessibilityLabel("Deleting chats") }
+            else { Text("Delete") }
         }
+        .disabled(selectedChats.isEmpty)
         .frame(maxWidth: .infinity)
     }
 
@@ -179,16 +325,6 @@ struct ChatsView: View {
             selectedChats.remove(chatID)
         } else {
             selectedChats.insert(chatID)
-        }
-    }
-
-    private var filteredChats: [Chat] {
-        if searchText.isEmpty {
-            return appSession.conversations
-        } else {
-            return appSession.conversations.filter { chat in
-                chat.title.localizedCaseInsensitiveContains(searchText)
-            }
         }
     }
 }

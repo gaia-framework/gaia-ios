@@ -25,6 +25,23 @@ open class ConversationsClient: @unchecked Sendable {
         try await fetchConversationList().conversations
     }
 
+    /// Delete one owned chat. For a confirmed batch, bind each request to the
+    /// account that approved it, including any change during bearer lookup.
+    public func deleteConversation(chatId: String, isCurrent: @Sendable () -> Bool = { true }) async throws {
+        struct Confirmation: Decodable { let message: String }
+        let verify = apiClient.cancellationCheck()
+        let request = try apiClient.operationRequest(.deleteConversation(conversationId: chatId),
+                                                     query: [], headers: [:], body: nil)
+        try Task.checkCancellation()
+        try verify()
+        guard isCurrent() else { throw CancellationError() }
+        let (data, response) = try await apiClient.loadData(request, verify: verify)
+        guard isCurrent() else { throw CancellationError() }
+        let http = try apiClient.validate(response: response, data: data)
+        guard http.statusCode == 200, !(try apiClient.decode(Confirmation.self, from: data)).message.isEmpty
+        else { throw NetworkError.invalidResponse }
+    }
+
     public func createConversation(
         title: String,
         model: String,
@@ -93,8 +110,8 @@ open class ConversationsClient: @unchecked Sendable {
     }
 
     public func updateDelegation(chatId: String, delegation: DelegationSettings?) async throws {
-        let value: JSONValue = delegation.map { .object(["enabled": .bool($0.enabled)]) } ?? .null
-        try await apiClient.requestVoid("/conversations/\(chatId)", method: .PUT, payload: ["delegation": value])
+        // The optional dictionary value encodes an explicit null to restore Assistant inheritance.
+        try await apiClient.requestVoid("/conversations/\(chatId)", method: .PUT, payload: ["delegation": delegation])
     }
 
     public func markConversationRead(conversationId: String, readThroughSequence: Int? = nil) async throws
@@ -130,14 +147,56 @@ open class ConversationsClient: @unchecked Sendable {
         return try decoder.decode([Message].self, from: data)
     }
 
-    private func interactivePath(_ conversation: String, _ message: String, _ invocation: String) throws -> String {
-        func segment(_ id: String) throws -> String {
-            guard !id.isEmpty, id != ".", id != "..", id.utf8.count <= 512,
-                  !id.contains("\\"), !id.contains("/"),
-                  let value = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_.")))
-            else { throw NetworkError.invalidURL }
-            return value
+    public func setPin(chatId: String, pinned: Bool, pinRevision: Int,
+                       clientMutationId: String = UUID().uuidString) async throws -> Chat {
+        guard pinRevision >= 0 else { throw NetworkError.invalidResponse }
+        let result: Chat = try await apiClient.requestJSON(
+            "/conversations/\(segment(chatId))/pin", method: .PUT,
+            payload: ConversationPinRequest(pinned: pinned, pinRevision: pinRevision, clientMutationId: clientMutationId),
+            headers: noCacheHeaders())
+        guard result.id == chatId, let revision = result.pinRevision, revision >= pinRevision,
+              result.isPinned == pinned else { throw NetworkError.invalidResponse }
+        return result
+    }
+
+    public func fetchMessagePage(chatId: String, anchor: MessagePageAnchor = .latest, limit: Int = 50,
+                                 includeIntermediate: Bool = false) async throws -> MessagePage {
+        let pageSize = min(max(1, limit), 100)
+        var query = [URLQueryItem(name: "limit", value: String(pageSize))]
+        switch anchor {
+        case .latest: break
+        case .before(let cursor): query.append(.init(name: "before", value: cursor))
+        case .after(let cursor): query.append(.init(name: "after", value: cursor))
+        case .around(let id): query.append(.init(name: "aroundMessageId", value: id))
+        case let .source(id, origin, answer):
+            query.append(.init(name: "aroundMessageId", value: id))
+            query.append(.init(name: "sourceConversationId", value: origin))
+            query.append(.init(name: "answerMessageId", value: answer))
         }
+        if includeIntermediate { query.append(.init(name: "includeIntermediate", value: "true")) }
+        guard query.allSatisfy({ $0.value?.isEmpty == false }) else { throw NetworkError.invalidURL }
+        let page: MessagePage = try await apiClient.requestJSON(
+            "/conversations/\(segment(chatId))/messages/page", queryItems: query, headers: noCacheHeaders())
+        guard page.messages.count <= pageSize,
+              page.messages.allSatisfy({ $0.hasStableIdentifier && ($0.conversationId == nil || $0.conversationId == chatId) })
+        else { throw NetworkError.invalidResponse }
+        switch anchor {
+        case .around(let id), .source(let id, _, _):
+            guard page.messages.contains(where: { $0.id == id }) else { throw NetworkError.invalidResponse }
+        default: break
+        }
+        return page
+    }
+
+    private func segment(_ id: String) throws -> String {
+        guard !id.isEmpty, id != ".", id != "..", id.utf8.count <= 512,
+              !id.contains("\\"), !id.contains("/"),
+              let value = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_.")))
+        else { throw NetworkError.invalidURL }
+        return value
+    }
+
+    private func interactivePath(_ conversation: String, _ message: String, _ invocation: String) throws -> String {
         return try "/conversations/\(segment(conversation))/messages/\(segment(message))/interactive-state/\(segment(invocation))"
     }
 

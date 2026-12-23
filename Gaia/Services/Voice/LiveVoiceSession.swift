@@ -66,6 +66,16 @@ struct VoiceCallConfiguration {
     var delegation: DelegationSettings? = nil
     var toolHandling: LiveToolHandling = .automatic
 
+    func effectiveDelegation(for chat: Chat, assistants: AssistantPolicyServing) async -> DelegationSettings? {
+        guard model.capabilities.delegatedWork == true else { return nil }
+        if let explicit = chat.delegation { return explicit }
+        if let id = chat.assistantId {
+            guard let assistant = try? await assistants.getAssistant(id: id), assistant.id == id else { return nil }
+            return assistant.delegation
+        }
+        return conversationId == nil ? delegation : nil
+    }
+
     /// Existing chats retain their own policy; setup options apply only to a new call conversation.
     func resolveConversation(using service: any VoiceConversationServing) async throws -> Chat {
         if let conversationId {
@@ -183,6 +193,15 @@ extension LiveVoiceState {
                 let conversation = try await requested.resolveConversation(using: services.conversationService)
                 guard current(expected) else { return }
                 configuration?.toolNames = ActivityCallPolicy.selected(requested.toolNames, fresh: conversation.fresh)
+                let saved = await requested.effectiveDelegation(for: conversation, assistants: services.assistantService)
+                guard current(expected) else { return }
+                if saved?.usesTeam == true {
+                    let available = (try? await services.subagentsService.teams.catalog().enabled) == true
+                    guard current(expected) else { return }
+                    configuration?.delegation = available ? saved : nil
+                } else {
+                    configuration?.delegation = saved
+                }
                 conversationPolicy = VoiceConversationPolicy(conversation)
                 state.conversationId = conversation.id
                 insightOffer.prepare(for: conversation)
@@ -210,6 +229,7 @@ extension LiveVoiceState {
             recoverSessionId: recovering,
             supportsRtc: !websocketFallback,
             supportsSubagents: true,
+            supportsAgentTeams: configuration.delegation?.usesTeam == true,
             selectedModel: configuration.model
         )
         receivedAudio = -1

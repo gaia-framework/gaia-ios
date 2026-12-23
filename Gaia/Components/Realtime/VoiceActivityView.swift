@@ -74,8 +74,9 @@ struct VoiceActivityView: View {
             if !attention.isEmpty { Section("Needs attention") { rows(attention) } }
             if !working.isEmpty { Section("In progress") { rows(working) } }
             if !completed.isEmpty { Section("History") { rows(completed) } }
-            if !subagents.workers.isEmpty {
-                Section("Subagents") {
+            let hasTeams = subagents.activities.contains { $0.team != nil || ($0.teamMode && $0.parent.status == .running) }
+            if !subagents.workers.isEmpty || hasTeams {
+                Section(hasTeams ? "Agent Teams and subagents" : "Subagents") {
                     ForEach(subagents.activities) { activity in
                         SubagentActivityLink(activity: subagents, parentRunId: activity.id,
                             open: { openSubagents(activity.id) }, isListRow: true)
@@ -83,7 +84,7 @@ struct VoiceActivityView: View {
                 }
             }
             if let error = subagents.error { Text(error).foregroundStyle(.red) }
-            if tasks.items.isEmpty {
+            if tasks.items.isEmpty && subagents.workers.isEmpty && !hasTeams {
                 VoiceDetailEmptyState(title: "No tasks yet", systemImage: "list.bullet",
                     message: "Tasks GAIA runs during this call appear here.")
             }
@@ -159,6 +160,11 @@ private struct VoiceActivityDetail: View {
                             approvalDecisionInFlight: nil, approveAction: nil, rejectAction: nil,
                             realtimeToolApprovalDecisionAction: nil, imageService: services.mediaLibraryService,
                             audioPlaybackAllowed: !audioOpen, collapseVoiceTaskResult: false)
+                        if let references = message(item).conversationSources, !references.isEmpty,
+                           let answerID = item.result?.message?.id ?? item.recovery.partialMessage?.messageId {
+                            ConversationReferences(references: references, conversationID: item.recovery.conversationId,
+                                                   answerID: answerID, services: services)
+                        }
                         if let error = item.error ?? item.result?.errorMessage ?? tasks.error {
                             Text(error).foregroundStyle(.red).accessibilityIdentifier("voice.activity.error")
                         }
@@ -210,9 +216,13 @@ private struct VoiceActivityDetail: View {
         let sources = MessageWebSources.matchingSnapshot(
             incoming: item.result?.message?.webSources, incomingMessageId: item.result?.message?.id,
             retained: item.recovery.partialMessage?.webSources, retainedMessageId: item.recovery.partialMessage?.messageId)
+        let references = ConversationSource.matchingSnapshot(
+            incoming: item.result?.message?.conversationSources,
+            incomingMessageId: item.result?.message?.id ?? item.recovery.partialMessage?.messageId,
+            retained: item.recovery.partialMessage?.conversationSources, retainedMessageId: item.recovery.partialMessage?.messageId)
         let message = ChatMessage(id: item.result?.message?.id ?? item.recovery.partialMessage?.messageId ?? item.id,
             message: "", isUser: false, content: content, runId: item.id,
-            voice: MessageVoiceMetadata(sessionId: session.state.sessionId ?? "", kind: "task_result", taskId: nil, runId: item.id), webSources: sources)
+            voice: MessageVoiceMetadata(sessionId: session.state.sessionId ?? "", kind: "task_result", taskId: nil, runId: item.id), webSources: sources, conversationSources: references)
         return tasks.applyingAcknowledgments(to: [message])[0]
     }
 }

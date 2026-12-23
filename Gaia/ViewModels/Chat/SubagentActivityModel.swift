@@ -5,6 +5,7 @@ import Foundation
 struct SubagentDiscoveryScope: Equatable {
     let conversationId: String?
     let activeRunId: String?
+    var includeTeamParent = false
     var refreshNanoseconds: UInt64 { activeRunId == nil ? 15_000_000_000 : 3_000_000_000 }
 }
 
@@ -103,7 +104,8 @@ struct SubagentDiscoveryScope: Equatable {
         observationId = id
         let pending = Task {
             while !Task.isCancelled {
-                await refresh(conversationId: conversationId, includingParentRunId: parentRunId)
+                let planned = scope.includeTeamParent ? scope.activeRunId : nil
+                await refresh(conversationId: conversationId, includingParentRunId: parentRunId ?? planned)
                 do { try await sleep(scope.refreshNanoseconds) } catch { return }
             }
         }
@@ -147,12 +149,13 @@ struct SubagentDiscoveryScope: Equatable {
                     next = values
                 } else {
                     var discovered = try await service.listActivities(conversationId: conversationId)
-                    if let focus = includingParentRunId {
+                    if let focus = includingParentRunId, !discovered.contains(where: { $0.id == focus && $0.teamMode }) {
                         do {
                             let selected = try await service.activity(conversationId: conversationId, parentRunId: focus)
                             if let index = discovered.firstIndex(where: { $0.id == focus }) {
                                 discovered[index] = SubagentActivity(parent: selected.parent,
-                                    workers: SubagentActivity.canonicalWorkers(in: [discovered[index], selected]))
+                                    workers: SubagentActivity.canonicalWorkers(in: [discovered[index], selected]),
+                                    team: selected.team, teamMode: selected.teamMode)
                             } else {
                                 discovered.append(selected)
                             }
@@ -189,7 +192,7 @@ struct SubagentDiscoveryScope: Equatable {
                         var retained = worker
                         retained.name = known.name
                         return retained
-                    })
+                    }, team: activity.team, teamMode: activity.teamMode)
                 }
                 if preservingOtherParents, let parentRunIds {
                     activities = activities.filter { !parentRunIds.contains($0.id) } + named

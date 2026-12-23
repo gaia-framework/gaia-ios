@@ -203,7 +203,7 @@ struct MediaLibraryView: View {
                     selectedItem = nil
                 },
                 imageService: services.mediaLibraryService,
-                supportsLayerEditor: item.type == .image && !item.isGIF && imageModels.contains { $0.id == item.generationModel && $0.capabilities?.supportsLayerEditor == true },
+                layerChoices: LayerChoice.available(for: item, models: imageModels),
                 onUseInVideo: VideoReferencePlan.canUseInVideo(item, models: videoModels) ? {
                     pendingComposer = .video(item)
                     selectedItem = nil
@@ -592,7 +592,7 @@ private struct MediaDetailSheet: View {
     let onDelete: () async throws -> Void
     let onRemove: () async throws -> Void
     let imageService: MediaLibraryService
-    var supportsLayerEditor = false
+    let layerChoices: [LayerChoice]
     var onUseInVideo: (() -> Void)? = nil
     var musicAction: MediaActionItem? = nil
     var onUseForEdit: (() -> Void)? = nil
@@ -647,14 +647,14 @@ private struct MediaDetailSheet: View {
                 try await MediaLibraryViewModel.prepareVideoPlayback(id: item.id, service: imageService)
             }
         }
-        .task(id: supportsLayerEditor) {
-            guard item.type == .image, !item.isGIF, !supportsLayerEditor else { return }
+        .task(id: layerChoices) {
+            guard item.type == .image, !item.isGIF, layerChoices.isEmpty else { return }
             let saved = await imageService.hasLayerDraft(for: item.id)
             guard !Task.isCancelled else { return }
             hasLayerDraft = saved
         }
         .fullScreenCover(isPresented: $editingLayers) {
-            NativeLayerEditor(item: item, service: imageService, canPrepare: supportsLayerEditor)
+            NativeLayerEditor(item: item, service: imageService, choices: layerChoices)
         }
         .alert("Remove from library?", isPresented: $isShowingRemoveConfirmation) {
             Button("Remove", role: .destructive) {
@@ -702,7 +702,7 @@ private struct MediaDetailSheet: View {
             onDownload: { Task { await handleDownload() } },
             onDelete: { isShowingDeleteConfirmation = true },
             imageService: imageService,
-            onEditLayers: supportsLayerEditor || hasLayerDraft ? { editingLayers = true } : nil,
+            onEditLayers: !layerChoices.isEmpty || hasLayerDraft ? { editingLayers = true } : nil,
             onUseInVideo: onUseInVideo,
             musicAction: musicAction
         )

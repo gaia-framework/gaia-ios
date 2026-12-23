@@ -38,6 +38,41 @@ final class RunInspectionTests: XCTestCase {
         XCTAssertNil(older.diagnostics)
         XCTAssertNil(older.feedbackEnabled)
         XCTAssertNil(older.versions)
+        XCTAssertNil(older.team)
+    }
+
+    func testTeamInspectionDecodesAttemptAndRetrievalEvidence() async throws {
+        let snapshot = try await client().getRunInspection("team")
+        let team = try XCTUnwrap(snapshot.team)
+        XCTAssertEqual(team.status, "active")
+        XCTAssertEqual(team.peakConcurrentAttempts, 2)
+        XCTAssertTrue(team.partial)
+        XCTAssertNil(team.finishedAt)
+        let allowance = try XCTUnwrap(team.allowances.first)
+        XCTAssertEqual(allowance.resource, "costMicroUnits")
+        XCTAssertEqual([allowance.limit, allowance.used, allowance.remaining], [150, 150, 0])
+        let task = try XCTUnwrap(team.assignments.last)
+        XCTAssertNil(team.assignments.first?.reviews)
+        let reviews = try XCTUnwrap(task.reviews)
+        XCTAssertEqual(reviews.map(\.attempt), [nil, 1, 1])
+        XCTAssertEqual(reviews.map(\.decision), ["block", "block", "revise"])
+        XCTAssertEqual(reviews.map(\.actor), ["lead", "owner", "lead"])
+        XCTAssertEqual(reviews.last?.decidedAt, "2026-12-01T02:00:02Z")
+        XCTAssertEqual(task.dependsOn, ["check"])
+        XCTAssertNil(task.dependencyWaitMs)
+        XCTAssertEqual(task.attempts.map(\.childRunId), ["initial", "retry"])
+        XCTAssertEqual(task.attempts.first?.decision, "revise")
+        XCTAssertNil(task.attempts.first?.worker)
+        XCTAssertEqual(task.attempts.last?.worker, 2)
+        XCTAssertEqual(task.attempts.last?.role, "editor")
+        XCTAssertEqual(task.attempts.first?.reviewWaitMs, 0)
+        XCTAssertEqual(task.attempts.last?.approvalWaitMs, 500)
+        XCTAssertEqual(task.attempts.last?.pendingApproval, true)
+        XCTAssertEqual(task.attempts.last?.revisionRequested, true)
+        XCTAssertNil(task.attempts.last?.reviewWaitMs)
+        XCTAssertEqual(team.messages.map(\.status), ["retrieved", "pending", "unretrieved", "unknown"])
+        XCTAssertEqual(team.messages.first?.retrievedAt, "2026-12-01T02:00:01Z")
+        XCTAssertNil(team.messages.last?.retrievedAt)
     }
 
     func testConversationInspectionPagesAndUsage() async throws {
@@ -52,6 +87,9 @@ final class RunInspectionTests: XCTestCase {
         XCTAssertEqual(page.turns.first?.inputContextTokens, 33)
         XCTAssertEqual(page.turns.first?.historyMessages, 0)
         XCTAssertEqual(page.turns.first?.versions?.settings, "settings-revision")
+        XCTAssertEqual(page.turns.first?.team?.tasks, 2)
+        XCTAssertEqual(page.turns.first?.team?.accepted, 1)
+        XCTAssertEqual(page.turns.first?.team?.attempts, 3)
         XCTAssertEqual(page.models.first?.usage.unpriced, 1)
         XCTAssertNil(page.models.first?.model)
 
@@ -96,10 +134,39 @@ final class RunInspectionTests: XCTestCase {
         }
     }
 
+    func testTeamExportOnlyIncludesAggregateEvidence() throws {
+        let response = """
+        {"version":1,"status":"completed","partial":false,"prompt":"private","approvals":[],"children":[],
+        "tools":[{"tool":"team_decide","status":"completed","input":"private"}],
+        "team":{"status":"partial","tasks":3,"accepted":2,"abandoned":1,"attempts":4,"retries":1,
+        "assignments":[{"key":"private","role":"private","attempts":[{"childRunId":"private"}],"reviews":[{"actor":"private"}]}],
+        "allowances":[{"resource":"private"}],"startedAt":"private",
+        "dependencies":2,"messages":3,"delivered":1,"taskDescriptions":["private"],"findings":["private"],
+        "reasoning":"private","notes":["private"],"tree":{"partial":false,"runId":"private","inputTokens":82,"outputTokens":14,"reportedCostMicroUnits":0}}}
+        """
+        let sample = try JSONDecoder().decode(RunEvaluationSample.self, from: Data(response.utf8))
+        let team = try XCTUnwrap(sample.team)
+        XCTAssertEqual(team.status, "partial")
+        XCTAssertEqual([team.tasks, team.accepted, team.abandoned, team.attempts, team.retries], [3, 2, 1, 4, 1])
+        XCTAssertEqual([team.dependencies, team.messages, team.delivered], [2, 3, 1])
+        XCTAssertEqual(team.tree.inputTokens, 82)
+        XCTAssertEqual(team.tree.outputTokens, 14)
+        XCTAssertEqual(team.tree.reportedCostMicroUnits, 0)
+        XCTAssertEqual(sample.tools.first?.tool, "team_decide")
+        let exported = String(decoding: try JSONEncoder().encode(sample), as: UTF8.self)
+        XCTAssertFalse(exported.contains("private"))
+
+        let usage = try JSONDecoder().decode(RunEvaluationSample.Team.TreeUsage.self, from: Data(#"{"partial":true}"#.utf8))
+        XCTAssertTrue(usage.partial)
+        XCTAssertNil(usage.inputTokens)
+        XCTAssertNil(usage.reportedCostMicroUnits)
+    }
+
     func testPrivatePayloadsAndExport() async throws {
         let runs = client()
         try await runs.submitRunFeedback("test", feedback: .init(rating: .negative, reason: .wrongTool))
         let sample = try await runs.getEvaluationSample("test")
+        XCTAssertNil(sample.team)
         XCTAssertEqual(sample.tools.first?.tool, "custom_1")
         let exported = String(decoding: try JSONEncoder().encode(sample), as: UTF8.self)
         XCTAssertFalse(exported.contains("private-field"))
@@ -150,6 +217,7 @@ private final class InspectionTransport: URLProtocol {
                     "conversationId":"thread","turns":[
                         {"runId":"latest","createdAt":"start","status":"completed","usage":{},
                          "inputContextTokens":33,"historyMessages":0,"toolCalls":1,"childRuns":1,
+                         "team":{"status":"active","tasks":2,"accepted":1,"attempts":3},
                          "versions":{"settings":"settings-revision"}}
                     ],
                     "usage":{"inputTokens":48,"reportedCostMicroUnits":0,"estimatedCostMicroUnits":17},
@@ -166,6 +234,28 @@ private final class InspectionTransport: URLProtocol {
             }
         case ("GET", "/api/v1/runs/legacy/inspection"):
             body = #"{"runId":"legacy","createdAt":"start","status":"failed","context":{},"usage":{},"timeline":[],"gaps":[]}"#
+        case ("GET", "/api/v1/runs/team/inspection"):
+            body = """
+            {"runId":"team","createdAt":"start","status":"running","context":{},"usage":{},"timeline":[],"gaps":[],
+             "team":{"status":"active","tasks":2,"accepted":1,"attempts":3,"partial":true,"peakConcurrentAttempts":2,
+              "allowances":[{"resource":"costMicroUnits","limit":150,"used":150,"remaining":0}],
+              "assignments":[
+                {"key":"check","role":"qa","state":"accepted","dependsOn":[],"attempts":[
+                  {"attempt":1,"childRunId":"first","status":"completed","revisionRequested":false}]},
+                {"key":"fix","role":"developer","state":"assigned","dependsOn":["check"],
+                 "reviews":[{"decision":"block","actor":"lead","decidedAt":"2026-12-01T02:00:00Z"},
+                            {"decision":"block","actor":"owner","decidedAt":"2026-12-01T02:00:01Z","attempt":1},
+                            {"decision":"revise","actor":"lead","decidedAt":"2026-12-01T02:00:02Z","attempt":1}],
+                 "attempts":[
+                  {"attempt":1,"childRunId":"initial","status":"completed","revisionRequested":false,"reviewWaitMs":0,"decision":"revise"},
+                  {"attempt":2,"childRunId":"retry","worker":2,"role":"editor","status":"running","revisionRequested":true,"approvalWaitMs":500,"pendingApproval":true}]}],
+              "messages":[
+                {"senderRunId":"first","recipientRunId":"initial","queuedAt":"2026-12-01T02:00:00Z",
+                 "retrievedAt":"2026-12-01T02:00:01Z","status":"retrieved","text":"private"},
+                {"senderRunId":"first","recipientRunId":"retry","queuedAt":"start","status":"pending"},
+                {"senderRunId":"initial","recipientRunId":"first","queuedAt":"start","status":"unretrieved"},
+                {"senderRunId":"retry","recipientRunId":"first","queuedAt":"start","status":"unknown"}]}}
+            """
         case ("GET", "/api/v1/runs/test/inspection"), ("GET", "/api/v1/runs/wrong/inspection"):
             body = """
             {

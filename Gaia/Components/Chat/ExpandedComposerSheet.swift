@@ -18,6 +18,7 @@ struct ExpandedComposerSheet: View {
     let activeRunId: String?
     let isStartingRun: Bool
     let canSendMessage: Bool
+    let needsLatestForReply: Bool
     let onSend: () -> Void
     let onCancelRun: () -> Void
     var interactiveRequest: Binding<Bool>? = nil
@@ -33,6 +34,11 @@ struct ExpandedComposerSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 12) {
+                if needsLatestForReply {
+                    Text("To send this draft, close the editor and jump to the latest messages.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
                 if let computerName, let computerIssue, let onChooseComputer {
                     ComputerSelectionWarning(name: computerName, issue: computerIssue, choose: onChooseComputer)
                 }

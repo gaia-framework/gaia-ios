@@ -15,6 +15,7 @@ open class GaiaClient: @unchecked Sendable {
     public var accountAccess: AccountAccessClient { AccountAccessClient(apiClient: self) }
     public var users: UsersClient { UsersClient(apiClient: self) }
     public var assistants: AssistantsClient { AssistantsClient(apiClient: self) }
+    public var agentTeams: AgentTeamsClient { AgentTeamsClient(api: self) }
     public var subagents: SubagentsClient { SubagentsClient(apiClient: self) }
     public var integrations: IntegrationsClient { IntegrationsClient(apiClient: self) }
     public var models: ModelsClient { ModelsClient(api: self) }

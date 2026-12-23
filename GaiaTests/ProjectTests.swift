@@ -2,6 +2,71 @@ import GaiaSDK
 import XCTest
 @testable import Gaia
 
+#if targetEnvironment(simulator)
+final class ConversationHandoffTests: XCTestCase {
+    private func client(portKey: String) throws -> GaiaClient {
+        guard let rawPort = ProcessInfo.processInfo.environment[portKey], let port = UInt16(rawPort) else {
+            throw XCTSkip("Requires a disposable local conversation handoff relay.")
+        }
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/api/v1"))
+        return GaiaClient(endpoint: url) { _ in "simulator-fixture" }
+    }
+
+    func testCreatePinnedDecision() async throws {
+        let api = try client(portKey: "GAIA_HANDOFF_CREATE_PORT")
+        let model = try XCTUnwrap(ProcessInfo.processInfo.environment["GAIA_HANDOFF_MODEL"])
+        let decision = "For the iOS launch, the archive passed. We agreed the next step was to verify the TestFlight invitation. Acknowledge briefly."
+        let chat = try await api.conversations.createConversation(title: "Launch", model: model, fresh: false)
+        XCTAssertEqual(chat.fresh, false)
+        let saved = try await api.conversations.setPin(
+            chatId: chat.id, pinned: true, pinRevision: XCTUnwrap(chat.pinRevision),
+            clientMutationId: UUID().uuidString
+        )
+        XCTAssertTrue(saved.isPinned)
+        let run = try await api.runs.createRun(CreateRunRequest(
+            conversationId: chat.id,
+            content: [RunContentItem(type: "text", text: decision, url: nil)],
+            model: model, instructions: nil, tools: nil, providerStreamingEnabled: nil
+        ))
+        let deadline = Date().addingTimeInterval(120)
+        var status = try await api.runs.getRun(run.runId).status
+        while status != .completed && status != .cancelled && status != .failed && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(650))
+            status = try await api.runs.getRun(run.runId).status
+        }
+        XCTAssertEqual(status, .completed)
+        let page = try await api.conversations.fetchMessagePage(chatId: chat.id)
+        XCTAssertTrue(page.messages.contains { $0.content.contains { $0.text == decision } })
+        XCTAssertGreaterThanOrEqual(page.messages.count, 2)
+        let confirmed = try await api.conversations.fetchChat(chatId: chat.id)
+        XCTAssertTrue(confirmed.isPinned)
+        XCTAssertEqual(confirmed.pinRevision, saved.pinRevision)
+    }
+
+    func testBoundedTranscriptReads() async throws {
+        let api = try client(portKey: "GAIA_HANDOFF_READ_PORT")
+        let ids = try XCTUnwrap(ProcessInfo.processInfo.environment["GAIA_HANDOFF_TRANSCRIPTS"])
+        let clock = ContinuousClock()
+        for id in ids.split(separator: ",").map(String.init) {
+            let summary = try await api.conversations.fetchChat(chatId: id)
+            let expected = try XCTUnwrap(summary.latestMessageSequence)
+            // Use contiguous seeded transcripts so silent truncation is a test failure.
+            _ = try await api.conversations.fetchMessagePage(chatId: id)
+            for _ in 0..<11 {
+                let begin = clock.now
+                let page = try await api.conversations.fetchMessagePage(chatId: id)
+                let elapsed = begin.duration(to: clock.now)
+                XCTAssertTrue(page.atLatest)
+                XCTAssertEqual(page.messages.count, min(expected, 50))
+                XCTAssertEqual(page.latestMessageSequence, expected)
+                XCTAssertEqual(Set(page.messages.map(\.id)).count, page.messages.count)
+                print("Handoff SDK history \(expected) latest \(page.messages.count) rows elapsed \(elapsed)")
+            }
+        }
+    }
+}
+#endif
+
 final class ProjectTests: XCTestCase {
     func testDocumentActionsMatchProcessingState() {
         var entry = ProjectEntry(id: "doc", title: "Notes", status: "extracting")
@@ -277,6 +342,330 @@ final class ProjectRegressionTests: ConfiguredServerTestCase {
         XCTAssertEqual(store.conversations.count, 1)
     }
 
+    func testDuplicateChatTitlesAreDistinctAcrossPinsAndUpdateAfterRemoval() {
+        let session = AppSessionStore(credentials: credentials())
+        let pinned = Chat(id: "b", title: "Release", model: "m", pinRevision: 1, pinnedAt: "2026-12-01T00:00:00Z")
+        let recent = Chat(id: "a", title: "release", model: "m")
+        session.applyConversationList([pinned, recent])
+
+        XCTAssertEqual(session.displayTitle(for: pinned), "Release (2)")
+        XCTAssertEqual(session.displayTitle(for: recent), "release (1)")
+        XCTAssertEqual(session.conversations(matching: "  RELEASE (2) ").map(\.id), ["b"])
+        XCTAssertEqual(session.conversations(matching: "release").count, 2)
+        XCTAssertEqual(session.conversations(matching: "  ").count, 2)
+        XCTAssertEqual(pinned.title, "Release")
+        let later = Chat(id: "0", title: "Release", model: "m", createdAt: "2026-12-20T12:00:00.000Z")
+        session.applyConversationList([later, recent, pinned])
+        XCTAssertEqual(session.displayTitle(for: later), "Release (3)")
+        XCTAssertEqual(session.displayTitle(for: pinned), "Release (2)")
+        XCTAssertEqual(session.displayTitle(for: recent), "release (1)")
+        session.removeConversation("0")
+        session.removeConversation("a")
+        XCTAssertTrue(session.conversations(matching: "Release (2)").isEmpty)
+        XCTAssertEqual(session.displayTitle(for: pinned), "Release")
+    }
+
+    func testSourceLinksDisappearOnFreshOrRemovalBeforeRefreshCompletes() {
+        let session = AppSessionStore(credentials: credentials())
+        let chat = Chat(id: "source", title: "Release", model: "m")
+        session.applyConversationList([chat])
+        XCTAssertTrue(session.allowsSourceLink(to: chat.id))
+
+        session.applyConversationList([Chat(id: chat.id, title: chat.title, model: chat.model, fresh: true)])
+        XCTAssertFalse(session.allowsSourceLink(to: chat.id))
+
+        session.applyConversationList([chat])
+        XCTAssertTrue(session.allowsSourceLink(to: chat.id))
+        session.removeConversation(chat.id)
+        XCTAssertFalse(session.allowsSourceLink(to: chat.id))
+    }
+
+    private func conversationClient(onBearerLookup: @escaping @Sendable () -> Void = {}) -> ConversationsClient {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ProjectResponseProtocol.self]
+        addTeardownBlock { @MainActor in ProjectResponseProtocol.receive = nil }
+        return GaiaClient(endpoint: URL(string: "https://projects.invalid/api/v1")!,
+                          session: URLSession(configuration: config)) { _ in
+            onBearerLookup()
+            return "fixture"
+        }.conversations
+    }
+
+    func testDeleteConfirmationOnlyAppliesOnceToSelectedVisibleChats() async throws {
+        let store = AppSessionStore(credentials: credentials())
+        let client = conversationClient()
+        let pin = Chat(id: "pinned", title: "Release", model: "m", pinRevision: 1, pinnedAt: "2026-12-01T00:00:00Z")
+        let hidden = Chat(id: "hidden", title: "Weekend", model: "m")
+        let other = Chat(id: "untouched", title: "Release notes", model: "m")
+        store.applyConversationList([pin, hidden, other])
+        ProjectResponseProtocol.receive = { response in
+            XCTFail("A cancelled confirmation must not issue a request")
+            response.respond("{}", status: 409)
+        }
+        let cancelled = try XCTUnwrap(store.prepareDeletion(selected: [pin.id], matching: ""))
+        store.cancelDeletion(cancelled)
+        let ignored = await store.deleteChats(cancelled, using: client)
+        XCTAssertFalse(ignored)
+
+        let confirmed = try XCTUnwrap(store.prepareDeletion(selected: [pin.id, hidden.id], matching: "release"))
+        XCTAssertEqual(confirmed.ids, [pin.id])
+        var targets = [String]()
+        ProjectResponseProtocol.receive = { response in
+            XCTAssertEqual(response.request.httpMethod, "DELETE")
+            targets.append(response.request.url!.path)
+            guard targets.count == 1 else { return response.respond("{}", status: 409) }
+            Task { @MainActor in
+                XCTAssertTrue(store.deletingChats)
+                let duplicate = await store.deleteChats(confirmed, using: client)
+                XCTAssertFalse(duplicate)
+                response.respond(#"{"message":"Conversation deleted successfully"}"#)
+            }
+        }
+        let deleted = await store.deleteChats(confirmed, using: client)
+        let replayed = await store.deleteChats(confirmed, using: client)
+        XCTAssertTrue(deleted)
+        XCTAssertFalse(replayed)
+        XCTAssertEqual(targets, ["/api/v1/conversations/pinned"])
+        XCTAssertEqual(Set(store.conversations.map(\.id)), [hidden.id, other.id])
+        XCTAssertFalse(store.allowsSourceLink(to: pin.id))
+    }
+
+    func testBatchDeleteStopsAtUnconfirmedResponseAndKeepsUnconfirmedChats() async throws {
+        let store = AppSessionStore(credentials: credentials())
+        let client = conversationClient()
+        let ids = Set(["a", "b", "c"])
+        store.applyConversationList(ids.map { Chat(id: $0, title: $0, model: "m") })
+        let proposal = try XCTUnwrap(store.prepareDeletion(selected: ids, matching: ""))
+        var requests = 0
+        ProjectResponseProtocol.receive = { response in
+            requests += 1
+            if requests == 1 { response.respond(#"{"message":"Deleted"}"#) }
+            else { response.respond("{}", status: 409) }
+        }
+        let complete = await store.deleteChats(proposal, using: client)
+        XCTAssertFalse(complete)
+        XCTAssertFalse(store.deletingChats)
+        XCTAssertNotNil(store.deletionNotice)
+        XCTAssertEqual(requests, 2)
+        XCTAssertEqual(Set(store.conversations.map(\.id)), ids.subtracting(proposal.ids.prefix(1)))
+    }
+
+    func testDeleteCannotCrossAccountDuringCredentialLookupOrResponse() async throws {
+        for beforeSend in [true, false] {
+            let credentials = credentials()
+            let store = AppSessionStore(credentials: credentials)
+            let client = conversationClient { if beforeSend { credentials.clear() } }
+            store.applyConversationList(["a", "b"].map { Chat(id: $0, title: $0, model: "m") })
+            let proposal = try XCTUnwrap(store.prepareDeletion(selected: ["a", "b"], matching: ""))
+            var requests = 0
+            ProjectResponseProtocol.receive = { response in
+                requests += 1
+                credentials.clear()
+                response.respond(#"{"message":"Deleted"}"#)
+            }
+            let complete = await store.deleteChats(proposal, using: client)
+            XCTAssertFalse(complete)
+            XCTAssertEqual(requests, beforeSend ? 0 : 1)
+            XCTAssertEqual(store.conversations.count, 2)
+            XCTAssertNil(store.deletionNotice)
+        }
+    }
+
+    func testPinReplyPreservesEqualVersionChangesAndCannotRestoreDisabledPins() async throws {
+        for change in ["fresh", "rollback", "newerPin", "owner", "account"] {
+            let credentials = credentials()
+            let store = AppSessionStore(credentials: credentials)
+            let client = conversationClient()
+            store.applyConversationList([Chat(id: "c", title: "Old", model: "m", summaryVersion: 1,
+                                              pinRevision: 0, messagePagingSupported: true, userId: "u")])
+            let revision: Int? = switch change {
+            case "rollback": nil
+            case "newerPin": 2
+            default: 0
+            }
+            let current = Chat(id: "c", title: "Edited", model: "new", summaryVersion: 2,
+                               hasUnread: true, pinRevision: revision, messagePagingSupported: false,
+                               userId: change == "owner" ? "other" : "u", fresh: true)
+            var requests = 0
+            ProjectResponseProtocol.receive = { response in
+                requests += 1
+                XCTAssertEqual(response.request.url?.path, "/api/v1/conversations/c/pin")
+                store.applyConversationList([current])
+                if change == "account" { credentials.clear() }
+                response.respond(#"{"id":"c","userId":"u","title":"Old","model":"m","summaryVersion":2,"pinRevision":1,"pinnedAt":"2026-12-01T00:00:00Z","fresh":false}"#)
+            }
+            await store.setPin("c", pinned: true, using: client)
+            let result = try XCTUnwrap(store.conversations.first)
+            XCTAssertEqual(requests, 1)
+            XCTAssertEqual(result.title, "Edited")
+            XCTAssertEqual(result.fresh, true)
+            XCTAssertEqual(result.hasUnread, true)
+            XCTAssertEqual(result.messagePagingSupported, false)
+            XCTAssertEqual(result.isPinned, change == "fresh")
+            XCTAssertEqual(result.pinRevision, change == "fresh" ? 1 : revision)
+            XCTAssertTrue(store.pendingPins.isEmpty)
+        }
+    }
+
+    func testIndependentPinRevisionSurvivesMetadataAndLocalCopiesButNotDeletion() throws {
+        let session = AppSessionStore(credentials: credentials())
+        let recent = Chat(id: "recent", title: "Recent", model: "m", lastActivityAt: "2026-11-30T00:00:00.000Z")
+        let chat = Chat(id: "older", title: "T", model: "m", lastActivityAt: "2026-11-20T00:00:00.000Z",
+                        summaryVersion: 1, lastReadMessageSequence: 2, latestMessageSequence: 50000,
+                        hasUnread: true, pinRevision: 2, pinnedAt: "2026-12-01T00:00:00Z", messagePagingSupported: true)
+        session.applyConversationList([chat, recent])
+        XCTAssertEqual(session.conversations.map(\.id), ["recent", "older"])
+        let sections = ChatSections(filtered: session.conversations)
+        XCTAssertEqual(sections.pinned.map(\.id), ["older"])
+        XCTAssertEqual(sections.recent.map(\.id), ["recent"])
+        let event = #"{"id":"older","userId":"u","title":"Edited","model":"m","summaryVersion":2,"hasUnread":true}"#
+        session.applyConversationSummary(try JSONDecoder().decode(UserConversationSummaryProjection.self, from: Data(event.utf8)))
+        let changed = try XCTUnwrap(session.conversations.first { $0.id == "older" })
+        XCTAssertEqual(changed.pinRevision, 2)
+        XCTAssertTrue(changed.isPinned)
+        XCTAssertEqual(changed.messagePagingSupported, true)
+        XCTAssertEqual(changed.hasUnread, true)
+        let unpin = #"{"id":"older","userId":"u","title":"Edited","model":"m","summaryVersion":3,"pinRevision":3,"pinnedAt":null}"#
+        session.applyConversationSummary(try JSONDecoder().decode(UserConversationSummaryProjection.self, from: Data(unpin.utf8)))
+        session.applyConversationList([chat, recent])
+        XCTAssertTrue(ChatSections(filtered: session.conversations).pinned.isEmpty)
+        session.removeConversation("older")
+        session.applyConversationList([chat, recent])
+        XCTAssertEqual(session.conversations.map(\.id), ["recent"])
+    }
+
+    func testHistoryReanchorsStaleCursorAndPreservesDraftAndPendingDiscovery() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ProjectResponseProtocol.self]
+        let client = GaiaClient(endpoint: URL(string: "https://projects.invalid/api/v1")!,
+            session: URLSession(configuration: config)) { _ in "fixture" }
+        let runs = ToolStatusRunStub()
+        let model = ChatViewModel(runsService: runs, id: "c", conversations: client.conversations)
+        model.composerText = "keep this"
+        var requests = 0
+        ProjectResponseProtocol.receive = { response in
+            requests += 1
+            let url = response.request.url!
+            XCTAssertTrue(url.path.hasSuffix("/messages/page"))
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            if requests == 2 {
+                XCTAssertTrue(query.contains(.init(name: "before", value: "cursor")))
+                response.respond("{}", status: 409)
+            } else if requests == 4 {
+                XCTAssertFalse(query.contains { $0.name == "aroundMessageId" })
+                response.respond(#"{"messages":[{"id":"latest","role":"user","sequence":100000,"content":"Now"}],"atLatest":true,"olderCursor":"prev","latestMessageSequence":100000}"#)
+            } else {
+                XCTAssertTrue(query.contains(.init(name: "aroundMessageId", value: "m")))
+                response.respond(#"{"messages":[{"id":"m","role":"user","sequence":3,"content":"Earlier"}],"atLatest":false,"olderCursor":"cursor","newerCursor":"next","latestMessageSequence":100000}"#)
+            }
+        }
+        defer { ProjectResponseProtocol.receive = nil; model.suspendChatObservation() }
+        model.loadIfNeeded(summary: Chat(id: "c", title: "T", model: "m", messagePagingSupported: true), around: "m")
+        for _ in 0..<200 where model.isLoading { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(model.browsingHistory)
+        XCTAssertFalse(model.atLatest)
+        XCTAssertEqual(model.latestLoadedPersistedSequence, 3)
+        XCTAssertEqual(runs.discoveryConversations, ["c"])
+        let reanchored = await model.loadAdjacentPage(older: true)
+        XCTAssertTrue(reanchored)
+        XCTAssertEqual(requests, 3)
+        XCTAssertEqual(model.messages.map(\.id), ["m"])
+        XCTAssertFalse(model.canReplyInTranscript)
+        model.sendMessage(draftText: model.composerText, instructions: nil, settings: SettingsManager(),
+                          onConsumeDraft: { XCTFail("Reading history must not consume the draft") })
+        XCTAssertEqual(model.messages.map(\.id), ["m"])
+        XCTAssertEqual(runs.submissions, 0)
+
+        let returned = await model.jumpToLatest()
+        XCTAssertTrue(returned)
+        XCTAssertTrue(model.canReplyInTranscript)
+        XCTAssertEqual(model.messages.map(\.id), ["latest"])
+        XCTAssertEqual(model.composerText, "keep this")
+    }
+
+    func testLatestPageCoalescesUpdatesFromAnotherDeviceDuringRead() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ProjectResponseProtocol.self]
+        let client = GaiaClient(endpoint: URL(string: "https://projects.invalid/api/v1")!,
+            session: URLSession(configuration: config)) { _ in "fixture" }
+        let model = ChatViewModel(runsService: ToolStatusRunStub(), id: "c", conversations: client.conversations)
+        var requests = 0
+        ProjectResponseProtocol.receive = { response in
+            requests += 1
+            XCTAssertTrue(response.request.url!.path.hasSuffix("/messages/page"))
+            if requests == 1 {
+                // Simulate two updates arriving while the old snapshot is in transit.
+                XCTAssertTrue(model.loadingPage)
+                model.fetchMessages()
+                model.fetchMessages()
+                response.respond(#"{"messages":[{"id":"first","role":"user","sequence":1,"content":"Hi"}],"atLatest":true}"#)
+            } else {
+                response.respond(#"{"messages":[{"id":"reply","role":"assistant","sequence":3,"content":"Done"}],"atLatest":true}"#)
+            }
+        }
+        defer { ProjectResponseProtocol.receive = nil; model.suspendChatObservation() }
+        model.loadIfNeeded(summary: Chat(id: "c", title: "T", model: "m", messagePagingSupported: true))
+        for _ in 0..<200 where model.latestLoadedPersistedSequence != 3 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(requests, 2)
+        XCTAssertEqual(model.messages.map(\.id), ["reply"])
+        XCTAssertEqual(model.latestLoadedPersistedSequence, 3)
+    }
+
+    func testMissingPageRouteRequiresLegacyCapabilityCheck() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ProjectResponseProtocol.self]
+        let client = GaiaClient(endpoint: URL(string: "https://projects.invalid/api/v1")!,
+            session: URLSession(configuration: config)) { _ in "fixture" }
+        defer { ProjectResponseProtocol.receive = nil }
+        for paging in [true, false] {
+            let model = ChatViewModel(runsService: ToolStatusRunStub(), id: "c", conversations: client.conversations)
+            var requests: [String] = []
+            ProjectResponseProtocol.receive = { response in
+                let path = response.request.url!.path
+                requests.append(path)
+                switch path {
+                case "/api/v1/conversations/c/messages/page":
+                    response.respond("{}", status: 404)
+                case "/api/v1/conversations/c":
+                    response.respond(#"{"id":"c","title":"T","model":"m","messagePagingSupported":\#(paging)}"#)
+                case "/api/v1/conversations/c/messages":
+                    response.respond(#"[{"id":"m","role":"assistant","content":"Legacy"}]"#)
+                default: XCTFail("Unexpected history request")
+                }
+            }
+            model.loadIfNeeded(summary: Chat(id: "c", title: "T", model: "m", messagePagingSupported: true))
+            for _ in 0..<200 where model.isLoading { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertEqual(requests.count, paging ? 2 : 3)
+            XCTAssertEqual(model.messages.map(\.id), paging ? [] : ["m"])
+            model.suspendChatObservation()
+        }
+    }
+
+    func testNoTranscriptFallbackOnDenialOrBusyServer() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ProjectResponseProtocol.self]
+        let client = GaiaClient(endpoint: URL(string: "https://projects.invalid/api/v1")!,
+            session: URLSession(configuration: config)) { _ in "fixture" }
+        defer { ProjectResponseProtocol.receive = nil }
+        for status in [401, 403, 429, 503] {
+            let model = ChatViewModel(runsService: ToolStatusRunStub(), id: "c", conversations: client.conversations)
+            var requests = 0
+            ProjectResponseProtocol.receive = { response in
+                requests += 1
+                XCTAssertTrue(response.request.url!.path.hasSuffix("/messages/page"))
+                response.respond("{}", status: status)
+            }
+            model.loadIfNeeded(summary: Chat(id: "c", title: "T", model: "m", messagePagingSupported: true))
+            for _ in 0..<200 where model.isLoading { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertNotNil(model.errorMessage)
+            XCTAssertEqual(requests, 1)
+            XCTAssertTrue(model.messages.isEmpty)
+            model.suspendChatObservation()
+        }
+    }
+
     func testMetadataSummariesPreserveInstructionsButAllowExplicitChanges() async throws {
         let credentials = credentials()
         let store = AppSessionStore(credentials: credentials)
@@ -487,8 +876,8 @@ private final class ProjectResponseProtocol: URLProtocol {
     override func startLoading() { Task { @MainActor in Self.receive?(self) } }
     override func stopLoading() { }
 
-    func respond(_ json: String) {
-        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200,
+    func respond(_ json: String, status: Int = 200) {
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status,
                                                            httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(json.utf8))
         client?.urlProtocolDidFinishLoading(self)

@@ -42,9 +42,10 @@ class ChatViewModel: ObservableObject {
     private var requestedWorkUpdates: WorkUpdates? {
         draftFresh != true && draftWorkUpdates == .onRequest ? .onRequest : nil
     }
-    @Published var draftDelegationEnabled = false
+    @Published var draftDelegation = DelegationSettings(enabled: false)
     @Published private(set) var delegationPolicyReady = true
-    @Published private(set) var resolvedDelegationEnabled = false
+    @Published private(set) var resolvedDelegation: DelegationSettings?
+    var resolvedDelegationEnabled: Bool { resolvedDelegation?.enabled == true }
     @Published private(set) var delegationPolicyError: String?
     @Published var isLoading: Bool = false
     @Published var chatResponse: String?
@@ -363,13 +364,9 @@ class ChatViewModel: ObservableObject {
         guard model?.supportsTools == true else { return "Choose a chat model that supports image-editing tools." }
         if let assistantId = currentAssistantContextId {
             guard let assistant = activeAssistant, assistant.id == assistantId else { return "Image editing could not be verified for this assistant." }
-            return assistant.tools?.contains { $0.name == "edit_image" } == true
-                ? "Image Editing is enabled for this assistant. Approval may be required."
-                : "Image Editing must be enabled in this assistant’s configuration."
+            return NativeImageToolPolicy.guidance(for: assistant.tools?.map(\.name) ?? [], assistantBound: true)
         }
-        return settings.selectedToolNames.contains("edit_image")
-            ? "Image Editing is on. Describe your changes; approval may be required."
-            : "Image Editing is off. Enable edit_image in Settings → Tools."
+        return NativeImageToolPolicy.guidance(for: settings.selectedToolNames, assistantBound: false)
     }
 
     private func imageSafeTools(_ tools: [String]) -> [String] {
@@ -408,6 +405,24 @@ class ChatViewModel: ObservableObject {
     // Initial presentation waits for the snapshot, not the lifetime of its stream.
     @Published private(set) var isRestoringInitialRun = false
     @Published private(set) var latestLoadedPersistedSequence: Int?
+    @Published private(set) var transcript = MessagePageWindow()
+    @Published private var loadingAnchor: MessagePageAnchor?
+    var loadingPage: Bool { loadingAnchor != nil }
+    // A historical page can be far from the live end. Never append a new turn
+    // beside it, even while a request for an older page is still in flight.
+    var canReplyInTranscript: Bool {
+        !browsingHistory && (loadingAnchor == nil || loadingAnchor == .latest)
+    }
+
+    @Published private(set) var browsingHistory = false
+    private var messagePaging: Bool?
+    private var requestedMessageID: String?
+    private var scopedAnchor: MessagePageAnchor?
+    private var pageRequest = UUID()
+    private var transcriptTask: Task<Void, Never>?
+    private var refreshAfterLatest = false
+    private var localTriggerID: String?
+    var atLatest: Bool { transcript.isEmpty || transcript.atLatest }
     @Published private(set) var draftAssistant: Assistant?
     @Published private(set) var activeAssistant: Assistant?
     @Published private(set) var assistantCatalog: [Assistant] = []
@@ -571,15 +586,16 @@ class ChatViewModel: ObservableObject {
             if let id = expectedChat {
                 guard let conversationService else { throw NetworkError.invalidResponse }
                 let chat = try await conversationService.fetchChat(chatId: id)
-                let enabled: Bool
-                if let explicit = chat.delegation { enabled = explicit.enabled }
-                else if let assistantId = chat.assistantId {
+                var policy = chat.delegation
+                if policy == nil, let assistantId = chat.assistantId {
                     guard let assistantService else { throw NetworkError.invalidResponse }
-                    enabled = try await assistantService.getAssistant(id: assistantId).delegation?.enabled ?? false
-                } else { enabled = false }
+                    let assistant = try await assistantService.getAssistant(id: assistantId)
+                    guard assistant.id == assistantId else { throw NetworkError.invalidResponse }
+                    policy = assistant.delegation
+                }
                 guard expected == viewGeneration, chatId == expectedChat else { return }
                 observeConversationModel(.init(chat))
-                resolvedDelegationEnabled = enabled
+                resolvedDelegation = policy
                 DelegationWriteState.clear(chatId: id)
             } else if expectedChat == nil, let assistantId {
                 guard let assistantService else { throw NetworkError.invalidResponse }
@@ -603,6 +619,11 @@ class ChatViewModel: ObservableObject {
 
     func suspendChatObservation() {
         isObservingChat = false
+        pageRequest = UUID()
+        transcriptTask?.cancel()
+        refreshAfterLatest = false
+        loadingAnchor = nil
+        isLoading = false
         submittedCompanionConsent = nil
         isChangingChatModel = false
         cancellingRunId = nil
@@ -750,12 +771,16 @@ class ChatViewModel: ObservableObject {
         }
     }
 
-    func loadIfNeeded() {
+    func loadIfNeeded(summary: Chat? = nil, around messageID: String? = nil, sourceAnchor: MessagePageAnchor? = nil) {
         guard !hasLoadedInitialState else {
             return
         }
 
         hasLoadedInitialState = true
+        messagePaging = summary.map { $0.messagePagingSupported == true }
+        scopedAnchor = sourceAnchor
+        requestedMessageID = messageID
+        browsingHistory = messageID != nil
         fetchMessages(showLoadingOverlay: true)
         recoverPendingRunIfNeeded(restoringInitialState: true)
     }
@@ -785,7 +810,7 @@ class ChatViewModel: ObservableObject {
             instructions: instructions,
             assistantId: currentAssistantContextId,
             fresh: draftFresh, workUpdates: requestedWorkUpdates,
-            delegation: currentAssistantContextId == nil ? DelegationSettings(enabled: draftDelegationEnabled) : nil
+            delegation: currentAssistantContextId == nil ? draftDelegation : nil
         )
 
         guard let newChat else {
@@ -793,7 +818,9 @@ class ChatViewModel: ObservableObject {
         }
 
         chatId = newChat.id
+        messagePaging = newChat.messagePagingSupported == true
         observeConversationModel(.init(newChat))
+        resolvedDelegation = newChat.delegation ?? (currentAssistantContextId == nil ? draftDelegation : draftAssistant?.delegation)
         pendingConversationAssistantId = newChat.assistantId ?? currentAssistantContextId
         draftAssistant = nil
         emitLocalUserActivity(
@@ -927,7 +954,17 @@ class ChatViewModel: ObservableObject {
             incoming: nil, incomingMessageId: messageId,
             retained: message.webSources, retainedMessageId: message.backendMessageId ?? message.id
         )
+        message.conversationSources = ConversationSource.matchingSnapshot(
+            incoming: nil, incomingMessageId: messageId ?? message.backendMessageId,
+            retained: message.conversationSources, retainedMessageId: message.backendMessageId)
         message.backendMessageId = messageId ?? message.backendMessageId
+    }
+
+    func handleSavedConversationSources(messageId: String?, sources: [ConversationSource]?) {
+        guard isObservingChat, let messageId, let sources, let index = messages.firstIndex(where: {
+            !$0.isUser && $0.backendMessageId == messageId
+        }) else { return }
+        messages[index].conversationSources = sources
     }
 
     func resetRealtimeSessionState() {
@@ -1140,69 +1177,139 @@ class ChatViewModel: ObservableObject {
     }
     
     func fetchMessages(showLoadingOverlay: Bool = false) {
-        guard let chatId = chatId else {
-            return
-        }
-        guard let messageService = messageService else {
-            self.errorMessage = "No message service available"
-            return
-        }
-        
-        if showLoadingOverlay {
-            isLoading = true
-        }
-        
-        let generation = viewGeneration
-        Task {
-            do {
-                let fetchedMessages = try await messageService.fetchMessages(chatId: chatId, includeIntermediate: true)
-                
-                // Convert [Message] -> [ChatMessage], loading images for each message
-                var messagesWithImages: [ChatMessage] = []
-                
-                for apiMessage in fetchedMessages {
-                    let savedURLs = Set(apiMessage.content.filter { $0.type == "image" && $0.mediaId != nil }.compactMap { $0.url })
-                    let legacyURLs = apiMessage.content
-                        .filter { $0.type == "image" && $0.mediaId == nil }
-                        .compactMap { $0.url }
-                        + (apiMessage.images?.compactMap { $0.path } ?? [])
-                    
-                    var images: [UIImage] = []
-                    
-                    var seenURLs = savedURLs
-
-                    for imageUrl in legacyURLs where seenURLs.insert(imageUrl).inserted {
-                        if let url = URL(string: imageUrl) {
-                            #if canImport(UIKit)
-                            do {
-                                let original = try await OriginalNativeImage.download(url: url, mimeType: nil, fileName: nil)
-                                images.append(UIImage(cgImage: try original.preview()))
-                            } catch is CancellationError { throw CancellationError() }
-                            catch { /* One unavailable legacy image must not discard the conversation. */ }
-                            #endif
-                        }
-                    }
-               
-                    let chatMessage = ChatMessage(apiMessage: apiMessage, images: images)
-
-                    messagesWithImages.append(chatMessage)
-                }
-                
-                guard isObservingChat, generation == viewGeneration, self.chatId == chatId else { return }
-                self.messages = self.mergedMessagesPreservingLiveState(messagesWithImages)
-                self.latestLoadedPersistedSequence = fetchedMessages.compactMap(\ .sequence).max()
-            } catch {
-                guard isObservingChat, generation == viewGeneration, self.chatId == chatId else { return }
-                self.errorMessage = error.localizedDescription
-                print("Error fetching messages: \(error.localizedDescription)")
-            }
-            
-            if showLoadingOverlay {
-                self.isLoading = false
-            }
+        guard let chatId, isObservingChat, showLoadingOverlay || beginLatestRefresh() else { return }
+        let anchor = scopedAnchor ?? requestedMessageID.map(MessagePageAnchor.around) ?? .latest
+        transcriptTask?.cancel()
+        if showLoadingOverlay { isLoading = true }
+        transcriptTask = Task {
+            _ = await loadPage(anchor, chatId: chatId)
         }
     }
-    
+
+    private func beginLatestRefresh() -> Bool {
+        // Another device or a call may have completed after the server took the
+        // current snapshot. Coalesce these events without disturbing history.
+        if loadingAnchor == .latest { refreshAfterLatest = true }
+        return !loadingPage && !browsingHistory
+    }
+
+    func loadAdjacentPage(older: Bool) async -> Bool {
+        guard let chatId, !loadingPage, let cursor = older ? transcript.olderCursor : transcript.newerCursor else {
+            return false
+        }
+        return await loadPage(older ? .before(cursor) : .after(cursor), chatId: chatId)
+    }
+
+    func jumpToLatest() async -> Bool {
+        guard let chatId, !loadingPage else { return false }
+        return await loadPage(.latest, chatId: chatId)
+    }
+
+    private func loadPage(_ anchor: MessagePageAnchor, chatId id: String) async -> Bool {
+        guard isObservingChat, let messageService, id == chatId else { return false }
+        let request = UUID()
+        pageRequest = request
+        loadingAnchor = anchor
+        let generation = viewGeneration
+        func current() -> Bool {
+            isObservingChat && generation == viewGeneration && pageRequest == request && id == chatId && !Task.isCancelled
+        }
+        defer {
+            if pageRequest == request {
+                isLoading = false
+                loadingAnchor = nil
+                let refresh = refreshAfterLatest
+                refreshAfterLatest = false
+                if refresh && current() && !browsingHistory {
+                    fetchMessages()
+                }
+            }
+        }
+
+        do {
+            if messagePaging == nil {
+                // Notification and deep-link entry may precede the first summary snapshot.
+                let detail = try await messageService.fetchChat(chatId: id)
+                guard current(), detail.id == id else { return false }
+                messagePaging = detail.messagePagingSupported == true
+            }
+
+            var records: [Message]?
+            var next = transcript
+            if messagePaging == true {
+                do {
+                    let page = try await messageService.fetchMessagePage(chatId: id, anchor: anchor, includeIntermediate: true)
+                    guard current() else { return false }
+                    try next.apply(page, for: anchor)
+                    records = next.messages
+                } catch let failure as NetworkError {
+                    guard current() else { return false }
+                    switch failure {
+                    case .apiError(409, _, _), .httpError(409, _):
+                        // A late voice insert or edit invalidated this snapshot. Recenter once
+                        // on a stable persisted boundary, never on a Run or event sequence.
+                        let stableID: String?
+                        switch anchor {
+                        case .before: stableID = transcript.messages.first?.id
+                        case .after: stableID = transcript.messages.last?.id
+                        default: throw failure
+                        }
+                        guard let stableID else { throw failure }
+                        let replacement = MessagePageAnchor.around(stableID)
+                        let page = try await messageService.fetchMessagePage(chatId: id, anchor: replacement,
+                                                                             includeIntermediate: true)
+                        guard current() else { return false }
+                        try next.apply(page, for: replacement)
+                        records = next.messages
+                    case .httpError(405, _), .apiError(405, _, _), .httpError(404, _), .apiError(404, _, _):
+                        if case .source = anchor { throw failure }
+                        // A missing anchor, lost access, or generic 404 is not evidence of an old deployment.
+                        let detail = try await messageService.fetchChat(chatId: id)
+                        guard current(), detail.id == id, detail.messagePagingSupported != true else { throw failure }
+                        messagePaging = false
+                        next = MessagePageWindow()
+                    default: throw failure
+                    }
+                }
+            }
+            if records == nil {
+                if case .source = anchor { throw NetworkError.invalidResponse }
+                records = try await messageService.fetchMessages(chatId: id, includeIntermediate: true)
+            }
+            guard current(), let records else { return false }
+
+            transcript = next
+            browsingHistory = anchor != .latest
+            if anchor == .latest { requestedMessageID = nil; scopedAnchor = nil }
+            messages = mergedMessagesPreservingLiveState(records.map { ChatMessage(apiMessage: $0) })
+            latestLoadedPersistedSequence = records.compactMap(\.sequence).max()
+            return true
+        } catch {
+            guard current() else { return false }
+            let missingReference = requestedMessageID != nil
+            if let failure = error as? NetworkError {
+                switch failure {
+                case .httpError(401, _), .httpError(403, _), .httpError(404, _), .apiError(401, _, _),
+                     .apiError(403, _, _), .apiError(404, _, _):
+                    clearTranscript()
+                default: break
+                }
+            }
+            errorMessage = missingReference ? String(localized: "Source unavailable") : error.localizedDescription
+            return false
+        }
+    }
+
+    func clearTranscript() {
+        suspendChatObservation()
+        transcript = MessagePageWindow()
+        messages = []
+        latestLoadedPersistedSequence = nil
+        scopedAnchor = nil
+        requestedMessageID = nil
+        messagePaging = nil
+    }
+
     func sendMessage(
         draftText: String,
         instructions: String?,
@@ -1213,7 +1320,7 @@ class ChatViewModel: ObservableObject {
         onConsumeDraft: (() -> Void)? = nil,
         onLocalUserActivity: ((LocalConversationActivity) -> Void)? = nil
     ) {
-        guard isObservingChat, !isStartingRun, !isRecoveringRun, !isChangingChatModel,
+        guard isObservingChat, canReplyInTranscript, !isStartingRun, !isRecoveringRun, !isChangingChatModel,
               activeRunId == nil, pendingApproval == nil else { return }
         guard !isImportingMedia else { return }
         let normalizedDraftText = draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : draftText
@@ -1269,6 +1376,7 @@ class ChatViewModel: ObservableObject {
         var localContent = savedImages.map(\.messageContent)
         if let selection { localContent[0].editSelection = SentImageSelection(maskMediaId: selection.maskMediaId) }
         chatMessage.content.append(contentsOf: localContent)
+        localTriggerID = chatMessage.id
         if clipIDs.isEmpty { messages.append(chatMessage) }
         
         if !waitForReceipt {
@@ -1319,14 +1427,16 @@ class ChatViewModel: ObservableObject {
                         instructions: instructions,
                         assistantId: selectedAssistant?.id,
                         fresh: draftFresh, workUpdates: requestedWorkUpdates,
-                        delegation: selectedAssistant == nil ? DelegationSettings(enabled: draftDelegationEnabled) : nil
+                        delegation: selectedAssistant == nil ? draftDelegation : nil
                     )
                     guard isObservingChat, generation == runGeneration, !Task.isCancelled else { return }
                     localConversationTitle = newChat?.title ?? title
                     localConversationCreatedAt = newChat?.createdAt
                     self.chatId = newChat?.id
+                    self.messagePaging = newChat?.messagePagingSupported == true
                     if let newChat { observeConversationModel(.init(newChat)) }
-                    self.resolvedDelegationEnabled = newChat?.delegation?.enabled ?? selectedAssistant?.delegation?.enabled ?? draftDelegationEnabled
+                    self.resolvedDelegation = newChat?.delegation
+                        ?? (selectedAssistant == nil ? draftDelegation : selectedAssistant?.delegation)
                     self.pendingConversationAssistantId = newChat?.assistantId ?? selectedAssistant?.id
                     self.draftAssistant = nil
                 }
@@ -1883,6 +1993,7 @@ class ChatViewModel: ObservableObject {
         )
         updateMessage(id: placeholderId) { message in
             message.webSources = snapshot.partialMessage?.webSources ?? message.webSources
+            message.conversationSources = snapshot.partialMessage?.conversationSources ?? message.conversationSources
         }
         activeRunId = runId
         isStartingRun = false
@@ -1904,7 +2015,7 @@ class ChatViewModel: ObservableObject {
             activeRunId = nil
             pendingApproval = nil
             updateMessage(id: placeholderId) { $0.isPending = false; $0.pendingApproval = nil }
-            try? await refreshMessages(chatId: conversationId)
+            await refreshMessages(chatId: conversationId)
             guard acceptsRunUpdate(generation, conversationId: conversationId) else { return nil }
             if snapshot.status == .failed { errorMessage = failureMessage(from: snapshot) }
             return snapshot.status
@@ -1934,7 +2045,13 @@ class ChatViewModel: ObservableObject {
         let generation = viewGeneration
         // Fetch the saved media IDs without delaying or replacing the assistant's live stream.
         Task { [weak self] in
-            let history = try? await messageService.fetchMessages(chatId: receipt.conversationId)
+            let history: [Message]?
+            if self?.messagePaging == true {
+                let anchor = triggerID.map(MessagePageAnchor.around) ?? .latest
+                history = try? await messageService.fetchMessagePage(chatId: receipt.conversationId, anchor: anchor).messages
+            } else {
+                history = try? await messageService.fetchMessages(chatId: receipt.conversationId)
+            }
             guard let self, self.isObservingChat, self.viewGeneration == generation,
                   self.chatId == receipt.conversationId,
                   let saved = history?.first(where: {
@@ -1947,17 +2064,9 @@ class ChatViewModel: ObservableObject {
         }
     }
 
-    private func refreshMessages(chatId: String) async throws {
-        guard let messageService else {
-            return
-        }
-
-        let generation = viewGeneration
-        let fetchedMessages = try await messageService.fetchMessages(chatId: chatId, includeIntermediate: true)
-        guard isObservingChat, generation == viewGeneration, self.chatId == chatId else { return }
-        let mappedMessages = fetchedMessages.map { ChatMessage(apiMessage: $0) }
-        self.messages = mergedMessagesPreservingLiveState(mappedMessages)
-        self.latestLoadedPersistedSequence = fetchedMessages.compactMap(\ .sequence).max()
+    private func refreshMessages(chatId: String) async {
+        guard beginLatestRefresh() else { return }
+        _ = await loadPage(.latest, chatId: chatId)
     }
 
     func mergedMessagesPreservingLiveState(_ fetchedMessages: [ChatMessage]) -> [ChatMessage] {
@@ -1967,10 +2076,11 @@ class ChatViewModel: ObservableObject {
             }.flatMap(\.toolInvocationItems)
             reconcileApprovalProgress(content, runId: activeRunId, conversationId: chatId)
         }
+        let existingByID = Dictionary(messages.map { ($0.backendMessageId ?? $0.id, $0) },
+                                      uniquingKeysWith: { _, latest in latest })
+        let savedIDs = Set(fetchedMessages.map(\.id))
         var mergedMessages = fetchedMessages.map { fetched in
-            guard !fetched.isUser, let existing = messages.first(where: {
-                $0.id == fetched.id || $0.backendMessageId == fetched.id
-            }) else { return fetched }
+            guard !fetched.isUser, let existing = existingByID[fetched.id] else { return fetched }
             var merged = fetched
             merged.webSources = MessageWebSources.matchingSnapshot(
                 incoming: fetched.webSources, incomingMessageId: fetched.backendMessageId ?? fetched.id,
@@ -1984,7 +2094,16 @@ class ChatViewModel: ObservableObject {
             return merged
         }
 
+        if isStartingRun || activeRunId != nil, let localTriggerID,
+           let trigger = messages.first(where: { $0.id == localTriggerID && $0.isUser }),
+           !savedIDs.contains(trigger.backendMessageId ?? trigger.id) {
+            mergedMessages.append(trigger)
+        }
         for realtimeMessage in messages where realtimeMessage.isRealtime {
+            if !transcript.isEmpty, realtimeMessage.sequence != nil, !realtimeMessage.isPending,
+               realtimeMessage.pendingApproval == nil, realtimeMessage.id == realtimeMessage.backendMessageId {
+                continue
+            }
             guard !isRealtimeMessage(realtimeMessage, representedIn: mergedMessages) else {
                 continue
             }
@@ -2589,6 +2708,7 @@ class ChatViewModel: ObservableObject {
             return item.type == "tool_invocation" || item.url != nil
         } || message.streamingReasoningText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
             || !(message.webSources?.viewableEntries.isEmpty ?? true)
+            || !(message.conversationSources?.isEmpty ?? true)
     }
 
     private func removeDuplicateRealtimeStreamingAssistants(representedBy completedMessage: ChatMessage, preserving preservedIndex: Int) {
@@ -2827,6 +2947,7 @@ class ChatViewModel: ObservableObject {
         let placeholderId = bindRunMessage(placeholderId: initialPlaceholderId, backendMessageId: streamResponse.resultMessageId, runId: streamResponse.runId)
         updateMessage(id: placeholderId) { message in
             message.webSources = streamResponse.result?.message?.webSources ?? streamResponse.webSources ?? message.webSources
+            message.conversationSources = streamResponse.result?.message?.conversationSources ?? streamResponse.conversationSources ?? message.conversationSources
             message.sequence = streamResponse.result?.message?.sequence ?? message.sequence
         }
         mergeRunContent(streamResponse.content.map(Self.messageContentItem(from:)), into: placeholderId,
@@ -2939,6 +3060,7 @@ class ChatViewModel: ObservableObject {
            existingContent.allSatisfy({ ($0.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
            fallbackText.isEmpty,
            messages[index].webSources?.viewableEntries.isEmpty ?? true,
+           messages[index].conversationSources?.isEmpty ?? true,
            messages[index].streamingReasoningText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             messages.remove(at: index)
             return

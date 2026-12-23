@@ -346,16 +346,28 @@ final class ToolStatusMergeTests: XCTestCase {
     func testEveryNativeImageModelOmitsToolsEvenWhenEditingIsEnabled() {
         for id in ["google/gemini-3.1-flash-lite-image", "google/gemini-3.1-flash-image", "google/gemini-3-pro-image"] {
             let model = Model(id: id, name: id, provider: "google", supportsTools: false, supportsConversationalImageEditing: true)
-            XCTAssertEqual(NativeImageToolPolicy.functions(["generate_image", "edit_image", "weather"], model: model,
+            XCTAssertEqual(NativeImageToolPolicy.functions(["generate_image", "edit_image", "layerize_image", "weather"], model: model,
                                                          editingEnabled: true, discoveryFailed: false), [])
+        }
+    }
+
+    func testLayerOnlyChatGuidanceDoesNotRequireThePaintedEditTool() {
+        for bound in [false, true] {
+            let layers = NativeImageToolPolicy.guidance(for: ["layerize_image"], assistantBound: bound)
+            XCTAssertTrue(layers.contains("layers"))
+            XCTAssertTrue(layers.contains("approve"))
+            XCTAssertFalse(layers.contains("edit_image"))
+            let both = NativeImageToolPolicy.guidance(for: ["edit_image", "layerize_image"], assistantBound: bound)
+            XCTAssertTrue(both.contains("approval"))
+            XCTAssertFalse(NativeImageToolPolicy.guidance(for: ["edit_image"], assistantBound: bound).contains("layers"))
         }
     }
 
     func testImageToolPolicyRespectsAssistantOwnershipAndFailsClosedWithoutLosingOtherTools() {
         let model = Model(id: "chat", name: "Chat", provider: "test", supportsTools: true)
-        let tools = ["generate_image", "edit_image", "weather", "edit_image"]
+        let tools = ["generate_image", "edit_image", "layerize_image", "weather", "edit_image", "layerize_image"]
         XCTAssertEqual(NativeImageToolPolicy.functions(tools, model: model, editingEnabled: true, discoveryFailed: false),
-                       ["generate_image", "edit_image", "weather"])
+                       ["generate_image", "edit_image", "layerize_image", "weather"])
         for failed in [false, true] {
             XCTAssertEqual(NativeImageToolPolicy.functions(tools, model: model, editingEnabled: !failed, discoveryFailed: failed,
                                                          assistantBound: true), [])
@@ -3476,6 +3488,31 @@ final class RunDiscoveryServiceTests: ConfiguredServerTestCase {
 
         XCTAssertEqual(response.resultMessageId, "next")
         XCTAssertNil(response.webSources)
+    }
+
+    func testConversationSourcesFollowSavedAssistantIdentityAcrossStreamCompletion() async throws {
+        for target in ["saved", "other"] {
+            let snapshot = try JSONDecoder().decode(RunRecoveryResponse.self, from: Data(
+                #"{"runId":"run","conversationId":"conversation","status":"running","latestSequence":0}"#.utf8))
+            let stream = """
+            id: 1
+            event: message.completed
+            data: {"message":{"id":"saved","role":"assistant","content":"Draft","conversationSources":[{"conversationId":"prior","messageId":"citation","title":"First"}]}}
+
+            id: 2
+            event: run.completed
+            data: {"runId":"run","resultMessageId":"\(target)","message":{"id":"\(target)","role":"assistant","content":"Answer"}}
+
+
+            """
+            let service = makeService { request in
+                XCTAssertTrue(request.url?.path.hasSuffix("/events") == true)
+                return (200, Data(stream.utf8))
+            }
+            let response = try await service.continueRunFromRecovery(snapshot: snapshot, handlers: .init())
+            XCTAssertEqual(response.conversationSources?.first?.messageId, target == "saved" ? "citation" : nil)
+            XCTAssertNil(response.webSources)
+        }
     }
 
     func testLegacyTerminalResultCannotInheritAnotherMessagesSources() async throws {

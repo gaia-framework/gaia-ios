@@ -206,6 +206,46 @@ private struct MessageSourceLink: View {
     }
 }
 
+/// The transcript lays out text first. Offscreen legacy attachments do not start downloads.
+private struct LegacyMessageImage: View {
+    let url: URL
+    let size: CGFloat
+    @State private var image: UIImage?
+    @State private var visible = false
+    @State private var failed = false
+    @State private var expanded = false
+
+    var body: some View {
+        Group {
+            if let image {
+                Button { expanded = true } label: {
+                    Image(uiImage: image).resizable().scaledToFill()
+                        .frame(width: size, height: size).clipShape(.rect(cornerRadius: 10))
+                }
+                .accessibilityLabel("View image")
+                .fullScreenCover(isPresented: $expanded) {
+                    FullScreenImageView(isPresented: $expanded, images: [image], initialIndex: 0)
+                }
+            } else if failed {
+                Label("Image unavailable", systemImage: "photo")
+            } else {
+                ProgressView()
+            }
+        }
+        .frame(width: size, height: size)
+        .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
+        .task(id: visible) {
+            guard visible, image == nil else { return }
+            do {
+                let original = try await OriginalNativeImage.download(url: url, mimeType: nil, fileName: nil)
+                try Task.checkCancellation()
+                image = UIImage(cgImage: try original.preview())
+            } catch { if !Task.isCancelled { failed = true } }
+        }
+        .coversInlineVoiceCall(expanded)
+    }
+}
+
 struct ChatRow: View {
     @Environment(\.companionShowsProgress) private var companionShowsProgress
     @Environment(\.libraryRouter) private var libraryRouter
@@ -339,7 +379,10 @@ struct ChatRow: View {
                         }
                     }
                     ForEach(message.content.compactMap(SavedImageReference.init), id: \.mediaId) { reference in
-                        SavedImageView(reference: reference, service: imageService, showActions: false, maximumHeight: 125, showsSentSelection: true)
+                        SavedImageView(reference: reference, service: imageService, showActions: false, maximumHeight: 125, showsSentSelection: true, loadWhenVisible: true)
+                    }
+                    ForEach(message.legacyImageURLs, id: \.self) { url in
+                        LegacyMessageImage(url: url, size: imageSize)
                     }
                     if !message.images.isEmpty {
                         GeometryReader { geometry in
@@ -554,9 +597,10 @@ struct ChatRow: View {
                 if let heading = ImageResultProjection.heading(item) {
                     Text(heading).font(.subheadline.weight(.semibold))
                     ForEach(ImageResultProjection.images(item)) { reference in
-                        SavedImageView(reference: reference, service: imageService, onUseForEdit: onUseForEdit)
-                        if item.functionName == "generate_image", !reference.isGIF, let imageService {
-                            ChatLayerAction(id: reference.mediaId, model: reference.generationModel, service: imageService)
+                        SavedImageView(reference: reference, service: imageService, onUseForEdit: onUseForEdit, loadWhenVisible: true)
+                        if !reference.isGIF, let imageService {
+                            ChatLayerAction(reference: reference, documentId: ImageResultProjection.layerDocumentId(item),
+                                            service: imageService)
                                 .id(imageService.authorizationGeneration)
                         }
                     }
@@ -574,7 +618,7 @@ struct ChatRow: View {
             }
         case "image":
             if let reference = SavedImageReference(item) {
-                SavedImageView(reference: reference, service: imageService, onUseForEdit: onUseForEdit)
+                SavedImageView(reference: reference, service: imageService, onUseForEdit: onUseForEdit, loadWhenVisible: true)
             }
         case "video":
             videoAttachment(item)
@@ -662,43 +706,78 @@ struct ChatRow: View {
     }
 
     private struct ChatLayerAction: View {
-        let id: String
-        let model: String?
+        let reference: SavedImageReference
+        let documentId: String?
         let service: MediaLibraryService
-        @State private var canPrepare = false
+        @State private var models: [GenerationModel] = []
         @State private var hasDraft = false
+        @State private var loading = false
         @State private var source: MediaItem?
         @State private var error: String?
 
+        private var canPrepare: Bool {
+            !LayerChoice.available(for: reference, models: models).isEmpty
+        }
+
         var body: some View {
             VStack(alignment: .leading) {
-                if canPrepare || hasDraft {
-                    Button("Edit layers", systemImage: "square.3.layers.3d") {
-                        let authority = service.authorizationGeneration
-                        Task {
-                            do {
-                                let media = try await service.getMedia(id: id)
-                                guard authority == service.authorizationGeneration else { return }
-                                guard media.id == id, media.type == .image, !media.isGIF else {
-                                    throw NativeImageError.invalid
-                                }
-                                source = media
+                if documentId != nil || canPrepare || hasDraft {
+                    Button {
+                        Task { await open() }
+                    } label: {
+                        if loading {
+                            HStack {
+                                ProgressView().controlSize(.small)
+                                Text("Opening layers…")
                             }
-                            catch { self.error = error.localizedDescription }
+                        } else {
+                            Label(documentId == nil ? "Edit layers" : "Open layers", systemImage: "square.3.layers.3d")
                         }
-                    }.buttonStyle(.bordered)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .disabled(loading)
+                    .accessibilityHint(documentId == nil
+                                       ? "Check for saved edits or choose how to prepare layers."
+                                       : "Opens the prepared layers without a new generation.")
+                    .accessibilityIdentifier("chat.layers.open")
                 }
                 if let error { Text(error).font(.caption).foregroundStyle(.red) }
             }
-            .task(id: model) {
-                let supported = await service.supportsLayers(model)
-                let saved = supported ? false : await service.hasLayerDraft(for: id)
+            .task(id: reference.mediaId) {
+                guard documentId == nil else { return }
+                let catalog = await service.layerModels()
                 guard !Task.isCancelled else { return }
-                canPrepare = supported
-                hasDraft = saved
+                models = catalog
+                if !canPrepare {
+                    let saved = await service.hasLayerDraft(for: reference.mediaId)
+                    guard !Task.isCancelled else { return }
+                    hasDraft = saved
+                }
             }
             .coversInlineVoiceCall(source != nil)
-            .fullScreenCover(item: $source) { NativeLayerEditor(item: $0, service: service, canPrepare: canPrepare) }
+            .fullScreenCover(item: $source) { media in
+                NativeLayerEditor(item: media, service: service, choices: LayerChoice.available(for: media, models: models),
+                                  documentId: documentId)
+            }
+        }
+
+        private func open() async {
+            guard !loading else { return }
+            loading = true
+            defer { loading = false }
+            error = nil
+            let authority = service.authorizationGeneration
+            do {
+                let media = try await service.getMedia(id: reference.mediaId)
+                guard authority == service.authorizationGeneration else { return }
+                guard media.id == reference.mediaId, media.type == .image, !media.isGIF else {
+                    throw NativeImageError.invalid
+                }
+                source = media
+            } catch {
+                self.error = error.localizedDescription
+            }
         }
     }
 
@@ -1496,3 +1575,217 @@ struct WebSourcesAcceptanceView: View {
     }
 }
 #endif
+
+
+/// Internal references never become URLs, Markdown, copied text or share payloads.
+struct ConversationReferences: View {
+    let references: [ConversationSource]
+    let conversationID: String
+    let answerID: String
+    let services: ServiceBundle
+    @EnvironmentObject private var session: AppSessionStore
+    @State private var selected: Selection?
+    @State private var previousActiveChat: String?
+    @State private var expanded = false
+
+    private struct Selection: Identifiable {
+        let id = UUID()
+        let source: ConversationSource
+    }
+
+    var body: some View {
+        // Keep the dismissal observer mounted when the last source disappears.
+        let visible = session.allowsSourceLink(to: conversationID)
+            ? references.filter { session.allowsSourceLink(to: $0.conversationId) } : []
+        content(visible)
+    }
+
+    private func content(_ references: [ConversationSource]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(references.prefix(expanded ? references.count : 1).enumerated()), id: \.offset) { index, source in
+                Button {
+                    previousActiveChat = session.activeConversationId
+                    selected = Selection(source: source)
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "text.bubble")
+                            .foregroundStyle(.tint)
+                            .accessibilityHidden(true)
+                        Text(verbatim: label(source, index: index, in: references))
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.forward")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    .font(.subheadline)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: 44)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Preview the original message")
+                .accessibilityIdentifier("conversation.source.\(index)")
+            }
+            if references.count > 1 {
+                Button {
+                    expanded.toggle()
+                } label: {
+                    HStack(spacing: 6) {
+                        if expanded { Text("Show fewer sources") }
+                        else if references.count == 2 { Text("Show 1 more source") }
+                        else { Text("Show \(references.count - 1) more sources") }
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                            .font(.caption.weight(.semibold))
+                            .accessibilityHidden(true)
+                    }
+                    .font(.subheadline)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("conversation.source.toggle")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: references) { _, updated in
+            if let source = selected?.source, !updated.contains(where: {
+                $0.conversationId == source.conversationId && $0.messageId == source.messageId
+            }) {
+                selected = nil
+            }
+        }
+        .coversInlineVoiceCall(selected != nil)
+        .sheet(item: $selected, onDismiss: {
+            if session.services?.conversationService === services.conversationService, session.activeConversationId == nil {
+                session.restoreActiveConversationIfVacant(previousActiveChat)
+            }
+        }) { selection in
+            ConversationSourcePreview(source: selection.source, origin: conversationID, answerID: answerID, services: services)
+                .presentationDragIndicator(.visible)
+        }
+    }
+
+    private func label(_ source: ConversationSource, index: Int, in references: [ConversationSource]) -> String {
+        let ordinal = references.count > 1 ? String(localized: "Source \(index + 1)") : nil
+        guard let chat = session.conversations.first(where: { $0.id == source.conversationId }), chat.fresh != true
+        else { return ordinal ?? String(localized: "Earlier discussion") }
+        let name = session.displayTitle(for: chat)
+        let sameThread = references.contains {
+            $0.conversationId == source.conversationId && $0.messageId != source.messageId
+        }
+        let title = sameThread
+            ? String(localized: "\(name) · Source \(index + 1)")
+            : String(localized: "From \(name)")
+        guard let date = ConversationSource.displayDate(for: source.timestamp) else { return title }
+        return title + " · " + date.formatted(date: .abbreviated, time: .omitted)
+    }
+}
+
+private struct ConversationSourcePreview: View {
+    let source: ConversationSource
+    let origin: String
+    let answerID: String
+    let services: ServiceBundle
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @EnvironmentObject private var session: AppSessionStore
+    @State private var selected: Message?
+    @State private var unavailable = false
+    @State private var open = false
+    @State private var refresh = UUID()
+
+    private var anchor: MessagePageAnchor {
+        .source(messageId: source.messageId, sourceConversationId: origin, answerMessageId: answerID)
+    }
+    private var chat: Chat? { session.conversations.first { $0.id == source.conversationId } }
+    private var originChat: Chat? { session.conversations.first { $0.id == origin } }
+    private var eligible: Bool {
+        session.allowsSourceLink(to: origin) && session.allowsSourceLink(to: source.conversationId)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if unavailable {
+                    ContentUnavailableView("Source unavailable", systemImage: "text.bubble")
+                } else if let selected {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Text(verbatim: chat.map { session.displayTitle(for: $0) } ?? String(localized: "Earlier discussion"))
+                                .font(.title3.weight(.semibold))
+                            if let date = ConversationSource.displayDate(for: selected.timestamp) {
+                                Text(date, format: .dateTime.month().day().year().hour().minute()).foregroundStyle(.secondary)
+                            }
+                            // No tool surfaces, remote content, media auto-play, or receipt observers in preview.
+                            let excerpt = selected.content.filter { $0.type == "text" }.compactMap(\.text).joined(separator: "\n")
+                            if excerpt.isEmpty {
+                                Label("Open the chat to view this attachment.", systemImage: "paperclip")
+                            } else {
+                                Text(verbatim: excerpt).textSelection(.enabled)
+                            }
+                            Button("Open chat") { open = true }
+                                .buttonStyle(.borderedProminent)
+                                .accessibilityIdentifier("conversation.source.open")
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                    }
+                } else {
+                    ProgressView("Loading source")
+                }
+            }
+            .navigationTitle("Earlier discussion")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Back to answer") { dismiss() } }
+            }
+            .navigationDestination(isPresented: $open) {
+                AnyView(ChatView(viewModel: ChatViewModel(services: services, id: source.conversationId),
+                                  services: services, initialConversation: chat,
+                                  sourceMessageID: source.messageId, sourceAnchor: anchor))
+            }
+        }
+        .presentationDetents(open ? [.large] : [.medium, .large])
+        // The preview disappears while its destination is pushed. Keep the recheck
+        // on the stack so a revoked source cannot stay open after a foreground change.
+        .task(id: refresh) { await reloadSource() }
+        .onChange(of: eligible) { _, allowed in
+            if !allowed { hideSource() }
+            refresh = UUID()
+        }
+        .onChange(of: chat?.summaryVersion) { _, _ in refresh = UUID() }
+        .onChange(of: originChat?.summaryVersion) { _, _ in refresh = UUID() }
+        .onChange(of: scenePhase) { _, _ in refresh = UUID() }
+        .onReceive(NotificationCenter.default.publisher(for: .gaiaInsightPolicyChanged)) { _ in refresh = UUID() }
+        .onReceive(NotificationCenter.default.publisher(for: .gaiaSessionEnding)) { _ in dismiss() }
+    }
+
+    private func reloadSource() async {
+        selected = nil
+        unavailable = false
+        guard scenePhase == .active else { return }
+        guard eligible else { return hideSource() }
+        do {
+            let page = try await services.messageService.fetchMessagePage(
+                chatId: source.conversationId, anchor: anchor, limit: 1
+            )
+            try Task.checkCancellation()
+            guard eligible, let message = page.messages.first(where: { $0.id == source.messageId }) else {
+                return hideSource()
+            }
+            selected = message
+        } catch {
+            if !Task.isCancelled { hideSource() }
+        }
+    }
+
+    private func hideSource() {
+        selected = nil
+        unavailable = true
+        open = false
+    }
+}

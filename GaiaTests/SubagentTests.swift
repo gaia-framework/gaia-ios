@@ -16,6 +16,227 @@ final class SubagentContractTests: ConfiguredServerTestCase {
         else { KeychainHelper.deleteFromKeychain(key: "BEARER_TOKEN") }
         super.tearDown()
     }
+    @MainActor
+    func testAgentTeamDiscoveryHistoryAndReviewConflict() async throws {
+        let board = #"""
+        {
+          "rootRunId":"parent","objective":"Investigate exports","revision":3,"status":"active","sequence":2,
+          "limits":{"maxTasks":4,"maxDependencies":3,"maxAttempts":3,"maxNotes":16,"messaging":true},
+          "roles":[{"key":"investigator","name":"Investigator","subagentId":"child"},{"key":"fix","name":"Engineer"},{"key":"qa","name":"Tester","subagentId":"tester"}],
+          "tasks":[
+            {"key":"A","role":"investigator","instructions":"Find the smallest failing input.",
+             "acceptance":"Share a reproducible sample.","dependsOn":[],"revision":3,"state":"review","allowMessages":true,
+             "attempts":[{"attempt":1,"subagentId":"child","childRunId":"child-run","inputs":[],
+                          "status":"completed","result":"A header without rows reproduces the issue."}]},
+            {"key":"C","role":"qa","instructions":"Build a regression fixture.","acceptance":"Reproduce the failure.",
+             "allowMessages":true,"dependsOn":[],"revision":2,"state":"assigned",
+             "attempts":[{"attempt":1,"subagentId":"tester","childRunId":"qa-run","inputs":[],"status":"running"}]},
+            {"key":"B","role":"fix","instructions":"Repair the export.","acceptance":"Verify the sample.",
+             "dependsOn":["A"],"revision":1,"state":"waiting","attempts":[]}
+          ],
+          "notes":[{"id":"n","from":"A","to":"C","text":"Use the empty sample.","createdAt":"2026-12-23T10:00:00Z","recipientRunId":"qa-run"},
+                   {"id":"s","from":"C","to":"A","text":"The fixture is ready.","createdAt":"2026-12-23T09:54:00Z","deliveredAt":"2026-12-23T09:55:00Z"}]
+        }
+        """#
+        let first = #"{"sequence":1,"revision":1,"kind":"planned","actor":"Lead","createdAt":"2026-12-23T09:50:00Z"}"#
+        let next = #"{"sequence":2,"revision":3,"kind":"review_requested","actor":"Investigator","taskKey":"A","attempt":1,"childRunId":"child-run","createdAt":"2026-12-23T10:00:00Z"}"#
+        var mutations = 0
+        SubagentTestURLProtocol.handler = { request in
+            let result: String
+            switch request.url?.lastPathComponent {
+            case "agent-teams":
+                result = #"{"enabled":true,"messaging":true,"presets":[{"id":"saved","name":"Engineering","revision":2,"roles":[{"key":"qa","name":"Tester","assistantId":"specialist"},{"key":"fix","name":"Engineer"}]}]}"#
+            case "assistants":
+                result = #"{"assistants":[{"id":"specialist","name":"Quality analyst","model":"Test model","instructions":"","createdAt":"","createdBy":"owner","description":""}]}"#
+            case "parent":
+                result = #"{"id":"parent","conversationId":"chat","status":"running"}"#
+            case "subagents":
+                result = #"{"subagents":[],"teamMode":true,"team":{"revision":3,"status":"active","objective":"Investigate exports"}}"#
+            case "team":
+                result = board
+            case "events":
+                result = request.url?.query?.contains("after=1") == true
+                    ? "{\"items\":[\(first),\(next)]}" : "{\"items\":[\(first)],\"nextCursor\":1}"
+            case "decisions":
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertEqual(request.url?.path, "/api/v1/runs/parent/team/tasks/A/decisions")
+                XCTAssertNotNil(request.value(forHTTPHeaderField: "Idempotency-Key"))
+                mutations += 1
+                return (409, Data(#"{"error":{"code":"team_revision_conflict"}}"#.utf8))
+            default:
+                throw NetworkError.invalidURL
+            }
+            return (200, Data(result.utf8))
+        }
+        let api = subagentTestClient()
+        let service = SubagentsService(apiClient: api, runs: RunsService(apiClient: api))
+        let group = try await service.activity(conversationId: "chat", parentRunId: "parent")
+        XCTAssertTrue(group.teamMode)
+        XCTAssertTrue(group.workers.isEmpty)
+        let plan = TeamPlanModel()
+        let observation = Task { await plan.observe(root: "parent", service: service) }
+        defer { observation.cancel() }
+        for _ in 0..<100 where plan.board == nil { try await Task.sleep(for: .milliseconds(25)) }
+        let snapshot = try XCTUnwrap(plan.board)
+        XCTAssertEqual(snapshot.tasks.last?.dependsOn, ["A"])
+        XCTAssertEqual(plan.events.map(\.sequence), [1, 2])
+        XCTAssertEqual(snapshot.notes.map(snapshot.deliveryStatus), ["Pending", "Retrieved"])
+        XCTAssertNil(snapshot.attempt(for: plan.events[0]))
+        XCTAssertEqual(snapshot.attempt(for: plan.events[1])?.childRunId, "child-run")
+        var draft = TeamTaskDraft(board: snapshot)
+        draft.specialist.name = "Independent reviewer"
+        draft.dependencies = ["B", "A"]
+        draft.instructions = "Review the sample"
+        draft.acceptance = "Verify the recovery"
+        draft.messages = true
+        guard case .edit(let change) = draft.command(messaging: true) else { return XCTFail("Missing task edit") }
+        XCTAssertEqual(change.tasks?.first?.dependsOn, ["A", "B"])
+        XCTAssertEqual(change.tasks?.first?.allowMessages, true)
+        XCTAssertEqual(change.roles?.first?.key, change.tasks?.first?.role)
+        XCTAssertTrue(change.roles?.first?.key.hasPrefix("manual_") == true)
+        XCTAssertNil(change.roles?.first?.subagentId)
+        XCTAssertEqual(draft.dependencyLimit, 2)
+        draft.dependencies.insert("C")
+        XCTAssertNil(draft.command(messaging: true))
+        draft.dependencies = []
+        draft.key = "A"
+        XCTAssertNil(draft.command(messaging: true))
+        let original = try XCTUnwrap(snapshot.tasks.first)
+        var edit = TeamTaskDraft(board: snapshot, task: original)
+        XCTAssertEqual(edit.excluded, ["A", "B"])
+        edit.dependencies = ["B"]
+        XCTAssertNil(edit.command(messaging: true))
+        let catalog = try await service.teams.catalog()
+        var preset = TeamDraft(preset: catalog.presets.first, limits: snapshot.limits)
+        XCTAssertEqual(preset.limit, 4)
+        XCTAssertTrue(preset.isValid)
+        XCTAssertEqual(preset.roles.first?.assistantId, "specialist")
+        preset.roles[0].name = "Bad\u{2028}name"
+        XCTAssertFalse(preset.isValid)
+        #if canImport(UIKit)
+        let services = try ServiceHelper.setupServices()
+        let owner = SubagentActivityModel(service: service)
+        let worker = Subagent(id: "child", parentRunId: "parent", rootRunId: "parent", conversationId: "child-chat",
+                              state: "open", revision: 3, name: "Investigator", parentConversationId: "chat")
+        let tester = Subagent(id: "tester", parentRunId: "parent", rootRunId: "parent", conversationId: "tester-chat",
+                              state: "open", revision: 2, name: "Tester", parentConversationId: "chat",
+                              currentRunId: "qa-run", model: "Test model", task: "Build a regression fixture.")
+        let bound = SubagentActivity(parent: group.parent, workers: [worker, tester], team: group.team, teamMode: true)
+        let clients = TeamClients(teams: service.teams, assistants: api.assistants, media: MediaLibraryService(apiClient: api))
+        var views: [(String, AnyView)] = []
+        for tab in ["Plan", "Activity"] {
+            let view = NavigationStack {
+                List {
+                    Section { TeamViewPicker(selection: .constant(tab)) }
+                    TeamPlanSections(plan: plan, group: bound, tab: tab, owner: owner,
+                                     services: services, audioPlaybackAllowed: false, showActivity: {}, action: .constant(nil))
+                }.gaiaReadableListContent().navigationTitle("Agent Team").navigationBarTitleDisplayMode(.inline)
+            }
+            views.append((tab, AnyView(view)))
+        }
+        views.append(("Agents", AnyView(NavigationStack {
+            List {
+                Section { TeamViewPicker(selection: .constant("Agents")) }
+                TeamRolesSection(board: snapshot, workers: bound.workers)
+                ForEach(bound.workers) { agent in
+                    Section {
+                        NavigationLink {
+                            SubagentWorkerView(worker: agent, activityOwner: owner, services: services)
+                        } label: {
+                            SubagentSummaryRow(worker: agent, status: agent.statusLabel, showsAssignment: true, showsRetention: false)
+                        }
+                    }
+                }
+            }.gaiaReadableListContent().navigationTitle("Agent Team").navigationBarTitleDisplayMode(.inline)
+        })))
+        let setting = DelegationSettings(enabled: true, mode: "team", teamId: "saved")
+        views.append(("Settings", AnyView(NavigationStack {
+            Form { Section("Delegation") { AgentTeamSettings(clients: clients, value: .constant(setting)) } }
+                .gaiaReadableListContent().navigationTitle("Chat Settings").navigationBarTitleDisplayMode(.inline)
+        })))
+        views.append(("Roles", AnyView(TeamPresetEditor(clients: clients,
+            draft: TeamDraft(preset: catalog.presets.first, limits: snapshot.limits)) { _ in })))
+        views.append(("Dependencies", AnyView(TeamActionSheet(
+            action: TeamAction(board: snapshot, kind: .task(snapshot.tasks.last)), clients: clients) { _ in })))
+        views.append(("Review", AnyView(TeamActionSheet(
+            action: TeamAction(board: snapshot, kind: .review(original, .accept)), clients: clients) { _ in })))
+        for (tab, view) in views {
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let previous = scene.windows.first { $0.isKeyWindow }
+            let window = UIWindow(windowScene: scene)
+            let host = UIHostingController(rootView: view)
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                previous?.makeKeyAndVisible()
+            }
+            try await Task.sleep(for: .milliseconds(750))
+            let image = UIGraphicsImageRenderer(bounds: host.view.bounds).image { _ in
+                host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+            }
+            let attachment = XCTAttachment(image: image)
+            attachment.name = "Agent-Team-\(tab)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        #endif
+        let review = AgentTeamReview(expectedTaskRevision: 3, attempt: 1, childRunId: "child-run",
+                                     decision: .accept, reason: "Sample verified")
+        let unmodifiedTask = board.replacingOccurrences(of: #""revision":3,"status":"active""#,
+                                                        with: #""revision":2,"status":"active""#)
+        let earlier = try JSONDecoder().decode(AgentTeam.self, from: Data(unmodifiedTask.utf8))
+        XCTAssertNotEqual(earlier.revision, snapshot.revision)
+        let stale = AgentTeamReview(expectedTaskRevision: 3, attempt: 1, childRunId: "other-run",
+                                    decision: .accept, reason: "Different run")
+        await plan.submit(.decide("A", stale), on: earlier, service: service)
+        XCTAssertEqual(mutations, 0)
+        XCTAssertFalse(TeamPlanModel.Command.edit(change).isCurrent(on: earlier))
+        await plan.submit(.decide("A", review), on: earlier, service: service)
+        XCTAssertEqual(mutations, 1)
+        XCTAssertFalse(plan.canRetry)
+        XCTAssertEqual(plan.board?.tasks.first?.state, "review")
+        XCTAssertTrue(plan.notice?.contains("plan changed") == true)
+    }
+
+    @MainActor func testManualTeamStartsWithFreshWorkerAndRetriesOneExactOperation() async throws {
+        var draft = TeamTaskDraft(board: nil)
+        draft.objective = "Verify exports"
+        draft.specialist.name = "Tester"
+        draft.acceptance = "Show the sample"
+        draft.instructions = "Check edge cases"
+        draft.messages = true
+        guard case .plan(let plan) = draft.command(messaging: false) else { return XCTFail("Missing manual plan") }
+        XCTAssertEqual(plan.tasks.first?.allowMessages, false)
+        XCTAssertEqual(plan.tasks.first?.role, plan.roles.first?.key)
+        XCTAssertNil(plan.roles.first?.subagentId)
+        var operations = [String]()
+        SubagentTestURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/v1/runs/parent/team")
+            if request.httpMethod == "POST" {
+                operations.append(try XCTUnwrap(request.value(forHTTPHeaderField: "Idempotency-Key")))
+                if operations.count == 1 { throw URLError(.timedOut) }
+            }
+            return (200, Data(#"{"rootRunId":"parent","objective":"Verify exports","revision":1,"status":"active","sequence":0,"roles":[],"tasks":[],"notes":[]}"#.utf8))
+        }
+        let api = subagentTestClient()
+        let service = SubagentsService(apiClient: api, runs: RunsService(apiClient: api))
+        let model = TeamPlanModel()
+        await model.observe(root: "parent", service: service, hasPlan: false)
+        await model.create(plan, root: "parent", service: service)
+        XCTAssertTrue(model.canRetry)
+        await model.observe(root: "other", service: service, hasPlan: false)
+        XCTAssertFalse(model.canStart)
+        XCTAssertFalse(model.canRetry)
+        await model.retry(service: service)
+        XCTAssertEqual(operations.count, 1)
+        await model.observe(root: "parent", service: service, hasPlan: false)
+        await model.retry(service: service)
+        XCTAssertEqual(operations.count, 2)
+        XCTAssertEqual(Set(operations).count, 1)
+        XCTAssertTrue(model.canEdit)
+    }
+
     @MainActor func testApprovalScopeUsesStableAccountAndInvalidatesItsCacheAcrossLogout() async throws {
         let keys = ["BEARER_TOKEN", "REFRESH_TOKEN", "BEARER_TOKEN_EXPIRY"]
         let saved = keys.map { ($0, KeychainHelper.getFromKeychain(key: $0)) }
@@ -1465,6 +1686,21 @@ final class SubagentApprovalPresentationTests: XCTestCase {
         XCTAssertNotNil(model.freshError)
     }
 
+    func testSavedChatReportsWhenServerDroppedTeamSelection() async {
+        let policy = SubagentPolicyFixture()
+        let model = ChatSettingsViewModel(conversations: policy, assistants: policy, chatId: policy.chat.id, loadImmediately: false)
+        let team = DelegationSettings(enabled: true, mode: "team", teamId: "quality")
+        await model.reload()
+        policy.legacyDelegation = true
+        await model.saveDelegation(team)
+        XCTAssertEqual(model.delegation, DelegationSettings(enabled: true))
+        XCTAssertNotNil(model.errorMessage)
+        policy.legacyDelegation = false
+        await model.saveDelegation(team)
+        XCTAssertEqual(model.delegation, team)
+        XCTAssertNil(model.errorMessage)
+    }
+
     func testUncertainPolicyWriteRecoversCanonicalValueRatherThanRollingBack() async {
         let policy = SubagentPolicyFixture()
         policy.throwAfterWrite = true
@@ -1534,8 +1770,10 @@ private final class SubagentPolicyFixture: ConversationPolicyServing, AssistantP
         if failFreshWrite { throw URLError(.networkConnectionLost) }
         chat = Chat(id: chatId, title: "Chat", model: "model", fresh: fresh)
     }
+    var legacyDelegation = false
     func updateDelegation(chatId: String, delegation: DelegationSettings?) async throws {
-        chat = Chat(id: chatId, title: "Chat", model: "model", assistantId: "assistant", delegation: delegation)
+        let saved = legacyDelegation ? delegation.map { DelegationSettings(enabled: $0.enabled) } : delegation
+        chat = Chat(id: chatId, title: "Chat", model: "model", assistantId: "assistant", delegation: saved)
         if failReadAfterWrite { failChat = true }
         if throwAfterWrite { throw URLError(.networkConnectionLost) }
     }

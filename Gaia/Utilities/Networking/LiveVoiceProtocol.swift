@@ -51,12 +51,14 @@ struct LiveVoiceProtocol: Sendable {
     private let expectedSession: String?
     private let supportsRtc: Bool
     private let supportsSubagents: Bool
+    private let supportsAgentTeams: Bool
 
     init(
         conversationId: String? = nil,
         recoverSessionId: String? = nil,
         supportsRtc: Bool = false,
         supportsSubagents: Bool = false,
+        supportsAgentTeams: Bool = false,
         selectedModel: VoiceModel? = nil
     ) {
         expectedConversation = conversationId
@@ -65,6 +67,7 @@ struct LiveVoiceProtocol: Sendable {
         selectedStreamFps = selectedModel?.capabilities.videoStreamFps
         self.supportsRtc = supportsRtc
         self.supportsSubagents = supportsSubagents
+        self.supportsAgentTeams = supportsSubagents && supportsAgentTeams
     }
 
     var isRecovery: Bool { expectedSession != nil }
@@ -129,6 +132,7 @@ struct LiveVoiceProtocol: Sendable {
         var payload: [String: JSONValue] = ["modelId": .string(model.id), "conversationId": .string(conversationId), "voice": .string(voice)]
         var capabilities: [String: JSONValue] = ["transports": .array((supportsRtc ? ["webrtc", "websocket"] : ["websocket"]).map(JSONValue.string))]
         if supportsSubagents { capabilities["subagents"] = .bool(true) }
+        if supportsAgentTeams { capabilities["agentTeams"] = .bool(true) }
         payload["clientCapabilities"] = .object(capabilities)
         // Single-mode providers must not inherit an incompatible assistant or deployment default.
         // On recovery the server restores the session's pinned mode.

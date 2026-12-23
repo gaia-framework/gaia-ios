@@ -235,9 +235,8 @@ struct AssistantsView: View {
                 Text("Required. Describe how this assistant should respond.")
             }
 
-            Section("Subagents") {
-                Toggle("Allow subagents", isOn: $draftAssistant.delegationEnabled)
-                    .accessibilityIdentifier("assistant.delegation")
+            Section("Delegation") {
+                AgentTeamSettings(services: services, value: $draftAssistant.delegation, controlID: "assistant.delegation")
             }
 
             Section("Tools") {
@@ -328,7 +327,7 @@ struct AssistantsView: View {
             description: draftAssistant.trimmedDescription,
             instructions: draftAssistant.trimmedInstructions,
             tools: draftAssistant.selectedToolNames.filter(SettingsManager.ordinaryTool).map { AssistantToolReference(name: $0) },
-            delegation: DelegationSettings(enabled: draftAssistant.delegationEnabled)
+            delegation: draftAssistant.delegation
         )
 
         guard viewModel.errorMessage == nil else {
@@ -384,10 +383,11 @@ struct AssistantsView: View {
                 }
             }
             Section("Configuration") {
-                Toggle("Allow subagents", isOn: Binding(
-                    get: { (viewModel.assistants.first { $0.id == assistant.id } ?? assistant).delegation?.enabled == true },
-                    set: { enabled in Task { await viewModel.setDelegation(id: assistant.id, enabled: enabled) } }))
-                    .accessibilityIdentifier("assistant.delegation")
+                AgentTeamSettings(services: services, value: Binding(
+                    get: { (viewModel.assistants.first { $0.id == assistant.id } ?? assistant).delegation
+                        ?? DelegationSettings(enabled: false) },
+                    set: { value in Task { await viewModel.setDelegation(id: assistant.id, value: value) } }),
+                    controlID: "assistant.delegation")
                     .disabled(viewModel.savingDelegation.contains(assistant.id))
                 if let error = viewModel.errorMessage { Text(error).foregroundStyle(.red) }
                 detailRow(label: "Model", value: assistant.model)
@@ -447,7 +447,7 @@ private struct AssistantDraft {
     var model: String = ""
     var instructions: String = ""
     var selectedToolNames: Set<String> = []
-    var delegationEnabled = false
+    var delegation = DelegationSettings(enabled: false)
 
     init(defaultModel: String = "") {
         self.model = defaultModel

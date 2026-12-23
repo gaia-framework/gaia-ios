@@ -32,6 +32,476 @@ final class GaiaUITests: XCTestCase {
     }
 
     @MainActor
+    func testInspectTeamAttempt() throws {
+        try inspectTeam(portKey: "GAIA_TEAM_INSPECTION_PORT", dependency: false)
+    }
+
+    @MainActor
+    func testInspectTeamDependency() throws {
+        try inspectTeam(portKey: "GAIA_TEAM_DEPENDENCY_PORT", dependency: true)
+    }
+
+    @MainActor
+    private func inspectTeam(portKey: String, dependency: Bool) throws {
+        guard let port = ProcessInfo.processInfo.environment[portKey],
+              let number = UInt16(port), number > 0 else {
+            throw XCTSkip("Requires the loopback team inspection fixture.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--continuity-acceptance"]
+        app.launchEnvironment["GAIA_CONTINUITY_UI_PORT"] = port
+        app.launch()
+        defer { app.terminate() }
+        func capture(_ name: String) {
+            let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            image.name = name
+            image.lifetime = .keepAlways
+            add(image)
+        }
+        func scrollDetail(by distance: CGFloat = 0.30) {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.74))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.74 - distance))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.15)
+        }
+        func tap(_ title: String, revealDetails: Bool = false) {
+            let target = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", title)).firstMatch
+            for _ in 0..<4 {
+                if target.waitForExistence(timeout: 2), target.isHittable { break }
+                scrollDetail()
+            }
+            XCTAssertTrue(target.isHittable, "Missing \(title)")
+            let offset = target.frame.midY / app.frame.height
+            target.tap()
+            if revealDetails, offset > 0.36 {
+                scrollDetail(by: min(0.44, offset - 0.31))
+            }
+        }
+        tap("Team inspection")
+        tap("Conversation options")
+        tap("Inspect conversation")
+        tap("Team turns")
+        capture("Team turns")
+        tap("Agent team · Complete")
+        XCTAssertTrue(app.navigationBars["Inspect run"].waitForExistence(timeout: 5))
+        capture("Lead run")
+        tap("Worker timeline", revealDetails: true)
+        let last = app.buttons["inspection.team.timeline.\(dependency ? 1 : 2)"]
+        XCTAssertTrue(last.waitForExistence(timeout: 5))
+        XCTAssertTrue(last.label.contains(dependency ? "B · Attempt 1" : "costs · Attempt 2"))
+        capture("Worker timeline")
+        tap("Worker timeline")
+        tap("Usage by worker", revealDetails: true)
+        let evidence = dependency ? "Unpriced reservations" : "Included revisions"
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", evidence))
+            .firstMatch.waitForExistence(timeout: 4))
+        capture("Worker usage")
+        tap("Usage by worker")
+        if dependency {
+            tap("rev · Accepted", revealDetails: true)
+            XCTAssertTrue(app.staticTexts["Requires A · Accepted"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["Prerequisite wait"].waitForExistence(timeout: 5))
+        } else {
+            tap("Budget and allowances", revealDetails: true)
+            capture("Team budget")
+            tap("Budget and allowances")
+            tap("Peer messages", revealDetails: true)
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Inbox delay"))
+                .firstMatch.waitForExistence(timeout: 4))
+            capture("Peer history")
+            tap("Peer messages")
+            tap("analyst · Accepted", revealDetails: true)
+            XCTAssertTrue(app.staticTexts["Review history"].waitForExistence(timeout: 5))
+            let history = ["Attempt 1 · Blocked", "Attempt 1 · Changes requested", "Attempt 2 · Accepted"]
+            var previous = CGFloat.zero
+            for label in history {
+                let row = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
+                XCTAssertTrue(row.waitForExistence(timeout: 4))
+                XCTAssertGreaterThan(row.frame.midY, previous)
+                previous = row.frame.midY
+            }
+            capture("Review history")
+            tap("analyst · Accepted")
+            tap("planner · Accepted", revealDetails: true)
+        }
+        capture("Task details")
+        tap("Inspect attempt 1")
+        XCTAssertTrue(app.navigationBars["Inspect subagent"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["google/gemini-3.5-flash"].waitForExistence(timeout: 8))
+        capture("Child run")
+    }
+
+    @MainActor
+    func testContinuityAcrossChats() throws {
+        guard let port = ProcessInfo.processInfo.environment["GAIA_CONTINUITY_UI_PORT"], UInt16(port) != nil else {
+            throw XCTSkip("Requires the loopback conversation continuity fixture.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--continuity-acceptance"]
+        app.launchEnvironment["GAIA_CONTINUITY_UI_PORT"] = port
+        app.launch()
+        defer { app.terminate() }
+        func capture(_ name: String) {
+            let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            image.name = name
+            image.lifetime = .keepAlways
+            add(image)
+        }
+        let release = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Android release")).firstMatch
+        XCTAssertTrue(release.waitForExistence(timeout: 15))
+        capture("01-chats")
+        let header = app.buttons["chats.togglePins"].firstMatch
+        XCTAssertTrue(header.waitForExistence(timeout: 6))
+        header.tap()
+        XCTAssertTrue(release.waitForNonExistence(timeout: 5))
+        capture("01-collapsed")
+        header.tap()
+        XCTAssertTrue(release.waitForExistence(timeout: 5))
+        release.press(forDuration: 1)
+        let unpin = app.buttons["Unpin chat"].firstMatch
+        XCTAssertTrue(unpin.waitForExistence(timeout: 5))
+        capture("02-unpin")
+        unpin.tap()
+        XCTAssertTrue(header.waitForNonExistence(timeout: 6))
+        release.press(forDuration: 1)
+        let pin = app.buttons["Pin chat"].firstMatch
+        XCTAssertTrue(pin.waitForExistence(timeout: 5))
+        pin.tap()
+        XCTAssertTrue(header.waitForExistence(timeout: 6))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(release.waitForExistence(timeout: 15))
+        let answer = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Release follow-up")).firstMatch
+        answer.tap()
+        let reference = app.buttons["conversation.source.0"].firstMatch
+        XCTAssertTrue(reference.waitForExistence(timeout: 15))
+        let composer = app.descendants(matching: .any)["chat.composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 8))
+        composer.tap()
+        composer.typeText("Keep this draft")
+        XCTAssertTrue(reference.isHittable)
+        capture("03-answer")
+        reference.tap()
+        let source = app.buttons["conversation.source.open"].firstMatch
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        capture("04-preview")
+        source.tap()
+        let focused = app.descendants(matching: .any)["identity.source.android-2317"].firstMatch
+        XCTAssertTrue(focused.waitForExistence(timeout: 12))
+        sleep(1)
+        XCTAssertTrue(focused.isHittable)
+        let latest = app.buttons["chat.history.latest"].firstMatch
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        XCTAssertTrue(latest.isHittable)
+        XCTAssertLessThanOrEqual(latest.frame.maxY, composer.frame.minY)
+        capture("05-source")
+        app.navigationBars["Android release"].buttons["BackButton"].firstMatch.tap()
+        let back = app.buttons["Back to answer"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 8))
+        back.tap()
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        XCTAssertEqual(composer.value as? String, "Keep this draft")
+        capture("06-draft")
+    }
+
+    @MainActor
+    func testPinnedDeletionRequiresConfirmation() throws {
+        guard let port = ProcessInfo.processInfo.environment["GAIA_CONTINUITY_DELETE_FIXTURE_PORT"],
+              let value = UInt16(port), value > 0 else {
+            throw XCTSkip("Requires a dedicated in-memory continuity fixture.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--continuity-acceptance"]
+        app.launchEnvironment["GAIA_CONTINUITY_UI_PORT"] = port
+        app.launch()
+        defer { app.terminate() }
+        let pin = app.buttons["chats.row.android"].firstMatch
+        let other = app.buttons["chats.row.answer"].firstMatch
+        XCTAssertTrue(pin.waitForExistence(timeout: 12))
+        XCTAssertTrue(other.exists)
+        app.buttons["Edit"].firstMatch.tap()
+        app.buttons["Select Chats"].firstMatch.tap()
+        let selected = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Android release")).firstMatch
+        XCTAssertTrue(selected.waitForExistence(timeout: 5))
+        selected.tap()
+        let remove = app.buttons["Delete"].firstMatch
+        remove.tap()
+        let confirmation = app.alerts["Delete this chat?"].firstMatch
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["Cancel"].tap()
+        XCTAssertTrue(confirmation.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(selected.exists)
+        remove.tap()
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["Delete"].tap()
+        XCTAssertTrue(other.waitForExistence(timeout: 8))
+        XCTAssertFalse(pin.exists)
+        XCTAssertFalse(app.buttons["chats.togglePins"].exists)
+    }
+
+    @MainActor
+    func testContinuitySharedSandbox() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let port = environment["GAIA_CONTINUITY_SANDBOX_PORT"], UInt16(port) != nil,
+              let atlas = environment["GAIA_CONTINUITY_CHAT"], let anchor = environment["GAIA_CONTINUITY_MESSAGE"] else {
+            throw XCTSkip("Requires the shared, disposable, local multi-client sandbox.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--continuity-acceptance"]
+        app.launchEnvironment["GAIA_CONTINUITY_UI_PORT"] = port
+        defer { app.terminate() }
+        func capture(_ name: String) {
+            let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            image.name = name
+            image.lifetime = .keepAlways
+            add(image)
+        }
+        app.launch()
+        let ios = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "iOS testing")).firstMatch
+        let journal = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Atlas release journal")).firstMatch
+        XCTAssertTrue(journal.waitForExistence(timeout: 12))
+        capture("11-shared")
+        if !ios.isHittable { app.swipeUp() }
+        XCTAssertTrue(ios.waitForExistence(timeout: 10))
+        ios.press(forDuration: 1)
+        let pin = app.buttons["Pin chat"].firstMatch
+        if pin.waitForExistence(timeout: 3) {
+            pin.tap()
+            sleep(1)
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(ios.waitForExistence(timeout: 12))
+            capture("12-pinned")
+            ios.press(forDuration: 1)
+        }
+        let unpin = app.buttons["Unpin chat"].firstMatch
+        XCTAssertTrue(unpin.waitForExistence(timeout: 5))
+        unpin.tap()
+        sleep(1)
+        capture("13-unpinned")
+        journal.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["chat.composer"].firstMatch.waitForExistence(timeout: 12))
+        sleep(2)
+        capture("14-latest")
+        app.terminate()
+        app.launchEnvironment["GAIA_CONTINUITY_CHAT"] = atlas
+        app.launchEnvironment["GAIA_CONTINUITY_MESSAGE"] = anchor
+        app.launch()
+        let focus = app.descendants(matching: .any)["identity.source." + anchor].firstMatch
+        XCTAssertTrue(focus.waitForExistence(timeout: 14))
+        sleep(1)
+        XCTAssertTrue(focus.isHittable)
+        capture("15-anchor")
+        let latest = app.buttons.matching(NSPredicate(format: "label CONTAINS 'New messages' OR label CONTAINS 'Jump to latest'")).firstMatch
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        latest.tap()
+        XCTAssertTrue(focus.waitForNonExistence(timeout: 10))
+        sleep(1)
+        capture("16-jump")
+    }
+
+    @MainActor
+    private func handoffApplication() throws -> XCUIApplication {
+        let environment = ProcessInfo.processInfo.environment
+        guard let port = environment["GAIA_HANDOFF_PORT"], UInt16(port) != nil else {
+            throw XCTSkip("Requires an isolated multi-device conversation sandbox.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--continuity-acceptance"]
+        app.launchEnvironment["GAIA_CONTINUITY_UI_PORT"] = port
+        return app
+    }
+
+    @MainActor
+    private func keepScreen(_ name: String) {
+        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        image.name = name
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
+    @MainActor
+    func testHandoffRevokedSourceAfterBackground() throws {
+        let app = try handoffApplication()
+        guard ProcessInfo.processInfo.environment["GAIA_HANDOFF_REVOKE"] == "1" else {
+            throw XCTSkip("Requires the loopback fixture with --revoke-after-open.")
+        }
+        app.launch()
+        defer { app.terminate() }
+        let row = app.buttons["chats.row.answer"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.tap()
+        let source = app.buttons["conversation.source.0"].firstMatch
+        XCTAssertTrue(source.waitForExistence(timeout: 8))
+        source.tap()
+        let open = app.buttons["conversation.source.open"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 8))
+        open.tap()
+        let focus = app.descendants(matching: .any)["identity.source.android-2317"].firstMatch
+        XCTAssertTrue(focus.waitForExistence(timeout: 10))
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(app.staticTexts["Source unavailable"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(focus.waitForNonExistence(timeout: 6))
+        XCTAssertFalse(open.exists)
+        keepScreen("handoff-revoked")
+    }
+
+    @MainActor
+    func testHandoffAnchor() throws {
+        let app = try handoffApplication()
+        let env = ProcessInfo.processInfo.environment
+        let id = try XCTUnwrap(env["GAIA_HANDOFF_CHAT"])
+        let anchor = try XCTUnwrap(env["GAIA_HANDOFF_MESSAGE"])
+        app.launchEnvironment["GAIA_CONTINUITY_CHAT"] = id
+        app.launchEnvironment["GAIA_CONTINUITY_MESSAGE"] = anchor
+        defer { app.terminate() }
+        let focus = app.descendants(matching: .any)["identity.source." + anchor].firstMatch
+        for mode in ["opened", "reopened"] {
+            app.launch()
+            XCTAssertTrue(focus.waitForExistence(timeout: 18))
+            sleep(1)
+            XCTAssertTrue(focus.isHittable)
+            keepScreen("handoff-\(mode)")
+            app.terminate()
+        }
+    }
+
+    @MainActor
+    func testHandoffRestoredPinAndDecision() throws {
+        let app = try handoffApplication()
+        let env = ProcessInfo.processInfo.environment
+        guard let id = env["GAIA_HANDOFF_CHAT"], let pinned = env["GAIA_HANDOFF_EXPECT_PIN"],
+              ["0", "1"].contains(pinned) else {
+            throw XCTSkip("Requires a target conversation and its expected server pin state.")
+        }
+        app.launch()
+        defer { app.terminate() }
+        let rows = app.buttons.matching(identifier: "chats.row." + id)
+        let row = rows.firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        XCTAssertEqual(rows.count, 1)
+        keepScreen(pinned == "1" ? "handoff-origin-pin" : "handoff-restored-recent")
+        row.press(forDuration: 1)
+        let action = pinned == "1" ? "Unpin chat" : "Pin chat"
+        XCTAssertTrue(app.buttons[action].firstMatch.waitForExistence(timeout: 6))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        let start = ContinuousClock.now
+        row.tap()
+        let decision = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "verify the TestFlight invitation")).firstMatch
+        XCTAssertTrue(decision.waitForExistence(timeout: 12))
+        print("iOS decision tap to visible \(start.duration(to: .now))")
+        XCTAssertTrue(decision.isHittable)
+        keepScreen("handoff-origin-decision")
+    }
+
+    @MainActor
+    func testHandoffUnpin() throws {
+        try verifyPinChange(pinned: false)
+    }
+
+    @MainActor
+    func testHandoffPin() throws {
+        try verifyPinChange(pinned: true)
+    }
+
+    @MainActor
+    private func verifyPinChange(pinned: Bool) throws {
+        let app = try handoffApplication()
+        let key = pinned ? "GAIA_HANDOFF_PIN" : "GAIA_HANDOFF_UNPIN"
+        guard let id = ProcessInfo.processInfo.environment[key] else {
+            throw XCTSkip("Requires a disposable target chat ID.")
+        }
+        app.launch()
+        defer { app.terminate() }
+        let rows = app.buttons.matching(identifier: "chats.row." + id)
+        let row = rows.firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        XCTAssertEqual(rows.count, 1)
+        keepScreen(pinned ? "handoff-unpinned" : "handoff-pinned")
+        row.press(forDuration: 1)
+        let action = app.buttons[pinned ? "Pin chat" : "Unpin chat"].firstMatch
+        XCTAssertTrue(action.waitForExistence(timeout: 6))
+        action.tap()
+        sleep(1)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        XCTAssertEqual(rows.count, 1)
+        keepScreen(pinned ? "handoff-pinned" : "handoff-unpinned")
+        row.press(forDuration: 1)
+        let inverse = app.buttons[pinned ? "Unpin chat" : "Pin chat"].firstMatch
+        XCTAssertTrue(inverse.waitForExistence(timeout: 6))
+    }
+
+    @MainActor
+    func testHandoffSourceAndReturn() throws {
+        let app = try handoffApplication()
+        let env = ProcessInfo.processInfo.environment
+        guard let answerID = env["GAIA_HANDOFF_ANSWER_CHAT"], let messageID = env["GAIA_HANDOFF_SOURCE"] else {
+            throw XCTSkip("Requires a completed handoff answer with a verified source.")
+        }
+        app.launch()
+        defer { app.terminate() }
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "chats.row."))
+        guard rows.firstMatch.waitForExistence(timeout: 18) else {
+            return XCTFail("The chat list did not load.")
+        }
+        // Other devices may have added chats ahead of this answer in the lazy list.
+        let row = app.buttons["chats.row." + answerID].firstMatch
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.38))
+        for _ in 0..<8 {
+            if row.exists && row.isHittable { break }
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        guard row.exists && row.isHittable else {
+            return XCTFail("Could not reach the requested answer in the chat list.")
+        }
+        row.tap()
+        let draft = "Check this before sharing"
+        let composer = app.descendants(matching: .any)["chat.composer"].firstMatch
+        if env["GAIA_HANDOFF_DRAFT"] == "1" {
+            XCTAssertTrue(composer.waitForExistence(timeout: 10))
+            composer.tap()
+            composer.typeText(draft)
+        }
+        let index = env["GAIA_HANDOFF_INDEX"] ?? "0"
+        let primary = app.buttons["conversation.source.0"].firstMatch
+        XCTAssertTrue(primary.waitForExistence(timeout: 14))
+        if index != "0" {
+            let expand = app.buttons["conversation.source.toggle"].firstMatch
+            XCTAssertTrue(expand.waitForExistence(timeout: 6))
+            expand.tap()
+        }
+        let source = app.buttons["conversation.source." + index].firstMatch
+        XCTAssertTrue(source.waitForExistence(timeout: 6))
+        if index != "0" { XCTAssertNotEqual(primary.label, source.label) }
+        keepScreen("handoff-answer")
+        source.tap()
+        let original = app.buttons["conversation.source.open"].firstMatch
+        XCTAssertTrue(original.waitForExistence(timeout: 10))
+        keepScreen("handoff-preview")
+        original.tap()
+        let message = app.descendants(matching: .any)["identity.source." + messageID].firstMatch
+        XCTAssertTrue(message.waitForExistence(timeout: 15))
+        sleep(1)
+        XCTAssertTrue(message.isHittable)
+        keepScreen("handoff-source")
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()
+        let back = app.buttons["Back to answer"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 8))
+        back.tap()
+        XCTAssertTrue(primary.waitForExistence(timeout: 10))
+        if env["GAIA_HANDOFF_DRAFT"] == "1" {
+            XCTAssertTrue(composer.waitForExistence(timeout: 10))
+            XCTAssertEqual(composer.value as? String, draft)
+        }
+        keepScreen("handoff-return")
+    }
+
+    @MainActor
     private func answerApp(_ fixture: String) throws -> XCUIApplication {
         let environment = ProcessInfo.processInfo.environment
         guard let port = environment["GAIA_ANSWER_UI_PORT"], let id = environment["GAIA_ANSWER_\(fixture)"] else {
@@ -2361,6 +2831,36 @@ final class GaiaPresentationReviewTests: XCTestCase {
         XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 15))
     }
 
+    // Servers without Agent Teams retain the switch. On newer servers exercise
+    // standard Subagents explicitly so these tests never opt into team work.
+    private func delegationControl(_ identifier: String = "chat.delegation") -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
+    private func standardDelegation(_ control: XCUIElement) -> Bool? {
+        guard control.exists else { return nil }
+        switch control.value as? String {
+        case "1", "Subagents": return true
+        case "0", "Off": return false
+        default: return nil
+        }
+    }
+
+    private func setStandardDelegation(_ control: XCUIElement, enabled: Bool = true) {
+        XCTAssertTrue(control.waitForExistence(timeout: 10))
+        guard standardDelegation(control) != enabled else { return }
+        if control.elementType == .switch {
+            control.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        } else {
+            control.tap()
+            tap(enabled ? "Subagents" : "Off")
+        }
+        let saved = NSPredicate { _, _ in
+            self.standardDelegation(control) == enabled && control.isEnabled
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: saved, object: nil)], timeout: 20), .completed)
+    }
+
     private func openConversationSubagents() {
         tap("Conversation options")
         let entry = app.buttons["subagents.open.conversation"]
@@ -2433,9 +2933,7 @@ final class GaiaPresentationReviewTests: XCTestCase {
         if resumeIndex > 0 { tap("Continue,") }
         else { tap("New chat") }
         tap("Conversation options"); tap("Chat settings")
-        let allow = app.switches["Allow subagents"].firstMatch
-        XCTAssertTrue(allow.waitForExistence(timeout: 5))
-        if allow.value as? String != "1" { allow.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap() }
+        setStandardDelegation(delegationControl())
         if app.buttons["Done"].exists { tap("Done") } else { tap("Close") }
         let composer = app.textFields["Ask GAIA"].firstMatch
         let marker = ProcessInfo.processInfo.environment["GAIA_SUBAGENT_MARKER"] ?? "M" + String(UUID().uuidString.prefix(8))
@@ -2658,11 +3156,7 @@ final class GaiaPresentationReviewTests: XCTestCase {
         if resuming { tap("Continue,") } else {
             tap("New chat")
             tap("Conversation options"); tap("Chat settings")
-            let allow = app.switches["Allow subagents"].firstMatch
-            XCTAssertTrue(allow.waitForExistence(timeout: 10))
-            if allow.value as? String != "1" {
-                allow.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-            }
+            setStandardDelegation(delegationControl())
             if app.buttons["Close"].isHittable { tap("Close") } else { tap("Done") }
             let prompt = strictConcurrency
                 ? "Spawn Atlas, Birch, Cedar together. Each: subagent_report START; write 400 ocean words; report DONE. Summarize all; retain."
@@ -3070,14 +3564,13 @@ final class GaiaPresentationReviewTests: XCTestCase {
         let start = app.buttons["Start conversation"]
         XCTAssertTrue(start.isHittable)
         XCTAssertLessThan(start.frame.maxY, app.frame.maxY)
-        let delegation = app.switches["voice.call.delegation"]
+        let delegation = delegationControl("voice.call.delegation")
         XCTAssertTrue(delegation.waitForExistence(timeout: 10))
-        XCTAssertEqual(delegation.value as? String, "0")
+        XCTAssertEqual(standardDelegation(delegation), false)
         for _ in 0..<10 where !delegation.isHittable || delegation.frame.maxY > start.frame.minY {
             app.scrollViews.firstMatch.swipeUp()
         }
-        delegation.tap()
-        XCTAssertEqual(delegation.value as? String, "1")
+        setStandardDelegation(delegation)
         snapshot("Standalone-setup-enabled")
         for _ in 0..<6 where !app.buttons["Start conversation"].isHittable { app.swipeUp() }
         XCTAssertTrue(app.buttons["Start conversation"].isEnabled)
@@ -3097,7 +3590,8 @@ final class GaiaPresentationReviewTests: XCTestCase {
         tap("Model")
         for _ in 0..<8 where !live.exists || !live.isHittable { app.swipeUp() }
         XCTAssertTrue(live.waitForExistence(timeout: 10)); live.tap()
-        XCTAssertEqual(delegation.value as? String, "1", "Switching models should preserve the draft choice")
+        XCTAssertTrue(delegation.waitForExistence(timeout: 10))
+        XCTAssertEqual(standardDelegation(delegation), true, "Switching models should preserve the draft choice")
         snapshot("Standalone-setup-choice-retained")
     }
 
@@ -3120,18 +3614,17 @@ final class GaiaPresentationReviewTests: XCTestCase {
         XCTAssertTrue(live.waitForExistence(timeout: 10))
         live.tap()
         if standalone {
-            let delegation = app.switches["voice.call.delegation"]
+            let delegation = delegationControl("voice.call.delegation")
             XCTAssertTrue(delegation.waitForExistence(timeout: 10))
-            XCTAssertEqual(delegation.value as? String, "0", "New calls must not silently opt into delegation")
+            XCTAssertEqual(standardDelegation(delegation), false, "New calls must not silently opt into delegation")
             for _ in 0..<4 where !delegation.isHittable { app.swipeUp() }
-            delegation.tap()
-            XCTAssertEqual(delegation.value as? String, "1")
+            setStandardDelegation(delegation)
             snapshot("Standalone-subagents-enabled")
             tap("voice.call.taskModel")
             let taskModel = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'voice.call.taskModel.choice.' AND identifier CONTAINS[c] 'gpt-6.1-sol'")).firstMatch
             XCTAssertTrue(taskModel.waitForExistence(timeout: 20))
             taskModel.tap()
-            XCTAssertEqual(app.switches["voice.call.delegation"].value as? String, "1")
+            XCTAssertEqual(standardDelegation(delegation), true)
             for _ in 0..<5 where !app.buttons["Start conversation"].isHittable { app.swipeUp() }
         }
         tap("Start conversation")
@@ -3260,9 +3753,9 @@ final class GaiaPresentationReviewTests: XCTestCase {
             snapshot("Standalone-worker-restored-from-chat")
             back(); back()
             tap("Conversation options"); tap("Chat settings")
-            let savedPolicy = app.switches["chat.delegation"]
+            let savedPolicy = delegationControl()
             for _ in 0..<5 where !savedPolicy.isHittable { app.swipeUp() }
-            XCTAssertEqual(savedPolicy.value as? String, "1", "The standalone opt-in belongs to the saved conversation")
+            XCTAssertEqual(standardDelegation(savedPolicy), true, "The standalone opt-in belongs to the saved conversation")
             snapshot("Standalone-delegation-persisted")
             tap("Close")
         }
@@ -3279,9 +3772,9 @@ final class GaiaPresentationReviewTests: XCTestCase {
         snapshot("Standalone-saved-worker-confirmed")
         back(); back()
         tap("Conversation options"); tap("Chat settings")
-        let policy = app.switches["chat.delegation"]
+        let policy = delegationControl()
         XCTAssertTrue(policy.waitForExistence(timeout: 15))
-        XCTAssertEqual(policy.value as? String, "1")
+        XCTAssertEqual(standardDelegation(policy), true)
         snapshot("Standalone-saved-policy-confirmed")
         tap("Close")
         XCTAssertTrue(app.buttons["Conversation options"].waitForExistence(timeout: 10))
@@ -3315,8 +3808,8 @@ final class GaiaPresentationReviewTests: XCTestCase {
         let expectsNullRejection = ProcessInfo.processInfo.environment["GAIA_SUBAGENT_EXPECT_NULL_REJECTION"] == "1"
         let existingName = ProcessInfo.processInfo.environment["GAIA_SUBAGENT_ASSISTANT_NAME"]
         let name = existingName ?? "Subagent policy " + String(UUID().uuidString.prefix(6))
-        let assistantAllow = app.switches["assistant.delegation"].firstMatch
-        let allow = app.switches["chat.delegation"].firstMatch
+        let assistantAllow = delegationControl("assistant.delegation")
+        let allow = delegationControl()
         if existingName == nil {
             tap("Create"); tap("Assistants"); tap("Create assistant")
             app.textFields["Name"].tap(); app.textFields["Name"].typeText(name + "\n")
@@ -3331,7 +3824,7 @@ final class GaiaPresentationReviewTests: XCTestCase {
             }
             snapshot("Subagent-assistant-create")
             XCTAssertTrue(assistantAllow.exists)
-            assistantAllow.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+            setStandardDelegation(assistantAllow)
             app.navigationBars["Create Assistant"].buttons["Create"].press(forDuration: 0.15)
             XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch.waitForExistence(timeout: 20))
         } else {
@@ -3342,16 +3835,10 @@ final class GaiaPresentationReviewTests: XCTestCase {
         for inherited in [true, false] {
             for _ in 0..<8 where !assistantAllow.exists { app.swipeUp() }
             XCTAssertTrue(assistantAllow.waitForExistence(timeout: 10))
-            if (assistantAllow.value as? String == "1") != inherited {
-                assistantAllow.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-                let saved = NSPredicate { _, _ in
-                    assistantAllow.isEnabled && (assistantAllow.value as? String == "1") == inherited
-                }
-                XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: saved, object: nil)], timeout: 20), .completed)
-            }
+            setStandardDelegation(assistantAllow, enabled: inherited)
             snapshot("Subagent-assistant-saved-\(inherited)")
             tap("Start Chat"); tap("Conversation options"); tap("Chat settings")
-            XCTAssertTrue(app.staticTexts["New assistant chats start with their assistant’s saved subagent setting."].exists)
+            XCTAssertTrue(app.staticTexts["New assistant chats use the assistant’s saved delegation setting."].exists)
             tap("Done")
             let composer = app.textFields["Ask GAIA"].firstMatch
             composer.tap(); composer.typeText("Do not use any tools. Reply exactly POLICY_OK.")
@@ -3365,13 +3852,13 @@ final class GaiaPresentationReviewTests: XCTestCase {
                 if allow.isHittable && allow.frame.maxY < app.frame.maxY - 180 { break }
                 app.swipeUp()
             }
-            XCTAssertEqual(allow.value as? String, inherited ? "1" : "0")
+            XCTAssertEqual(standardDelegation(allow), inherited)
             // Creation snapshots the assistant policy on the backend; explicitly clear it to inherit.
             XCTAssertTrue(app.staticTexts["Overrides the assistant setting."].waitForExistence(timeout: 15))
             tap("Use assistant setting")
             if expectsNullRejection {
                 XCTAssertTrue(app.staticTexts["Save was not confirmed. The displayed current value was recovered from GAIA."].waitForExistence(timeout: 15))
-                XCTAssertEqual(allow.value as? String, inherited ? "1" : "0")
+                XCTAssertEqual(standardDelegation(allow), inherited)
                 snapshot("Subagent-policy-null-rejected-\(inherited)")
             } else {
                 XCTAssertTrue(app.staticTexts["Inherits the assistant setting."].waitForExistence(timeout: 15))
@@ -3382,29 +3869,29 @@ final class GaiaPresentationReviewTests: XCTestCase {
                     app.swipeUp()
                 }
                 XCTAssertTrue(app.staticTexts["Inherits the assistant setting."].waitForExistence(timeout: 15))
-                XCTAssertEqual(allow.value as? String, inherited ? "1" : "0")
+                XCTAssertEqual(standardDelegation(allow), inherited)
                 XCTAssertFalse(app.buttons["Use assistant setting"].exists)
                 snapshot("Subagent-policy-inherited-reopened-\(inherited)")
             }
             if inherited {
-                allow.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+                setStandardDelegation(allow, enabled: false)
                 XCTAssertTrue(app.buttons["Use assistant setting"].waitForExistence(timeout: 15))
                 tap("Close"); tap("Conversation options"); tap("Chat settings")
                 for _ in 0..<8 where !allow.isHittable { app.swipeUp() }
-                XCTAssertEqual(allow.value as? String, "0")
+                XCTAssertEqual(standardDelegation(allow), false)
                 for _ in 0..<8 where !app.buttons["Use assistant setting"].exists { app.swipeUp() }
                 XCTAssertTrue(app.buttons["Use assistant setting"].waitForExistence(timeout: 10))
                 snapshot("Subagent-policy-override-reopened")
                 if !expectsNullRejection {
                     tap("Use assistant setting")
                     XCTAssertTrue(app.staticTexts["Inherits the assistant setting."].waitForExistence(timeout: 15))
-                    XCTAssertEqual(allow.value as? String, "1")
+                    XCTAssertEqual(standardDelegation(allow), true)
                 }
             }
             tap("Close"); back(); tap(name)
         }
         // Leave the dedicated test assistant with delegation enabled for manual review.
-        if assistantAllow.value as? String != "1" { assistantAllow.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap() }
+        setStandardDelegation(assistantAllow)
         snapshot("Subagent-assistant-policy-restored")
         back(); tap("Home")
     }
@@ -3436,9 +3923,7 @@ final class GaiaPresentationReviewTests: XCTestCase {
             if app.buttons["close"].firstMatch.isHittable { app.buttons["close"].firstMatch.tap() }
             else if app.buttons["Cancel"].isHittable { tap("Cancel") }
             tap("Done"); tap("Home"); tap("New chat"); tap("Conversation options"); tap("Chat settings")
-            let allow = app.switches["Allow subagents"].firstMatch
-            XCTAssertTrue(allow.waitForExistence(timeout: 10))
-            if allow.value as? String != "1" { allow.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap() }
+            setStandardDelegation(delegationControl())
             tap("Done")
             let composer = app.textFields["Ask GAIA"].firstMatch
             composer.tap()

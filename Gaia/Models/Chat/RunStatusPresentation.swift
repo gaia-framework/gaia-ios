@@ -73,6 +73,7 @@ enum ChatContentVisibility {
         switch item.functionName {
         case "generate_image": return "Generating image…"
         case "edit_image": return "Editing image…"
+        case "layerize_image": return "Preparing editable layers…"
         case "generate_video": return "Generating video…"
         case "generate_music": return "Generating music…"
         default: return nil
@@ -112,6 +113,7 @@ enum ChatContentVisibility {
         !message.isEmptySettledRunRow && (!items(in: message, intermediate: intermediate, reasoning: reasoning, tools: tools).isEmpty
             || (reasoning && !message.streamingReasoningText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             || !(message.webSources?.viewableEntries.isEmpty ?? true)
+            || !message.legacyImageURLs.isEmpty || !(message.conversationSources?.isEmpty ?? true)
             || message.isPending || message.isIncomplete || message.isRunCancelled || message.pendingApproval != nil)
     }
 

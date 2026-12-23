@@ -72,6 +72,11 @@ struct ChatView: View {
 
     @State private var scrollState = ChatScrollControllerState()
     @State private var historyWindow = ChatHistoryWindow()
+    @State private var visibleReceipt: String?
+    @State private var followKeyboard = false
+    @State private var restoringPage = false
+    @State private var retainedAnchor: String?
+    @State private var anchorProbe = TranscriptAnchorProbe()
     @State private var initialConversationScrollTask: Task<Void, Never>?
     @State private var scrollToBottomTask: Task<Void, Never>?
     @State private var messageInputHeight: CGFloat = 0
@@ -103,6 +108,7 @@ struct ChatView: View {
     let services: ServiceBundle
     private let initialConversation: Chat?
     private let sourceMessageID: String?
+    private let sourceAnchor: MessagePageAnchor?
     let draftAssistant: Assistant?
     let draftInstructions: String?
     let opensCameraOnAppear: Bool
@@ -112,6 +118,7 @@ struct ChatView: View {
         services: ServiceBundle,
         initialConversation: Chat? = nil,
         sourceMessageID: String? = nil,
+        sourceAnchor: MessagePageAnchor? = nil,
         draftAssistant: Assistant? = nil,
         draftInstructions: String? = nil,
         opensCameraOnAppear: Bool = false
@@ -124,6 +131,7 @@ struct ChatView: View {
         self.services = services
         self.initialConversation = initialConversation
         self.sourceMessageID = sourceMessageID
+        self.sourceAnchor = sourceAnchor
         self.draftAssistant = draftAssistant
         self.draftInstructions = draftInstructions
         self.opensCameraOnAppear = opensCameraOnAppear
@@ -366,6 +374,7 @@ struct ChatView: View {
                 conversationInspectionEnabled = enabled && reporter.conversationInspectionEnabled
             }
             .onReceive(NotificationCenter.default.publisher(for: .gaiaSessionEnding)) { _ in
+                viewModel.clearTranscript()
                 inspection = nil
                 inspectionScope = nil
                 conversationInspectionEnabled = false
@@ -377,20 +386,33 @@ struct ChatView: View {
             }
     }
 
+    private var workerDiscoveryScope: SubagentDiscoveryScope {
+        SubagentDiscoveryScope(conversationId: viewModel.currentChatId, activeRunId: viewModel.activeRunId,
+                               includeTeamParent: viewModel.delegationPolicyReady && viewModel.resolvedDelegation?.usesTeam == true)
+    }
+
     private var lifecycleContent: some View {
         inspectedChat
+            .onChange(of: appSession.conversations.contains { $0.id == viewModel.currentChatId }) { wasPresent, isPresent in
+                if wasPresent && !isPresent && appSession.areConversationSummariesHydrated {
+                    viewModel.clearTranscript()
+                }
+            }
+            .onChange(of: shouldReportVisibleMessage) { _, eligible in
+                if eligible { markConversationReadIfNeeded() }
+            }
+            .onChange(of: visibleReceipt) { _, _ in markConversationReadIfNeeded() }
             .onChange(of: viewModel.settledRunStatuses) { _, _ in
                 updateRunStatusObservation()
             }
             .onDisappear(perform: handleChatDisappear)
-            .task(id: SubagentDiscoveryScope(conversationId: viewModel.currentChatId, activeRunId: viewModel.activeRunId)) {
+            .task(id: workerDiscoveryScope) {
                 if activityConversationId != viewModel.currentChatId {
                     subagentActivity.reset()
                     activityConversationId = viewModel.currentChatId
                     selectedSubagentParent = nil
                 }
-                await subagentActivity.observe(scope: SubagentDiscoveryScope(
-                    conversationId: viewModel.currentChatId, activeRunId: viewModel.activeRunId))
+                await subagentActivity.observe(scope: workerDiscoveryScope)
             }
     }
 
@@ -402,6 +424,11 @@ struct ChatView: View {
             }
             .onChange(of: currentConversationReadState) { _, _ in
                 markConversationReadIfNeeded()
+            }
+            .onChange(of: scrollState.isNearBottom) { _, near in
+                if near && scrollState.hasPerformedInitialConversationScroll {
+                    handleConversationLatestSequenceChange(currentConversationLatestSequence)
+                }
             }
             .onChange(of: currentConversationLatestSequence) { _, latestSequence in
                 handleConversationLatestSequenceChange(latestSequence)
@@ -445,10 +472,18 @@ struct ChatView: View {
                 ScrollViewReader { proxy in
                     messageScrollView(proxy: proxy)
                         .safeAreaInset(edge: .bottom, spacing: 0) {
-                            messageInputInset
+                            messageInputInset(proxy: proxy)
                         }
                         .overlay(alignment: .bottom) {
                             scrollToBottomButtonOverlay(proxy: proxy)
+                        }
+                        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                            followKeyboard = scrollState.isNearBottom && !viewModel.browsingHistory
+                        }
+                        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                            guard followKeyboard, !viewModel.browsingHistory, !restoringPage, canMeasureChat else { return }
+                            followKeyboard = false
+                            scrollToBottom(proxy: proxy, animated: false)
                         }
                         .onPreferenceChange(MessageInputHeightPreferenceKey.self) { height in
                             guard height > 0,
@@ -464,7 +499,7 @@ struct ChatView: View {
 
                             if !scrollState.hasPerformedInitialConversationScroll {
                                 scheduleInitialConversationScrollToBottom(proxy: proxy)
-                            } else if scrollState.shouldAutoFollowStreaming || scrollState.isNearBottom {
+                            } else if !viewModel.browsingHistory && (scrollState.shouldAutoFollowStreaming || scrollState.isNearBottom) {
                                 scrollToBottom(proxy: proxy, animated: false)
                             }
                         }
@@ -506,12 +541,12 @@ struct ChatView: View {
                                         selection: $viewModel.draftWorkUpdates)
                     Section {
                         if viewModel.draftAssistant == nil {
-                            Toggle("Allow subagents", isOn: $viewModel.draftDelegationEnabled)
+                            AgentTeamSettings(services: services, value: $viewModel.draftDelegation)
                         } else {
-                            Text("New assistant chats start with their assistant’s saved subagent setting.")
+                            Text("New assistant chats use the assistant’s saved delegation setting.")
                         }
                     } header: {
-                        Text("Subagents")
+                        Text("Delegation")
                     } footer: {
                         Text("Let GAIA delegate parts of a task to workers you can inspect and manage.")
                     }
@@ -591,7 +626,8 @@ struct ChatView: View {
                     Button {
                         selectedSubagentParent = SubagentInspectionSelection(conversationId: conversationId)
                     } label: {
-                        Label("Subagents", systemImage: "person.2")
+                        Label(subagentActivity.activities.contains(where: { $0.teamMode })
+                              ? "Teams and subagents" : "Subagents", systemImage: "person.2")
                     }
                     .accessibilityIdentifier("subagents.open.conversation")
                     if conversationInspectionEnabled {
@@ -615,9 +651,8 @@ struct ChatView: View {
     }
 
     private var chatNavigationTitle: String {
-        if let title = currentConversation?.title.trimmingCharacters(in: .whitespacesAndNewlines),
-           !title.isEmpty {
-            return title
+        if let currentConversation, !currentConversation.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return appSession.displayTitle(for: currentConversation).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return viewModel.activeAssistant?.name ?? (viewModel.currentChatId == nil ? "New chat" : "Conversation")
     }
@@ -679,7 +714,7 @@ struct ChatView: View {
         viewModel.setShowReasoningText(settingsManager.showReasoningText)
         viewModel.setShowToolInvocations(settingsManager.showToolInvocations)
         viewModel.setDraftAssistant(draftAssistant)
-        viewModel.loadIfNeeded()
+        viewModel.loadIfNeeded(summary: currentConversation, around: sourceMessageID, sourceAnchor: sourceAnchor)
         viewModel.refreshPendingRunStateIfNeeded()
         if let currentConversation {
             viewModel.observeConversationModel(.init(currentConversation))
@@ -692,12 +727,6 @@ struct ChatView: View {
             await viewModel.loadAssistantCatalogIfNeeded()
             await viewModel.syncAssistantContext(conversationAssistantId: currentConversationAssistantId)
             await viewModel.refreshDelegationPolicy()
-        }
-
-        if let chatId = viewModel.currentChatId {
-            Task {
-                await appSession.markNotificationsReadForConversation(chatId)
-            }
         }
 
         if opensCameraOnAppear && !didHandleCameraLaunch {
@@ -718,12 +747,6 @@ struct ChatView: View {
 
         Task {
             await viewModel.syncAssistantContext(conversationAssistantId: currentConversationAssistantId)
-        }
-
-        if let conversationId {
-            Task {
-                await appSession.markNotificationsReadForConversation(conversationId)
-            }
         }
     }
 
@@ -769,10 +792,10 @@ struct ChatView: View {
 
     private func handleConversationLatestSequenceChange(_ latestSequence: Int?) {
         guard let latestSequence,
-              let loadedSequence = viewModel.latestLoadedPersistedSequence,
+              !viewModel.browsingHistory, scrollState.isNearBottom,
               !(isShowingInlineVoiceCall || inlineVoiceCallManager.isConnected || inlineVoiceCallManager.isSessionCreated || isPreparingInlineVoiceCall),
               !viewModel.hasLivePendingAssistantMessage,
-              latestSequence > loadedSequence else {
+              latestSequence > (viewModel.latestLoadedPersistedSequence ?? 0) else {
             return
         }
 
@@ -912,6 +935,7 @@ struct ChatView: View {
             }?.id
         }
         let visibleIds = Set(messages.dropFirst(startIndex).map(\.id))
+        let lastPersisted = messages.last { $0.backendMessageId != nil && $0.sequence != nil && !$0.isPending }
         let answers = answerHistory.index(messages.dropFirst(startIndex))
         let anchors = RunStatusAnchors(messages: viewModel.messages, runs: conversationRuns.runs) { message in
             visibleIds.contains(message.id) && ChatContentVisibility.isVisible(message,
@@ -921,23 +945,14 @@ struct ChatView: View {
         // Eager layout avoids a LazyVStack remeasurement loop as saved images resolve.
         // Reveal older history in batches so opening a long chat does not render every row.
         return VStack(spacing: 10) {
-            if startIndex > 0 {
+            if startIndex > 0 || viewModel.transcript.olderCursor != nil {
                 Button("Show earlier messages") {
-                    let anchor = messages[startIndex].id
-                    scrollToBottomTask?.cancel()
-                    applyScrollToBottomButtonVisibility(
-                        scrollState.cancelProgrammaticScrollToBottom(keepButtonVisible: true)
-                    )
-                    historyWindow.revealEarlier(in: messages.map(\.id))
-                    Task { @MainActor in
-                        await Task.yield()
-                        proxy.scrollTo(anchor, anchor: .top)
-                    }
+                    revealPage(older: true, local: startIndex > 0, proxy: proxy)
                 }
                 .buttonStyle(.bordered)
+                .disabled(viewModel.loadingPage || restoringPage)
                 .padding(.vertical, 8)
             }
-
             ForEach(Array(messages.enumerated().dropFirst(startIndex)), id: \.element.id) { index, message in
                 VStack(alignment: .leading, spacing: 4) {
                     if let work, workRowID == message.id { companionRow(work) }
@@ -945,13 +960,21 @@ struct ChatView: View {
                         runRow(run)
                             .padding(.horizontal, 10)
                     }
-                    if message.id == sourceMessageID {
+                    if message.id == sourceMessageID && viewModel.browsingHistory {
                         Label("Source message", systemImage: "link").font(.subheadline.bold())
                             .foregroundStyle(.tint)
                             .accessibilityIdentifier("identity.source." + message.id)
                     }
                     chatRowView(for: message, run: anchors.rows[message.id], answers: answers[message.id], proxy: proxy)
                         .environment(\.companionShowsProgress, workRowID == message.id)
+                    if let conversationID = viewModel.currentChatId, !message.isUser,
+                       currentConversation?.fresh != true, viewModel.draftFresh != true,
+                       let references = message.conversationSources, !references.isEmpty,
+                       let answerID = message.backendMessageId {
+                        ConversationReferences(references: references, conversationID: conversationID,
+                                               answerID: answerID, services: services)
+                            .padding(.horizontal, 10)
+                    }
                     if message.isUser, settingsManager.showRunStatusAndDuration, inspectionScope != nil {
                         let trigger = message.backendMessageId ?? message.id
                         ForEach(anchors.withoutReply[trigger] ?? []) { run in
@@ -960,10 +983,28 @@ struct ChatView: View {
                     }
                 }
                     .frame(maxWidth: .infinity)
+                    .background {
+                        if index == startIndex || index == messages.count - 1 || message.id == retainedAnchor {
+                            TranscriptAnchorRow(id: message.id, probe: anchorProbe)
+                        }
+                        if message.id == lastPersisted?.id, let sequence = message.sequence {
+                            let receipt = message.id + ":" + String(sequence)
+                            Color.clear.onScrollVisibilityChange(threshold: 0.01) { visible in
+                                if visible { visibleReceipt = receipt }
+                                else if visibleReceipt == receipt { visibleReceipt = nil }
+                            }.id(receipt)
+                        }
+                    }
                     // Keep row heights intrinsic when approval cards and Dynamic Type reflow.
                     .fixedSize(horizontal: false, vertical: true)
                     // Separate the reply from the user bubble without changing spacing inside a reply.
                     .padding(.top, index > startIndex && messages[index - 1].isUser && !message.isUser ? 14 : 0)
+            }
+            if viewModel.transcript.newerCursor != nil {
+                Button("Show newer messages") { revealPage(older: false, local: false, proxy: proxy) }
+                    .buttonStyle(.bordered)
+                    .disabled(viewModel.loadingPage || restoringPage)
+                    .padding(.vertical, 8)
             }
             ForEach(subagentActivity.activities.filter { $0.parent.resultMessageId == nil || !messages.map(\.id).contains($0.parent.resultMessageId!) }) { activity in
                 SubagentActivityLink(activity: subagentActivity, parentRunId: activity.id,
@@ -1012,8 +1053,13 @@ struct ChatView: View {
         .padding(.bottom, messageListBottomPadding)
     }
 
-    private var messageInputInset: some View {
+    private func messageInputInset(proxy: ScrollViewProxy) -> some View {
         VStack(spacing: 8) {
+            // Reserve space for the history action so it cannot cover a line
+            // of text or a tool approval while reading an earlier exchange.
+            if showsHistoryAction {
+                historyAction(proxy: proxy)
+            }
             if let error = viewModel.delegationPolicyError {
                 Text(error).font(.footnote).foregroundStyle(.red)
                 Button("Refresh setting") { Task { await viewModel.refreshDelegationPolicy() } }
@@ -1058,7 +1104,7 @@ struct ChatView: View {
                     viewModel.recoveryRunId == nil && !isShowingInlineVoiceCall {
                     emptyChatGuidance
                 }
-                if let sourceMessageID, isInitialConversationContentReady,
+                if let sourceMessageID, viewModel.browsingHistory, isInitialConversationContentReady,
                    !displayMessages.contains(where: { $0.id == sourceMessageID }) {
                     Label("This source message is no longer available in the conversation.", systemImage: "info.circle")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -1119,6 +1165,7 @@ struct ChatView: View {
                 return
             }
 
+            if restoringPage || viewModel.browsingHistory { return }
             if scrollState.shouldAutoFollowStreaming || scrollState.isNearBottom {
                 scrollToBottom(proxy: proxy, animated: false)
             } else {
@@ -1184,6 +1231,7 @@ struct ChatView: View {
 
     @available(iOS 18.0, *)
     private func handleScrollPhaseChange(_ newPhase: ScrollPhase) {
+        if newPhase == .tracking || newPhase == .interacting { followKeyboard = false }
         let controllerStateChange = scrollState.handleScrollPhaseChange(
             newPhase,
             hideScrollToBottomButtonDistance: hideScrollToBottomButtonDistance
@@ -1191,9 +1239,72 @@ struct ChatView: View {
         deferScrollControllerStateChange(controllerStateChange)
     }
 
+    private func revealPage(older: Bool, local: Bool, proxy: ScrollViewProxy) {
+        let ids = displayMessages.map(\.id)
+        let anchor = older ? ids.dropFirst(historyWindow.startIndex(in: ids)).first : ids.last
+        scrollToBottomTask?.cancel()
+        applyScrollToBottomButtonVisibility(scrollState.cancelProgrammaticScrollToBottom(keepButtonVisible: true))
+        restoringPage = true
+        Task { @MainActor in
+            defer { restoringPage = false }
+            if !local {
+                guard await viewModel.loadAdjacentPage(older: older) else { return }
+            }
+            guard isChatVisible else { return }
+            let updated = displayMessages.map(\.id)
+            retainedAnchor = anchor
+            let positioned = anchor.map { anchorProbe.preserve($0) } ?? false
+            if local {
+                historyWindow.revealEarlier(in: updated)
+            } else if let first = updated.first {
+                _ = historyWindow.reveal(first, in: updated)
+            }
+            await Task.yield()
+            if let anchor, updated.contains(anchor), !positioned {
+                proxy.scrollTo(anchor, anchor: older ? .top : .bottom)
+            }
+        }
+    }
+
+    private var hasNewerMessages: Bool {
+        (currentConversationLatestSequence ?? 0) > (viewModel.latestLoadedPersistedSequence ?? 0)
+    }
+
+    private var showsHistoryAction: Bool {
+        viewModel.browsingHistory || (!scrollState.isNearBottom && hasNewerMessages)
+    }
+
+    private func historyAction(proxy: ScrollViewProxy) -> some View {
+        Button {
+            Task { @MainActor in
+                guard await viewModel.jumpToLatest(), isChatVisible else { return }
+                historyWindow = ChatHistoryWindow()
+                await Task.yield()
+                scrollToBottom(proxy: proxy, animated: !accessibilityReduceMotion)
+            }
+        } label: {
+            Label {
+                if viewModel.browsingHistory && liveComposerInput == nil &&
+                    (!viewModel.composerText.isEmpty || viewModel.attachmentCount > 0) {
+                    Text("Jump to latest to reply")
+                } else if hasNewerMessages && currentConversation?.hasUnread == true {
+                    Text("New messages")
+                } else {
+                    Text("Jump to latest")
+                }
+            } icon: { Image(systemName: "arrow.down") }
+            .font(.subheadline.weight(.medium))
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(viewModel.loadingPage)
+        .accessibilityHint("Jump to the latest messages")
+        .accessibilityIdentifier("chat.history.latest")
+        .frame(minHeight: 44)
+    }
+
     @ViewBuilder
     private func scrollToBottomButtonOverlay(proxy: ScrollViewProxy) -> some View {
-        if #available(iOS 18.0, *),
+        if #available(iOS 18.0, *), !showsHistoryAction,
            scrollState.hasPerformedInitialConversationScroll,
            !scrollState.isInitialConversationPositioning,
            scrollState.shouldShowScrollToBottomButton,
@@ -1279,7 +1390,7 @@ struct ChatView: View {
 
     private func subagentActivityView(for message: ChatMessage) -> AnyView? {
         let activities = subagentActivity.activities.filter {
-            $0.parent.resultMessageId == message.id && !$0.workers.isEmpty
+            $0.parent.resultMessageId == message.id && ($0.team != nil || !$0.workers.isEmpty)
         }
         guard !activities.isEmpty else { return nil }
         return AnyView(VStack(alignment: .leading, spacing: 8) {
@@ -1658,6 +1769,9 @@ struct ChatView: View {
                 inlineVoiceCallError = nil
                 viewModel.removeRealtimeMessageItem(metadata: metadata)
             },
+            onSavedConversationSources: { messageId, sources in
+                viewModel.handleSavedConversationSources(messageId: messageId, sources: sources)
+            },
             onSavedMessageSources: { messageId, sources in
                 viewModel.handleSavedMessageSources(messageId: messageId, webSources: sources)
             }
@@ -1734,28 +1848,28 @@ struct ChatView: View {
         )
     }
 
-    private func markConversationReadIfNeeded() {
-        guard let chatId = viewModel.currentChatId,
-              let readThroughSequence = resolvedReadThroughSequence(),
-              let conversation = currentConversation,
-              conversation.hasUnread == true else {
-            return
-        }
-
-        Task {
-            await appSession.markConversationRead(chatId, readThroughSequence: readThroughSequence)
-        }
+    private var shouldReportVisibleMessage: Bool {
+        canMeasureChat && !isShowingInlineVoiceCall && !restoringPage && !viewModel.browsingHistory &&
+            viewModel.atLatest && scrollState.hasPerformedInitialConversationScroll &&
+            !scrollState.isInitialConversationPositioning && scrollState.isNearBottom &&
+            !viewModel.loadingPage && appSession.activeConversationId == viewModel.currentChatId
     }
 
-    private func resolvedReadThroughSequence() -> Int? {
-        let latestConversationSequence = currentConversationLatestSequence
-        let latestLoadedSequence = viewModel.latestLoadedPersistedSequence
-
-        if let latestLoadedSequence, let latestConversationSequence {
-            return max(latestLoadedSequence, latestConversationSequence)
+    private func markConversationReadIfNeeded() {
+        guard shouldReportVisibleMessage, let chatId = viewModel.currentChatId,
+              let last = displayMessages.last(where: { $0.backendMessageId != nil && $0.sequence != nil && !$0.isPending }),
+              let sequence = last.sequence, visibleReceipt == last.id + ":" + String(sequence),
+              let conversation = currentConversation else { return }
+        Task { @MainActor in
+            guard shouldReportVisibleMessage, chatId == viewModel.currentChatId,
+                  visibleReceipt == last.id + ":" + String(sequence) else { return }
+            if conversation.hasUnread == true {
+                await appSession.markConversationRead(chatId, readThroughSequence: sequence)
+            }
+            guard shouldReportVisibleMessage, chatId == viewModel.currentChatId,
+                  (currentConversationLatestSequence ?? 0) <= sequence else { return }
+            await appSession.markNotificationsReadForConversation(chatId)
         }
-
-        return latestLoadedSequence ?? latestConversationSequence
     }
 
     private func dismissKeyboard() {

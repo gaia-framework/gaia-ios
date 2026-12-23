@@ -1,5 +1,7 @@
 # GAIA for iOS
 
+[![CI](https://github.com/gaia-framework/gaia-ios/actions/workflows/objective-c-xcode.yml/badge.svg?branch=main)](https://github.com/gaia-framework/gaia-ios/actions/workflows/objective-c-xcode.yml) [![SonarQube Cloud Quality Gate](https://sonarcloud.io/api/project_badges/measure?project=gaia-framework_gaia-ios&metric=alert_status)](https://sonarcloud.io/dashboard?id=gaia-framework_gaia-ios)
+
 GAIA is a SwiftUI client for your own GAIA server. Use it on iPhone, iPad, or an Apple silicon Mac running the iPad app. You can chat with an assistant, review tool approvals, make voice calls, organize conversations into projects, and use tasks and remote Computers. The features and providers available to you depend on the server you connect to.
 
 This repository contains the Apple app and **GaiaSDK**, the Swift package the app uses to talk to GAIA. To sign in, you need a running GAIA Framework deployment with a website, an API, and an account on that deployment. You can build the app and run the default tests before you have a server.
@@ -8,11 +10,26 @@ Open **Settings → AI Companion** to preview GAIA's optional character and choo
 
 When your server offers music generation, open **Media Library → Create music**. The app discovers music models through the authenticated `GET /api/v1/music/models` endpoint. You can start with a prompt, upload an instrumental, or edit a saved song. See [Creating music](docs/swift-sdk.md#creating-music) for the chat and Swift SDK workflows.
 
+## Agent Teams
+
+On a server with Agent Teams enabled, open **Chat settings → Delegation → Agent Teams**. Let the lead choose specialists or use **Create team** to save roles with individual Assistants. Choose **Save and use** to select the new team. Assistant settings and compatible Live calls offer the same choice. The lead can answer simple requests directly.
+
+Open **Agent Team** in a reply or **View plans and workers** in chat settings.
+
+- In **Plan**, choose **Add task** or **Task actions → Edit task and dependencies**. Select every prerequisite that must be accepted first. A new role starts a fresh worker. An existing role can reuse its worker.
+- In **Agents**, choose a worker to see its conversation and assignments. Open a specific attempt from Plan to inspect that run, review tool approvals or stop current work.
+- Choose **Review result** to accept work, request changes, block or abandon it. You can attach findings and media to an accepted result. When assigning a dependent task, choose the specific findings to share.
+- In **Activity**, check decisions and peer message retrieval. When the server supports messaging, enable **Allow peer messages** on each of two tasks before assigning them. The workers can send notes while both tasks are active. A note never grants approval.
+
+See [Agent Teams in the Swift SDK](docs/swift-sdk.md#agent-teams) for the client contract.
+
 ## Inspect a conversation or a run
 
 On a compatible server, open **Conversation options → Inspect conversation** in a saved chat. The summary covers the current page of turns, including child runs. Select a turn to see its timeline, approval wait, model and tool activity, versions, token usage and costs. Use **Older** and **Newer** to change pages.
 
 You can also tap the chart next to a run status or choose **More → Inspect run** on an assistant reply. From there, open child runs, rate a finished response when enabled, or export a sanitized evaluation sample. See [Run inspection and client measurements](docs/swift-sdk.md#run-inspection-and-client-measurements) for availability and privacy details.
+
+For a team run, open **Agent teams → Team turns** in **Inspect conversation** and select a turn. In **Inspect run**, expand **Worker timeline** to compare overlapping attempts or open **Team tasks** to review prerequisites, waits and decisions. Select **Inspect attempt** to see the exact worker run. **Usage by worker** separates revision costs. **Peer messages** shows when a worker retrieved a note. It cannot tell you whether the worker used it.
 
 ## Interactive answers
 

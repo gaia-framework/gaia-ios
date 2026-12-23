@@ -57,6 +57,20 @@ final class APIClient: GaiaClient, @unchecked Sendable {
                    }, bearerToken: { KeychainHelper.bearerToken(for: $0) })
     }
 
+    #if DEBUG && targetEnvironment(simulator)
+    /// Isolated simulator transport. Never load credentials, follow redirects or use the configured server.
+    init(continuityFixturePort port: UInt16) {
+        let base = "http://127.0.0.1:\(port)"
+        session = GaiaNetworkSession.isolated
+        configuration = .init(baseURL: base, apiVersion: "api/v1", apiKey: "")
+        encoder = JSONEncoder()
+        decoder = JSONDecoder()
+        super.init(endpoint: URL(string: base + "/api/v1")!, session: session,
+                   allowsRequest: { $0.scheme == "http" && $0.host == "127.0.0.1" && $0.port == Int(port) },
+                   bearerToken: { _ in "simulator-fixture" })
+    }
+    #endif
+
     var baseURL: String {
         configuration.baseURL
     }

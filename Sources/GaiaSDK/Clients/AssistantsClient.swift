@@ -28,9 +28,13 @@ open class AssistantsClient: @unchecked Sendable {
     }
 
     public func updateDelegation(id: String, enabled: Bool) async throws -> Assistant {
+        try await updateDelegation(id: id, value: DelegationSettings(enabled: enabled))
+    }
+
+    public func updateDelegation(id: String, value: DelegationSettings) async throws -> Assistant {
         try await apiClient.requestJSON(
             "/assistants/\(id)", method: .PATCH,
-            payload: ["delegation": DelegationSettings(enabled: enabled)])
+            payload: ["delegation": value])
     }
 
     public func updateInstructions(id: String, instructions: String) async throws -> Assistant {

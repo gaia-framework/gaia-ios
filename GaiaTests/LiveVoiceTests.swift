@@ -353,6 +353,21 @@ final class LiveVoiceTests: XCTestCase {
         }
     }
 
+    func testLiveTeamUsesAssistantPresetAndExplicitOffWins() async throws {
+        let fixture = VoiceConversationFixture()
+        let team = DelegationSettings(enabled: true, mode: "team", teamId: "research")
+        let configuration = try standaloneConfiguration(delegation: team)
+        let saved = try await configuration.resolveConversation(using: fixture)
+        XCTAssertEqual(saved.delegation, team)
+        let inherited = Chat(id: "chat", title: "Chat", model: "model", assistantId: "assistant")
+        let expected = await configuration.effectiveDelegation(for: inherited, assistants: fixture)
+        XCTAssertEqual(expected, team)
+        let off = Chat(id: "chat", title: "Chat", model: "model", assistantId: "assistant",
+                       delegation: DelegationSettings(enabled: false))
+        let explicit = await configuration.effectiveDelegation(for: off, assistants: fixture)
+        XCTAssertEqual(explicit?.enabled, false)
+    }
+
     func testInlineCallKeepsExistingConversationDelegationEvenWithDifferentSetupChoice() async throws {
         let service = VoiceConversationFixture()
         service.existing = Chat(id: "existing", title: "Existing", model: "chat-model",
@@ -847,6 +862,14 @@ final class LiveVoiceTests: XCTestCase {
                 let command = try JSONDecoder().decode([String: JSONValue].self, from: bytes)
                 let capabilities = command["payload"]?.objectValue?["clientCapabilities"]?.objectValue
                 XCTAssertEqual(capabilities?["subagents"], enabled ? .bool(true) : nil)
+                XCTAssertNil(capabilities?["agentTeams"])
+                let negotiated = LiveVoiceProtocol(conversationId: "conversation", recoverSessionId: recovery,
+                    supportsSubagents: enabled, supportsAgentTeams: true)
+                let encoded = try negotiated.configure(model: model, conversationId: "conversation", voice: "marin",
+                                                       recoverSessionId: recovery)
+                let envelope = try JSONDecoder().decode([String: JSONValue].self, from: encoded)
+                let teams = envelope["payload"]?.objectValue?["clientCapabilities"]?.objectValue?["agentTeams"]
+                XCTAssertEqual(teams, enabled ? .bool(true) : nil)
                 XCTAssertEqual(capabilities?["transports"], .array([.string("webrtc"), .string("websocket")]))
             }
         }
@@ -1089,7 +1112,13 @@ final class LiveVoiceTests: XCTestCase {
     }
 }
 
-final class VoiceConversationFixture: VoiceConversationServing {
+final class VoiceConversationFixture: VoiceConversationServing, AssistantPolicyServing {
+    func getAssistant(id: String) async throws -> Assistant {
+        Assistant(id: id, name: "Research", description: "", model: "model", instructions: "", instructionsId: nil,
+                  createdAt: "", externalId: nil, createdBy: "owner", tools: nil,
+                  delegation: DelegationSettings(enabled: true, mode: "team", teamId: "research"))
+    }
+
     var existing = Chat(id: "existing", title: "Existing", model: "model")
     var fetched: [String] = []
     var created: [Chat] = []

@@ -43,7 +43,7 @@ a new worker and keep saved Assistant role keys stable on edits.
 A decision can share up to four findings with four media references each.
 Choose up to eight findings from accepted prerequisites when assigning work.
 The input revision must match the accepted source task. Peer messages are
-worker actions. The app displays their delivery history in **Activity**.
+worker actions. In **Activity**, retrieval means the recipient fetched the note from its inbox. Its response to the note is unknown.
 
 ## Pinning chats and reading earlier messages
 
@@ -372,6 +372,17 @@ if settings.inspectionEnabled {
 ```
 
 The snapshot distinguishes missing counts from zero, direct usage from whole-task totals and estimated from reported costs. Approval wait counts overlapping recorded intervals once. It is omitted if timestamps are incomplete or the timeline is limited. Parallel operation times can overlap. Subagents open their own snapshots. Use **Context and identifiers** to copy the run ID and available trace information for troubleshooting. Treat copied identifiers and log queries as private.
+
+For servers that include team inspection, each turn can have a **Team turns** entry with its status, accepted tasks and attempt count. Select the entry to open the lead run. Older servers omit the optional `team` fields on both responses. Reading the plan, worker history and peer message bodies is unnecessary for inspection.
+
+- In **Worker timeline**, bars show the elapsed interval from admission to completion. Peak concurrency includes queue time and human waits. Missing timestamps leave the interval undrawn.
+- Expand a task to see prerequisites, attempts and **Review history**. The optional `reviews` array preserves task decisions before assignment and multiple decisions for the same attempt. The app shows them in chronological order with the actor and timestamp. If the history is absent, inspect the decision on each attempt. Each attempt links to the exact retained child run. Approval time covers completed waits. A pending approval is shown separately.
+- **Usage by worker** groups direct usage by the plan’s worker number. Attempts without worker numbers are grouped by task key. The current role may have changed since assignment. Requested revisions are a subset. Use `run.tree?.usage` for the lead and all descendants once. Never add the lead, worker or revision rows to that total. Reported and estimated costs are in micro-units. A dash means unknown. Partial history, missing token reports and unpriced reservations limit comparisons.
+- **Budget and allowances** shows consumption against configured reservation limits. **Peer messages** shows queue and retrieval times and the delay between them. Team inspection excludes peer message bodies. Evaluation exports retain aggregate team evidence only.
+
+To replay the synthetic Framework team inspector integration case on an iOS simulator, place its four JSON responses in a private directory as `live-conversation.json`, `live-run.json`, `live-child.json` and `live-sample.json`. Use the two-task fixture with the capacity worker and revised costs task. Keep real account data out of the fixture. Run `python3 scripts/continuity-fixture.py --team-inspection /path/to/fixtures` and set `GAIA_TEAM_INSPECTION_PORT` to the printed port in the test environment. Run `GaiaUITests/GaiaUITests/testInspectTeamAttempt` and inspect its screenshot attachments. The test uses loopback HTTP, a placeholder token and the normal inspector navigation.
+
+For the dependency case, use the same fixture layout with two accepted tasks A and B, role `rev` on B, B depending on A, unpriced reservations and B’s inspection as `live-child.json`. Set `GAIA_TEAM_DEPENDENCY_PORT` and run `GaiaUITests/GaiaUITests/testInspectTeamDependency`. Both cases expect a Gemini Flash child. Stop the fixture when finished.
 
 When a terminal run has `feedbackEnabled`, call `submitRunFeedback(_:feedback:)` only after the user chooses a rating. Negative feedback supports predefined reasons. The app only updates the displayed rating after acknowledgment. **Export evaluation sample** calls `getEvaluationSample(_:)` and encodes the typed result as JSON. The server replaces custom tool names with aliases and excludes prompts, message content, tool arguments, tool results and identifiers. Review files before sharing them.
 

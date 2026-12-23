@@ -179,6 +179,28 @@ struct ConversationInspector: View {
             }
         }
 
+        let teams = snapshot.turns.filter { $0.team != nil }
+        if !teams.isEmpty {
+            Section("Agent teams") {
+                DisclosureGroup("Team turns · \(teams.count)") {
+                    ForEach(teams) { turn in
+                        if let team = turn.team {
+                            NavigationLink(value: InspectionTurnDestination(runId: turn.runId)) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    if let start = RunStatusPresentation.timestamp(turn.createdAt) {
+                                        Text(start.formatted(date: .abbreviated, time: .standard))
+                                    }
+                                    TeamTurnLabel(team: team)
+                                }
+                            }
+                            .accessibilityHint("Inspect team tasks and workers")
+                            .disabled(pending != nil)
+                        }
+                    }
+                }
+            }
+        }
+
         if !snapshot.models.isEmpty {
             Section {
                 DisclosureGroup("Usage by model") {
@@ -209,7 +231,7 @@ struct ConversationInspector: View {
         } else {
             Section("Turns · Newest first") {
                 ForEach(snapshot.turns) { turn in
-                    NavigationLink(value: turn.runId) {
+                    NavigationLink(value: InspectionTurnDestination(runId: turn.runId)) {
                         InspectionTurnRow(turn: turn)
                     }
                     .accessibilityHint("Inspect run")
@@ -227,6 +249,7 @@ private struct InspectionTurnRow: View {
         VStack(alignment: .leading, spacing: 5) {
             Text(turn.model ?? "Model unavailable").font(.headline)
             RunBadge(status: turn.status)
+            if let team = turn.team { TeamTurnLabel(team: team) }
             if let created = RunStatusPresentation.timestamp(turn.createdAt) {
                 let elapsed = InspectionTime.between(turn.createdAt, turn.completedAt)
                 Text([created.formatted(date: .abbreviated, time: .standard), elapsed.map(InspectionTime.format)]
@@ -248,6 +271,19 @@ private struct InspectionTurnRow: View {
         .font(.subheadline)
         .padding(.vertical, 5)
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct TeamTurnLabel: View {
+    let team: TeamTurnSummary
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Label("Agent team · \(inspectionLabel(team.status))", systemImage: "person.3.fill")
+                .font(.subheadline.weight(.medium))
+            Text("\(team.accepted) of \(team.tasks) accepted · \(teamAttemptCount(team.attempts))")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
     }
 }
 

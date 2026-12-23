@@ -80,7 +80,7 @@ final class SubagentContractTests: ConfiguredServerTestCase {
         let snapshot = try XCTUnwrap(plan.board)
         XCTAssertEqual(snapshot.tasks.last?.dependsOn, ["A"])
         XCTAssertEqual(plan.events.map(\.sequence), [1, 2])
-        XCTAssertEqual(snapshot.notes.map(snapshot.deliveryStatus), ["Pending", "Delivered"])
+        XCTAssertEqual(snapshot.notes.map(snapshot.deliveryStatus), ["Pending", "Retrieved"])
         XCTAssertNil(snapshot.attempt(for: plan.events[0]))
         XCTAssertEqual(snapshot.attempt(for: plan.events[1])?.childRunId, "child-run")
         var draft = TeamTaskDraft(board: snapshot)

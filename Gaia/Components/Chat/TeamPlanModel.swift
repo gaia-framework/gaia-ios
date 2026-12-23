@@ -226,13 +226,13 @@ extension AgentTeam {
     }
 
     func deliveryStatus(_ note: AgentTeamNote) -> String {
-        if note.deliveredAt != nil { return "Delivered" }
-        guard status == "active", let recipient = tasks.first(where: { $0.key == note.to }),
-              recipient.state == "assigned", let attempt = recipient.attempts.last,
-              note.recipientRunId == nil || note.recipientRunId == attempt.childRunId else {
-            return "Undelivered"
-        }
-        return "Pending"
+        if note.deliveredAt != nil { return "Retrieved" }
+        // A closed team cannot retrieve more notes, even if an attempt still looks active.
+        guard status == "active" || status == "sealed" else { return "Not retrieved" }
+        guard let id = note.recipientRunId,
+              let recipient = tasks.first(where: { $0.key == note.to }),
+              let attempt = recipient.attempts.first(where: { $0.childRunId == id }) else { return "Unknown" }
+        return ["completed", "failed", "cancelled"].contains(attempt.status) ? "Not retrieved" : "Pending"
     }
 }
 

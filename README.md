@@ -19,7 +19,7 @@ Open **Agent Team** in a reply or **View plans and workers** in chat settings.
 - In **Plan**, choose **Add task** or **Task actions → Edit task and dependencies**. Select every prerequisite that must be accepted first. A new role starts a fresh worker. An existing role can reuse its worker.
 - In **Agents**, choose a worker to see its conversation and assignments. Open a specific attempt from Plan to inspect that run, review tool approvals or stop current work.
 - Choose **Review result** to accept work, request changes, block or abandon it. You can attach findings and media to an accepted result. When assigning a dependent task, choose the specific findings to share.
-- In **Activity**, check decisions and peer message delivery. When the server supports messaging, enable **Allow peer messages** on each of two tasks before assigning them. The workers can send notes while both tasks are active. A note never grants approval.
+- In **Activity**, check decisions and peer message retrieval. When the server supports messaging, enable **Allow peer messages** on each of two tasks before assigning them. The workers can send notes while both tasks are active. A note never grants approval.
 
 See [Agent Teams in the Swift SDK](docs/swift-sdk.md#agent-teams) for the client contract.
 
@@ -28,6 +28,8 @@ See [Agent Teams in the Swift SDK](docs/swift-sdk.md#agent-teams) for the client
 On a compatible server, open **Conversation options → Inspect conversation** in a saved chat. The summary covers the current page of turns, including child runs. Select a turn to see its timeline, approval wait, model and tool activity, versions, token usage and costs. Use **Older** and **Newer** to change pages.
 
 You can also tap the chart next to a run status or choose **More → Inspect run** on an assistant reply. From there, open child runs, rate a finished response when enabled, or export a sanitized evaluation sample. See [Run inspection and client measurements](docs/swift-sdk.md#run-inspection-and-client-measurements) for availability and privacy details.
+
+For a team run, open **Agent teams → Team turns** in **Inspect conversation** and select a turn. In **Inspect run**, expand **Worker timeline** to compare overlapping attempts or open **Team tasks** to review prerequisites, waits and decisions. Select **Inspect attempt** to see the exact worker run. **Usage by worker** separates revision costs. **Peer messages** shows when a worker retrieved a note. It cannot tell you whether the worker used it.
 
 ## Interactive answers
 

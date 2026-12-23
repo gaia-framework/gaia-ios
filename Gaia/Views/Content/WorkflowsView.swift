@@ -1349,6 +1349,7 @@ private struct WorkflowStepEditor: View {
                         .init(id: $0.id, label: $0.name, detail: $0.id)
                     } }
                 ) { setOptional("assistantId", $0) }
+                WorkflowTeamPicker(node: $node, service: service, projectId: projectId)
                 agentTools
             case "device":
                 WorkflowDevicePicker(service: service, selection: node["deviceId"]?.stringValue ?? "", slots: resources,
@@ -1478,6 +1479,93 @@ private struct WorkflowStepEditor: View {
         var next = node
         next[name] = item.map { .string($0.id) }
         node = next
+    }
+}
+
+/// A team is bound to an exact revision. Updating the shared preset must never
+/// silently change the behavior of an already published workflow.
+private struct WorkflowTeamPicker: View {
+    @Binding var node: GraphObject
+    let service: WorkflowsService
+    let projectId: String?
+    @State private var teams: [AgentTeamPreset]?
+    @State private var expanded = false
+    @State private var failed = false
+    @State private var loading = false
+
+    private var selected: String? { node["teamId"]?.stringValue }
+    private var revision: Int? {
+        if case .number(let value) = node["teamRevision"] { return Int(exactly: value) }
+        return nil
+    }
+
+    var body: some View {
+        DisclosureGroup("Agent team · \(selectionLabel)", isExpanded: $expanded) {
+            if loading {
+                ProgressView("Loading teams…")
+            } else if let teams {
+                if teams.isEmpty {
+                    Text("No compatible teams available for this workflow.").foregroundStyle(.secondary)
+                }
+                ForEach(teams) { team in
+                    Button {
+                        update(team)
+                    } label: {
+                        let pinned = selected == team.id && revision == team.revision
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label("\(team.name) · v\(team.revision)", systemImage: pinned ? "checkmark.circle.fill" : "circle")
+                            let scope = team.projectId == nil ? "Global" : "This project"
+                            Text("\(scope) · \(TeamStrategyPicker.title(team.strategy ?? "lead"))")
+                                .font(.footnote).foregroundStyle(Color.secondary)
+                            if team.shareKnowledge == true && team.projectId != nil {
+                                Label("Reuses project knowledge", systemImage: "books.vertical")
+                                    .font(.footnote).foregroundStyle(Color.secondary)
+                            }
+                            if team.strategy == "supervised" {
+                                Text("Requires manual assignment and review.").font(.footnote).foregroundStyle(Color.secondary)
+                            }
+                        }
+                        .frame(minHeight: 44, alignment: .leading)
+                    }.buttonStyle(.borderless)
+                }
+                if let selected, !teams.contains(where: { $0.id == selected && $0.revision == revision }) {
+                    Label("The saved revision is unavailable. Select the current team or clear this selection before publishing.",
+                          systemImage: "exclamationmark.triangle")
+                }
+            } else if failed {
+                Button("Retry loading teams") { Task { await load() } }
+            }
+            if selected != nil { Button("Remove team", role: .destructive) { update(nil) } }
+            Text("The step runs with the selected revision. If the team changes, review it and publish an updated workflow.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        .task(id: expanded ? projectId ?? "" : nil) {
+            if expanded { await load() }
+        }
+    }
+
+    private var selectionLabel: String {
+        guard let selected else { return "Off" }
+        let name = teams?.first(where: { $0.id == selected })?.name ?? "Saved team"
+        return name + (revision.map { " · v\($0)" } ?? "")
+    }
+
+    private func update(_ team: AgentTeamPreset?) {
+        var next = node
+        next["teamId"] = team.map { .string($0.id) }
+        next["teamRevision"] = team.map { .number(Double($0.revision)) }
+        node = next
+    }
+
+    private func load() async {
+        teams = nil
+        loading = true
+        failed = false
+        defer { loading = false }
+        do {
+            let result = try await service.availableTeams(projectId: projectId)
+            if !Task.isCancelled { teams = result }
+        } catch { if !Task.isCancelled { failed = true } }
     }
 }
 

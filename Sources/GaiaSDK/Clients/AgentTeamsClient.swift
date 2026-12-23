@@ -10,18 +10,30 @@ public struct AgentTeamsClient: Sendable {
         try await api.requestJSON("/agent-teams")
     }
 
-    public func createPreset(name: String, roles: [AgentTeamRole], operationKey: String) async throws -> AgentTeamPreset {
+    /// Call on demand when a template owner is choosing a backup for a role.
+    public func availableFallbackModels() async throws -> [Model] {
+        var seen: Set<String> = []
+        return try await api.models.list().filter {
+            $0.supportsTools == true && AgentTeamRole.validFallbackID($0.id) && seen.insert($0.id).inserted
+        }
+    }
+
+    public func createPreset(
+        name: String, roles: [AgentTeamRole], template: AgentTeamTemplate? = nil, operationKey: String
+    ) async throws -> AgentTeamPreset {
         try await api.requestJSON(
-            "/agent-teams", method: .POST, payload: PresetBody(name: name, roles: roles, expectedRevision: nil),
+            "/agent-teams", method: .POST,
+            body: stableBody(PresetBody(name: name, roles: roles, template: template, expectedRevision: nil)),
             headers: headers(operationKey))
     }
 
     public func updatePreset(
-        id: String, name: String, roles: [AgentTeamRole], expectedRevision: Int, operationKey: String
+        id: String, name: String, roles: [AgentTeamRole], template: AgentTeamTemplate? = nil,
+        expectedRevision: Int, operationKey: String
     ) async throws -> AgentTeamPreset {
         try await api.requestJSON(
             "/agent-teams/\(GaiaOperation.segment(id))", method: .PUT,
-            payload: PresetBody(name: name, roles: roles, expectedRevision: expectedRevision),
+            body: stableBody(PresetBody(name: name, roles: roles, template: template, expectedRevision: expectedRevision)),
             headers: headers(operationKey))
     }
 
@@ -51,11 +63,11 @@ public struct AgentTeamsClient: Sendable {
     }
 
     public func plan(rootRunId: String, plan: AgentTeamPlan, operationKey: String) async throws -> AgentTeam {
-        try await api.requestJSON(path(rootRunId), method: .POST, payload: plan, headers: headers(operationKey))
+        try await api.requestJSON(path(rootRunId), method: .POST, body: stableBody(plan), headers: headers(operationKey))
     }
 
     public func edit(rootRunId: String, edit: AgentTeamEdit, operationKey: String) async throws -> AgentTeam {
-        try await api.requestJSON(path(rootRunId) + "/edits", method: .POST, payload: edit, headers: headers(operationKey))
+        try await api.requestJSON(path(rootRunId) + "/edits", method: .POST, body: stableBody(edit), headers: headers(operationKey))
     }
 
     public func assign(
@@ -70,6 +82,15 @@ public struct AgentTeamsClient: Sendable {
     ) async throws -> AgentTeam {
         try await api.requestJSON(
             taskPath(rootRunId, key) + "/decisions", method: .POST, payload: review, headers: headers(operationKey))
+    }
+
+    /// Replayed plans and templates include JSON Schema property dictionaries.
+    /// Keep their wire order stable across attempts, independent of hash iteration order.
+    private func stableBody(_ payload: some Encodable) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        do { return try encoder.encode(payload) }
+        catch { throw NetworkError.encodingFailed(error) }
     }
 
     private func headers(_ key: String) throws -> [String: String] {
@@ -90,11 +111,25 @@ public struct AgentTeamsClient: Sendable {
         let name: String
         let roles: [AgentTeamRole]
         let expectedRevision: Int?
+        let strategy: String?
+        let strictRoles: Bool?
+        let tasks: [AgentTeamTaskSpec]?
+        let objective: String?
+        let projectId: String?
+        let shareKnowledge: Bool?
 
-        init(name: String, roles: [AgentTeamRole], expectedRevision: Int?) {
+        init(name: String, roles: [AgentTeamRole], template: AgentTeamTemplate?, expectedRevision: Int?) {
             self.name = name
-            self.roles = roles.map { .init(key: $0.key, name: $0.name, assistantId: $0.assistantId) }
+            self.roles = roles.map {
+                .init(key: $0.key, name: $0.name, assistantId: $0.assistantId, fallbackModels: $0.fallbackModels)
+            }
             self.expectedRevision = expectedRevision
+            self.strategy = template?.strategy
+            self.strictRoles = template?.strictRoles
+            self.tasks = template?.tasks
+            self.objective = template?.objective
+            self.projectId = template?.projectId
+            self.shareKnowledge = template?.shareKnowledge
         }
     }
 }

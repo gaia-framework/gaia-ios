@@ -287,6 +287,8 @@
 		2D752B11B53D40A9B1E8F18C /* SubagentViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADB9E850DB7B4826A047B153 /* SubagentViews.swift */; };
 		2B1C7B8EB0F5495D88E07C5B /* TeamPlanModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C3D57645797482DAA25F48A /* TeamPlanModel.swift */; };
 		44CAD2821108483FB6EC8CD8 /* AgentTeamViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D10D5F0C27F1451D9B905EF8 /* AgentTeamViews.swift */; };
+		2242242034014E899739A8DB /* TeamWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84ED28FA7E1E48B2A6E5AFDC /* TeamWorkspace.swift */; };
+		3F132DC348E34CA88B5A9F42 /* TeamTemplates.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4835EE7F772048D297DB015D /* TeamTemplates.swift */; };
 		D473D290CEDF4B37B7A44300 /* AgentTeamSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = FECCF7A651F8410396FB3BA2 /* AgentTeamSettings.swift */; };
 		4DA876C3D0FA4A26B6EBDBCA /* SubagentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19C68EDC2DD04E44953220CE /* SubagentTests.swift */; };
 		1CC0FFEE0000000000000042 /* RunInspectorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CC0FFEE0000000000000041 /* RunInspectorTests.swift */; };
@@ -643,6 +645,8 @@
 		ADB9E850DB7B4826A047B153 /* SubagentViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubagentViews.swift; sourceTree = "<group>"; };
 		9C3D57645797482DAA25F48A /* TeamPlanModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamPlanModel.swift; sourceTree = "<group>"; };
 		D10D5F0C27F1451D9B905EF8 /* AgentTeamViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentTeamViews.swift; sourceTree = "<group>"; };
+		84ED28FA7E1E48B2A6E5AFDC /* TeamWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamWorkspace.swift; sourceTree = "<group>"; };
+		4835EE7F772048D297DB015D /* TeamTemplates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamTemplates.swift; sourceTree = "<group>"; };
 		FECCF7A651F8410396FB3BA2 /* AgentTeamSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentTeamSettings.swift; sourceTree = "<group>"; };
 		19C68EDC2DD04E44953220CE /* SubagentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubagentTests.swift; sourceTree = "<group>"; };
 		1CC0FFEE0000000000000041 /* RunInspectorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunInspectorTests.swift; sourceTree = "<group>"; };
@@ -1365,6 +1369,8 @@
 				ADB9E850DB7B4826A047B153 /* SubagentViews.swift */,
 				9C3D57645797482DAA25F48A /* TeamPlanModel.swift */,
 				D10D5F0C27F1451D9B905EF8 /* AgentTeamViews.swift */,
+				84ED28FA7E1E48B2A6E5AFDC /* TeamWorkspace.swift */,
+				4835EE7F772048D297DB015D /* TeamTemplates.swift */,
 				FECCF7A651F8410396FB3BA2 /* AgentTeamSettings.swift */,
 				CD0F0F58A61E4448BE4292B9 /* SubagentRows.swift */,
 				85529A6884D64DC28A9D2574 /* SubagentWorkerView.swift */,
@@ -1816,6 +1822,8 @@
 				2D752B11B53D40A9B1E8F18C /* SubagentViews.swift in Sources */,
 				2B1C7B8EB0F5495D88E07C5B /* TeamPlanModel.swift in Sources */,
 				44CAD2821108483FB6EC8CD8 /* AgentTeamViews.swift in Sources */,
+				2242242034014E899739A8DB /* TeamWorkspace.swift in Sources */,
+				3F132DC348E34CA88B5A9F42 /* TeamTemplates.swift in Sources */,
 				D473D290CEDF4B37B7A44300 /* AgentTeamSettings.swift in Sources */,
 				30233C5646E049A08FC81CE6 /* SubagentRows.swift in Sources */,
 				8BF1799422A749FA8D2333CD /* SubagentWorkerView.swift in Sources */,

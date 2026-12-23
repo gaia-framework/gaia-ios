@@ -38,6 +38,116 @@ final class RunInspectorTests: XCTestCase {
         XCTAssertEqual(countLabel(0), 0.formatted())
     }
 
+    private func teamReport(revision: String = "retry", workerHistory: Bool = true) throws -> TeamInspectionReport {
+        let metadata = workerHistory ? #""worker":2,"role":"build","# : ""
+        let data = """
+        {"runId":"lead","createdAt":"start","status":"completed","context":{},"usage":{"inputTokens":5},"gaps":[],"timeline":[],
+         "tree":{"partial":false,"usage":{"inputTokens":77},"nodes":[
+            {"runId":"initial","parentRunId":"lead","model":"A","status":"completed","createdAt":"start",
+             "usage":{"inputTokens":40,"reportedCostMicroUnits":0,"unpriced":1}},
+            {"runId":"retry","parentRunId":"lead","model":"B","status":"completed","createdAt":"start",
+             "usage":{"inputTokens":30,"estimatedCostMicroUnits":7,"missingTokenReports":1}},
+            {"runId":"other","parentRunId":"lead","model":"C","status":"completed","createdAt":"start","usage":{"inputTokens":2}},
+            {"runId":"nested","parentRunId":"retry","status":"completed","createdAt":"start","usage":{}}]},
+         "team":{"status":"complete","tasks":2,"accepted":2,"attempts":3,"partial":false,
+            "startedAt":"2026-10-01T00:00:00Z","finishedAt":"2026-10-01T00:00:09Z",
+            "allowances":[],"messages":[],"assignments":[
+              {"key":"test","role":"dev","state":"accepted","dependsOn":[],"attempts":[
+                {"attempt":1,"childRunId":"initial",\(metadata)"status":"completed","revisionRequested":false,
+                 "admittedAt":"2026-10-01T00:00:02Z","completedAt":"2026-10-01T00:00:05Z"},
+                {"attempt":2,"childRunId":"\(revision)",\(metadata)"status":"completed","revisionRequested":true,
+                 "admittedAt":"2026-10-01T00:00:06Z","completedAt":"2026-10-01T00:00:08Z"}]},
+              {"key":"extra","role":"dev","state":"accepted","dependsOn":[],"attempts":[
+                {"attempt":1,"childRunId":"other","status":"completed","revisionRequested":false,
+                 "admittedAt":"2026-10-01T00:00:01Z","completedAt":"2026-10-01T00:00:04Z"}]}]}}
+        """
+        let run = try JSONDecoder().decode(RunInspection.self, from: Data(data.utf8))
+        return TeamInspectionReport(team: try XCTUnwrap(run.team), run: run)
+    }
+
+    func testTeamTimelineJoinsExactRunsAndKeepsRevisionsSeparate() throws {
+        let report = try teamReport()
+        XCTAssertFalse(report.partial)
+        XCTAssertEqual(report.timeline.map(\.task), ["extra", "test", "test"])
+        XCTAssertEqual(report.span, 9_000)
+        XCTAssertEqual(report.offset(report.timeline[1]), 2_000)
+        XCTAssertEqual(report.timeline[1].duration, 3_000)
+        XCTAssertEqual(report.timeline.map { report.child($0.attempt)?.model }, ["C", "A", "B"])
+        XCTAssertEqual(report.participant("initial"), "test · Attempt 1")
+        XCTAssertEqual(report.participant("retry"), "test · Attempt 2")
+        XCTAssertEqual(report.participant("missing"), "Unknown attempt")
+        XCTAssertEqual(report.assignment(for: "retry"), "test · Attempt 2")
+        XCTAssertNil(report.assignment(for: "nested"))
+        XCTAssertEqual(report.total?.inputTokens, 77)
+        XCTAssertEqual(report.lead.inputTokens, 5)
+        let builder = try XCTUnwrap(report.workers.first { $0.id == .worker(2) })
+        XCTAssertEqual(builder.title, "Worker 2 · build")
+        XCTAssertEqual(report.revisions.first?.workerLabel, "Worker 2 · build")
+        XCTAssertTrue(report.workers.contains { $0.id == .task("extra") })
+        XCTAssertNil(report.timeline.first?.attempt.workerLabel)
+        let worker = report.usage(builder.attempts)
+        XCTAssertEqual(worker.input, 70)
+        XCTAssertNil(worker.output)
+        XCTAssertEqual(worker.reported, 0)
+        XCTAssertEqual(worker.estimated, 7)
+        XCTAssertTrue(worker.incomplete)
+        XCTAssertEqual(report.usage(report.revisions).input, 30)
+        XCTAssertNil(report.usage(report.revisions).reported)
+    }
+
+    func testLegacyAttemptsStayWithTheirTaskEvenIfCurrentRolesMatch() throws {
+        let report = try teamReport(workerHistory: false)
+        XCTAssertEqual(report.workers.count, 2)
+        let first = try XCTUnwrap(report.workers.first { $0.id == .task("test") })
+        let second = try XCTUnwrap(report.workers.first { $0.id == .task("extra") })
+        XCTAssertEqual(first.title, "Task test · Current role dev")
+        XCTAssertEqual(second.title, "Task extra · Current role dev")
+        XCTAssertEqual(report.usage(first.attempts).input, 70)
+        XCTAssertEqual(report.usage(second.attempts).input, 2)
+    }
+
+    func testTeamReviewHistoryOrdersTaskAndAttemptDecisionsWithoutDeduplicating() throws {
+        let data = """
+        {"key":"A","state":"blocked","role":"reviewer","dependsOn":[],
+         "attempts":[{"attempt":1,"childRunId":"old","status":"completed","revisionRequested":false,"decision":"revise"},
+                     {"attempt":2,"childRunId":"new","status":"completed","revisionRequested":true,"decision":"block"}],
+         "reviews":[{"actor":"owner","decision":"block","attempt":1,"decidedAt":"2026-10-01T00:00:04.200Z"},
+                    {"actor":"owner","decision":"block","decidedAt":"2026-10-01T00:00:00Z"},
+                    {"actor":"lead","decision":"revise","attempt":1,"decidedAt":"2026-10-01T00:00:04.200Z"}]}
+        """
+        let task = try JSONDecoder().decode(TeamInspection.Assignment.self, from: Data(data.utf8))
+        XCTAssertEqual(task.reviewHistory.map(\.attempt), [nil, 1, 1])
+        XCTAssertEqual(task.reviewHistory.map(\.decision), ["block", "block", "revise"])
+        XCTAssertFalse(task.showsAttemptDecision(task.attempts[0]))
+        XCTAssertTrue(task.showsAttemptDecision(task.attempts[1]))
+    }
+
+    func testTeamHistoryNeverGuessesMissingOrAmbiguousWorkers() throws {
+        for id in ["unknown", "lead", "initial", "nested"] {
+            let report = try teamReport(revision: id)
+            XCTAssertTrue(report.partial)
+            XCTAssertNil(report.child(report.revisions[0]))
+            XCTAssertNil(report.assignment(for: id))
+            XCTAssertNil(report.usage(report.revisions).input)
+            XCTAssertTrue(report.usage(report.revisions).incomplete)
+        }
+    }
+
+    func testTeamMessageStatusTracksOriginalRecipientAcrossRetries() throws {
+        let data = """
+        {"rootRunId":"lead","objective":"Test","status":"active","sequence":1,"revision":1,"roles":[],
+         "tasks":[{"key":"B","role":"qa","state":"assigned","revision":1,"dependsOn":[],"instructions":"","acceptance":"",
+            "attempts":[{"attempt":1,"subagentId":"worker","childRunId":"old","status":"completed","inputs":[]},
+                        {"attempt":2,"subagentId":"worker","childRunId":"new","status":"running","inputs":[]}]}],
+         "notes":[{"id":"1","from":"A","to":"B","text":"","createdAt":"start","recipientRunId":"old"},
+                  {"id":"2","from":"A","to":"B","text":"","createdAt":"start","recipientRunId":"new"},
+                  {"id":"3","from":"A","to":"B","text":"","createdAt":"start"},
+                  {"id":"4","from":"A","to":"B","text":"","createdAt":"start","deliveredAt":"end"}]}
+        """
+        let board = try JSONDecoder().decode(AgentTeam.self, from: Data(data.utf8))
+        XCTAssertEqual(board.notes.map(board.deliveryStatus), ["Not retrieved", "Pending", "Unknown", "Retrieved"])
+    }
+
     func testTreeAndWaterfallAreSafeForIncompleteOrUnorderedData() throws {
         let run = try snapshot()
         let branches = InspectionBranch.ordered(try XCTUnwrap(run.tree?.nodes))

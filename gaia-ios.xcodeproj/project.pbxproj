@@ -297,6 +297,8 @@
 		1CC0FFEE0000000000000022 /* RunInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CC0FFEE0000000000000021 /* RunInspector.swift */; };
 		1CC0FFEE0000000000000052 /* ConversationInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CC0FFEE0000000000000051 /* ConversationInspector.swift */; };
 		1CC0FFEE0000000000000032 /* RunInspectorDetails.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CC0FFEE0000000000000031 /* RunInspectorDetails.swift */; };
+		1CC0FFEE0000000000000062 /* TeamInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CC0FFEE0000000000000061 /* TeamInspector.swift */; };
+		1CC0FFEE0000000000000072 /* TeamInspectionReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CC0FFEE0000000000000071 /* TeamInspectionReport.swift */; };
 		A71021000000000000000009 /* RunStatusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A71021000000000000000008 /* RunStatusTests.swift */; };
 		AC230ADD0000000000000086 /* WorkflowCanvasTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC230AEE0000000000000086 /* WorkflowCanvasTests.swift */; };
 		8BF1799422A749FA8D2333CD /* SubagentWorkerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85529A6884D64DC28A9D2574 /* SubagentWorkerView.swift */; };
@@ -651,6 +653,8 @@
 		1CC0FFEE0000000000000021 /* RunInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunInspector.swift; sourceTree = "<group>"; };
 		1CC0FFEE0000000000000051 /* ConversationInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationInspector.swift; sourceTree = "<group>"; };
 		1CC0FFEE0000000000000031 /* RunInspectorDetails.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunInspectorDetails.swift; sourceTree = "<group>"; };
+		1CC0FFEE0000000000000061 /* TeamInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamInspector.swift; sourceTree = "<group>"; };
+		1CC0FFEE0000000000000071 /* TeamInspectionReport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamInspectionReport.swift; sourceTree = "<group>"; };
 		A71021000000000000000008 /* RunStatusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunStatusTests.swift; sourceTree = "<group>"; };
 		AC230AEE0000000000000086 /* WorkflowCanvasTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkflowCanvasTests.swift; sourceTree = "<group>"; };
 		85529A6884D64DC28A9D2574 /* SubagentWorkerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubagentWorkerView.swift; sourceTree = "<group>"; };
@@ -1236,6 +1240,7 @@
 				5A5A00B82C4AE2E2006224AC /* Message.swift */,
 				5B2000022E90000100000002 /* RunModels.swift */,
 				A71021000000000000000002 /* RunStatusPresentation.swift */,
+				1CC0FFEE0000000000000071 /* TeamInspectionReport.swift */,
 			);
 			path = Chat;
 			sourceTree = "<group>";
@@ -1369,6 +1374,7 @@
 				1CC0FFEE0000000000000021 /* RunInspector.swift */,
 				1CC0FFEE0000000000000051 /* ConversationInspector.swift */,
 				1CC0FFEE0000000000000031 /* RunInspectorDetails.swift */,
+				1CC0FFEE0000000000000061 /* TeamInspector.swift */,
 				5B6000022F60000100000002 /* ChatScrollToBottomButton.swift */,
 				5AA4501B2C36412300595A2F /* CustomImageProvider.swift */,
 				5B3000012F10000100000001 /* ExpandedComposerSheet.swift */,
@@ -1819,6 +1825,8 @@
 				1CC0FFEE0000000000000022 /* RunInspector.swift in Sources */,
 				1CC0FFEE0000000000000052 /* ConversationInspector.swift in Sources */,
 				1CC0FFEE0000000000000032 /* RunInspectorDetails.swift in Sources */,
+				1CC0FFEE0000000000000062 /* TeamInspector.swift in Sources */,
+				1CC0FFEE0000000000000072 /* TeamInspectionReport.swift in Sources */,
 				5B6000032F60000100000003 /* InitialBottomScrollCorrector.swift in Sources */,
 				5A638F422D7E68E500DEC253 /* GrowingTextView.swift in Sources */,
 				5A75EA132C5352B100C25442 /* ChatSettingsViewModel.swift in Sources */,

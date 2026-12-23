@@ -73,8 +73,9 @@ struct InspectionBranch: Identifiable {
         return result
     }
 
-    var label: some View {
+    func label(assignment: String?) -> some View {
         VStack(alignment: .leading, spacing: 5) {
+            if let assignment { Text(assignment).font(.subheadline.weight(.semibold)) }
             Label(node.model ?? (depth == 0 ? "Run" : "Subagent"), systemImage: depth == 0 ? "point.topleft.down.to.point.bottomright.curvepath" : "arrow.turn.down.right")
                 .font(.subheadline.weight(.medium))
             RunBadge(status: node.status)

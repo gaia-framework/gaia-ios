@@ -32,6 +32,105 @@ final class GaiaUITests: XCTestCase {
     }
 
     @MainActor
+    func testInspectTeamAttempt() throws {
+        try inspectTeam(portKey: "GAIA_TEAM_INSPECTION_PORT", dependency: false)
+    }
+
+    @MainActor
+    func testInspectTeamDependency() throws {
+        try inspectTeam(portKey: "GAIA_TEAM_DEPENDENCY_PORT", dependency: true)
+    }
+
+    @MainActor
+    private func inspectTeam(portKey: String, dependency: Bool) throws {
+        guard let port = ProcessInfo.processInfo.environment[portKey],
+              let number = UInt16(port), number > 0 else {
+            throw XCTSkip("Requires the loopback team inspection fixture.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--continuity-acceptance"]
+        app.launchEnvironment["GAIA_CONTINUITY_UI_PORT"] = port
+        app.launch()
+        defer { app.terminate() }
+        func capture(_ name: String) {
+            let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            image.name = name
+            image.lifetime = .keepAlways
+            add(image)
+        }
+        func scrollDetail(by distance: CGFloat = 0.30) {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.74))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.74 - distance))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.15)
+        }
+        func tap(_ title: String, revealDetails: Bool = false) {
+            let target = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", title)).firstMatch
+            for _ in 0..<4 {
+                if target.waitForExistence(timeout: 2), target.isHittable { break }
+                scrollDetail()
+            }
+            XCTAssertTrue(target.isHittable, "Missing \(title)")
+            let offset = target.frame.midY / app.frame.height
+            target.tap()
+            if revealDetails, offset > 0.36 {
+                scrollDetail(by: min(0.44, offset - 0.31))
+            }
+        }
+        tap("Team inspection")
+        tap("Conversation options")
+        tap("Inspect conversation")
+        tap("Team turns")
+        capture("Team turns")
+        tap("Agent team · Complete")
+        XCTAssertTrue(app.navigationBars["Inspect run"].waitForExistence(timeout: 5))
+        capture("Lead run")
+        tap("Worker timeline", revealDetails: true)
+        let last = app.buttons["inspection.team.timeline.\(dependency ? 1 : 2)"]
+        XCTAssertTrue(last.waitForExistence(timeout: 5))
+        XCTAssertTrue(last.label.contains(dependency ? "B · Attempt 1" : "costs · Attempt 2"))
+        capture("Worker timeline")
+        tap("Worker timeline")
+        tap("Usage by worker", revealDetails: true)
+        let evidence = dependency ? "Unpriced reservations" : "Included revisions"
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", evidence))
+            .firstMatch.waitForExistence(timeout: 4))
+        capture("Worker usage")
+        tap("Usage by worker")
+        if dependency {
+            tap("rev · Accepted", revealDetails: true)
+            XCTAssertTrue(app.staticTexts["Requires A · Accepted"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["Prerequisite wait"].waitForExistence(timeout: 5))
+        } else {
+            tap("Budget and allowances", revealDetails: true)
+            capture("Team budget")
+            tap("Budget and allowances")
+            tap("Peer messages", revealDetails: true)
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Inbox delay"))
+                .firstMatch.waitForExistence(timeout: 4))
+            capture("Peer history")
+            tap("Peer messages")
+            tap("analyst · Accepted", revealDetails: true)
+            XCTAssertTrue(app.staticTexts["Review history"].waitForExistence(timeout: 5))
+            let history = ["Attempt 1 · Blocked", "Attempt 1 · Changes requested", "Attempt 2 · Accepted"]
+            var previous = CGFloat.zero
+            for label in history {
+                let row = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
+                XCTAssertTrue(row.waitForExistence(timeout: 4))
+                XCTAssertGreaterThan(row.frame.midY, previous)
+                previous = row.frame.midY
+            }
+            capture("Review history")
+            tap("analyst · Accepted")
+            tap("planner · Accepted", revealDetails: true)
+        }
+        capture("Task details")
+        tap("Inspect attempt 1")
+        XCTAssertTrue(app.navigationBars["Inspect subagent"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["google/gemini-3.5-flash"].waitForExistence(timeout: 8))
+        capture("Child run")
+    }
+
+    @MainActor
     func testContinuityAcrossChats() throws {
         guard let port = ProcessInfo.processInfo.environment["GAIA_CONTINUITY_UI_PORT"], UInt16(port) != nil else {
             throw XCTSkip("Requires the loopback conversation continuity fixture.")

@@ -8,6 +8,11 @@ struct InspectRunSelection: Identifiable {
     let scope = RunAccountScope()
 }
 
+/// The first run opened from a conversation is the lead, regardless of navigation animation timing.
+struct InspectionTurnDestination: Hashable {
+    let runId: String
+}
+
 private struct EvaluationDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.json] }
     let data: Data
@@ -30,12 +35,11 @@ private struct EvaluationDocument: FileDocument {
 struct RunInspector: View {
     let selection: InspectRunSelection
     let client: RunsClient
-    @State private var path: [String] = []
     @State private var detent: PresentationDetent = .large
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack(path: $path) {
+        NavigationStack {
             Group {
                 if selection.isConversation {
                     ConversationInspector(conversationId: selection.id, scope: selection.scope, client: client)
@@ -46,7 +50,8 @@ struct RunInspector: View {
                     page(selection.id)
                 }
             }
-            .navigationDestination(for: String.self) { page($0) }
+            .navigationDestination(for: InspectionTurnDestination.self) { page($0.runId) }
+            .navigationDestination(for: String.self) { page($0, isChild: true) }
         }
         .presentationDetents([.medium, .large], selection: $detent)
         .presentationDragIndicator(.visible)
@@ -56,10 +61,10 @@ struct RunInspector: View {
         }
     }
 
-    private func page(_ id: String) -> some View {
+    private func page(_ id: String, isChild: Bool = false) -> some View {
         RunInspectorPage(runId: id, scope: selection.scope, client: client)
             .id(id)
-            .navigationTitle(id == selection.id || (selection.isConversation && path.first == id) ? "Inspect run" : "Inspect subagent")
+            .navigationTitle(isChild ? "Inspect subagent" : "Inspect run")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { closeButton }
     }
@@ -75,6 +80,7 @@ private struct RunInspectorPage: View {
     let client: RunsClient
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var run: RunInspection?
+    @State private var teamReport: TeamInspectionReport?
     @State private var failure: String?
     @State private var pending: Operation? = .refresh
     @State private var sample: EvaluationDocument?
@@ -107,6 +113,7 @@ private struct RunInspectorPage: View {
                         List {
                             if !wide { summary(run) }
                             if let failure { errorRow(failure) }
+                            if let teamReport { TeamInspector(report: teamReport) }
                             if !wide { tree(run) }
                             if let diagnostics = run.diagnostics {
                                 OperationWaterfall(run: run, diagnostics: diagnostics)
@@ -165,6 +172,7 @@ private struct RunInspectorPage: View {
                 let snapshot = try await client.getRunInspection(runId)
                 guard scope.current, !Task.isCancelled else { return }
                 run = snapshot
+                teamReport = snapshot.team.map { TeamInspectionReport(team: $0, run: snapshot) }
                 feedback = snapshot.feedback
             case .rate(let rating):
                 try await client.submitRunFeedback(runId, feedback: rating)
@@ -230,7 +238,10 @@ private struct RunInspectorPage: View {
             if snapshot.usage.reservations == 0 {
                 Text("No model usage records").foregroundStyle(.secondary)
             } else {
-                TokenSummary(usage: snapshot.usage)
+                VStack(alignment: .leading, spacing: 4) {
+                    if snapshot.team != nil { Text("Lead only").font(.caption.weight(.medium)) }
+                    TokenSummary(usage: snapshot.usage)
+                }
             }
             ForEach(snapshot.gaps, id: \.self) { gap in
                 switch gap {
@@ -302,9 +313,11 @@ private struct RunInspectorPage: View {
                 if tree.partial { errorRow("The tree or its usage history is incomplete.") }
                 ForEach(InspectionBranch.ordered(tree.nodes)) { row in
                     if row.id == runId {
-                        row.label
+                        row.label(assignment: teamReport == nil ? nil : "Lead")
                     } else {
-                        NavigationLink(value: row.id) { row.label }
+                        NavigationLink(value: row.id) {
+                            row.label(assignment: teamReport?.assignment(for: row.id))
+                        }
                     }
                 }
                 DisclosureGroup("Whole task usage") { UsageDetail(usage: tree.usage) }

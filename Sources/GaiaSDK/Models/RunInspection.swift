@@ -11,6 +11,7 @@ public struct RunInspection: Decodable, Sendable, Identifiable {
     public let gaps: [String]
     public let diagnostics: Diagnostics?
     public let tree: Tree?
+    public let team: TeamInspection?
     public let feedback: RunFeedback?
     public let feedbackEnabled: Bool?
     public let versions: Versions?
@@ -85,6 +86,7 @@ public struct ConversationInspection: Decodable, Sendable {
         public let toolCalls, childRuns: Int
         public let usage: RunInspection.Usage
         public let versions: RunInspection.Versions?
+        public let team: TeamTurnSummary?
     }
 
     public struct ModelUsage: Decodable, Sendable {

@@ -89,7 +89,7 @@ struct TeamPlanSections: View {
         if let showActivity, board.limits?.messaging == true || !board.notes.isEmpty {
             Button(action: showActivity) {
                 Label("Peer messages · \(board.notes.count)", systemImage: "bubble.left.and.bubble.right")
-            }.accessibilityHint("See participants and delivery status in Activity")
+            }.accessibilityHint("See participants and inbox retrieval in Activity")
         }
         if plan.canEdit && board.tasks.count < min(64, board.limits?.maxTasks ?? 64) {
             Button("Add task", systemImage: "plus") {
@@ -223,7 +223,7 @@ private extension String {
         case "block": "Blocked"
         case "abandon": "Abandoned"
         case "send": "Note sent"
-        case "inbox": "Notes delivered"
+        case "inbox": "Inbox checked"
         default: replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: ".", with: " ").capitalized
         }
     }
@@ -286,7 +286,7 @@ private struct TeamActivitySections: View {
                     Label("\(status) · Sent \(time)", systemImage: icon)
                         .font(.caption).foregroundStyle(.secondary)
                     if let delivered = note.deliveredAt {
-                        Text("Delivered \(SubagentActivity.timestamp(delivered) ?? delivered)")
+                        Text("Retrieved \(SubagentActivity.timestamp(delivered) ?? delivered)")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }.padding(.vertical, 4)
@@ -294,6 +294,9 @@ private struct TeamActivitySections: View {
         } header: {
             Text("Peer messages")
         } footer: {
+            if !board.notes.isEmpty {
+                Text("Retrieved means the worker fetched the message from its inbox. It may not have acted on it.")
+            }
             if let limits = board.limits, limits.messaging {
                 Text("\(board.notes.count) of \(limits.maxNotes) messages used. Only active tasks that both allow messages can exchange notes. Notes can’t grant approvals.")
             }

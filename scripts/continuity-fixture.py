@@ -3,7 +3,8 @@ import argparse
 import json
 from datetime import datetime, timezone, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.parse import parse_qs, urlsplit
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
 
 now = datetime.now(timezone.utc)
 
@@ -58,6 +59,23 @@ def message(key, i):
     return result
 
 
+def team_inspection(directory):
+    """Replay only sanitized, disposable integration fixtures on loopback."""
+    def read(name):
+        return json.loads((directory / f"live-{name}.json").read_text(encoding="utf-8"))
+
+    page, lead, child = read("conversation"), read("run"), read("child")
+    conversation = page["conversationId"]
+    chats[conversation] = chat(conversation, "Team inspection", 2, 1)
+    return {
+        ("runs", "experience", "config"): dict(sampleRate=0, inspectionEnabled=True, conversationInspectionEnabled=True),
+        ("runs", "conversations", conversation, "inspection"): page,
+        ("runs", lead["runId"], "inspection"): lead,
+        ("runs", child["runId"], "inspection"): child,
+        ("runs", lead["runId"], "inspection", "sample"): read("sample"),
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     def send(self, body, status=200):
         data = json.dumps(body, ensure_ascii=False).encode()
@@ -75,6 +93,9 @@ class Handler(BaseHTTPRequestHandler):
         q = {k: v[0] for k, v in parse_qs(request.query).items()}
         if parts == ["conversations"]:
             return self.send(dict(conversations=list(chats.values()), continuation={"userEvents": {"cursor": 1}}))
+        inspection = self.server.inspections.get(tuple(map(unquote, parts)))
+        if self.command == "GET" and inspection is not None:
+            return self.send(inspection)
         if parts[0] in ["assistants", "runs", "computers", "tools", "models"]:
             return self.send({parts[0]: []})
         if len(parts) < 2 or parts[0] != "conversations" or parts[1] not in chats:
@@ -131,8 +152,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--revoke-after-open", action="store_true")
+    parser.add_argument("--team-inspection", type=Path, help="Directory with synthetic team inspection responses")
     args = parser.parse_args()
     with HTTPServer(("127.0.0.1", args.port), Handler) as server:
+        server.inspections = team_inspection(args.team_inspection) if args.team_inspection else {}
         server.revoke_after_open = args.revoke_after_open
         server.source_revoked = False
         print(server.server_port, flush=True)

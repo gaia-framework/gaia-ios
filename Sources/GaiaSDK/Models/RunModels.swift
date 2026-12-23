@@ -995,22 +995,25 @@ public struct RunResultResponse: Codable, Sendable {
 public struct RunRecoveryPartialMessage: Codable, Sendable {
     public let messageId: String?
     public let contentItems: [RunContentItem]
+    public var conversationSources: [ConversationSource]? = nil
     public var webSources: MessageWebSources? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case messageId, contentItems, webSources
+        case messageId, contentItems, webSources, conversationSources
     }
 
-    public init(messageId: String?, contentItems: [RunContentItem], webSources: MessageWebSources? = nil) {
+    public init(messageId: String?, contentItems: [RunContentItem], webSources: MessageWebSources? = nil, conversationSources: [ConversationSource]? = nil) {
         self.messageId = messageId
         self.contentItems = contentItems
         self.webSources = webSources
+        self.conversationSources = conversationSources
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         messageId = try container.decodeIfPresent(String.self, forKey: .messageId)
         contentItems = try container.decode([RunContentItem].self, forKey: .contentItems)
+        conversationSources = try? container.decodeIfPresent([ConversationSource].self, forKey: .conversationSources)
         webSources = try? container.decodeIfPresent(MessageWebSources.self, forKey: .webSources)
     }
 }
@@ -1088,6 +1091,7 @@ public struct StreamRunEventsResult: Sendable {
     public let content: [RunContentItem]
     public let reasoningText: String
     public var message: Message? = nil
+    public var conversationSources: [ConversationSource]? = nil
     public var webSources: MessageWebSources? = nil
     public var pause: RunExecutionPause? = nil
 
@@ -1102,6 +1106,7 @@ public struct StreamRunEventsResult: Sendable {
         reasoningText: String,
         message: Message? = nil,
         webSources: MessageWebSources? = nil,
+        conversationSources: [ConversationSource]? = nil,
         pause: RunExecutionPause? = nil
     ) {
         self.lastSequence = lastSequence
@@ -1114,6 +1119,7 @@ public struct StreamRunEventsResult: Sendable {
         self.reasoningText = reasoningText
         self.message = message
         self.webSources = webSources
+        self.conversationSources = conversationSources
         self.pause = pause
     }
 }
@@ -1130,6 +1136,7 @@ public struct RunChatStreamResponse: Sendable {
     public let result: RunResultResponse?
     public let terminalPayload: JSONValue?
     public let pendingApproval: PendingRunApproval?
+    public var conversationSources: [ConversationSource]? = nil
     public var webSources: MessageWebSources? = nil
     public var pause: RunExecutionPause? = nil
 
@@ -1146,6 +1153,7 @@ public struct RunChatStreamResponse: Sendable {
         terminalPayload: JSONValue?,
         pendingApproval: PendingRunApproval?,
         webSources: MessageWebSources? = nil,
+        conversationSources: [ConversationSource]? = nil,
         pause: RunExecutionPause? = nil
     ) {
         self.runId = runId
@@ -1160,6 +1168,7 @@ public struct RunChatStreamResponse: Sendable {
         self.terminalPayload = terminalPayload
         self.pendingApproval = pendingApproval
         self.webSources = webSources
+        self.conversationSources = conversationSources
         self.pause = pause
     }
 }
@@ -1763,6 +1772,9 @@ public struct UserConversationSummaryProjection: Decodable, Sendable {
     public let lastReadMessageSequence: Int?
     public let latestMessageSequence: Int?
     public let hasUnread: Bool?
+    public private(set) var pinRevision: Int?
+    public private(set) var pinnedAt: String?
+    public private(set) var messagePagingSupported: Bool?
     public let userId: String
     public let model: String
     public let instructions: String?
@@ -1785,7 +1797,7 @@ public struct UserConversationSummaryProjection: Decodable, Sendable {
         case summaryVersion
         case lastReadMessageSequence
         case latestMessageSequence
-        case hasUnread
+        case hasUnread, pinRevision, pinnedAt, messagePagingSupported
         case userId
         case model
         case instructions
@@ -1807,6 +1819,9 @@ public struct UserConversationSummaryProjection: Decodable, Sendable {
         lastReadMessageSequence = try Self.decodeFlexibleIntIfPresent(from: container, forKey: .lastReadMessageSequence)
         latestMessageSequence = try Self.decodeFlexibleIntIfPresent(from: container, forKey: .latestMessageSequence)
         hasUnread = try container.decodeIfPresent(Bool.self, forKey: .hasUnread)
+        pinRevision = try Self.decodeFlexibleIntIfPresent(from: container, forKey: .pinRevision)
+        pinnedAt = try container.decodeIfPresent(String.self, forKey: .pinnedAt)
+        messagePagingSupported = try container.decodeIfPresent(Bool.self, forKey: .messagePagingSupported)
         userId = try container.decode(String.self, forKey: .userId)
         model = try container.decode(String.self, forKey: .model)
         includesInstructions = container.contains(.instructions)

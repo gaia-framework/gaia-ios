@@ -9,7 +9,46 @@ final class AppSessionStore: ObservableObject {
         case notification
     }
 
-    @Published private(set) var conversations: [Chat] = []
+    @Published private(set) var conversations: [Chat] = [] {
+        didSet { duplicateTitleOrdinals = nil }
+    }
+    private var duplicateTitleOrdinals: [String: Int]?
+
+    /// Distinguish matching titles without exposing IDs or changing the stored title.
+    /// Compute once per summary list, before search, pin grouping or activity sorting.
+    func displayTitle(for chat: Chat) -> String {
+        if duplicateTitleOrdinals == nil {
+            let groups = Dictionary(grouping: conversations) {
+                $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            }
+            var ordinals = [String: Int]()
+            for group in groups.values where group.count > 1 {
+                // A newly created conversation must not renumber its older namesakes.
+                // Legacy summaries with no creation time use the stable ID tie breaker.
+                var ordered: [(created: Date, id: String)] = group.map { ($0.createdDate ?? .distantPast, $0.id) }
+                ordered.sort { left, right in
+                    if left.created == right.created { return left.id < right.id }
+                    return left.created < right.created
+                }
+                for (index, item) in ordered.enumerated() {
+                    ordinals[item.id] = index + 1
+                }
+            }
+            duplicateTitleOrdinals = ordinals
+        }
+        guard let number = duplicateTitleOrdinals?[chat.id] else { return chat.title }
+        return String(localized: "\(chat.title) (\(number))")
+    }
+
+    func conversations(matching query: String) -> [Chat] {
+        let terms = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !terms.isEmpty else { return conversations }
+        // Search the same title a person sees in both Chats and a source link.
+        return conversations.filter { displayTitle(for: $0).localizedStandardContains(terms) }
+    }
+
+    @Published private(set) var pendingPins = [String: Bool]()
+    @Published var pinNotice: String?
     @Published private(set) var notifications: [AppNotification] = []
     @Published private(set) var unreadNotificationCount: Int = 0
     @Published private(set) var notificationPreferences: NotificationPreferences?
@@ -86,6 +125,12 @@ final class AppSessionStore: ObservableObject {
         registerPushObserversIfNeeded()
     }
 
+    #if DEBUG && targetEnvironment(simulator)
+    func attachContinuityFixture(_ fixture: ServiceBundle) {
+        services = fixture
+    }
+    #endif
+
     func configure(with services: ServiceBundle?) {
         guard let services else {
             if self.services != nil { clear() }
@@ -99,10 +144,13 @@ final class AppSessionStore: ObservableObject {
             return
         }
 
+        if configuredServicesKey != nil { clear() }
         print("[AppSessionStore] configure starting session bootstrap")
         userEventCursors = UserEventCursors()
         conversationSession = UUID()
         deletedConversationIds.removeAll()
+        pendingPins.removeAll()
+        pinNotice = nil
         configuredServicesKey = nextConfigurationKey
         interactiveAccount = nil
         availableTools = []
@@ -138,6 +186,8 @@ final class AppSessionStore: ObservableObject {
         invalidateInsights()
         conversationSession = UUID()
         deletedConversationIds.removeAll()
+        pendingPins.removeAll()
+        pinNotice = nil
         services?.mediaLibraryService.cancelImageReads()
         services?.mediaLibraryService.renders.reset()
         MediaPlaybackFiles.clear()
@@ -233,7 +283,6 @@ final class AppSessionStore: ObservableObject {
 
         if let index = conversations.firstIndex(where: { $0.id == activity.conversationId }) {
             let current = conversations[index]
-            let resolvedReadSequence = max(current.lastReadMessageSequence ?? 0, current.latestMessageSequence ?? 0)
 
             conversations[index] = Chat(
                 id: current.id,
@@ -243,9 +292,11 @@ final class AppSessionStore: ObservableObject {
                 lastActivityAt: activity.activityAt,
                 lastActivityType: "user_message",
                 summaryVersion: current.summaryVersion,
-                lastReadMessageSequence: resolvedReadSequence,
+                lastReadMessageSequence: current.lastReadMessageSequence,
                 latestMessageSequence: current.latestMessageSequence,
-                hasUnread: false,
+                hasUnread: current.hasUnread,
+                pinRevision: current.pinRevision, pinnedAt: current.pinnedAt,
+                messagePagingSupported: current.messagePagingSupported,
                 userId: current.userId,
                 instructions: current.instructions,
                 includesInstructions: current.includesInstructions,
@@ -375,6 +426,31 @@ final class AppSessionStore: ObservableObject {
         return current
     }
 
+    func setPin(_ id: String, pinned: Bool) async {
+        guard pendingPins[id] == nil, let services, let chat = conversation(withId: id),
+              let revision = chat.pinRevision, chat.isPinned != pinned else { return }
+        let session = conversationSession
+        let authority = credentials.snapshot().authority
+        func stillCurrent() -> Bool {
+            session == conversationSession && authority == credentials.snapshot().authority &&
+                pendingPins[id] == pinned && conversation(withId: id) != nil
+        }
+
+        pendingPins[id] = pinned
+        defer { if session == conversationSession { pendingPins[id] = nil } }
+        do {
+            let saved = try await services.conversationService.setPin(chatId: id, pinned: pinned, pinRevision: revision)
+            guard stillCurrent() else { return }
+            upsertConversation(saved)
+        } catch {
+            // A timeout may have followed a successful commit. Re-read once, never replay the write.
+            guard stillCurrent() else { return }
+            await refreshConversations()
+            guard stillCurrent(), conversation(withId: id)?.isPinned != pinned else { return }
+            pinNotice = String(localized: "Couldn’t confirm this change. Refresh Chats before trying again.")
+        }
+    }
+
     func refreshConversations() async {
         guard let services else { return }
         let authority = credentials.snapshot().authority
@@ -382,8 +458,8 @@ final class AppSessionStore: ObservableObject {
 
         do {
             let response = try await services.conversationService.fetchConversationList()
-            guard credentials.snapshot().authority == authority,
-                  conversationSession == session else { return }
+            guard credentials.snapshot().authority == authority, conversationSession == session,
+                  response.continuation.userEvents.cursor >= (userEventCursors.conversation ?? 0) else { return }
             applyConversationList(response.conversations)
             userEventCursors.conversation = response.continuation.userEvents.cursor
             userEventHydrationReady.insert(.conversation)
@@ -398,7 +474,15 @@ final class AppSessionStore: ObservableObject {
 
     func applyConversationList(_ summaries: [Chat]) {
         let currentById = Dictionary(conversations.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        conversations = sortConversations(summaries.filter { !deletedConversationIds.contains($0.id) }.map { summary in
+        let unique = Dictionary(summaries.map { ($0.id, $0) }, uniquingKeysWith: { previous, next in
+            (previous.summaryVersion ?? 0) > (next.summaryVersion ?? 0) ? previous : next
+        })
+        var seen = Set<String>()
+        let ordered = summaries.compactMap { item -> Chat? in
+            guard seen.insert(item.id).inserted, !deletedConversationIds.contains(item.id) else { return nil }
+            return unique[item.id]
+        }
+        conversations = sortConversations(ordered.map { summary in
             let current = currentById[summary.id]
             if let current, let currentVersion = current.summaryVersion,
                let incomingVersion = summary.summaryVersion,
@@ -406,7 +490,8 @@ final class AppSessionStore: ObservableObject {
                 return current
             }
             VoiceSessionManager.recheckPolicy(for: summary)
-            return normalizeConversationForLocalUserMessage(summary.preservingOmittedInstructions(from: current))
+            return normalizeConversationForLocalUserMessage(summary.preservingOmittedInstructions(from: current)
+                .reconcilingCapabilities(with: current, fullList: true))
         })
     }
 
@@ -615,18 +700,11 @@ final class AppSessionStore: ObservableObject {
         }
     }
 
-    func markConversationRead(_ conversationId: String, readThroughSequence: Int? = nil) async {
-        guard let services else { return }
-
-        let resolvedReadThroughSequence = resolveReadThroughSequence(
-            conversationId: conversationId,
-            readThroughSequence: readThroughSequence
-        )
-
-        guard let resolvedReadThroughSequence else {
-            return
-        }
-
+    func markConversationRead(_ conversationId: String, readThroughSequence: Int) async {
+        guard activeConversationId == conversationId, let services, readThroughSequence > 0 else { return }
+        let session = conversationSession
+        let authority = credentials.snapshot().authority
+        let resolvedReadThroughSequence = readThroughSequence
         if let acknowledged = acknowledgedReadSequences[conversationId],
            acknowledged >= resolvedReadThroughSequence {
             return
@@ -645,13 +723,15 @@ final class AppSessionStore: ObservableObject {
         }
 
         inflightReadSequences[conversationId] = resolvedReadThroughSequence
-        applyConversationReadState(conversationId, readThroughSequence: resolvedReadThroughSequence)
 
         do {
             let receipt = try await services.conversationService.markConversationRead(
                 conversationId: conversationId,
                 readThroughSequence: resolvedReadThroughSequence
             )
+            guard conversationSession == session, credentials.snapshot().authority == authority,
+                  !deletedConversationIds.contains(conversationId) else { return }
+            guard receipt.conversationId == conversationId else { throw NetworkError.invalidResponse }
             let confirmedReadSequence = receipt.lastReadMessageSequence ?? resolvedReadThroughSequence
             acknowledgedReadSequences[conversationId] = max(
                 acknowledgedReadSequences[conversationId] ?? 0,
@@ -664,6 +744,7 @@ final class AppSessionStore: ObservableObject {
 
             applyConversationReadState(conversationId, readThroughSequence: confirmedReadSequence)
         } catch {
+            guard conversationSession == session, credentials.snapshot().authority == authority else { return }
             if inflightReadSequences[conversationId] == resolvedReadThroughSequence {
                 inflightReadSequences.removeValue(forKey: conversationId)
             }
@@ -885,38 +966,17 @@ final class AppSessionStore: ObservableObject {
         }
     }
 
-    private func resolveReadThroughSequence(conversationId: String, readThroughSequence: Int?) -> Int? {
-        let snapshot = conversation(withId: conversationId)
-        let latestKnownSequence = snapshot?.latestMessageSequence
-
-        guard let readThroughSequence else {
-            return latestKnownSequence
-        }
-
-        guard let latestKnownSequence else {
-            return readThroughSequence
-        }
-
-        return max(readThroughSequence, latestKnownSequence)
-    }
-
-    private func applyConversationReadState(_ conversationId: String, readThroughSequence: Int?) {
+    private func applyConversationReadState(_ conversationId: String, readThroughSequence: Int) {
         let normalizeConversation: (Chat) -> Chat = { conversation in
             guard conversation.id == conversationId else {
                 return conversation
             }
 
             let currentReadSequence = conversation.lastReadMessageSequence
-            let candidateReadSequence = readThroughSequence
-                ?? conversation.latestMessageSequence
-                ?? currentReadSequence
-            let resolvedReadSequence = candidateReadSequence.map {
-                max(currentReadSequence ?? 0, $0)
-            } ?? currentReadSequence
-
+            let resolvedReadSequence = max(currentReadSequence ?? 0, readThroughSequence)
             let hasUnread: Bool
             if let latestMessageSequence = conversation.latestMessageSequence {
-                hasUnread = latestMessageSequence > (resolvedReadSequence ?? 0)
+                hasUnread = latestMessageSequence > resolvedReadSequence
             } else {
                 hasUnread = false
             }
@@ -932,6 +992,8 @@ final class AppSessionStore: ObservableObject {
                 lastReadMessageSequence: resolvedReadSequence,
                 latestMessageSequence: conversation.latestMessageSequence,
                 hasUnread: hasUnread,
+                pinRevision: conversation.pinRevision, pinnedAt: conversation.pinnedAt,
+                messagePagingSupported: conversation.messagePagingSupported,
                 userId: conversation.userId,
                 instructions: conversation.instructions,
                 includesInstructions: conversation.includesInstructions,
@@ -1042,6 +1104,7 @@ final class AppSessionStore: ObservableObject {
             NotificationCenter.default.post(name: .gaiaInsightPolicyChanged, object: nil)
         }
         deletedConversationIds.insert(id)
+        pendingPins[id] = nil
         services?.voiceService.companion.conversationDeleted(id)
         conversations.removeAll { $0.id == id }
         localUserMessageActivities.removeValue(forKey: id)
@@ -1068,6 +1131,8 @@ final class AppSessionStore: ObservableObject {
             lastReadMessageSequence: summary.lastReadMessageSequence,
             latestMessageSequence: summary.latestMessageSequence,
             hasUnread: summary.hasUnread,
+            pinRevision: summary.pinRevision, pinnedAt: summary.pinnedAt,
+            messagePagingSupported: summary.messagePagingSupported,
             userId: summary.userId,
             instructions: summary.instructions,
             includesInstructions: summary.includesInstructions,
@@ -1103,8 +1168,6 @@ final class AppSessionStore: ObservableObject {
                 || conversation.lastActivityType != "user_message"
             )
 
-        let resolvedReadSequence = max(conversation.lastReadMessageSequence ?? 0, conversation.latestMessageSequence ?? 0)
-
         return Chat(
             id: conversation.id,
             title: conversation.title,
@@ -1113,9 +1176,11 @@ final class AppSessionStore: ObservableObject {
             lastActivityAt: shouldPreferLocalActivity ? localActivity.activityAt : conversation.lastActivityAt,
             lastActivityType: shouldPreferLocalActivity ? "user_message" : conversation.lastActivityType,
             summaryVersion: conversation.summaryVersion,
-            lastReadMessageSequence: resolvedReadSequence,
+            lastReadMessageSequence: conversation.lastReadMessageSequence,
             latestMessageSequence: conversation.latestMessageSequence,
-            hasUnread: false,
+            hasUnread: conversation.hasUnread,
+            pinRevision: conversation.pinRevision, pinnedAt: conversation.pinnedAt,
+            messagePagingSupported: conversation.messagePagingSupported,
             userId: conversation.userId,
             instructions: conversation.instructions,
             includesInstructions: conversation.includesInstructions,
@@ -1154,6 +1219,7 @@ final class AppSessionStore: ObservableObject {
             }
 
             conversations[index] = normalizedConversation.preservingOmittedInstructions(from: current)
+                .reconcilingCapabilities(with: current)
         } else {
             conversations.append(normalizedConversation)
         }

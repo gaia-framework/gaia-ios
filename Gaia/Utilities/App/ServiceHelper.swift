@@ -56,14 +56,28 @@ class ServiceHelper {
         )
         
         let chatAPI = APIClient(configuration: .init(baseURL: apiBaseUrl, apiVersion: apiVersion, apiKey: ""))
+        return assemble(apiBaseUrl, apiVersion, apiKey, bearerToken, apiClient, chatAPI,
+            ConversationService(baseURL: apiBaseUrl, apiVersion: apiVersion, apiKey: apiKey, bearerToken: bearerToken),
+            AssistantService(baseURL: apiBaseUrl, apiVersion: apiVersion, apiKey: apiKey, bearerToken: bearerToken))
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    static func continuityFixture(port: UInt16) -> ServiceBundle {
+        let client = APIClient(continuityFixturePort: port)
+        return assemble(client.baseURL, "api/v1", "", "simulator-fixture", client, client,
+                        ConversationService(continuityFixture: client), AssistantService(apiClient: client))
+    }
+    #endif
+
+    private static func assemble(_ apiBaseUrl: String, _ apiVersion: String, _ apiKey: String, _ bearerToken: String,
+                                 _ apiClient: APIClient, _ chatAPI: APIClient,
+                                 _ conversationService: ConversationService, _ assistantService: AssistantService) -> ServiceBundle {
         let chatService = chatAPI.chat
         let authService = AuthService(baseURL: apiBaseUrl, apiVersion: apiVersion, apiKey: apiKey)
         let userService = UserService(apiClient: apiClient)
         let modelService = ModelService(baseURL: apiBaseUrl, apiVersion: apiVersion, apiKey: apiKey, bearerToken: bearerToken)
         let speechService = SpeechService(baseURL: apiBaseUrl, apiVersion: apiVersion, bearerToken: bearerToken, apiClient: apiClient)
-        let conversationService = ConversationService(baseURL: apiBaseUrl, apiVersion: apiVersion, apiKey: apiKey, bearerToken: bearerToken)
         let messageService = chatAPI.conversations
-        let assistantService = AssistantService(baseURL: apiBaseUrl, apiVersion: apiVersion, apiKey: apiKey, bearerToken: bearerToken)
         let runsService = RunsService(apiClient: apiClient)
         let toolService = ToolService(apiClient: apiClient)
         let realtimeService = RealtimeService(apiClient: apiClient)

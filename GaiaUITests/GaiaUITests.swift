@@ -32,6 +32,338 @@ final class GaiaUITests: XCTestCase {
     }
 
     @MainActor
+    func testContinuityAcrossChats() throws {
+        guard let port = ProcessInfo.processInfo.environment["GAIA_CONTINUITY_UI_PORT"], UInt16(port) != nil else {
+            throw XCTSkip("Requires the loopback conversation continuity fixture.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--continuity-acceptance"]
+        app.launchEnvironment["GAIA_CONTINUITY_UI_PORT"] = port
+        app.launch()
+        defer { app.terminate() }
+        func capture(_ name: String) {
+            let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            image.name = name
+            image.lifetime = .keepAlways
+            add(image)
+        }
+        let release = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Android release")).firstMatch
+        XCTAssertTrue(release.waitForExistence(timeout: 15))
+        capture("01-chats")
+        let header = app.buttons["chats.togglePins"].firstMatch
+        XCTAssertTrue(header.waitForExistence(timeout: 6))
+        header.tap()
+        XCTAssertTrue(release.waitForNonExistence(timeout: 5))
+        capture("01-collapsed")
+        header.tap()
+        XCTAssertTrue(release.waitForExistence(timeout: 5))
+        release.press(forDuration: 1)
+        let unpin = app.buttons["Unpin chat"].firstMatch
+        XCTAssertTrue(unpin.waitForExistence(timeout: 5))
+        capture("02-unpin")
+        unpin.tap()
+        XCTAssertTrue(header.waitForNonExistence(timeout: 6))
+        release.press(forDuration: 1)
+        let pin = app.buttons["Pin chat"].firstMatch
+        XCTAssertTrue(pin.waitForExistence(timeout: 5))
+        pin.tap()
+        XCTAssertTrue(header.waitForExistence(timeout: 6))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(release.waitForExistence(timeout: 15))
+        let answer = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Release follow-up")).firstMatch
+        answer.tap()
+        let reference = app.buttons["conversation.source.0"].firstMatch
+        XCTAssertTrue(reference.waitForExistence(timeout: 15))
+        let composer = app.descendants(matching: .any)["chat.composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 8))
+        composer.tap()
+        composer.typeText("Keep this draft")
+        XCTAssertTrue(reference.isHittable)
+        capture("03-answer")
+        reference.tap()
+        let source = app.buttons["conversation.source.open"].firstMatch
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        capture("04-preview")
+        source.tap()
+        let focused = app.descendants(matching: .any)["identity.source.android-2317"].firstMatch
+        XCTAssertTrue(focused.waitForExistence(timeout: 12))
+        sleep(1)
+        XCTAssertTrue(focused.isHittable)
+        capture("05-source")
+        app.navigationBars["Android release"].buttons["BackButton"].firstMatch.tap()
+        let back = app.buttons["Back to answer"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 8))
+        back.tap()
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        XCTAssertEqual(composer.value as? String, "Keep this draft")
+        capture("06-draft")
+    }
+
+    @MainActor
+    func testContinuitySharedSandbox() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let port = environment["GAIA_CONTINUITY_SANDBOX_PORT"], UInt16(port) != nil,
+              let atlas = environment["GAIA_CONTINUITY_CHAT"], let anchor = environment["GAIA_CONTINUITY_MESSAGE"] else {
+            throw XCTSkip("Requires the shared, disposable, local multi-client sandbox.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--continuity-acceptance"]
+        app.launchEnvironment["GAIA_CONTINUITY_UI_PORT"] = port
+        defer { app.terminate() }
+        func capture(_ name: String) {
+            let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            image.name = name
+            image.lifetime = .keepAlways
+            add(image)
+        }
+        app.launch()
+        let ios = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "iOS testing")).firstMatch
+        let journal = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Atlas release journal")).firstMatch
+        XCTAssertTrue(journal.waitForExistence(timeout: 12))
+        capture("11-shared")
+        if !ios.isHittable { app.swipeUp() }
+        XCTAssertTrue(ios.waitForExistence(timeout: 10))
+        ios.press(forDuration: 1)
+        let pin = app.buttons["Pin chat"].firstMatch
+        if pin.waitForExistence(timeout: 3) {
+            pin.tap()
+            sleep(1)
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(ios.waitForExistence(timeout: 12))
+            capture("12-pinned")
+            ios.press(forDuration: 1)
+        }
+        let unpin = app.buttons["Unpin chat"].firstMatch
+        XCTAssertTrue(unpin.waitForExistence(timeout: 5))
+        unpin.tap()
+        sleep(1)
+        capture("13-unpinned")
+        journal.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["chat.composer"].firstMatch.waitForExistence(timeout: 12))
+        sleep(2)
+        capture("14-latest")
+        app.terminate()
+        app.launchEnvironment["GAIA_CONTINUITY_CHAT"] = atlas
+        app.launchEnvironment["GAIA_CONTINUITY_MESSAGE"] = anchor
+        app.launch()
+        let focus = app.descendants(matching: .any)["identity.source." + anchor].firstMatch
+        XCTAssertTrue(focus.waitForExistence(timeout: 14))
+        sleep(1)
+        XCTAssertTrue(focus.isHittable)
+        capture("15-anchor")
+        let latest = app.buttons.matching(NSPredicate(format: "label CONTAINS 'New messages' OR label CONTAINS 'Jump to latest'")).firstMatch
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        latest.tap()
+        XCTAssertTrue(focus.waitForNonExistence(timeout: 10))
+        sleep(1)
+        capture("16-jump")
+    }
+
+    @MainActor
+    private func handoffApplication() throws -> XCUIApplication {
+        let environment = ProcessInfo.processInfo.environment
+        guard let port = environment["GAIA_HANDOFF_PORT"], UInt16(port) != nil else {
+            throw XCTSkip("Requires an isolated multi-device conversation sandbox.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--continuity-acceptance"]
+        app.launchEnvironment["GAIA_CONTINUITY_UI_PORT"] = port
+        return app
+    }
+
+    @MainActor
+    private func keepScreen(_ name: String) {
+        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        image.name = name
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
+    @MainActor
+    func testHandoffRevokedSourceAfterBackground() throws {
+        let app = try handoffApplication()
+        guard ProcessInfo.processInfo.environment["GAIA_HANDOFF_REVOKE"] == "1" else {
+            throw XCTSkip("Requires the loopback fixture with --revoke-after-open.")
+        }
+        app.launch()
+        defer { app.terminate() }
+        let row = app.buttons["chats.row.answer"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.tap()
+        let source = app.buttons["conversation.source.0"].firstMatch
+        XCTAssertTrue(source.waitForExistence(timeout: 8))
+        source.tap()
+        let open = app.buttons["conversation.source.open"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 8))
+        open.tap()
+        let focus = app.descendants(matching: .any)["identity.source.android-2317"].firstMatch
+        XCTAssertTrue(focus.waitForExistence(timeout: 10))
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(app.staticTexts["Source unavailable"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(focus.waitForNonExistence(timeout: 6))
+        XCTAssertFalse(open.exists)
+        keepScreen("handoff-revoked")
+    }
+
+    @MainActor
+    func testHandoffAnchor() throws {
+        let app = try handoffApplication()
+        let env = ProcessInfo.processInfo.environment
+        let id = try XCTUnwrap(env["GAIA_HANDOFF_CHAT"])
+        let anchor = try XCTUnwrap(env["GAIA_HANDOFF_MESSAGE"])
+        app.launchEnvironment["GAIA_CONTINUITY_CHAT"] = id
+        app.launchEnvironment["GAIA_CONTINUITY_MESSAGE"] = anchor
+        defer { app.terminate() }
+        let focus = app.descendants(matching: .any)["identity.source." + anchor].firstMatch
+        for mode in ["opened", "reopened"] {
+            app.launch()
+            XCTAssertTrue(focus.waitForExistence(timeout: 18))
+            sleep(1)
+            XCTAssertTrue(focus.isHittable)
+            keepScreen("handoff-\(mode)")
+            app.terminate()
+        }
+    }
+
+    @MainActor
+    func testHandoffRestoredPinAndDecision() throws {
+        let app = try handoffApplication()
+        let env = ProcessInfo.processInfo.environment
+        guard let id = env["GAIA_HANDOFF_CHAT"], let pinned = env["GAIA_HANDOFF_EXPECT_PIN"],
+              ["0", "1"].contains(pinned) else {
+            throw XCTSkip("Requires a target conversation and its expected server pin state.")
+        }
+        app.launch()
+        defer { app.terminate() }
+        let rows = app.buttons.matching(identifier: "chats.row." + id)
+        let row = rows.firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        XCTAssertEqual(rows.count, 1)
+        keepScreen(pinned == "1" ? "handoff-origin-pin" : "handoff-restored-recent")
+        row.press(forDuration: 1)
+        let action = pinned == "1" ? "Unpin chat" : "Pin chat"
+        XCTAssertTrue(app.buttons[action].firstMatch.waitForExistence(timeout: 6))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        let start = ContinuousClock.now
+        row.tap()
+        let decision = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "verify the TestFlight invitation")).firstMatch
+        XCTAssertTrue(decision.waitForExistence(timeout: 12))
+        print("iOS decision tap to visible \(start.duration(to: .now))")
+        XCTAssertTrue(decision.isHittable)
+        keepScreen("handoff-origin-decision")
+    }
+
+    @MainActor
+    func testHandoffUnpin() throws {
+        try verifyPinChange(pinned: false)
+    }
+
+    @MainActor
+    func testHandoffPin() throws {
+        try verifyPinChange(pinned: true)
+    }
+
+    @MainActor
+    private func verifyPinChange(pinned: Bool) throws {
+        let app = try handoffApplication()
+        let key = pinned ? "GAIA_HANDOFF_PIN" : "GAIA_HANDOFF_UNPIN"
+        guard let id = ProcessInfo.processInfo.environment[key] else {
+            throw XCTSkip("Requires a disposable target chat ID.")
+        }
+        app.launch()
+        defer { app.terminate() }
+        let rows = app.buttons.matching(identifier: "chats.row." + id)
+        let row = rows.firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        XCTAssertEqual(rows.count, 1)
+        keepScreen(pinned ? "handoff-unpinned" : "handoff-pinned")
+        row.press(forDuration: 1)
+        let action = app.buttons[pinned ? "Pin chat" : "Unpin chat"].firstMatch
+        XCTAssertTrue(action.waitForExistence(timeout: 6))
+        action.tap()
+        sleep(1)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        XCTAssertEqual(rows.count, 1)
+        keepScreen(pinned ? "handoff-pinned" : "handoff-unpinned")
+        row.press(forDuration: 1)
+        let inverse = app.buttons[pinned ? "Unpin chat" : "Pin chat"].firstMatch
+        XCTAssertTrue(inverse.waitForExistence(timeout: 6))
+    }
+
+    @MainActor
+    func testHandoffSourceAndReturn() throws {
+        let app = try handoffApplication()
+        let env = ProcessInfo.processInfo.environment
+        guard let answerID = env["GAIA_HANDOFF_ANSWER_CHAT"], let messageID = env["GAIA_HANDOFF_SOURCE"] else {
+            throw XCTSkip("Requires a completed handoff answer with a verified source.")
+        }
+        app.launch()
+        defer { app.terminate() }
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "chats.row."))
+        guard rows.firstMatch.waitForExistence(timeout: 18) else {
+            return XCTFail("The chat list did not load.")
+        }
+        // Other devices may have added chats ahead of this answer in the lazy list.
+        let row = app.buttons["chats.row." + answerID].firstMatch
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.38))
+        for _ in 0..<8 {
+            if row.exists && row.isHittable { break }
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        guard row.exists && row.isHittable else {
+            return XCTFail("Could not reach the requested answer in the chat list.")
+        }
+        row.tap()
+        let draft = "Check this before sharing"
+        let composer = app.descendants(matching: .any)["chat.composer"].firstMatch
+        if env["GAIA_HANDOFF_DRAFT"] == "1" {
+            XCTAssertTrue(composer.waitForExistence(timeout: 10))
+            composer.tap()
+            composer.typeText(draft)
+        }
+        let index = env["GAIA_HANDOFF_INDEX"] ?? "0"
+        let primary = app.buttons["conversation.source.0"].firstMatch
+        XCTAssertTrue(primary.waitForExistence(timeout: 14))
+        if index != "0" {
+            let expand = app.buttons["conversation.source.toggle"].firstMatch
+            XCTAssertTrue(expand.waitForExistence(timeout: 6))
+            expand.tap()
+        }
+        let source = app.buttons["conversation.source." + index].firstMatch
+        XCTAssertTrue(source.waitForExistence(timeout: 6))
+        if index != "0" { XCTAssertNotEqual(primary.label, source.label) }
+        keepScreen("handoff-answer")
+        source.tap()
+        let original = app.buttons["conversation.source.open"].firstMatch
+        XCTAssertTrue(original.waitForExistence(timeout: 10))
+        keepScreen("handoff-preview")
+        original.tap()
+        let message = app.descendants(matching: .any)["identity.source." + messageID].firstMatch
+        XCTAssertTrue(message.waitForExistence(timeout: 15))
+        sleep(1)
+        XCTAssertTrue(message.isHittable)
+        keepScreen("handoff-source")
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()
+        let back = app.buttons["Back to answer"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 8))
+        back.tap()
+        XCTAssertTrue(primary.waitForExistence(timeout: 10))
+        if env["GAIA_HANDOFF_DRAFT"] == "1" {
+            XCTAssertTrue(composer.waitForExistence(timeout: 10))
+            XCTAssertEqual(composer.value as? String, draft)
+        }
+        keepScreen("handoff-return")
+    }
+
+    @MainActor
     private func answerApp(_ fixture: String) throws -> XCUIApplication {
         let environment = ProcessInfo.processInfo.environment
         guard let port = environment["GAIA_ANSWER_UI_PORT"], let id = environment["GAIA_ANSWER_\(fixture)"] else {

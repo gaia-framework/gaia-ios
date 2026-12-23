@@ -1324,6 +1324,11 @@ public extension GaiaOperation {
     /// Prioritize pending learning in one destination
     static var organizeMemories: Self { Self(.POST, "/memories/organize", access: .bearerOrKey) }
 
+    /// Load a bounded chronological page or locate an exact message
+    static func pageConversationMessages(conversationId: String) throws -> Self {
+        Self(.GET, "/conversations/\(try segment(conversationId))/messages/page", access: .bearerOrKey)
+    }
+
     /// Pause an owned task
     static func pauseTask(taskId: String) throws -> Self {
         Self(.POST, "/tasks/\(try segment(taskId))/pause", access: .bearerOrKey)
@@ -1526,6 +1531,11 @@ public extension GaiaOperation {
     /// Update the identity mode
     static func setAssistantIdentity(assistantId: String) throws -> Self {
         Self(.PUT, "/assistants/\(try segment(assistantId))/identity", access: .bearerOrKey)
+    }
+
+    /// Set a private conversation pin without changing activity or read state
+    static func setConversationPin(conversationId: String) throws -> Self {
+        Self(.PUT, "/conversations/\(try segment(conversationId))/pin", access: .bearerOrKey)
     }
 
     /// Freeze or resume approvals for this account

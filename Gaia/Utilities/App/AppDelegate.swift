@@ -7,7 +7,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     ) -> Bool {
         #if DEBUG
         let arguments = ProcessInfo.processInfo.arguments
-        if arguments.contains("--web-sources-acceptance") || arguments.contains("--text-draft-acceptance") { return true }
+        if arguments.contains("--continuity-acceptance") || arguments.contains("--web-sources-acceptance") || arguments.contains("--text-draft-acceptance") { return true }
         #endif
         PushNotificationManager.shared.configure()
         return true

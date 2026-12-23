@@ -12,6 +12,71 @@ On servers with Watchers enabled, use `gaia.watchers.list()` to load the current
 
 In the app, open a completed watcher and choose **Watch again** to review its settings. **Create watcher** starts a separate watcher with a quiet first check. The completed watcher retains its history.
 
+## Pinning chats and reading earlier messages
+
+In **Chats**, touch and hold a row or swipe from the leading edge and choose **Pin chat**. Pinned chats appear once, newest pin first. Tap the **Pinned** heading to collapse or expand it. Search and **Select Chats** include collapsed pins. Choose **Unpin chat** to return the chat to its place by activity. Pinning is private. It leaves Home’s **Continue** order, unread status, Fresh, model input and recall settings unchanged.
+
+When two chats have the same title, Chats, conversation headings and source previews show a local number. Search for `Launch` to find all matching chats or `Launch (2)` to find the numbered one. Numbers follow creation order, with the ID as a tie breaker. Removing a match can change the remaining numbers. Always use the conversation ID for navigation.
+
+Choose **Show earlier messages** or **Show newer messages** to move through history. **Jump to latest** returns to the live end. When an answer cites another chat, tap **From …** to preview the saved turn. **Open chat** centers on that turn. Return to the preview and choose **Back to answer** to resume the draft. Neither previewing a source nor reading a historical window acknowledges the latest unread messages. A missing or inaccessible source shows **Source unavailable**. If GAIA picked the wrong conversation, clarify the title, date or decision in the next message.
+
+### SDK contract
+
+Use the optional capabilities on the current chat. A missing `pinRevision` hides the action. With an advertised revision, `pinnedAt == nil` indicates an unpinned chat. Use the returned chat to update the list. On conflict or uncertain delivery, fetch the current version before asking the user to retry. Ignore stale events and preserve omitted fields on partial updates.
+
+```swift
+if let revision = chat.pinRevision, !chat.isPinned {
+    let saved = try await gaia.conversations.setPin(chatId: chat.id, pinned: true, pinRevision: revision)
+    print(saved.isPinned)
+}
+if chat.messagePagingSupported == true {
+    var window = MessagePageWindow()
+    let page = try await gaia.conversations.fetchMessagePage(chatId: chat.id, includeIntermediate: true)
+    try window.apply(page, for: .latest)
+    if let cursor = window.olderCursor {
+        let anchor = MessagePageAnchor.before(cursor)
+        let older = try await gaia.conversations.fetchMessagePage(
+            chatId: chat.id, anchor: anchor, includeIntermediate: true)
+        try window.apply(older, for: anchor)
+    }
+}
+```
+
+The SDK default is 50 messages per request with a maximum of 100. The app keeps three pages per open view. It loads text before images and reconciles active Runs separately. Keep the same visibility options on adjacent requests. Use `.after(cursor)` to move forward and `.around(messageID)` for a stable saved message. On HTTP 409, replace the window around a retained message ID. Use `fetchMessages` for older servers. A failure on the paged endpoint alone does not establish that the deployment is old. The app checks chat detail for absent support after a 404 or 405. Authorization failures and service errors never switch to an unbounded read.
+
+For an answer’s `conversationSources`, request the referenced chat with `.source(messageId:sourceConversationId:answerMessageId:)`. Supply the referenced message ID, the conversation containing the answer and the answer’s saved message ID. The server rechecks access on each open. Keep these internal references separate from `webSources`, copied text and shared links. Do not send a read receipt for a source preview. Use `ConversationSource.displayDate(for:)` when presenting a citation or preview timestamp. It returns `nil` for an absent or invalid timestamp and for the Unix epoch placeholder from older servers. Omit the date in those cases.
+
+### Simulator checks for conversation history
+
+Run `swift test --filter ConversationPagingTests` to verify transport errors, ordered paging and eviction through 100,000 synthetic messages. This measures SDK work only.
+
+For the native UI test, run `python3 scripts/continuity-fixture.py` and put its printed loopback port in `GAIA_CONTINUITY_UI_PORT` in the UI test environment. From a shell with `PORT` and `SIMULATOR_ID` set, run the following command.
+
+```sh
+TEST_RUNNER_GAIA_CONTINUITY_UI_PORT="$PORT" xcodebuild test \
+  -project gaia-ios.xcodeproj -scheme gaia-ios -configuration Debug \
+  -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -parallel-testing-enabled NO \
+  -only-testing:GaiaUITests/GaiaUITests/testContinuityAcrossChats
+```
+
+The fixture stores everything in memory, uses a placeholder token and needs no account. Inspect the screenshot attachments, check that the server logged no unexpected receipts, then stop the fixture. The separate `testContinuitySharedSandbox` requires a disposable local relay and seeded chats **iOS testing** and **Atlas release journal**. It changes pins on **iOS testing**. Supply `GAIA_CONTINUITY_SANDBOX_PORT`, `GAIA_CONTINUITY_CHAT` and `GAIA_CONTINUITY_MESSAGE` for the relay port, journal UUID and target message UUID. Keep real credentials on the relay.
+
+For handoff checks against a disposable account, set `GAIA_HANDOFF_PORT` to the loopback relay port and select one test at a time. Keep writes disabled except for the named pin change.
+
+| UI test | Additional environment variables | What it checks |
+| --- | --- | --- |
+| `testHandoffRevokedSourceAfterBackground` | `GAIA_HANDOFF_REVOKE=1` | Run the loopback fixture with `--revoke-after-open`. Returning to the app after revocation must close the original chat and remove its preview. |
+| `testHandoffAnchor` | `GAIA_HANDOFF_CHAT`, `GAIA_HANDOFF_MESSAGE` | Opens the supplied message in the middle of the transcript on two launches. |
+| `testHandoffSourceAndReturn` | `GAIA_HANDOFF_ANSWER_CHAT`, `GAIA_HANDOFF_SOURCE`, optional zero-based `GAIA_HANDOFF_INDEX` | Follows an answer in the latest window to the expected source message ID, checks visibility, then returns. |
+| `testHandoffUnpin` or `testHandoffPin` | `GAIA_HANDOFF_UNPIN` or `GAIA_HANDOFF_PIN` | Changes only the chosen test conversation and confirms a single row with the inverse action after relaunch. |
+
+For an iOS-originated handoff, run the following simulator tests individually with a disposable relay. The creation check makes **one new conversation and one billable model request**. Do not run it on a personal account. The remaining checks are read-only.
+
+- Set `GAIA_HANDOFF_CREATE_PORT` and `GAIA_HANDOFF_MODEL` for `GaiaTests/ConversationHandoffTests/testCreatePinnedDecision`. The Swift SDK creates a regular Launch chat, pins it, sends a synthetic decision and verifies the completed run, messages and pin revision.
+- Set `GAIA_HANDOFF_READ_PORT` and `GAIA_HANDOFF_TRANSCRIPTS` to the port and comma-separated conversation IDs for `GaiaTests/ConversationHandoffTests/testBoundedTranscriptReads`. Use stable, contiguous transcripts. One warm-up and eleven measured latest-page reads per conversation include transport and decoding.
+- Set `GAIA_HANDOFF_PORT`, `GAIA_HANDOFF_CHAT` and `GAIA_HANDOFF_EXPECT_PIN` (`1` for pinned, `0` for recent) for `testHandoffRestoredPinAndDecision`. It checks the pin action and reopens the synthetic iOS decision after relaunch. Keep read receipts disabled on the relay if other clients depend on their unread state.
+- Optionally set `GAIA_HANDOFF_DRAFT=1` when running `testHandoffSourceAndReturn`. It enters an unsent draft before opening the source and checks for the same text after returning.
+
 ## Interactive answers
 
 The standard GAIA backend offers interactive answers by default. Administrators can disable them by setting `tools.capabilities.interactiveAnswers.enabled` to `false` in the YAML configuration for the API and all Runs workers.

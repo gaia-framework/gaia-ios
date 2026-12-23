@@ -8,86 +8,62 @@
 import GaiaSDK
 import SwiftUI
 
-
 struct ChatItem: View {
     @Environment(\.dynamicTypeSize) private var typeSize
-    var chat: Chat
-    var isEditing: Bool
-    var isSelected: Bool
-    var toggleSelection: () -> Void
-    
-    var body: some View {
-        HStack {
-            if isEditing {
-                Button(action: {
-                    toggleSelection()
-                }) {
-                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .foregroundColor(isSelected ? .blue : .gray)
-                        .padding()
-                }
-            }
-            
-            if isEditing {
-                rowContent
-                    .padding(.vertical, 10)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        toggleSelection()
-                    }
-            } else {
-                rowContent
-                    .padding(.vertical, 10)
-                    .contentShape(Rectangle())
-            }
-        }
-    }
+    let chat: Chat
+    let title: String
 
-    private var rowContent: some View {
-        (typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(alignment: .top, spacing: 12))) {
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+        layout {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
-                    Text(chat.title)
+                    Text(verbatim: title)
                         .font(.headline)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                        .truncationMode(.middle)
                         .fixedSize(horizontal: false, vertical: true)
                     if chat.hasUnread == true {
                         Circle()
-                            .fill(Color.blue)
+                            .fill(.tint)
                             .frame(width: 9, height: 9)
+                            .accessibilityLabel("Unread")
                     }
                 }
-                Text(chat.model)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                Group {
+                    if chat.fresh == true {
+                        Label("Fresh chat", systemImage: "bubble.left.and.bubble.right")
+                    }
+                    if chat.projectId != nil {
+                        Label("Project chat", systemImage: "folder")
+                    }
+                    if chat.assistantId != nil {
+                        Label("Assistant chat", systemImage: "person.crop.circle")
+                    }
+                }
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                if !chat.model.isEmpty {
+                    Text(verbatim: chat.model)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        .truncationMode(.middle)
+                }
             }
             if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
-            Text(timeAgoSince(chat.activityDate ?? Date()))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if let activity = chat.activityDate {
+                Text(activity, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
+            }
         }
-    }
-    
-    private func timeAgoSince(_ date: Date) -> String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .short
-        return formatter.localizedString(for: date, relativeTo: Date())
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(chat.isPinned ? Text("Pinned") : Text(""))
     }
 }
-
-//#Preview {
-//    ChatItem(
-//        chat: Chat(
-//            id: UUID().uuidString,
-//            title: "Sample Chat",
-//            model: "GPT-4",
-//            timestamp: "2024-05-14T23:44:02.772Z",
-//            instructions: "",
-//            lastMessage: "hey",
-//            lastMessageTime: Date()
-//        ),
-//        isEditing: false,
-//        isSelected: false,
-//        toggleSelection: {}
-//    )
-//}

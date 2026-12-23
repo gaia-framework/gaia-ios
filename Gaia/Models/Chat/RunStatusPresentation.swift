@@ -112,6 +112,7 @@ enum ChatContentVisibility {
         !message.isEmptySettledRunRow && (!items(in: message, intermediate: intermediate, reasoning: reasoning, tools: tools).isEmpty
             || (reasoning && !message.streamingReasoningText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             || !(message.webSources?.viewableEntries.isEmpty ?? true)
+            || !message.legacyImageURLs.isEmpty || !(message.conversationSources?.isEmpty ?? true)
             || message.isPending || message.isIncomplete || message.isRunCancelled || message.pendingApproval != nil)
     }
 

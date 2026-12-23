@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Pin chats across your devices and search numbered titles when conversations share a name. Pinning leaves Fresh and recall settings unchanged.
+- Browse long conversations in pages, jump to the latest reply and open a cited message from chat or voice without losing your draft.
+- Added conversation pinning, message pages and source references to GaiaSDK for compatible servers.
+
 ## GAIA Apple 1.15.0
 
 App 1.14 (build 15) and GaiaSDK 0.21.0

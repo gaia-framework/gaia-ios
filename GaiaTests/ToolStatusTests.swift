@@ -3478,6 +3478,31 @@ final class RunDiscoveryServiceTests: ConfiguredServerTestCase {
         XCTAssertNil(response.webSources)
     }
 
+    func testConversationSourcesFollowSavedAssistantIdentityAcrossStreamCompletion() async throws {
+        for target in ["saved", "other"] {
+            let snapshot = try JSONDecoder().decode(RunRecoveryResponse.self, from: Data(
+                #"{"runId":"run","conversationId":"conversation","status":"running","latestSequence":0}"#.utf8))
+            let stream = """
+            id: 1
+            event: message.completed
+            data: {"message":{"id":"saved","role":"assistant","content":"Draft","conversationSources":[{"conversationId":"prior","messageId":"citation","title":"First"}]}}
+
+            id: 2
+            event: run.completed
+            data: {"runId":"run","resultMessageId":"\(target)","message":{"id":"\(target)","role":"assistant","content":"Answer"}}
+
+
+            """
+            let service = makeService { request in
+                XCTAssertTrue(request.url?.path.hasSuffix("/events") == true)
+                return (200, Data(stream.utf8))
+            }
+            let response = try await service.continueRunFromRecovery(snapshot: snapshot, handlers: .init())
+            XCTAssertEqual(response.conversationSources?.first?.messageId, target == "saved" ? "citation" : nil)
+            XCTAssertNil(response.webSources)
+        }
+    }
+
     func testLegacyTerminalResultCannotInheritAnotherMessagesSources() async throws {
         let initial = try JSONDecoder().decode(RunRecoveryResponse.self, from: Data(
             "{\"runId\":\"run\",\"conversationId\":\"conversation\",\"status\":\"running\",\"latestSequence\":0,\"partialMessage\":{\"messageId\":\"previous\",\"contentItems\":[],\"webSources\":\(savedWebSourcesJSON)}}".utf8))

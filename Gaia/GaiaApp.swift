@@ -17,7 +17,21 @@ struct GaiaApp: App {
     var body: some Scene {
         WindowGroup {
             #if DEBUG
-            if let answerFixture {
+            if let continuityFixture {
+                NavigationStack {
+                    if let id = ProcessInfo.processInfo.environment["GAIA_CONTINUITY_CHAT"], UUID(uuidString: id) != nil,
+                       let anchor = ProcessInfo.processInfo.environment["GAIA_CONTINUITY_MESSAGE"], UUID(uuidString: anchor) != nil {
+                        ChatView(viewModel: ChatViewModel(services: continuityFixture, id: id),
+                                 services: continuityFixture, sourceMessageID: anchor)
+                            .task { await appSession.refreshConversations() }
+                    } else {
+                        ChatsView(services: continuityFixture)
+                    }
+                }
+                    .environmentObject(appSession)
+                    .environmentObject(settingsManager)
+                    .environmentObject(login.appRouter)
+            } else if let answerFixture {
                 answerFixture.environmentObject(settingsManager)
             } else if ProcessInfo.processInfo.arguments.contains("--web-sources-acceptance") {
                 WebSourcesAcceptanceView()
@@ -58,6 +72,20 @@ struct GaiaApp: App {
     }
 
     #if DEBUG
+    private var continuityFixture: ServiceBundle? {
+        #if targetEnvironment(simulator)
+        let process = ProcessInfo.processInfo
+        guard process.arguments.contains("--continuity-acceptance"),
+              let raw = process.environment["GAIA_CONTINUITY_UI_PORT"], let port = UInt16(raw), port > 0 else { return nil }
+        if let current = appSession.services { return current }
+        let fixture = ServiceHelper.continuityFixture(port: port)
+        appSession.attachContinuityFixture(fixture)
+        return fixture
+        #else
+        return nil
+        #endif
+    }
+
     private var answerFixture: AnswerAcceptanceView? {
         #if targetEnvironment(simulator)
         let process = ProcessInfo.processInfo

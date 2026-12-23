@@ -55,7 +55,7 @@ try {
     writeFileSync(join(temporary, 'native', `${file.split('/').at(-1)}.swift`), read(`Gaia/${file}.swift`));
   }
   writeFileSync(join(temporary, 'RunModels.swift'), read('Gaia/Models/Chat/RunModels.swift').split('enum UserEventPayloadMapper')[0] + sdk('Models/RunModels').split('struct NotificationChannelPreference:')[0]);
-  for (const model of ['DeskModels', 'DeskMessageLink', 'ExactDate', 'InsightTimeZone', 'MailTrackingReview']) {
+  for (const model of ['MessagePage', 'DeskModels', 'DeskMessageLink', 'ExactDate', 'InsightTimeZone', 'MailTrackingReview']) {
     writeFileSync(join(temporary, model + '.swift'), sdk('Models/' + model));
   }
   const desk = (file, start, end) => {
@@ -77,6 +77,7 @@ try {
   const integrationService = sdk('Models/GoogleIntegrationModels');
   writeFileSync(join(temporary, 'IntegrationCalendar.swift'), 'import Foundation\n'
     + integrationService.slice(integrationService.indexOf('struct IntegrationCalendar:'), integrationService.indexOf('struct IntegrationCalendarsResponse:')));
+  writeFileSync(join(temporary, 'CompletedAnswer.swift'), read('Gaia/Components/Chat/AnswerHistory.swift').split('struct AnswerPart:')[0]);
   writeFileSync(join(temporary, 'ChatMessage.swift'), sdk('Models/ChatMessage') + read('Gaia/Models/Chat/ChatMessage.swift').replace('import PhotosUI', ''));
   writeFileSync(join(temporary, 'RunsService.swift'), service);
   writeFileSync(join(temporary, 'RunEvent.swift'), sdk('Models/RunEvent'));
@@ -96,7 +97,8 @@ try {
   let model = read('Gaia/ViewModels/Chat/ChatViewModel.swift').replace('import PhotosUI', 'import FoundationNetworking').replace('import Combine', '');
   model = model.replace(/        self.audioService.\$isPlaying\n            \.receive\(on: RunLoop.main\)\n            \.assign\(to: &\$isPlayingAudio\)/, '');
   assert(!model.includes('URLSession.shared.data(from: url)'));
-  assert(model.includes('OriginalNativeImage.download(url: url'));
+  assert(!model.includes('OriginalNativeImage.download('));
+  assert(row.includes('OriginalNativeImage.download(url: url'));
   // Apple image decoding is behind canImport(UIKit); this runner validates orchestration only.
   writeFileSync(join(temporary, 'ChatViewModel.swift'), model);
   for (const file of ['Chat/Chat', 'Chat/LocalConversationActivity', 'Content/Assistant', 'Content/Model', 'Realtime/Voice']) {
@@ -142,11 +144,18 @@ final class ModelService {
 final class MediaLibraryService { func editingCapabilities() async throws -> NativeImageEditingCapabilities { throw NSError(domain: "Portable image discovery fixture", code: 503) } }
 final class AuthService {}
 final class SpeechService { func fetchSpeech(from: String, voiceName: String, platform: String) async throws -> Data { fatalError("Not exercised") } }
-final class ConversationService {
- func createConversation(title: String, model: String, instructions: String?, assistantId: String?, fresh: Bool? = nil, delegation: DelegationSettings? = nil) async throws -> Chat { fatalError("Not exercised") }
+extension String { init(localized key: String) { self = key } }
+final class ConversationsClient {
+ func updateChatModel(chatId: String, model: String) async throws { fatalError("Not exercised") }
+ func createConversation(title: String, model: String, instructions: String?, assistantId: String?, fresh: Bool? = nil, workUpdates: WorkUpdates? = nil, delegation: DelegationSettings? = nil) async throws -> Chat { fatalError("Not exercised") }
  func fetchChat(chatId: String) async throws -> Chat { fatalError("Not exercised") }
 }
-final class MessageService { func fetchMessages(chatId: String, includeIntermediate: Bool) async throws -> [Message] { fatalError("Not exercised") } }
+typealias ConversationService = ConversationsClient
+typealias MessageService = ConversationsClient
+extension ConversationsClient {
+ func fetchMessages(chatId: String, includeIntermediate: Bool = false) async throws -> [Message] { fatalError("Not exercised") }
+ func fetchMessagePage(chatId: String, anchor: MessagePageAnchor, includeIntermediate: Bool = false) async throws -> MessagePage { fatalError("Not exercised") }
+}
 final class AssistantService {
  func getAssistants() async throws -> [Assistant] { fatalError("Not exercised") }
  func getAssistant(id: String) async throws -> Assistant { fatalError("Not exercised") }

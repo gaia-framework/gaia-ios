@@ -13,6 +13,10 @@ decisions. Unfinished previews disappear when the call disconnects.
 
 A voice call can start in the Voice tab or within an existing chat. Both use the same [voice session manager](../Gaia/ViewModels/Realtime/VoiceSessionManager.swift). A standalone call creates a conversation for its messages. The selected voice model is independent of the conversation’s reasoning model.
 
+## Earlier conversations
+
+When a saved call reply or delegated task includes an [earlier discussion](swift-sdk.md#pinning-chats-and-reading-earlier-messages), tap the source to open a read-only sheet. Choose **Back to answer** to return to the call. If GAIA asks which conversation you mean, say the title or describe the decision. Choosing a source leaves any pending approvals in place. Fresh calls do not offer earlier-chat sources.
+
 ## Live captions and camera
 
 **GPT-Live 1.2** supports camera sharing with **GAIA (client)** and **Provider (Responses)** tool handling. With Provider (Responses), the provider may also pass selected camera frames to the reasoning model. **GPT-Live 1.1** has no camera option. The app checks the model catalog and the connected session before allowing frames, including after a reconnect.

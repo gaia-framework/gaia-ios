@@ -11,6 +11,7 @@ If you just cloned the repository, start with [Run the app](../README.md#run-the
 | Connect an MCP provider or review a tool request in chat | [MCP servers on Apple devices](mcp-servers.md) |
 | Enroll a device, configure its rules, or view a live camera | [Connected devices and live media](connected-devices.md#native-workflows) |
 | Work with voice sessions, dictation, transcription, or speech output | [Live voice](live-voice.md) · [Speech](speech.md) |
+| Pin a chat, open a source or test long transcripts | [Conversation history](swift-sdk.md#pinning-chats-and-reading-earlier-messages) |
 | Understand the progress shown in a conversation | [Chat Runs, recovery, and tool approvals](tool-status.md) |
 | Work on projects, scheduled tasks, or remote desktops | [Projects, tasks, and Computers](workspace.md) |
 | Design workflows, manage triggers, or inspect executions | [Workflows](workflows.md) |

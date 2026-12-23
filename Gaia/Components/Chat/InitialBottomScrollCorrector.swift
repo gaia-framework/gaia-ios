@@ -208,3 +208,49 @@ struct InitialBottomScrollCorrector: UIViewRepresentable {
         }
     }
 }
+
+/// Measure the same row on both sides of a page insertion. Heights can vary with
+/// Dynamic Type, Markdown and saved media. Do not fight a subsequent user gesture.
+@MainActor
+final class TranscriptAnchorProbe {
+    private let views = NSMapTable<NSString, UIView>.strongToWeakObjects()
+    private var generation = UUID()
+
+    func register(_ view: UIView, for id: String) {
+        views.setObject(view, forKey: id as NSString)
+    }
+
+    func preserve(_ id: String) -> Bool {
+        guard let row = views.object(forKey: id as NSString), let window = row.window else { return false }
+        var parent: UIView? = row.superview
+        while parent != nil, !(parent is UIScrollView) { parent = parent?.superview }
+        guard let scroll = parent as? UIScrollView else { return false }
+        let y = row.convert(.zero, to: window).y
+        generation = UUID()
+        let token = generation
+        Task { @MainActor [weak self, weak scroll, weak window] in
+            for _ in 0..<3 {
+                try? await Task.sleep(for: .milliseconds(16))
+                guard let self, let scroll, let window, self.generation == token,
+                      let updated = self.views.object(forKey: id as NSString), updated.window === window,
+                      !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating else { return }
+                let delta = updated.convert(.zero, to: window).y - y
+                if abs(delta) > 0.5 {
+                    scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: scroll.contentOffset.y + delta), animated: false)
+                }
+            }
+        }
+        return true
+    }
+}
+
+struct TranscriptAnchorRow: UIViewRepresentable {
+    let id: String
+    let probe: TranscriptAnchorProbe
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.isUserInteractionEnabled = false
+        return view
+    }
+    func updateUIView(_ view: UIView, context: Context) { probe.register(view, for: id) }
+}

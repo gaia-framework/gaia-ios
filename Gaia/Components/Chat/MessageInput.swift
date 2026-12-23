@@ -196,6 +196,7 @@ struct MessageInput: View {
                     activeRunId: composerRunId,
                     isStartingRun: viewModel.isStartingRun,
                     canSendMessage: canSendMessage && !isAwaitingApproval && !voiceInputPending,
+                    needsLatestForReply: voiceInput == nil && viewModel.browsingHistory,
                     onSend: handlePrimaryAction,
                     onCancelRun: viewModel.cancelActiveRun,
                     interactiveRequest: interactiveRequest,
@@ -680,6 +681,7 @@ struct MessageInput: View {
     }
 
     private var canSendMessage: Bool {
+        guard voiceInput != nil || viewModel.canReplyInTranscript else { return false }
         let issue = voiceInput == nil ? viewModel.mediaIssue : viewModel.voiceAttachmentIssue
         guard !viewModel.isChangingChatModel, !viewModel.isImportingMedia, issue == nil else { return false }
         if let draft = viewModel.paintedDraft {

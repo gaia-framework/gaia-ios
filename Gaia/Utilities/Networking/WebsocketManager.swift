@@ -32,6 +32,7 @@ struct RealtimeChatEventHandlers {
     var onRealtimeMessageCompleted: (_ role: String, _ messageId: String?, _ sequence: Int?, _ contentItems: [MessageContentItem], _ metadata: RealtimeTimelineMetadata) -> Void = { _, _, _, _, _ in }
     var onRealtimeItemInterrupted: (_ metadata: RealtimeTimelineMetadata) -> Void = { _ in }
     var onRealtimeItemRemoved: (_ metadata: RealtimeTimelineMetadata) -> Void = { _ in }
+    var onSavedConversationSources: (String?, [ConversationSource]?) -> Void = { _, _ in }
     var onSavedMessageSources: (_ messageId: String?, _ sources: MessageWebSources?) -> Void = { _, _ in }
 }
 
@@ -430,6 +431,7 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
                 }
                 self.chatEventHandlers?.onRealtimeMessageCompleted(role, messageId, sequence, contentItems, metadata)
                 if role == "assistant" {
+                    self.chatEventHandlers?.onSavedConversationSources(messageId, self.decodedConversationSources(from: json["message"]))
                     self.chatEventHandlers?.onSavedMessageSources(messageId, self.decodedWebSources(from: json["message"]))
                 }
 
@@ -451,6 +453,7 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
                 }
                 self.chatEventHandlers?.onRealtimeMessageCompleted(role, messageId, sequence, contentItems, metadata)
                 if role == "assistant" {
+                    self.chatEventHandlers?.onSavedConversationSources(messageId, self.decodedConversationSources(from: json["message"]))
                     self.chatEventHandlers?.onSavedMessageSources(messageId, self.decodedWebSources(from: json["message"]))
                 }
 
@@ -470,6 +473,7 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
                 }
                 self.chatEventHandlers?.onRealtimeMessageCompleted(role, messageId, sequence, contentItems, metadata)
                 if role == "assistant" {
+                    self.chatEventHandlers?.onSavedConversationSources(messageId, self.decodedConversationSources(from: json["message"]))
                     self.chatEventHandlers?.onSavedMessageSources(messageId, self.decodedWebSources(from: json["message"]))
                 }
 
@@ -580,6 +584,7 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
                 let contentItems = decodedContentItems(fromMessageObject: json["message"])
                 markRealtimeConnectionHealthy()
                 self.chatEventHandlers?.onMessageCompleted(messageId, contentItems)
+                self.chatEventHandlers?.onSavedConversationSources(messageId, self.decodedConversationSources(from: json["message"]))
                 self.chatEventHandlers?.onSavedMessageSources(messageId, self.decodedWebSources(from: json["message"]))
                 
             case "response.output_audio.delta":
@@ -1226,6 +1231,12 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
         }
 
         return rawContent.compactMap(decodedContentItem(from:))
+    }
+
+    private func decodedConversationSources(from rawMessage: Any?) -> [ConversationSource]? {
+        guard let message = rawMessage as? [String: Any], let references = message["conversationSources"] as? [[String: Any]],
+              let data = try? JSONSerialization.data(withJSONObject: references) else { return nil }
+        return try? JSONDecoder().decode([ConversationSource].self, from: data)
     }
 
     private func decodedWebSources(from rawMessage: Any?) -> MessageWebSources? {

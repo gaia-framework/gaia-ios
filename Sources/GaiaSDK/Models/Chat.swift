@@ -16,7 +16,10 @@ public struct Chat: Identifiable, Codable, Sendable {
     public let lastReadMessageSequence: Int?
     public let latestMessageSequence: Int?
     public let hasUnread: Bool?
-    public let userId: String?
+    public private(set) var pinRevision: Int?
+    public private(set) var pinnedAt: String?
+    public private(set) var messagePagingSupported: Bool?
+    public private(set) var userId: String?
     public private(set) var instructions: String?
     public private(set) var includesInstructions: Bool
     // Instruction details may be older than the latest metadata-only summary.
@@ -42,7 +45,7 @@ public struct Chat: Identifiable, Codable, Sendable {
         case summaryVersion
         case lastReadMessageSequence
         case latestMessageSequence
-        case hasUnread
+        case hasUnread, pinRevision, pinnedAt, messagePagingSupported
         case userId
         case instructions
         case assistantId
@@ -74,6 +77,9 @@ public struct Chat: Identifiable, Codable, Sendable {
         self.latestMessageSequence = try Self.decodeFlexibleIntIfPresent(
             from: container, forKey: .latestMessageSequence)
         self.hasUnread = try container.decodeIfPresent(Bool.self, forKey: .hasUnread)
+        pinRevision = try Self.decodeFlexibleIntIfPresent(from: container, forKey: .pinRevision)
+        pinnedAt = try container.decodeIfPresent(String.self, forKey: .pinnedAt)
+        messagePagingSupported = try container.decodeIfPresent(Bool.self, forKey: .messagePagingSupported)
         self.userId = try container.decodeIfPresent(String.self, forKey: .userId)
         self.includesInstructions = container.contains(.instructions)
         self.instructions = try container.decodeIfPresent(String.self, forKey: .instructions)
@@ -99,6 +105,9 @@ public struct Chat: Identifiable, Codable, Sendable {
         lastReadMessageSequence: Int? = nil,
         latestMessageSequence: Int? = nil,
         hasUnread: Bool? = nil,
+        pinRevision: Int? = nil,
+        pinnedAt: String? = nil,
+        messagePagingSupported: Bool? = nil,
         userId: String? = nil,
         instructions: String? = nil,
         includesInstructions: Bool = true,
@@ -122,6 +131,9 @@ public struct Chat: Identifiable, Codable, Sendable {
         self.lastReadMessageSequence = lastReadMessageSequence
         self.latestMessageSequence = latestMessageSequence
         self.hasUnread = hasUnread
+        self.pinRevision = pinRevision
+        self.pinnedAt = pinnedAt
+        self.messagePagingSupported = messagePagingSupported
         self.userId = userId
         self.includesInstructions = includesInstructions
         self.instructions = instructions
@@ -161,6 +173,39 @@ public struct Chat: Identifiable, Codable, Sendable {
         return result
     }
 
+    public var isPinned: Bool { pinRevision != nil && pinnedAt != nil }
+
+    /// A delayed mutation receipt only confirms the pin. The current summary
+    /// owns every other field, including Fresh and any capability rollback.
+    public func mergingPinReceipt(_ receipt: Chat) -> Chat {
+        guard receipt.id == id, let userId, receipt.userId == userId,
+              let pinRevision, let incoming = receipt.pinRevision, incoming > pinRevision
+        else { return self }
+        var result = self
+        result.pinRevision = incoming
+        result.pinnedAt = receipt.pinnedAt
+        return result
+    }
+
+    /// Older events may omit capabilities entirely. A full list or a paging
+    /// flag without a pin revision means the server has disabled pinning.
+    public func reconcilingCapabilities(with current: Chat?, fullList: Bool = false) -> Chat {
+        guard let current, current.id == id else { return self }
+        if let userId, let owner = current.userId, userId != owner { return self }
+        var result = self
+        if !fullList && userId == nil { result.userId = current.userId }
+        let preserveOmitted = !fullList && messagePagingSupported == nil
+        if let currentRevision = current.pinRevision,
+           pinRevision.map({ $0 < currentRevision }) ?? preserveOmitted {
+            result.pinRevision = currentRevision
+            result.pinnedAt = current.pinnedAt
+        }
+        if preserveOmitted {
+            result.messagePagingSupported = current.messagePagingSupported
+        }
+        return result
+    }
+
     public var activityDate: Date? {
         Self.dateFormatter.date(from: lastActivityAt ?? createdAt ?? "")
     }
@@ -187,6 +232,11 @@ public struct Chat: Identifiable, Codable, Sendable {
         try container.encodeIfPresent(lastReadMessageSequence, forKey: .lastReadMessageSequence)
         try container.encodeIfPresent(latestMessageSequence, forKey: .latestMessageSequence)
         try container.encodeIfPresent(hasUnread, forKey: .hasUnread)
+        if let pinRevision {
+            try container.encode(pinRevision, forKey: .pinRevision)
+            try container.encode(pinnedAt, forKey: .pinnedAt)
+        }
+        try container.encodeIfPresent(messagePagingSupported, forKey: .messagePagingSupported)
         try container.encodeIfPresent(userId, forKey: .userId)
         if includesInstructions { try container.encode(instructions, forKey: .instructions) }
         try container.encodeIfPresent(assistantId, forKey: .assistantId)

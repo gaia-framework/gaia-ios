@@ -456,6 +456,36 @@ final class ProjectRegressionTests: ConfiguredServerTestCase {
         XCTAssertEqual(model.composerText, "keep this")
     }
 
+    func testLatestPageCoalescesUpdatesFromAnotherDeviceDuringRead() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ProjectResponseProtocol.self]
+        let client = GaiaClient(endpoint: URL(string: "https://projects.invalid/api/v1")!,
+            session: URLSession(configuration: config)) { _ in "fixture" }
+        let model = ChatViewModel(runsService: ToolStatusRunStub(), id: "c", conversations: client.conversations)
+        var requests = 0
+        ProjectResponseProtocol.receive = { response in
+            requests += 1
+            XCTAssertTrue(response.request.url!.path.hasSuffix("/messages/page"))
+            if requests == 1 {
+                // Simulate two updates arriving while the old snapshot is in transit.
+                XCTAssertTrue(model.loadingPage)
+                model.fetchMessages()
+                model.fetchMessages()
+                response.respond(#"{"messages":[{"id":"first","role":"user","sequence":1,"content":"Hi"}],"atLatest":true}"#)
+            } else {
+                response.respond(#"{"messages":[{"id":"reply","role":"assistant","sequence":3,"content":"Done"}],"atLatest":true}"#)
+            }
+        }
+        defer { ProjectResponseProtocol.receive = nil; model.suspendChatObservation() }
+        model.loadIfNeeded(summary: Chat(id: "c", title: "T", model: "m", messagePagingSupported: true))
+        for _ in 0..<200 where model.latestLoadedPersistedSequence != 3 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(requests, 2)
+        XCTAssertEqual(model.messages.map(\.id), ["reply"])
+        XCTAssertEqual(model.latestLoadedPersistedSequence, 3)
+    }
+
     func testMissingPageRouteRequiresLegacyCapabilityCheck() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [ProjectResponseProtocol.self]

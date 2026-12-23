@@ -175,16 +175,18 @@ public struct Chat: Identifiable, Codable, Sendable {
 
     public var isPinned: Bool { pinRevision != nil && pinnedAt != nil }
 
-    /// Events may omit capabilities. A full list is authoritative on rollback.
+    /// Older events may omit capabilities entirely. A full list or a paging
+    /// flag without a pin revision means the server has disabled pinning.
     public func reconcilingCapabilities(with current: Chat?, fullList: Bool = false) -> Chat {
         guard let current, current.id == id else { return self }
         var result = self
+        let preserveOmitted = !fullList && messagePagingSupported == nil
         if let currentRevision = current.pinRevision,
-           pinRevision.map({ $0 < currentRevision }) ?? !fullList {
+           pinRevision.map({ $0 < currentRevision }) ?? preserveOmitted {
             result.pinRevision = currentRevision
             result.pinnedAt = current.pinnedAt
         }
-        if !fullList && messagePagingSupported == nil {
+        if preserveOmitted {
             result.messagePagingSupported = current.messagePagingSupported
         }
         return result

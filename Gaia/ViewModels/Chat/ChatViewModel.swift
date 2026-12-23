@@ -419,6 +419,7 @@ class ChatViewModel: ObservableObject {
     private var scopedAnchor: MessagePageAnchor?
     private var pageRequest = UUID()
     private var transcriptTask: Task<Void, Never>?
+    private var refreshAfterLatest = false
     private var localTriggerID: String?
     var atLatest: Bool { transcript.isEmpty || transcript.atLatest }
     @Published private(set) var draftAssistant: Assistant?
@@ -618,6 +619,7 @@ class ChatViewModel: ObservableObject {
         isObservingChat = false
         pageRequest = UUID()
         transcriptTask?.cancel()
+        refreshAfterLatest = false
         loadingAnchor = nil
         isLoading = false
         submittedCompanionConsent = nil
@@ -1172,13 +1174,20 @@ class ChatViewModel: ObservableObject {
     }
     
     func fetchMessages(showLoadingOverlay: Bool = false) {
-        guard let chatId, isObservingChat, showLoadingOverlay || (!loadingPage && !browsingHistory) else { return }
+        guard let chatId, isObservingChat, showLoadingOverlay || beginLatestRefresh() else { return }
         let anchor = scopedAnchor ?? requestedMessageID.map(MessagePageAnchor.around) ?? .latest
         transcriptTask?.cancel()
         if showLoadingOverlay { isLoading = true }
         transcriptTask = Task {
             _ = await loadPage(anchor, chatId: chatId)
         }
+    }
+
+    private func beginLatestRefresh() -> Bool {
+        // Another device or a call may have completed after the server took the
+        // current snapshot. Coalesce these events without disturbing history.
+        if loadingAnchor == .latest { refreshAfterLatest = true }
+        return !loadingPage && !browsingHistory
     }
 
     func loadAdjacentPage(older: Bool) async -> Bool {
@@ -1206,6 +1215,11 @@ class ChatViewModel: ObservableObject {
             if pageRequest == request {
                 isLoading = false
                 loadingAnchor = nil
+                let refresh = refreshAfterLatest
+                refreshAfterLatest = false
+                if refresh && current() && !browsingHistory {
+                    fetchMessages()
+                }
             }
         }
 
@@ -2047,7 +2061,7 @@ class ChatViewModel: ObservableObject {
     }
 
     private func refreshMessages(chatId: String) async {
-        guard !loadingPage && !browsingHistory else { return }
+        guard beginLatestRefresh() else { return }
         _ = await loadPage(.latest, chatId: chatId)
     }
 

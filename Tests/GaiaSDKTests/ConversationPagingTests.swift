@@ -22,6 +22,14 @@ final class ConversationPagingTests: XCTestCase {
         let removed = Chat(id: "c", title: "t", model: "m", pinRevision: 5)
         XCTAssertTrue(unknown.reconcilingCapabilities(with: pin).isPinned)
         XCTAssertNil(unknown.reconcilingCapabilities(with: pin, fullList: true).pinRevision)
+        for paging in [true, false] {
+            let rollback = Chat(id: "c", title: "t", model: "m", messagePagingSupported: paging)
+            let current = rollback.reconcilingCapabilities(with: pin)
+            XCTAssertNil(current.pinRevision)
+            XCTAssertNil(current.pinnedAt)
+            XCTAssertFalse(current.isPinned)
+            XCTAssertEqual(current.messagePagingSupported, paging)
+        }
         XCTAssertEqual(stale.reconcilingCapabilities(with: pin).messagePagingSupported, true)
         XCTAssertTrue(stale.reconcilingCapabilities(with: pin, fullList: true).isPinned)
         XCTAssertFalse(removed.reconcilingCapabilities(with: pin).isPinned)

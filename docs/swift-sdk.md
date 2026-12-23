@@ -24,7 +24,9 @@ Choose **Show earlier messages** or **Show newer messages** to move through hist
 
 ### SDK contract
 
-Use the optional capabilities on the current chat. A missing `pinRevision` on a full list or an event with a `messagePagingSupported` flag hides the action. Preserve the previous state for partial events that omit both. With an advertised revision, `pinnedAt == nil` indicates an unpinned chat. Use the returned chat to update the list. On conflict or uncertain delivery, fetch the current version before asking the user to retry. Ignore stale events.
+Use the optional capabilities on the current chat. A missing `pinRevision` on a full list or an event with a `messagePagingSupported` flag hides the action. Preserve the previous state for partial events that omit both. With an advertised revision, `pinnedAt == nil` indicates an unpinned chat.
+
+After a pin request, verify the session and apply `currentChat.mergingPinReceipt(saved)` to the latest local summary. This updates just the pin and only for the same owner and chat while pinning is still enabled. It preserves concurrent changes such as switching to Fresh. On conflict or uncertain delivery, fetch the current version before asking the user to retry.
 
 ```swift
 if let revision = chat.pinRevision, !chat.isPinned {

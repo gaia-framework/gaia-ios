@@ -490,22 +490,24 @@ final class AppSessionStore: ObservableObject {
         return true
     }
 
-    func setPin(_ id: String, pinned: Bool) async {
-        guard pendingPins[id] == nil, let services, let chat = conversation(withId: id),
+    func setPin(_ id: String, pinned: Bool, using client: ConversationsClient? = nil) async {
+        guard pendingPins[id] == nil, let client = client ?? services?.conversationService,
+              let chat = conversation(withId: id), let owner = chat.userId,
               let revision = chat.pinRevision, chat.isPinned != pinned else { return }
         let session = conversationSession
-        let authority = credentials.snapshot().authority
+        let authority = credentials.currentAuthority
         func stillCurrent() -> Bool {
-            session == conversationSession && authority == credentials.snapshot().authority &&
-                pendingPins[id] == pinned && conversation(withId: id) != nil
+            guard session == conversationSession, authority == credentials.currentAuthority,
+                  pendingPins[id] == pinned, let current = conversation(withId: id) else { return false }
+            return current.userId == owner && current.pinRevision != nil
         }
 
         pendingPins[id] = pinned
         defer { if session == conversationSession { pendingPins[id] = nil } }
         do {
-            let saved = try await services.conversationService.setPin(chatId: id, pinned: pinned, pinRevision: revision)
-            guard stillCurrent() else { return }
-            upsertConversation(saved)
+            let saved = try await client.setPin(chatId: id, pinned: pinned, pinRevision: revision)
+            guard stillCurrent(), let index = conversations.firstIndex(where: { $0.id == id }) else { return }
+            conversations[index] = conversations[index].mergingPinReceipt(saved)
         } catch {
             // A timeout may have followed a successful commit. Re-read once, never replay the write.
             guard stillCurrent() else { return }

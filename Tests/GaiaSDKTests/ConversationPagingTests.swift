@@ -15,6 +15,22 @@ final class ConversationPagingTests: XCTestCase {
         XCTAssertEqual(restored, source)
     }
 
+    func testPartialDetailPreservesTheKnownOwnerForPinReceipts() {
+        let current = Chat(id: "c", title: "New", model: "m", pinRevision: 0, userId: "owner", fresh: true)
+        let partial = Chat(id: "c", title: "Edited", model: "m", fresh: true)
+        let merged = partial.reconcilingCapabilities(with: current)
+        XCTAssertEqual(merged.userId, "owner")
+        let receipt = Chat(id: "c", title: "Old", model: "m", pinRevision: 1,
+                           pinnedAt: "2026-11-01T12:00:00Z", userId: "owner")
+        let result = merged.mergingPinReceipt(receipt)
+        XCTAssertTrue(result.isPinned)
+        XCTAssertEqual(result.title, "Edited")
+        XCTAssertEqual(result.fresh, true)
+        let other = Chat(id: "c", title: "Other", model: "m", pinRevision: 2, userId: "other")
+        XCTAssertTrue(result.mergingPinReceipt(other).isPinned)
+        XCTAssertFalse(other.reconcilingCapabilities(with: result).isPinned)
+    }
+
     func testNullablePinRevisionAndOptionalPartialReferences() throws {
         let pin = Chat(id: "c", title: "t", model: "m", pinRevision: 4, pinnedAt: "2026-11-01T12:00:00Z", messagePagingSupported: true)
         let unknown = Chat(id: "c", title: "t", model: "m")

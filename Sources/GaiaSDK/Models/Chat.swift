@@ -19,7 +19,7 @@ public struct Chat: Identifiable, Codable, Sendable {
     public private(set) var pinRevision: Int?
     public private(set) var pinnedAt: String?
     public private(set) var messagePagingSupported: Bool?
-    public let userId: String?
+    public private(set) var userId: String?
     public private(set) var instructions: String?
     public private(set) var includesInstructions: Bool
     // Instruction details may be older than the latest metadata-only summary.
@@ -175,11 +175,25 @@ public struct Chat: Identifiable, Codable, Sendable {
 
     public var isPinned: Bool { pinRevision != nil && pinnedAt != nil }
 
+    /// A delayed mutation receipt only confirms the pin. The current summary
+    /// owns every other field, including Fresh and any capability rollback.
+    public func mergingPinReceipt(_ receipt: Chat) -> Chat {
+        guard receipt.id == id, let userId, receipt.userId == userId,
+              let pinRevision, let incoming = receipt.pinRevision, incoming > pinRevision
+        else { return self }
+        var result = self
+        result.pinRevision = incoming
+        result.pinnedAt = receipt.pinnedAt
+        return result
+    }
+
     /// Older events may omit capabilities entirely. A full list or a paging
     /// flag without a pin revision means the server has disabled pinning.
     public func reconcilingCapabilities(with current: Chat?, fullList: Bool = false) -> Chat {
         guard let current, current.id == id else { return self }
+        if let userId, let owner = current.userId, userId != owner { return self }
         var result = self
+        if !fullList && userId == nil { result.userId = current.userId }
         let preserveOmitted = !fullList && messagePagingSupported == nil
         if let currentRevision = current.pinRevision,
            pinRevision.map({ $0 < currentRevision }) ?? preserveOmitted {

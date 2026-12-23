@@ -380,7 +380,7 @@ final class ProjectRegressionTests: ConfiguredServerTestCase {
         XCTAssertFalse(session.allowsSourceLink(to: chat.id))
     }
 
-    private func deletionClient(onBearerLookup: @escaping @Sendable () -> Void = {}) -> ConversationsClient {
+    private func conversationClient(onBearerLookup: @escaping @Sendable () -> Void = {}) -> ConversationsClient {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [ProjectResponseProtocol.self]
         addTeardownBlock { @MainActor in ProjectResponseProtocol.receive = nil }
@@ -393,7 +393,7 @@ final class ProjectRegressionTests: ConfiguredServerTestCase {
 
     func testDeleteConfirmationOnlyAppliesOnceToSelectedVisibleChats() async throws {
         let store = AppSessionStore(credentials: credentials())
-        let client = deletionClient()
+        let client = conversationClient()
         let pin = Chat(id: "pinned", title: "Release", model: "m", pinRevision: 1, pinnedAt: "2026-12-01T00:00:00Z")
         let hidden = Chat(id: "hidden", title: "Weekend", model: "m")
         let other = Chat(id: "untouched", title: "Release notes", model: "m")
@@ -432,7 +432,7 @@ final class ProjectRegressionTests: ConfiguredServerTestCase {
 
     func testBatchDeleteStopsAtUnconfirmedResponseAndKeepsUnconfirmedChats() async throws {
         let store = AppSessionStore(credentials: credentials())
-        let client = deletionClient()
+        let client = conversationClient()
         let ids = Set(["a", "b", "c"])
         store.applyConversationList(ids.map { Chat(id: $0, title: $0, model: "m") })
         let proposal = try XCTUnwrap(store.prepareDeletion(selected: ids, matching: ""))
@@ -454,7 +454,7 @@ final class ProjectRegressionTests: ConfiguredServerTestCase {
         for beforeSend in [true, false] {
             let credentials = credentials()
             let store = AppSessionStore(credentials: credentials)
-            let client = deletionClient { if beforeSend { credentials.clear() } }
+            let client = conversationClient { if beforeSend { credentials.clear() } }
             store.applyConversationList(["a", "b"].map { Chat(id: $0, title: $0, model: "m") })
             let proposal = try XCTUnwrap(store.prepareDeletion(selected: ["a", "b"], matching: ""))
             var requests = 0
@@ -468,6 +468,42 @@ final class ProjectRegressionTests: ConfiguredServerTestCase {
             XCTAssertEqual(requests, beforeSend ? 0 : 1)
             XCTAssertEqual(store.conversations.count, 2)
             XCTAssertNil(store.deletionNotice)
+        }
+    }
+
+    func testPinReplyPreservesEqualVersionChangesAndCannotRestoreDisabledPins() async throws {
+        for change in ["fresh", "rollback", "newerPin", "owner", "account"] {
+            let credentials = credentials()
+            let store = AppSessionStore(credentials: credentials)
+            let client = conversationClient()
+            store.applyConversationList([Chat(id: "c", title: "Old", model: "m", summaryVersion: 1,
+                                              pinRevision: 0, messagePagingSupported: true, userId: "u")])
+            let revision: Int? = switch change {
+            case "rollback": nil
+            case "newerPin": 2
+            default: 0
+            }
+            let current = Chat(id: "c", title: "Edited", model: "new", summaryVersion: 2,
+                               hasUnread: true, pinRevision: revision, messagePagingSupported: false,
+                               userId: change == "owner" ? "other" : "u", fresh: true)
+            var requests = 0
+            ProjectResponseProtocol.receive = { response in
+                requests += 1
+                XCTAssertEqual(response.request.url?.path, "/api/v1/conversations/c/pin")
+                store.applyConversationList([current])
+                if change == "account" { credentials.clear() }
+                response.respond(#"{"id":"c","userId":"u","title":"Old","model":"m","summaryVersion":2,"pinRevision":1,"pinnedAt":"2026-12-01T00:00:00Z","fresh":false}"#)
+            }
+            await store.setPin("c", pinned: true, using: client)
+            let result = try XCTUnwrap(store.conversations.first)
+            XCTAssertEqual(requests, 1)
+            XCTAssertEqual(result.title, "Edited")
+            XCTAssertEqual(result.fresh, true)
+            XCTAssertEqual(result.hasUnread, true)
+            XCTAssertEqual(result.messagePagingSupported, false)
+            XCTAssertEqual(result.isPinned, change == "fresh")
+            XCTAssertEqual(result.pinRevision, change == "fresh" ? 1 : revision)
+            XCTAssertTrue(store.pendingPins.isEmpty)
         }
     }
 

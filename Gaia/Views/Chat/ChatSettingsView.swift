@@ -118,7 +118,6 @@ struct ChatSettingsView: View {
                             get: { viewModel.delegation ?? viewModel.assistant?.delegation
                                 ?? DelegationSettings(enabled: viewModel.effectiveDelegationEnabled) },
                             set: { value in Task { await viewModel.saveDelegation(value) } }))
-                            .accessibilityIdentifier("chat.delegation")
                             .disabled(!viewModel.canEditDelegation)
                         if viewModel.assistantId != nil {
                             Text(viewModel.delegation == nil ? "Inherits the assistant setting." : "Overrides the assistant setting.")

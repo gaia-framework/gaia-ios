@@ -358,8 +358,7 @@ struct CallView: View {
             if webSocketManager.model?.capabilities.delegatedWork == true {
                 Divider()
                 Text("Agent delegation").font(.headline)
-                AgentTeamSettings(services: services, value: $callDelegation)
-                    .accessibilityIdentifier("voice.call.delegation")
+                AgentTeamSettings(services: services, value: $callDelegation, controlID: "voice.call.delegation")
                 Text("Review plans and workers in Call details or the saved conversation. Your approval settings still apply.")
                     .font(.footnote).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

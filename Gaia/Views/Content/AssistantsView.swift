@@ -236,8 +236,7 @@ struct AssistantsView: View {
             }
 
             Section("Delegation") {
-                AgentTeamSettings(services: services, value: $draftAssistant.delegation)
-                    .accessibilityIdentifier("assistant.delegation")
+                AgentTeamSettings(services: services, value: $draftAssistant.delegation, controlID: "assistant.delegation")
             }
 
             Section("Tools") {
@@ -387,8 +386,8 @@ struct AssistantsView: View {
                 AgentTeamSettings(services: services, value: Binding(
                     get: { (viewModel.assistants.first { $0.id == assistant.id } ?? assistant).delegation
                         ?? DelegationSettings(enabled: false) },
-                    set: { value in Task { await viewModel.setDelegation(id: assistant.id, value: value) } }))
-                    .accessibilityIdentifier("assistant.delegation")
+                    set: { value in Task { await viewModel.setDelegation(id: assistant.id, value: value) } }),
+                    controlID: "assistant.delegation")
                     .disabled(viewModel.savingDelegation.contains(assistant.id))
                 if let error = viewModel.errorMessage { Text(error).foregroundStyle(.red) }
                 detailRow(label: "Model", value: assistant.model)

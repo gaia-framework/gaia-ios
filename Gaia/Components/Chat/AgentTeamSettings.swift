@@ -22,14 +22,16 @@ struct TeamClients {
 /// The old boolean remains the wire format for both Off and ordinary Subagents.
 struct AgentTeamSettings: View {
     let clients: TeamClients
+    let controlID: String
     @Binding var value: DelegationSettings
 
-    init(services: ServiceBundle, value: Binding<DelegationSettings>) {
-        self.init(clients: TeamClients(services: services), value: value)
+    init(services: ServiceBundle, value: Binding<DelegationSettings>, controlID: String = "chat.delegation") {
+        self.init(clients: TeamClients(services: services), value: value, controlID: controlID)
     }
 
-    init(clients: TeamClients, value: Binding<DelegationSettings>) {
+    init(clients: TeamClients, value: Binding<DelegationSettings>, controlID: String = "chat.delegation") {
         self.clients = clients
+        self.controlID = controlID
         _value = value
     }
     @State private var catalog: AgentTeamCatalog?
@@ -54,22 +56,6 @@ struct AgentTeamSettings: View {
         modePicker
             .disabled(saving)
             .task { if loading { await refresh() } }
-            .sheet(item: $edit) { draft in
-                TeamPresetEditor(clients: clients, draft: draft) { preset in
-                    await refresh()
-                    if let preset, value.teamId != preset.id {
-                        value = DelegationSettings(enabled: true, mode: "team", teamId: preset.id)
-                    }
-                }
-            }
-            .confirmationDialog("Delete this saved team?", isPresented: Binding(
-                get: { deletion != nil }, set: { if !$0 { deletion = nil } }
-            ), titleVisibility: .visible, presenting: deletion) { preset in
-                Button("Delete \(preset.name)", role: .destructive) { Task { await remove(preset) } }
-                Button("Cancel", role: .cancel) {}
-            } message: { _ in
-                Text("Chats using this team may need a new selection. Existing plans remain available.")
-            }
         if value.usesTeam {
             if let catalog, catalog.enabled {
                 teamSelection(catalog).disabled(saving)
@@ -89,16 +75,21 @@ struct AgentTeamSettings: View {
     }
 
     @ViewBuilder private var modePicker: some View {
-        if catalog?.enabled == true || value.usesTeam {
+        if loading && catalog == nil {
+            ProgressView("Checking delegation…")
+        } else if catalog?.enabled == true || value.usesTeam {
             Picker("Agent delegation", selection: mode) {
                 Text("Off").tag("off")
                 Text("Subagents").tag("standard")
                 Text("Agent Teams").tag("team").disabled(catalog?.enabled != true)
             }
             .pickerStyle(.menu)
+            .accessibilityIdentifier(controlID)
+            .accessibilityValue(value.usesTeam ? "Agent Teams" : value.enabled ? "Subagents" : "Off")
         } else {
             Toggle("Allow subagents", isOn: Binding(
                 get: { value.enabled }, set: { value = DelegationSettings(enabled: $0) }))
+                .accessibilityIdentifier(controlID)
         }
     }
 
@@ -113,18 +104,46 @@ struct AgentTeamSettings: View {
         .pickerStyle(.menu)
         if let current {
             Text(current.roles.map(\.name).joined(separator: " · ")).font(.subheadline)
-            Menu("Manage \(current.name)", systemImage: "person.2.badge.gearshape") {
-                Button("Edit roles and assistants", systemImage: "pencil") {
+            HStack {
+                Button {
                     edit = TeamDraft(preset: current, limits: catalog.limits)
+                } label: {
+                    Label("Edit team", systemImage: "pencil")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
-                Button("Delete team", systemImage: "trash", role: .destructive) { deletion = current }
+                .accessibilityLabel("Edit \(current.name)")
+                .accessibilityHint("Change roles and assistants")
+                Button(role: .destructive) { deletion = current } label: {
+                    Image(systemName: "trash")
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Delete team")
+                .confirmationDialog("Delete this saved team?", isPresented: Binding(
+                    get: { deletion != nil }, set: { if !$0 { deletion = nil } }
+                ), titleVisibility: .visible, presenting: deletion) { preset in
+                    Button("Delete \(preset.name)", role: .destructive) { Task { await remove(preset) } }
+                    Button("Cancel", role: .cancel) {}
+                } message: { _ in
+                    Text("Chats using this team may need a new selection. Existing plans remain available.")
+                }
             }
+            .buttonStyle(.borderless)
         } else if value.teamId != nil {
             Label("Choose another team before starting new work.", systemImage: "exclamationmark.triangle")
                 .font(.footnote)
         }
         Button("Create team", systemImage: "person.2.badge.plus") { edit = TeamDraft(limits: catalog.limits) }
             .accessibilityIdentifier("teams.create")
+            .sheet(item: $edit) { draft in
+                TeamPresetEditor(clients: clients, draft: draft) { preset in
+                    await refresh()
+                    if let preset, value.teamId != preset.id {
+                        value = DelegationSettings(enabled: true, mode: "team", teamId: preset.id)
+                    }
+                }
+            }
         Text("The lead plans tasks and reviews results. Open the team in chat to adjust dependencies. Extra model calls may increase usage.")
             .font(.footnote).foregroundStyle(.secondary)
         if catalog.messaging {

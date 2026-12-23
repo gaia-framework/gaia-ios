@@ -75,7 +75,6 @@ struct TeamPlanSections: View {
                             Text("\(taskFilter.teamLabel) · 0").tag(taskFilter)
                         }
                     }
-                    .onChange(of: board.rootRunId) { taskFilter = ""; expandedTasks.removeAll() }
                 }
                 let visible = board.tasks.filter { taskFilter.isEmpty || $0.state == taskFilter }
                 if visible.isEmpty && !taskFilter.isEmpty {
@@ -220,7 +219,7 @@ struct TeamPlanSections: View {
                                 Label(blocker, systemImage: "clock").font(.caption)
                             }
                         }
-                        Label(expanded ? "Hide details" : task.state == "review" ? "View result and review" : "View details and actions",
+                        Label(expanded ? "Hide details" : collapsedTitle(for: task),
                               systemImage: expanded ? "chevron.up" : "chevron.down")
                             .font(.subheadline).foregroundStyle(Color.accentColor)
                     }
@@ -233,6 +232,12 @@ struct TeamPlanSections: View {
             }
             if expanded { taskDetails(task, on: board, readOnly: readOnly, showTitle: !compact) }
         }
+    }
+
+    private func collapsedTitle(for task: AgentTeamTask) -> String {
+        guard plan.canEdit else { return "View details" }
+        if task.state == "review" { return "View result and review" }
+        return ["ready", "waiting", "blocked"].contains(task.state) ? "View details and actions" : "View details"
     }
 
     @ViewBuilder private func taskDetails(_ task: AgentTeamTask, on board: AgentTeam,

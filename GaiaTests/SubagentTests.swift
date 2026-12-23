@@ -214,6 +214,7 @@ final class SubagentContractTests: ConfiguredServerTestCase {
                     Section { TeamViewPicker(selection: .constant(tab)) }
                     TeamPlanSections(plan: plan, group: bound, tab: tab, owner: owner,
                                      services: services, audioPlaybackAllowed: false, showActivity: {}, action: .constant(nil))
+                        .id(bound.id)
                 }.gaiaReadableListContent().navigationTitle("Agent Team").navigationBarTitleDisplayMode(.inline)
             }
             views.append((tab, AnyView(view)))
@@ -340,6 +341,28 @@ final class SubagentContractTests: ConfiguredServerTestCase {
         XCTAssertNil(requirements.schema)
         requirements.fields[2].key = "test"
         XCTAssertTrue(requirements.valid(maxAttempts: 3))
+    }
+
+    @MainActor func testTemplateDependencyBudgetCountsOtherTasksAndAllowsEditingAtLimit() throws {
+        let config = #"{"maxTasks":5,"maxDependencies":1,"maxAttempts":2,"maxNotes":30,"messaging":true}"#
+        let limits = try JSONDecoder().decode(AgentTeamLimits.self, from: Data(config.utf8))
+        var team = TeamDraft(limits: limits, supportsTemplates: true)
+        let role = team.roles[0].id
+        team.tasks = [
+            .init(key: "A", role: role, instructions: "Write", acceptance: "Done", dependsOn: []),
+            .init(key: "B", role: role, instructions: "Review", acceptance: "Done", dependsOn: ["A"])
+        ]
+        let existing = TemplateTaskDraft(task: team.tasks[1])
+        XCTAssertEqual(existing.dependencyBudget(in: team), 1)
+        XCTAssertNotNil(existing.validated(in: team))
+        var new = TemplateTaskDraft(firstRole: role)
+        new.key = "C"
+        new.instructions = "Prepare"
+        new.acceptance = "Done"
+        XCTAssertEqual(new.dependencyBudget(in: team), 0)
+        XCTAssertNotNil(new.validated(in: team))
+        new.dependencies = ["B"]
+        XCTAssertNil(new.validated(in: team))
     }
 
     @MainActor func testTemplateRejectsCyclesAndInvalidCriteriaAndPreservesPolicy() throws {

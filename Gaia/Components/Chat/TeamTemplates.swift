@@ -300,17 +300,21 @@ struct TemplateTaskDraft: Identifiable {
         requirements.reviewIssue(key: key, role: role, dependencies: dependencies, tasks: team.tasks)
     }
 
+    func dependencyBudget(in team: TeamDraft) -> Int {
+        let used = team.tasks.filter { $0.key != originalKey }.reduce(0) { $0 + $1.dependsOn.count }
+        return max(0, team.dependencyLimit - used)
+    }
+
     func validated(in team: TeamDraft) -> AgentTeamTaskSpec? {
         let text = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
         let criteria = acceptance.trimmingCharacters(in: .whitespacesAndNewlines)
         let available = choices(in: team.tasks).map(\.key)
         let selected = available.filter(dependencies.contains)
-        let used = team.tasks.filter { $0.key != originalKey }.reduce(0) { $0 + $1.dependsOn.count }
         guard !text.isEmpty, text.utf16.count <= 12_000, !criteria.isEmpty, criteria.utf16.count <= 2_000,
               TeamRequirements.validKey(key), team.roles.contains(where: { $0.id == role }),
               originalKey == key || !team.tasks.contains(where: { $0.key == key }),
               requirements.valid(maxAttempts: team.maxAttempts), selected.count == dependencies.count,
-              reviewIssue(in: team) == nil, used + dependencies.count <= team.dependencyLimit else { return nil }
+              reviewIssue(in: team) == nil, dependencies.count <= dependencyBudget(in: team) else { return nil }
         return requirements.spec(key: key, role: role, instructions: text, acceptance: criteria,
                                  dependencies: selected, allowMessages: messages)
     }
@@ -436,12 +440,22 @@ struct TemplateTaskSheet: View {
                 }
                 let choices = task.choices(in: team.tasks)
                 if !choices.isEmpty {
-                    Section("Depends on") {
+                    let budget = task.dependencyBudget(in: team)
+                    Section {
                         ForEach(choices, id: \.key) { other in
                             let role = team.roles.first { $0.id == other.role }?.name ?? other.role
                             Toggle("\(other.key) · \(role)", isOn: Binding(get: { task.dependencies.contains(other.key) }, set: { on in
                                 if on { task.dependencies.insert(other.key) } else { task.dependencies.remove(other.key) }
                             }))
+                            .disabled(!task.dependencies.contains(other.key) && task.dependencies.count >= budget)
+                        }
+                    } header: {
+                        Text("Depends on · \(task.dependencies.count) selected")
+                    } footer: {
+                        if task.dependencies.count >= budget {
+                            Text("The plan has reached its dependency limit. Remove a dependency before adding another.")
+                        } else {
+                            Text("Work can start once every selected result is accepted. Tasks that depend on this one are excluded.")
                         }
                     }
                 }

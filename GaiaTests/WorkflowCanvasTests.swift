@@ -1,8 +1,39 @@
 import GaiaSDK
+import SwiftUI
 import XCTest
 @testable import Gaia
 
 final class WorkflowCanvasTests: XCTestCase {
+    @MainActor func testPortableTeamPickerBindsOneNodeAndClearsBothOnScopeChange() throws {
+        let fixture = #"""
+        {"format":"gaia.workflow.template","formatVersion":1,"name":"Review","definition":{},"slots":[
+          {"id":"A","label":"Author","type":"string","path":["nodes","0","teamId"]},
+          {"id":"Bv","label":"Revision","type":"number","path":["nodes","1","teamRevision"]},
+          {"id":"B","label":"Review","type":"string","path":["nodes","1","teamId"]},
+          {"id":"Av","label":"Revision","type":"number","path":["nodes","0","teamRevision"]},
+          {"id":"M","label":"Model","type":"string","path":["nodes","0","model"]}
+        ]}
+        """#
+        let template = try JSONDecoder().decode(GaiaWorkflowTemplate.self, from: Data(fixture.utf8))
+        XCTAssertTrue(template.validTeamSlots)
+        let version = try XCTUnwrap(template.teamRevisionSlot(for: template.slots[0]))
+        XCTAssertEqual(version.id, "Av")
+        let client = GaiaClient(endpoint: try XCTUnwrap(URL(string: "https://example.invalid/api/v1"))) { _ in "fixture" }
+        var values = ["B":"review", "Bv":"3", "M":"model"]
+        let fields = WorkflowTemplateBindingFields(service: client.workflows, template: template, projectId: "p",
+            values: Binding(get: { values }, set: { values = $0 }))
+        let selected = fields.teamBinding(template.slots[0], version)
+        selected.wrappedValue = ["teamId": .string("author"), "teamRevision": .number(7)]
+        XCTAssertEqual(values, ["A":"author", "Av":"7", "B":"review", "Bv":"3", "M":"model"])
+        XCTAssertEqual(selected.wrappedValue["teamRevision"], .number(7))
+        selected.wrappedValue = [:]
+        XCTAssertEqual(values, ["B":"review", "Bv":"3", "M":"model"])
+        template.clearProjectBindings(&values)
+        XCTAssertEqual(values, ["M":"model"])
+        let invalid = fixture.replacingOccurrences(of: #""0","teamRevision""#, with: #""1","teamRevision""#)
+        XCTAssertFalse(try JSONDecoder().decode(GaiaWorkflowTemplate.self, from: Data(invalid.utf8)).validTeamSlots)
+    }
+
     func testCenteredDiagramMapsTouchesAndKeepsZoomAnchor() {
         let size = CGSize(width: 800, height: 600)
         let extent = CGSize(width: 1600, height: 800)

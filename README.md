@@ -29,7 +29,7 @@ Choose how tasks start and who reviews them under **Execution**.
 - **Automatic** can accept an exact result when no additional evidence is required. Other work still needs review.
 - **Human supervised** waits for you to assign and review tasks in the plan.
 
-For a Workflow, open an agent step and expand **Agent team**. Choose the revision you want to run. Review and update that step before publishing again if the team changes.
+For a Workflow, open an agent step and expand **Agent team**. Choose the revision you want to run. Review and update that step before publishing again if the team changes. When importing a template, choose the project first. Select a saved team once to pin its revision. Changing projects clears the selection.
 
 Open **Agent Team** in a reply or **View plans and workers** in chat settings.
 

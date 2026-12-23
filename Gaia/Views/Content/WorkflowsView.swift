@@ -229,7 +229,8 @@ struct WorkflowsView: View {
                 let data = try handle.read(upToCount: 512 * 1024 + 1) ?? Data()
                 guard data.count <= 512 * 1024 else { throw CocoaError(.fileReadTooLarge) }
                 let value = try JSONDecoder().decode(GaiaWorkflowTemplate.self, from: data)
-                guard value.format == "gaia.workflow.template", value.formatVersion == 1, value.slots.count <= 512
+                guard value.format == "gaia.workflow.template", value.formatVersion == 1, value.slots.count <= 512,
+                      value.validTeamSlots
                 else { throw CocoaError(.fileReadCorruptFile) }
                 bindings = [:]
                 importedTemplate = value
@@ -256,13 +257,7 @@ struct WorkflowsView: View {
         ) { item in
             let newProject = item?.id ?? ""
             if project != newProject, let template = importedTemplate {
-                for slot in template.slots {
-                    let path = Array(slot.path.dropFirst(2))
-                    if ["workflowId", "version", "accountSlot"].contains(path.last ?? "") ||
-                        path == ["function", "name"] || path.first == "tools" {
-                        bindings.removeValue(forKey: slot.id)
-                    }
-                }
+                template.clearProjectBindings(&bindings)
             }
             project = newProject
         }
@@ -1484,10 +1479,11 @@ private struct WorkflowStepEditor: View {
 
 /// A team is bound to an exact revision. Updating the shared preset must never
 /// silently change the behavior of an already published workflow.
-private struct WorkflowTeamPicker: View {
-    @Binding var node: GraphObject
+struct WorkflowTeamPicker: View {
+    @Binding var node: [String: JSONValue]
     let service: WorkflowsService
     let projectId: String?
+    var title: String?
     @State private var teams: [AgentTeamPreset]?
     @State private var expanded = false
     @State private var failed = false
@@ -1500,7 +1496,7 @@ private struct WorkflowTeamPicker: View {
     }
 
     var body: some View {
-        DisclosureGroup("Agent team · \(selectionLabel)", isExpanded: $expanded) {
+        DisclosureGroup("\(title ?? "Agent team") · \(selectionLabel)", isExpanded: $expanded) {
             if loading {
                 ProgressView("Loading teams…")
             } else if let teams {
@@ -1535,7 +1531,7 @@ private struct WorkflowTeamPicker: View {
             } else if failed {
                 Button("Retry loading teams") { Task { await load() } }
             }
-            if selected != nil { Button("Remove team", role: .destructive) { update(nil) } }
+            if selected != nil { Button("Clear selection") { update(nil) } }
             Text("The step runs with the selected revision. If the team changes, review it and publish an updated workflow.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
@@ -1545,7 +1541,7 @@ private struct WorkflowTeamPicker: View {
     }
 
     private var selectionLabel: String {
-        guard let selected else { return "Off" }
+        guard let selected else { return title == nil ? "Off" : "Choose a team" }
         let name = teams?.first(where: { $0.id == selected })?.name ?? "Saved team"
         return name + (revision.map { " · v\($0)" } ?? "")
     }

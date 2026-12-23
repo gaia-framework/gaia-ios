@@ -11,6 +11,7 @@ import SwiftUI
     @Published var instructions = ""
     @Published var assistant: Assistant?
     @Published private(set) var assistantId: String?
+    @Published private(set) var projectId: String?
     @Published private(set) var delegation: DelegationSettings?
     @Published private(set) var delegationResolved = false
     @Published private(set) var isSavingDelegation = false
@@ -39,6 +40,7 @@ import SwiftUI
         self.assistants = assistants
         instructions = initialChat?.instructions ?? ""
         assistant = initialAssistant
+        projectId = initialChat?.projectId
         delegation = initialChat?.delegation
         assistantId = initialChat?.assistantId ?? initialAssistant?.id
         if loadImmediately { fetchChatSettings() }
@@ -71,6 +73,7 @@ import SwiftUI
             }
             guard revision == expected, chatId == id, !Task.isCancelled else { return }
             instructions = chat.instructions ?? ""
+            projectId = chat.projectId
             delegation = chat.delegation
             assistantId = chat.assistantId
             if let inherited {

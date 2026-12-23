@@ -155,6 +155,7 @@ struct SubagentOverviewView: View {
                     TeamPlanSections(plan: plan, group: selected, tab: teamTab, owner: activity,
                                      services: services, audioPlaybackAllowed: audioPlaybackAllowed,
                                      showActivity: { teamTab = "Activity" }, action: $teamAction)
+                        .id(selected.id)
                 }
                 if showWorkers, let selected, let board = plan.board, board.rootRunId == selected.id {
                     TeamRolesSection(board: board, workers: workers)

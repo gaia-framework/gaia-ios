@@ -14,12 +14,31 @@ When your server offers music generation, open **Media Library → Create music*
 
 On a server with Agent Teams enabled, open **Chat settings → Delegation → Agent Teams**. Let the lead choose specialists or use **Create team** to save roles with individual Assistants. Choose **Save and use** to select the new team. Assistant settings and compatible Live calls offer the same choice. The lead can answer simple requests directly.
 
+Open **Create → Agent Teams** to manage reusable teams without changing your chat. On a server that supports coordination, name each role, choose its Assistant, then add tasks with prerequisites and acceptance criteria. Limit model calls per task, reserve resource keys, and request an exact result or a structured result with named fields. Select a project to limit availability. Leave the plan empty to let the lead create tasks for each request.
+
+Servers with coordination version 2 offer three additional options.
+
+- Select a project, then enable **Reuse project knowledge** to carry accepted findings and linked artifact text from successful runs into later work by the same team in that project. Changing projects turns this off. **Workspace → Project knowledge** shows the source task and earlier run for each finding.
+- Under **Requirements**, list resource keys under **Shared resources (read only)** when workers can read together. Choose **Exclusive resources** to reserve a key for one worker. The server coordinates reservations across runs.
+- Open **Fallback models** on a role to choose up to three tool-capable models. Use the menu beside a model to reorder or remove it. **Hybrid** and **Automatic** can switch providers after a temporary failure before a worker acts. Check data sharing and costs before choosing another provider. Inspect the task’s attempts for the model and reason.
+
+Choose how tasks start and who reviews them under **Execution**.
+
+- **Lead managed** lets the lead assign and review each task.
+- **Hybrid** schedules ready tasks and leaves review to the lead.
+- **Automatic** can accept an exact result when no additional evidence is required. Other work still needs review.
+- **Human supervised** waits for you to assign and review tasks in the plan.
+
+For a Workflow, open an agent step and expand **Agent team**. Choose the revision you want to run. Review and update that step before publishing again if the team changes. When importing a template, choose the project first. Select a saved team once to pin its revision. Changing projects clears the selection.
+
 Open **Agent Team** in a reply or **View plans and workers** in chat settings.
 
 - In **Plan**, choose **Add task** or **Task actions → Edit task and dependencies**. Select every prerequisite that must be accepted first. A new role starts a fresh worker. An existing role can reuse its worker.
+- Tap **Awaiting review** or **Blocked** to filter the plan. Expand a task to see its actions. Filter **Tasks** by status or open **Dependencies** to follow a prerequisite or see which work it unlocks. Tap a task to inspect requirements, results and attempts. When available, **Inspect run** opens worker usage and timing.
+- In **Workspace**, search the files published by workers. Check the authoring task, compare versions, or open attachments in the Media Library. Attach required artifacts from the current attempt to findings before accepting the task.
 - In **Agents**, choose a worker to see its conversation and assignments. Open a specific attempt from Plan to inspect that run, review tool approvals or stop current work.
 - Choose **Review result** to accept work, request changes, block or abandon it. You can attach findings and media to an accepted result. When assigning a dependent task, choose the specific findings to share.
-- In **Activity**, check decisions and peer message retrieval. When the server supports messaging, enable **Allow peer messages** on each of two tasks before assigning them. The workers can send notes while both tasks are active. A note never grants approval.
+- In **Activity**, search thread text and participants, then check decisions and peer message retrieval. When the server supports messaging, enable **Allow peer messages** on each of two tasks before assigning them. The workers can send notes while both tasks are active. Filter threads by type, requests and blockers, or missing acknowledgments. Broadcasts show a separate receipt for each recipient. Open long messages with **Read full message**. A note never grants approval.
 
 See [Agent Teams in the Swift SDK](docs/swift-sdk.md#agent-teams) for the client contract.
 

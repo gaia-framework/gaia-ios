@@ -380,6 +380,97 @@ final class ProjectRegressionTests: ConfiguredServerTestCase {
         XCTAssertFalse(session.allowsSourceLink(to: chat.id))
     }
 
+    private func deletionClient(onBearerLookup: @escaping @Sendable () -> Void = {}) -> ConversationsClient {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ProjectResponseProtocol.self]
+        addTeardownBlock { @MainActor in ProjectResponseProtocol.receive = nil }
+        return GaiaClient(endpoint: URL(string: "https://projects.invalid/api/v1")!,
+                          session: URLSession(configuration: config)) { _ in
+            onBearerLookup()
+            return "fixture"
+        }.conversations
+    }
+
+    func testDeleteConfirmationOnlyAppliesOnceToSelectedVisibleChats() async throws {
+        let store = AppSessionStore(credentials: credentials())
+        let client = deletionClient()
+        let pin = Chat(id: "pinned", title: "Release", model: "m", pinRevision: 1, pinnedAt: "2026-12-01T00:00:00Z")
+        let hidden = Chat(id: "hidden", title: "Weekend", model: "m")
+        let other = Chat(id: "untouched", title: "Release notes", model: "m")
+        store.applyConversationList([pin, hidden, other])
+        ProjectResponseProtocol.receive = { response in
+            XCTFail("A cancelled confirmation must not issue a request")
+            response.respond("{}", status: 409)
+        }
+        let cancelled = try XCTUnwrap(store.prepareDeletion(selected: [pin.id], matching: ""))
+        store.cancelDeletion(cancelled)
+        let ignored = await store.deleteChats(cancelled, using: client)
+        XCTAssertFalse(ignored)
+
+        let confirmed = try XCTUnwrap(store.prepareDeletion(selected: [pin.id, hidden.id], matching: "release"))
+        XCTAssertEqual(confirmed.ids, [pin.id])
+        var targets = [String]()
+        ProjectResponseProtocol.receive = { response in
+            XCTAssertEqual(response.request.httpMethod, "DELETE")
+            targets.append(response.request.url!.path)
+            guard targets.count == 1 else { return response.respond("{}", status: 409) }
+            Task { @MainActor in
+                XCTAssertTrue(store.deletingChats)
+                let duplicate = await store.deleteChats(confirmed, using: client)
+                XCTAssertFalse(duplicate)
+                response.respond(#"{"message":"Conversation deleted successfully"}"#)
+            }
+        }
+        let deleted = await store.deleteChats(confirmed, using: client)
+        let replayed = await store.deleteChats(confirmed, using: client)
+        XCTAssertTrue(deleted)
+        XCTAssertFalse(replayed)
+        XCTAssertEqual(targets, ["/api/v1/conversations/pinned"])
+        XCTAssertEqual(Set(store.conversations.map(\.id)), [hidden.id, other.id])
+        XCTAssertFalse(store.allowsSourceLink(to: pin.id))
+    }
+
+    func testBatchDeleteStopsAtUnconfirmedResponseAndKeepsUnconfirmedChats() async throws {
+        let store = AppSessionStore(credentials: credentials())
+        let client = deletionClient()
+        let ids = Set(["a", "b", "c"])
+        store.applyConversationList(ids.map { Chat(id: $0, title: $0, model: "m") })
+        let proposal = try XCTUnwrap(store.prepareDeletion(selected: ids, matching: ""))
+        var requests = 0
+        ProjectResponseProtocol.receive = { response in
+            requests += 1
+            if requests == 1 { response.respond(#"{"message":"Deleted"}"#) }
+            else { response.respond("{}", status: 409) }
+        }
+        let complete = await store.deleteChats(proposal, using: client)
+        XCTAssertFalse(complete)
+        XCTAssertFalse(store.deletingChats)
+        XCTAssertNotNil(store.deletionNotice)
+        XCTAssertEqual(requests, 2)
+        XCTAssertEqual(Set(store.conversations.map(\.id)), ids.subtracting(proposal.ids.prefix(1)))
+    }
+
+    func testDeleteCannotCrossAccountDuringCredentialLookupOrResponse() async throws {
+        for beforeSend in [true, false] {
+            let credentials = credentials()
+            let store = AppSessionStore(credentials: credentials)
+            let client = deletionClient { if beforeSend { credentials.clear() } }
+            store.applyConversationList(["a", "b"].map { Chat(id: $0, title: $0, model: "m") })
+            let proposal = try XCTUnwrap(store.prepareDeletion(selected: ["a", "b"], matching: ""))
+            var requests = 0
+            ProjectResponseProtocol.receive = { response in
+                requests += 1
+                credentials.clear()
+                response.respond(#"{"message":"Deleted"}"#)
+            }
+            let complete = await store.deleteChats(proposal, using: client)
+            XCTAssertFalse(complete)
+            XCTAssertEqual(requests, beforeSend ? 0 : 1)
+            XCTAssertEqual(store.conversations.count, 2)
+            XCTAssertNil(store.deletionNotice)
+        }
+    }
+
     func testIndependentPinRevisionSurvivesMetadataAndLocalCopiesButNotDeletion() throws {
         let session = AppSessionStore(credentials: credentials())
         let recent = Chat(id: "recent", title: "Recent", model: "m", lastActivityAt: "2026-11-30T00:00:00.000Z")

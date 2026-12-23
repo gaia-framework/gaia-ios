@@ -16,13 +16,15 @@ In the app, open a completed watcher and choose **Watch again** to review its se
 
 In **Chats**, touch and hold a row or swipe from the leading edge and choose **Pin chat**. Pinned chats appear once, newest pin first. Tap the **Pinned** heading to collapse or expand it. Search and **Select Chats** include collapsed pins. Choose **Unpin chat** to return the chat to its place by activity. Pinning is private. It leaves Home’s **Continue** order, unread status, Fresh, model input and recall settings unchanged.
 
+**Edit → Select Chats → Delete** removes only the selected chats that match the current search. Confirming permanently deletes them across devices and closes their delegated work. When using `deleteConversation(chatId:isCurrent:)` in a batch, capture the account at confirmation and use the closure to recheck it. Process one chat at a time. On an uncertain response, stop and refresh the list before offering another confirmation. Earlier successful deletions remain in effect.
+
 When two chats have the same title, Chats, conversation headings and source previews show a local number. Search for `Launch` to find all matching chats or `Launch (2)` to find the numbered one. Numbers follow creation order, with the ID as a tie breaker. Removing a match can change the remaining numbers. Always use the conversation ID for navigation.
 
 Choose **Show earlier messages** or **Show newer messages** to move through history. **Jump to latest** returns to the live end. You can draft a reply while browsing history. Return to the latest messages before sending it. When an answer cites another chat, tap **From …** to preview the saved turn. **Open chat** centers on that turn. Return to the preview and choose **Back to answer** to resume the draft. Neither previewing a source nor reading a historical window acknowledges the latest unread messages. A missing or inaccessible source shows **Source unavailable**. If GAIA picked the wrong conversation, clarify the title, date or decision in the next message.
 
 ### SDK contract
 
-Use the optional capabilities on the current chat. A missing `pinRevision` hides the action. With an advertised revision, `pinnedAt == nil` indicates an unpinned chat. Use the returned chat to update the list. On conflict or uncertain delivery, fetch the current version before asking the user to retry. Ignore stale events and preserve omitted fields on partial updates.
+Use the optional capabilities on the current chat. A missing `pinRevision` on a full list or an event with a `messagePagingSupported` flag hides the action. Preserve the previous state for partial events that omit both. With an advertised revision, `pinnedAt == nil` indicates an unpinned chat. Use the returned chat to update the list. On conflict or uncertain delivery, fetch the current version before asking the user to retry. Ignore stale events.
 
 ```swift
 if let revision = chat.pinRevision, !chat.isPinned {
@@ -60,6 +62,8 @@ TEST_RUNNER_GAIA_CONTINUITY_UI_PORT="$PORT" xcodebuild test \
 ```
 
 The fixture stores everything in memory, uses a placeholder token and needs no account. Inspect the screenshot attachments, check that the server logged no unexpected receipts, then stop the fixture. The separate `testContinuitySharedSandbox` requires a disposable local relay and seeded chats **iOS testing** and **Atlas release journal**. It changes pins on **iOS testing**. Supply `GAIA_CONTINUITY_SANDBOX_PORT`, `GAIA_CONTINUITY_CHAT` and `GAIA_CONTINUITY_MESSAGE` for the relay port, journal UUID and target message UUID. Keep real credentials on the relay.
+
+For `testPinnedDeletionRequiresConfirmation`, start a separate instance of `scripts/continuity-fixture.py` and supply its loopback port as `GAIA_CONTINUITY_DELETE_FIXTURE_PORT`. The test cancels once, then confirms deletion of the in-memory Android release chat. Never point this test at a real account.
 
 For handoff checks against a disposable account, set `GAIA_HANDOFF_PORT` to the loopback relay port and select one test at a time. Keep writes disabled except for the named pin change.
 

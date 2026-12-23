@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Pin chats across your devices and search numbered titles when conversations share a name. Pinning leaves Fresh and recall settings unchanged.
+- Fixed **Edit → Select Chats → Delete** so it removes the confirmed chats across devices. Filtering clears hidden selections.
 - Browse long conversations in pages, jump to the latest reply and open a cited message from chat or voice without losing your draft.
 - Added conversation pinning, message pages and source references to GaiaSDK for compatible servers.
 

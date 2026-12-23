@@ -81,6 +81,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send({}, 404)
         key = parts[1]
         selected = chats[key]
+        if self.command == "DELETE":
+            if key != "android" or len(parts) != 2:
+                return self.send({}, 409)
+            del chats[key]
+            return self.send({"message": "Conversation deleted successfully"})
         if len(parts) == 2:
             return self.send(selected)
         if self.command == "PUT" and parts[2:] == ["pin"]:
@@ -119,7 +124,7 @@ class Handler(BaseHTTPRequestHandler):
                               newerCursor=f"a{last}" if last < count else None,
                               latestMessageSequence=count, atLatest=last == count))
 
-    do_GET = do_POST = do_PUT = dispatch
+    do_GET = do_POST = do_PUT = do_DELETE = dispatch
 
 
 if __name__ == "__main__":

@@ -25,6 +25,23 @@ open class ConversationsClient: @unchecked Sendable {
         try await fetchConversationList().conversations
     }
 
+    /// Delete one owned chat. For a confirmed batch, bind each request to the
+    /// account that approved it, including any change during bearer lookup.
+    public func deleteConversation(chatId: String, isCurrent: @Sendable () -> Bool = { true }) async throws {
+        struct Confirmation: Decodable { let message: String }
+        let verify = apiClient.cancellationCheck()
+        let request = try apiClient.operationRequest(.deleteConversation(conversationId: chatId),
+                                                     query: [], headers: [:], body: nil)
+        try Task.checkCancellation()
+        try verify()
+        guard isCurrent() else { throw CancellationError() }
+        let (data, response) = try await apiClient.loadData(request, verify: verify)
+        guard isCurrent() else { throw CancellationError() }
+        let http = try apiClient.validate(response: response, data: data)
+        guard http.statusCode == 200, !(try apiClient.decode(Confirmation.self, from: data)).message.isEmpty
+        else { throw NetworkError.invalidResponse }
+    }
+
     public func createConversation(
         title: String,
         model: String,

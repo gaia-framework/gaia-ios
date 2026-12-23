@@ -105,6 +105,41 @@ final class GaiaUITests: XCTestCase {
     }
 
     @MainActor
+    func testPinnedDeletionRequiresConfirmation() throws {
+        guard let port = ProcessInfo.processInfo.environment["GAIA_CONTINUITY_DELETE_FIXTURE_PORT"],
+              let value = UInt16(port), value > 0 else {
+            throw XCTSkip("Requires a dedicated in-memory continuity fixture.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--continuity-acceptance"]
+        app.launchEnvironment["GAIA_CONTINUITY_UI_PORT"] = port
+        app.launch()
+        defer { app.terminate() }
+        let pin = app.buttons["chats.row.android"].firstMatch
+        let other = app.buttons["chats.row.answer"].firstMatch
+        XCTAssertTrue(pin.waitForExistence(timeout: 12))
+        XCTAssertTrue(other.exists)
+        app.buttons["Edit"].firstMatch.tap()
+        app.buttons["Select Chats"].firstMatch.tap()
+        let selected = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Android release")).firstMatch
+        XCTAssertTrue(selected.waitForExistence(timeout: 5))
+        selected.tap()
+        let remove = app.buttons["Delete"].firstMatch
+        remove.tap()
+        let confirmation = app.alerts["Delete this chat?"].firstMatch
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["Cancel"].tap()
+        XCTAssertTrue(confirmation.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(selected.exists)
+        remove.tap()
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["Delete"].tap()
+        XCTAssertTrue(other.waitForExistence(timeout: 8))
+        XCTAssertFalse(pin.exists)
+        XCTAssertFalse(app.buttons["chats.togglePins"].exists)
+    }
+
+    @MainActor
     func testContinuitySharedSandbox() throws {
         let environment = ProcessInfo.processInfo.environment
         guard let port = environment["GAIA_CONTINUITY_SANDBOX_PORT"], UInt16(port) != nil,

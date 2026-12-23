@@ -49,6 +49,9 @@ final class AppSessionStore: ObservableObject {
 
     @Published private(set) var pendingPins = [String: Bool]()
     @Published var pinNotice: String?
+    @Published private(set) var deletingChats = false
+    @Published var deletionNotice: String?
+    private var proposedDeletion: UUID?
     @Published private(set) var notifications: [AppNotification] = []
     @Published private(set) var unreadNotificationCount: Int = 0
     @Published private(set) var notificationPreferences: NotificationPreferences?
@@ -151,6 +154,9 @@ final class AppSessionStore: ObservableObject {
         deletedConversationIds.removeAll()
         pendingPins.removeAll()
         pinNotice = nil
+        proposedDeletion = nil
+        deletingChats = false
+        deletionNotice = nil
         configuredServicesKey = nextConfigurationKey
         interactiveAccount = nil
         availableTools = []
@@ -188,6 +194,9 @@ final class AppSessionStore: ObservableObject {
         deletedConversationIds.removeAll()
         pendingPins.removeAll()
         pinNotice = nil
+        proposedDeletion = nil
+        deletingChats = false
+        deletionNotice = nil
         services?.mediaLibraryService.cancelImageReads()
         services?.mediaLibraryService.renders.reset()
         MediaPlaybackFiles.clear()
@@ -424,6 +433,61 @@ final class AppSessionStore: ObservableObject {
         let current = conversation(withId: id) ?? chat
         try validate(current)
         return current
+    }
+
+    struct ChatDeletion: Identifiable {
+        let id = UUID()
+        let ids: [String]
+        let query: String
+        fileprivate let session: UUID
+        fileprivate let authority: UUID
+    }
+
+    func prepareDeletion(selected: Set<String>, matching query: String) -> ChatDeletion? {
+        let ids = conversations(matching: query).map(\.id).filter(selected.contains)
+        guard !ids.isEmpty, !deletingChats else { return nil }
+        let proposal = ChatDeletion(ids: ids, query: query, session: conversationSession,
+                                    authority: credentials.currentAuthority)
+        proposedDeletion = proposal.id
+        return proposal
+    }
+
+    func cancelDeletion(_ proposal: ChatDeletion) {
+        if proposedDeletion == proposal.id { proposedDeletion = nil }
+    }
+
+    /// Consume the confirmation once. Never retry an uncertain deletion or
+    /// continue deleting other chats after an account switch or failed request.
+    func deleteChats(_ proposal: ChatDeletion, using client: ConversationsClient) async -> Bool {
+        guard proposedDeletion == proposal.id, !deletingChats else { return false }
+        proposedDeletion = nil
+        deletingChats = true
+        defer { if conversationSession == proposal.session { deletingChats = false } }
+        func current() -> Bool {
+            conversationSession == proposal.session && credentials.currentAuthority == proposal.authority
+        }
+
+        for id in proposal.ids {
+            guard current(), !Task.isCancelled else { return false }
+            if deletedConversationIds.contains(id) { continue }
+            guard conversations(matching: proposal.query).contains(where: { $0.id == id }) else {
+                deletionNotice = String(localized: "The list changed. Review the remaining chats before trying again.")
+                return false
+            }
+            do {
+                try await client.deleteConversation(chatId: id) { [credentials] in
+                    credentials.currentAuthority == proposal.authority
+                }
+                guard current() else { return false }
+                if !deletedConversationIds.contains(id) { removeConversation(id) }
+            } catch {
+                if current() && !Task.isCancelled {
+                    deletionNotice = String(localized: "Couldn’t confirm a deletion. Processing stopped. Refresh Chats to see what remains.")
+                }
+                return false
+            }
+        }
+        return true
     }
 
     func setPin(_ id: String, pinned: Bool) async {

@@ -27,7 +27,7 @@ struct ChatsView: View {
     @State private var pinsExpanded = true
     @AccessibilityFocusState private var focusedChat: String?
     @State private var selectedChats = Set<String>()
-    @State private var isShowingDeleteConfirmation = false
+    @State private var pendingDeletion: AppSessionStore.ChatDeletion?
     @State private var searchText = ""
     @State private var selectedConversation: ConversationDestination?
     @State private var isPresentingNewConversation = false
@@ -145,6 +145,15 @@ struct ChatsView: View {
                 .background(.bar)
             }
         }
+        .disabled(appSession.deletingChats)
+        .onChange(of: filteredChats.map(\.id)) { _, visible in
+            selectedChats.formIntersection(visible)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .gaiaSessionEnding)) { _ in
+            pendingDeletion = nil
+            selectedChats.removeAll()
+            isEditing = false
+        }
         .sheet(isPresented: $isShowingSettings) {
             NavigationStack {
                 SettingsView(services: services)
@@ -165,17 +174,34 @@ struct ChatsView: View {
             set: { if !$0 { appSession.pinNotice = nil } })) {
             Button("OK") { appSession.pinNotice = nil }
         } message: { Text(appSession.pinNotice ?? "") }
-        .alert(isPresented: $isShowingDeleteConfirmation) {
-            Alert(
-                title: Text("Delete Chats"),
-                message: Text("Are you sure you want to delete the selected chats?"),
-                primaryButton: .destructive(Text("Delete")) {
-                    selectedChats.removeAll()
-                    isEditing.toggle()
-                },
-                secondaryButton: .cancel()
-            )
+        .alert("Deletion stopped", isPresented: Binding(get: { appSession.deletionNotice != nil },
+            set: { if !$0 { appSession.deletionNotice = nil } })) {
+            Button("OK") { appSession.deletionNotice = nil }
+        } message: { Text(appSession.deletionNotice ?? "") }
+        .alert(item: $pendingDeletion) { proposal in
+            deletionConfirmation(proposal)
         }
+    }
+
+    private func deletionConfirmation(_ proposal: AppSessionStore.ChatDeletion) -> Alert {
+        let count = proposal.ids.count
+        return Alert(
+            title: count == 1 ? Text("Delete this chat?") : Text("Delete \(count) chats?"),
+            message: Text("This removes the selected chats from all your devices and closes their delegated work. You can’t undo this."),
+            primaryButton: .destructive(Text("Delete")) {
+                guard isEditing, searchText == proposal.query, selectedChats == Set(proposal.ids) else {
+                    appSession.cancelDeletion(proposal)
+                    return
+                }
+                Task {
+                    if await appSession.deleteChats(proposal, using: services.messageService) {
+                        selectedChats.removeAll()
+                        isEditing = false
+                    }
+                }
+            },
+            secondaryButton: .cancel { appSession.cancelDeletion(proposal) }
+        )
     }
 
     private var showPinned: Bool {
@@ -284,8 +310,11 @@ struct ChatsView: View {
         }
         .disabled(filteredChats.isEmpty)
         .frame(maxWidth: .infinity)
-        Button("Delete", role: .destructive) {
-            isShowingDeleteConfirmation = true
+        Button(role: .destructive) {
+            pendingDeletion = appSession.prepareDeletion(selected: selectedChats, matching: searchText)
+        } label: {
+            if appSession.deletingChats { ProgressView().accessibilityLabel("Deleting chats") }
+            else { Text("Delete") }
         }
         .disabled(selectedChats.isEmpty)
         .frame(maxWidth: .infinity)

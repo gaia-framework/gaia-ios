@@ -1,5 +1,14 @@
 # Changelog
 
+## GAIA Apple 1.17.0
+
+App 1.16 (build 17) and GaiaSDK 0.23.0
+
+- Save reusable Agent Teams with task dependencies, evidence requirements and a choice of scheduling strategies on compatible servers.
+- Inspect worker attempts, threaded messages and shared deliverables. Review the evidence attached to a specific result before accepting it.
+- Configure resource access, fallback models and reuse of accepted findings in a project. Choose a team in the destination project when importing workflows and pin its revision.
+- GaiaSDK adds team templates, workspace and review models, scoped team selection and workflow bindings. Existing calls that omit the template still work.
+
 ## GAIA Apple 1.16.0
 
 App 1.15 (build 16) and GaiaSDK 0.22.0

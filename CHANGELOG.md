@@ -1,15 +1,16 @@
 # Changelog
 
-## Unreleased
+## GAIA Apple 1.16.0
 
-- Added opt-in Agent Teams for chat, assistants and compatible Live calls.
-  Save Assistant roles, edit dependencies, inspect exact attempts, review results
-  with media evidence and track delivery of peer messages.
-- Added a typed Swift SDK client for teams, presets, evidence and event history.
+App 1.15 (build 16) and GaiaSDK 0.22.0
+
+- Use **Agent Teams** in chat, assistants and compatible Live calls. Save roles, edit dependencies, review results with media evidence and check when workers retrieve peer messages.
+- Open **Inspect conversation → Team turns** to compare worker timelines, review decisions and approval waits. Inspect each attempt’s run and see how requested revisions contribute to usage and cost.
 - Pin chats across your devices and search numbered titles when conversations share a name. Pinning leaves Fresh and recall settings unchanged.
 - Fixed **Edit → Select Chats → Delete** so it removes the confirmed chats across devices. Filtering clears hidden selections.
 - Browse long conversations in pages, jump to the latest reply and open a cited message from chat or voice without losing your draft.
-- Added conversation pinning, message pages and source references to GaiaSDK for compatible servers.
+- Separate images into editable layers with compatible Ideogram models in chat or **Media Library**. Move and link layers, compare with the original and export SVG or PNG.
+- GaiaSDK adds team management and inspection, conversation pinning, message pages, source references and requests for editable image layers.
 
 ## GAIA Apple 1.15.0
 

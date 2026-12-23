@@ -1010,6 +1010,14 @@ final class AppSessionStore: ObservableObject {
         conversations = sortConversations(conversations.map(normalizeConversation))
     }
 
+    // Unknown summaries may still be loading. A known deletion or Fresh switch
+    // immediately removes the link, even while the saved reply remains onscreen.
+    func allowsSourceLink(to id: String) -> Bool {
+        guard !deletedConversationIds.contains(id) else { return false }
+        guard let chat = conversation(withId: id) else { return !areConversationSummariesHydrated }
+        return chat.fresh != true
+    }
+
     private func conversation(withId conversationId: String) -> Chat? {
         conversations.first(where: { $0.id == conversationId })
     }

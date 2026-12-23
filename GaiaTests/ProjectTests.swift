@@ -365,6 +365,21 @@ final class ProjectRegressionTests: ConfiguredServerTestCase {
         XCTAssertEqual(session.displayTitle(for: pinned), "Release")
     }
 
+    func testSourceLinksDisappearOnFreshOrRemovalBeforeRefreshCompletes() {
+        let session = AppSessionStore(credentials: credentials())
+        let chat = Chat(id: "source", title: "Release", model: "m")
+        session.applyConversationList([chat])
+        XCTAssertTrue(session.allowsSourceLink(to: chat.id))
+
+        session.applyConversationList([Chat(id: chat.id, title: chat.title, model: chat.model, fresh: true)])
+        XCTAssertFalse(session.allowsSourceLink(to: chat.id))
+
+        session.applyConversationList([chat])
+        XCTAssertTrue(session.allowsSourceLink(to: chat.id))
+        session.removeConversation(chat.id)
+        XCTAssertFalse(session.allowsSourceLink(to: chat.id))
+    }
+
     func testIndependentPinRevisionSurvivesMetadataAndLocalCopiesButNotDeletion() throws {
         let session = AppSessionStore(credentials: credentials())
         let recent = Chat(id: "recent", title: "Recent", model: "m", lastActivityAt: "2026-11-30T00:00:00.000Z")
@@ -409,6 +424,9 @@ final class ProjectRegressionTests: ConfiguredServerTestCase {
             if requests == 2 {
                 XCTAssertTrue(query.contains(.init(name: "before", value: "cursor")))
                 response.respond("{}", status: 409)
+            } else if requests == 4 {
+                XCTAssertFalse(query.contains { $0.name == "aroundMessageId" })
+                response.respond(#"{"messages":[{"id":"latest","role":"user","sequence":100000,"content":"Now"}],"atLatest":true,"olderCursor":"prev","latestMessageSequence":100000}"#)
             } else {
                 XCTAssertTrue(query.contains(.init(name: "aroundMessageId", value: "m")))
                 response.respond(#"{"messages":[{"id":"m","role":"user","sequence":3,"content":"Earlier"}],"atLatest":false,"olderCursor":"cursor","newerCursor":"next","latestMessageSequence":100000}"#)
@@ -425,8 +443,17 @@ final class ProjectRegressionTests: ConfiguredServerTestCase {
         XCTAssertTrue(reanchored)
         XCTAssertEqual(requests, 3)
         XCTAssertEqual(model.messages.map(\.id), ["m"])
-        XCTAssertEqual(model.composerText, "keep this")
+        XCTAssertFalse(model.canReplyInTranscript)
+        model.sendMessage(draftText: model.composerText, instructions: nil, settings: SettingsManager(),
+                          onConsumeDraft: { XCTFail("Reading history must not consume the draft") })
+        XCTAssertEqual(model.messages.map(\.id), ["m"])
         XCTAssertEqual(runs.submissions, 0)
+
+        let returned = await model.jumpToLatest()
+        XCTAssertTrue(returned)
+        XCTAssertTrue(model.canReplyInTranscript)
+        XCTAssertEqual(model.messages.map(\.id), ["latest"])
+        XCTAssertEqual(model.composerText, "keep this")
     }
 
     func testMissingPageRouteRequiresLegacyCapabilityCheck() async throws {

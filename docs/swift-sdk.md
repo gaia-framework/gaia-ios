@@ -18,7 +18,7 @@ In **Chats**, touch and hold a row or swipe from the leading edge and choose **P
 
 When two chats have the same title, Chats, conversation headings and source previews show a local number. Search for `Launch` to find all matching chats or `Launch (2)` to find the numbered one. Numbers follow creation order, with the ID as a tie breaker. Removing a match can change the remaining numbers. Always use the conversation ID for navigation.
 
-Choose **Show earlier messages** or **Show newer messages** to move through history. **Jump to latest** returns to the live end. When an answer cites another chat, tap **From …** to preview the saved turn. **Open chat** centers on that turn. Return to the preview and choose **Back to answer** to resume the draft. Neither previewing a source nor reading a historical window acknowledges the latest unread messages. A missing or inaccessible source shows **Source unavailable**. If GAIA picked the wrong conversation, clarify the title, date or decision in the next message.
+Choose **Show earlier messages** or **Show newer messages** to move through history. **Jump to latest** returns to the live end. You can draft a reply while browsing history. Return to the latest messages before sending it. When an answer cites another chat, tap **From …** to preview the saved turn. **Open chat** centers on that turn. Return to the preview and choose **Back to answer** to resume the draft. Neither previewing a source nor reading a historical window acknowledges the latest unread messages. A missing or inaccessible source shows **Source unavailable**. If GAIA picked the wrong conversation, clarify the title, date or decision in the next message.
 
 ### SDK contract
 

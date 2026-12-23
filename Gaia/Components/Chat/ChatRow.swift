@@ -1594,12 +1594,13 @@ struct ConversationReferences: View {
     }
 
     var body: some View {
-        if session.conversations.first(where: { $0.id == conversationID })?.fresh != true {
-            content
-        }
+        // Keep the dismissal observer mounted when the last source disappears.
+        let visible = session.allowsSourceLink(to: conversationID)
+            ? references.filter { session.allowsSourceLink(to: $0.conversationId) } : []
+        content(visible)
     }
 
-    private var content: some View {
+    private func content(_ references: [ConversationSource]) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(Array(references.prefix(expanded ? references.count : 1).enumerated()), id: \.offset) { index, source in
                 Button {
@@ -1610,7 +1611,7 @@ struct ConversationReferences: View {
                         Image(systemName: "text.bubble")
                             .foregroundStyle(.tint)
                             .accessibilityHidden(true)
-                        Text(verbatim: label(source, index: index))
+                        Text(verbatim: label(source, index: index, in: references))
                             .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
@@ -1668,7 +1669,7 @@ struct ConversationReferences: View {
         }
     }
 
-    private func label(_ source: ConversationSource, index: Int) -> String {
+    private func label(_ source: ConversationSource, index: Int, in references: [ConversationSource]) -> String {
         let ordinal = references.count > 1 ? String(localized: "Source \(index + 1)") : nil
         guard let chat = session.conversations.first(where: { $0.id == source.conversationId }), chat.fresh != true
         else { return ordinal ?? String(localized: "Earlier discussion") }
@@ -1703,8 +1704,7 @@ private struct ConversationSourcePreview: View {
     private var chat: Chat? { session.conversations.first { $0.id == source.conversationId } }
     private var originChat: Chat? { session.conversations.first { $0.id == origin } }
     private var eligible: Bool {
-        chat?.fresh != true && originChat?.fresh != true &&
-            (!session.areConversationSummariesHydrated || (chat != nil && originChat != nil))
+        session.allowsSourceLink(to: origin) && session.allowsSourceLink(to: source.conversationId)
     }
 
     var body: some View {

@@ -1269,7 +1269,10 @@ struct ChatView: View {
                 }
             } label: {
                 Label {
-                    if newer && currentConversation?.hasUnread == true {
+                    if viewModel.browsingHistory && liveComposerInput == nil &&
+                        (!viewModel.composerText.isEmpty || viewModel.attachmentCount > 0) {
+                        Text("Jump to latest to reply")
+                    } else if newer && currentConversation?.hasUnread == true {
                         Text("New messages")
                     } else {
                         Text("Jump to latest")

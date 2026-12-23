@@ -405,7 +405,14 @@ class ChatViewModel: ObservableObject {
     @Published private(set) var isRestoringInitialRun = false
     @Published private(set) var latestLoadedPersistedSequence: Int?
     @Published private(set) var transcript = MessagePageWindow()
-    @Published private(set) var loadingPage = false
+    @Published private var loadingAnchor: MessagePageAnchor?
+    var loadingPage: Bool { loadingAnchor != nil }
+    // A historical page can be far from the live end. Never append a new turn
+    // beside it, even while a request for an older page is still in flight.
+    var canReplyInTranscript: Bool {
+        !browsingHistory && (loadingAnchor == nil || loadingAnchor == .latest)
+    }
+
     @Published private(set) var browsingHistory = false
     private var messagePaging: Bool?
     private var requestedMessageID: String?
@@ -611,7 +618,7 @@ class ChatViewModel: ObservableObject {
         isObservingChat = false
         pageRequest = UUID()
         transcriptTask?.cancel()
-        loadingPage = false
+        loadingAnchor = nil
         isLoading = false
         submittedCompanionConsent = nil
         isChangingChatModel = false
@@ -1190,7 +1197,7 @@ class ChatViewModel: ObservableObject {
         guard isObservingChat, let messageService, id == chatId else { return false }
         let request = UUID()
         pageRequest = request
-        loadingPage = true
+        loadingAnchor = anchor
         let generation = viewGeneration
         func current() -> Bool {
             isObservingChat && generation == viewGeneration && pageRequest == request && id == chatId && !Task.isCancelled
@@ -1198,7 +1205,7 @@ class ChatViewModel: ObservableObject {
         defer {
             if pageRequest == request {
                 isLoading = false
-                loadingPage = false
+                loadingAnchor = nil
             }
         }
 
@@ -1296,7 +1303,7 @@ class ChatViewModel: ObservableObject {
         onConsumeDraft: (() -> Void)? = nil,
         onLocalUserActivity: ((LocalConversationActivity) -> Void)? = nil
     ) {
-        guard isObservingChat, !isStartingRun, !isRecoveringRun, !isChangingChatModel,
+        guard isObservingChat, canReplyInTranscript, !isStartingRun, !isRecoveringRun, !isChangingChatModel,
               activeRunId == nil, pendingApproval == nil else { return }
         guard !isImportingMedia else { return }
         let normalizedDraftText = draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : draftText

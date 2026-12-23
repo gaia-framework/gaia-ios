@@ -90,6 +90,10 @@ final class GaiaUITests: XCTestCase {
         XCTAssertTrue(focused.waitForExistence(timeout: 12))
         sleep(1)
         XCTAssertTrue(focused.isHittable)
+        let latest = app.buttons["chat.history.latest"].firstMatch
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        XCTAssertTrue(latest.isHittable)
+        XCTAssertLessThanOrEqual(latest.frame.maxY, composer.frame.minY)
         capture("05-source")
         app.navigationBars["Android release"].buttons["BackButton"].firstMatch.tap()
         let back = app.buttons["Back to answer"].firstMatch

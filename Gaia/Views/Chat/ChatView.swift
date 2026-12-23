@@ -468,7 +468,7 @@ struct ChatView: View {
                 ScrollViewReader { proxy in
                     messageScrollView(proxy: proxy)
                         .safeAreaInset(edge: .bottom, spacing: 0) {
-                            messageInputInset
+                            messageInputInset(proxy: proxy)
                         }
                         .overlay(alignment: .bottom) {
                             scrollToBottomButtonOverlay(proxy: proxy)
@@ -822,7 +822,7 @@ struct ChatView: View {
     }
 
     private var messageListBottomPadding: CGFloat {
-        viewModel.pendingApproval != nil ? 136 : (viewModel.browsingHistory ? 60 : 8)
+        viewModel.pendingApproval != nil ? 136 : 8
     }
 
     private var inlineVoiceCallOverlayTopPadding: CGFloat {
@@ -1048,8 +1048,13 @@ struct ChatView: View {
         .padding(.bottom, messageListBottomPadding)
     }
 
-    private var messageInputInset: some View {
+    private func messageInputInset(proxy: ScrollViewProxy) -> some View {
         VStack(spacing: 8) {
+            // Reserve space for the history action so it cannot cover a line
+            // of text or a tool approval while reading an earlier exchange.
+            if showsHistoryAction {
+                historyAction(proxy: proxy)
+            }
             if let error = viewModel.delegationPolicyError {
                 Text(error).font(.footnote).foregroundStyle(.red)
                 Button("Refresh setting") { Task { await viewModel.refreshDelegationPolicy() } }
@@ -1256,35 +1261,45 @@ struct ChatView: View {
         }
     }
 
+    private var hasNewerMessages: Bool {
+        (currentConversationLatestSequence ?? 0) > (viewModel.latestLoadedPersistedSequence ?? 0)
+    }
+
+    private var showsHistoryAction: Bool {
+        viewModel.browsingHistory || (!scrollState.isNearBottom && hasNewerMessages)
+    }
+
+    private func historyAction(proxy: ScrollViewProxy) -> some View {
+        Button {
+            Task { @MainActor in
+                guard await viewModel.jumpToLatest(), isChatVisible else { return }
+                historyWindow = ChatHistoryWindow()
+                await Task.yield()
+                scrollToBottom(proxy: proxy, animated: !accessibilityReduceMotion)
+            }
+        } label: {
+            Label {
+                if viewModel.browsingHistory && liveComposerInput == nil &&
+                    (!viewModel.composerText.isEmpty || viewModel.attachmentCount > 0) {
+                    Text("Jump to latest to reply")
+                } else if hasNewerMessages && currentConversation?.hasUnread == true {
+                    Text("New messages")
+                } else {
+                    Text("Jump to latest")
+                }
+            } icon: { Image(systemName: "arrow.down") }
+            .font(.subheadline.weight(.medium))
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(viewModel.loadingPage)
+        .accessibilityHint("Jump to the latest messages")
+        .accessibilityIdentifier("chat.history.latest")
+        .frame(minHeight: 44)
+    }
+
     @ViewBuilder
     private func scrollToBottomButtonOverlay(proxy: ScrollViewProxy) -> some View {
-        let newer = (currentConversationLatestSequence ?? 0) > (viewModel.latestLoadedPersistedSequence ?? 0)
-        if viewModel.browsingHistory || (!scrollState.isNearBottom && newer) {
-            Button {
-                Task { @MainActor in
-                    guard await viewModel.jumpToLatest(), isChatVisible else { return }
-                    historyWindow = ChatHistoryWindow()
-                    await Task.yield()
-                    scrollToBottom(proxy: proxy, animated: !accessibilityReduceMotion)
-                }
-            } label: {
-                Label {
-                    if viewModel.browsingHistory && liveComposerInput == nil &&
-                        (!viewModel.composerText.isEmpty || viewModel.attachmentCount > 0) {
-                        Text("Jump to latest to reply")
-                    } else if newer && currentConversation?.hasUnread == true {
-                        Text("New messages")
-                    } else {
-                        Text("Jump to latest")
-                    }
-                } icon: { Image(systemName: "arrow.down") }
-                .font(.subheadline.weight(.medium))
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(viewModel.loadingPage)
-            .accessibilityHint("Jump to the latest messages")
-            .padding(.bottom, scrollToBottomButtonBottomPadding)
-        } else if #available(iOS 18.0, *),
+        if #available(iOS 18.0, *), !showsHistoryAction,
            scrollState.hasPerformedInitialConversationScroll,
            !scrollState.isInitialConversationPositioning,
            scrollState.shouldShowScrollToBottomButton,

@@ -792,6 +792,7 @@ class ChatViewModel: ObservableObject {
 
         chatId = newChat.id
         observeConversationModel(.init(newChat))
+        resolvedDelegation = newChat.delegation ?? (currentAssistantContextId == nil ? draftDelegation : draftAssistant?.delegation)
         pendingConversationAssistantId = newChat.assistantId ?? currentAssistantContextId
         draftAssistant = nil
         emitLocalUserActivity(

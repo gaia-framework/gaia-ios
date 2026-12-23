@@ -93,8 +93,8 @@ open class ConversationsClient: @unchecked Sendable {
     }
 
     public func updateDelegation(chatId: String, delegation: DelegationSettings?) async throws {
-        let value: JSONValue = delegation.map { .object(["enabled": .bool($0.enabled)]) } ?? .null
-        try await apiClient.requestVoid("/conversations/\(chatId)", method: .PUT, payload: ["delegation": value])
+        // The optional dictionary value encodes an explicit null to restore Assistant inheritance.
+        try await apiClient.requestVoid("/conversations/\(chatId)", method: .PUT, payload: ["delegation": delegation])
     }
 
     public func markConversationRead(conversationId: String, readThroughSequence: Int? = nil) async throws

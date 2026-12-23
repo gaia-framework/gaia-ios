@@ -3,11 +3,18 @@ import GaiaSDK
 import XCTest
 
 final class AgentTeamsTests: XCTestCase {
-    private var client: AgentTeamsClient {
+    private var gaia: GaiaClient {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [TeamTransport.self]
         return GaiaClient(endpoint: URL(string: "https://teams.invalid/api/v1")!,
-                          session: URLSession(configuration: config)) { _ in "test-owner" }.agentTeams
+                          session: URLSession(configuration: config)) { _ in "test-owner" }
+    }
+
+    func testSavedChatKeepsTeamSelectionAndCanRestoreAssistantInheritance() async throws {
+        let chats = gaia.conversations
+        try await chats.updateDelegation(chatId: "team", delegation: .init(enabled: true, mode: "team", teamId: "quality"))
+        try await chats.updateDelegation(chatId: "standard", delegation: .init(enabled: true))
+        try await chats.updateDelegation(chatId: "inherit", delegation: nil)
     }
 
     func testDelegationPreservesStandardPolicyAndUnknownModes() throws {
@@ -26,7 +33,7 @@ final class AgentTeamsTests: XCTestCase {
     }
 
     func testPresetDoesNotCopyWorkersAndReviewUsesTheExactAttempt() async throws {
-        let api = client
+        let api = gaia.agentTeams
         let catalog = try await api.catalog()
         XCTAssertTrue(catalog.enabled)
         XCTAssertEqual(catalog.limits?.maxTasks, 12)
@@ -61,6 +68,18 @@ private final class TeamTransport: URLProtocol {
         let body = (try? JSONSerialization.jsonObject(with: payload())) as? [String: Any]
         let response: String
         switch (request.httpMethod, url.path) {
+        case ("PUT", "/api/v1/conversations/team"):
+            let policy = body?["delegation"] as? [String: Any]
+            XCTAssertEqual(policy?["enabled"] as? Bool, true)
+            XCTAssertEqual(policy?["mode"] as? String, "team")
+            XCTAssertEqual(policy?["teamId"] as? String, "quality")
+            response = ""
+        case ("PUT", "/api/v1/conversations/standard"):
+            XCTAssertEqual(body?["delegation"] as? [String: Bool], ["enabled": true])
+            response = ""
+        case ("PUT", "/api/v1/conversations/inherit"):
+            XCTAssertTrue(body?["delegation"] is NSNull)
+            response = ""
         case ("GET", "/api/v1/agent-teams"):
             response = #"{"enabled":true,"messaging":false,"presets":[],"limits":{"maxTasks":12,"maxDependencies":20,"maxAttempts":3,"maxNotes":4,"messaging":false}}"#
         case ("POST", "/api/v1/agent-teams"):

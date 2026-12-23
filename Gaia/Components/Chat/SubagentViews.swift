@@ -186,7 +186,8 @@ struct SubagentOverviewView: View {
                                 focusedParentRunId: selected?.id ?? selection.focusedParent(for: worker, in: activity.activities))
                         } label: {
                             SubagentSummaryRow(
-                                worker: worker, status: activity.statusLabel(for: worker), showsAssignment: true)
+                                worker: worker, status: activity.statusLabel(for: worker), showsAssignment: true,
+                                showsRetention: selected == nil)
                         }.id(worker.id)
                             .accessibilityFocused($focusedWorkerId, equals: worker.id)
                             .accessibilityIdentifier("subagents.worker.\(worker.id)")
@@ -227,7 +228,14 @@ struct SubagentOverviewView: View {
                     }
                 }
             }
-            .onChange(of: selected?.id) { _, _ in teamAction = nil }
+            .onChange(of: selected?.id, initial: true) { _, id in
+                teamAction = nil
+                // Keep the plan being read when another run is added to the conversation.
+                if selectedTeam == nil, selection.parentRunId == nil { selectedTeam = id }
+            }
+            .onChange(of: plan.notice) { _, notice in
+                if notice != nil && !showWorkers { proxy.scrollTo("team.notice", anchor: .top) }
+            }
             .task(id: [selected?.id, selected?.team?.status]) {
                 guard let selected else { return }
                 await plan.observe(root: selected.id, service: services.subagentsService, hasPlan: selected.team != nil)

@@ -222,6 +222,7 @@ struct TeamPresetEditor: View {
     @State private var saving = false
     @State private var pending: (String, [AgentTeamRole], String)?
     @State private var issue: String?
+    @State private var outdated = false
 
     private var unavailable: Bool {
         draft.roles.contains { role in
@@ -253,6 +254,7 @@ struct TeamPresetEditor: View {
                                 let id = role.id
                                 draft.roles.removeAll { $0.id == id }
                             }
+                            .accessibilityLabel(role.name.isEmpty ? "Remove unnamed role" : "Remove \(role.name)")
                         }
                     } header: {
                         Text("Role \((draft.roles.firstIndex { $0.id == role.id } ?? 0) + 1)")
@@ -266,16 +268,28 @@ struct TeamPresetEditor: View {
                     Text("Enter a team name and a name for each role, up to 80 characters each.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                if let issue { Text(issue).foregroundStyle(.red) }
             }
             .gaiaReadableListContent()
+            .safeAreaInset(edge: .top) {
+                if let issue {
+                    Label(issue, systemImage: "exclamationmark.triangle")
+                        .font(.subheadline)
+                        .padding()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.bar)
+                }
+            }
             .navigationTitle(draft.preset == nil ? "Create team" : "Edit team")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(saving) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(draft.preset == nil ? "Save and use" : "Save") { Task { await save() } }
-                        .disabled(!draft.isValid || unavailable || saving)
+                    if saving {
+                        ProgressView().accessibilityLabel("Saving team")
+                    } else {
+                        Button(draft.preset == nil ? "Save and use" : "Save") { Task { await save() } }
+                            .disabled(!draft.isValid || unavailable || outdated)
+                    }
                 }
             }
             .disabled(saving)
@@ -294,8 +308,9 @@ struct TeamPresetEditor: View {
     }
 
     private func save() async {
-        guard !saving, draft.isValid, !unavailable, let name = Subagent.validatedName(draft.name) else { return }
+        guard !saving, !outdated, draft.isValid, !unavailable, let name = Subagent.validatedName(draft.name) else { return }
         saving = true
+        issue = nil
         defer { saving = false }
         let roles = draft.roles.map {
             AgentTeamRole(key: $0.id, name: Subagent.validatedName($0.name) ?? $0.name,
@@ -314,6 +329,11 @@ struct TeamPresetEditor: View {
             }
             await saved(stored)
             dismiss()
+        } catch NetworkError.apiError(409, _, _), NetworkError.httpError(409, _) {
+            outdated = draft.preset != nil
+            issue = outdated ? "This team changed elsewhere. Close the editor and reopen the latest version."
+                : "The team could not be saved. Review the team name and roles."
+            await saved(nil)
         } catch {
             issue = "Couldn’t confirm this version. Check the saved roles and retry."
             await saved(nil)

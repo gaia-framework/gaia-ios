@@ -38,7 +38,7 @@ struct TeamPlanSections: View {
         }
         if let notice = plan.notice {
             Section {
-                Text(notice)
+                Text(notice).id("team.notice")
                 if plan.canRetry {
                     Button("Retry original change") { Task { await plan.retry(service: services.subagentsService) } }
                 }
@@ -234,11 +234,13 @@ private struct TeamStatusRow: View {
     let board: AgentTeam
 
     private var status: some View {
-        Text(task.state.teamLabel)
-            .font(.caption.weight(.medium))
-            .foregroundStyle(task.state == "accepted" ? Color.green : .primary)
-            .padding(.horizontal, 8).padding(.vertical, 4)
-            .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+        HStack(spacing: 4) {
+            if task.state == "accepted" { Image(systemName: "checkmark").accessibilityHidden(true) }
+            Text(task.state.teamLabel)
+        }
+        .font(.caption.weight(.medium))
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
     }
 
     var body: some View {
@@ -280,7 +282,8 @@ private struct TeamActivitySections: View {
                     Text(note.text).textSelection(.enabled)
                     let status = board.deliveryStatus(note)
                     let time = SubagentActivity.timestamp(note.createdAt) ?? note.createdAt
-                    Label("\(status) · Sent \(time)", systemImage: note.deliveredAt == nil ? "clock" : "checkmark.circle")
+                    let icon = deliveryIcon(note)
+                    Label("\(status) · Sent \(time)", systemImage: icon)
                         .font(.caption).foregroundStyle(.secondary)
                     if let delivered = note.deliveredAt {
                         Text("Delivered \(SubagentActivity.timestamp(delivered) ?? delivered)")
@@ -306,6 +309,11 @@ private struct TeamActivitySections: View {
             }
         }
     }
+
+    private func deliveryIcon(_ note: AgentTeamNote) -> String {
+        if note.deliveredAt != nil { return "checkmark.circle" }
+        return board.deliveryStatus(note) == "Pending" ? "clock" : "exclamationmark.circle"
+    }
 }
 
 struct TeamAction: Identifiable {
@@ -317,6 +325,22 @@ struct TeamAction: Identifiable {
     let id = UUID()
     let board: AgentTeam?
     let kind: Kind
+
+    var confirmation: String {
+        switch kind {
+        case .task(let task): board == nil ? "Start" : task == nil ? "Add" : "Save"
+        case .assign: "Assign"
+        case .review(_, .accept): "Accept"
+        case .review(_, .revise): "Request"
+        case .review(_, .block): "Block"
+        case .review(_, .abandon): "Abandon"
+        }
+    }
+
+    var confirmationRole: ButtonRole? {
+        if case .review(_, .abandon) = kind { return .destructive }
+        return nil
+    }
 
     var title: String {
         switch kind {
@@ -376,7 +400,7 @@ struct TeamActionSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Confirm") {
+                    Button(action.confirmation, role: action.confirmationRole) {
                         if let change { submit(change); dismiss() }
                     }.disabled(change == nil)
                 }
@@ -406,7 +430,10 @@ struct TeamActionSheet: View {
         }
         Section("Task") {
             if draft.original == nil {
-                TextField("Task key", text: $draft.key).autocorrectionDisabled().textInputAutocapitalization(.never)
+                LabeledContent("Task key") {
+                    TextField("Task key", text: $draft.key)
+                        .autocorrectionDisabled().textInputAutocapitalization(.never).multilineTextAlignment(.trailing)
+                }
                 if !draft.taskKeyValid {
                     Text("Choose a unique key starting with a letter. Use up to 48 letters, numbers, hyphens or underscores.")
                         .font(.footnote)
@@ -457,7 +484,8 @@ struct TeamActionSheet: View {
                         if enabled { draft.dependencies.insert(source.key) } else { draft.dependencies.remove(source.key) }
                     })) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("\(source.key) · \(source.state.teamLabel)").font(.subheadline.weight(.medium))
+                            Text("\(action.board?.taskLabel(source.key) ?? source.key) · \(source.state.teamLabel)")
+                                .font(.subheadline.weight(.medium))
                             Text(source.instructions).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
                         }
                     }.disabled(!selected && (draft.dependencies.count >= draft.dependencyLimit
@@ -467,7 +495,11 @@ struct TeamActionSheet: View {
             } header: {
                 Text("Depends on · \(draft.dependencies.count) selected")
             } footer: {
-                Text("Ready after every selected result is accepted. Tasks that depend on this one are excluded.")
+                if draft.dependencies.count >= draft.dependencyLimit {
+                    Text("Dependency limit reached. Remove a dependency to add another.")
+                } else {
+                    Text("Ready after every selected result is accepted. Tasks that depend on this one are excluded.")
+                }
             }
         }
         if messaging {
@@ -487,7 +519,11 @@ struct TeamActionSheet: View {
             }
         }
         Section {
-            TextField(decision == .revise ? "Requested changes (required)" : "Reason (required)", text: $reason, axis: .vertical)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(decision == .revise ? "Requested changes (required)" : "Reason (required)")
+                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                TextField(decision == .revise ? "What needs to change?" : "Explain this decision", text: $reason, axis: .vertical)
+            }
             if decision == .revise {
                 TeamDetail(label: "Next assignment", value: "The requested changes are appended to these instructions. Assign the task again when ready.")
                 TextField("Instructions", text: $instructions, axis: .vertical)

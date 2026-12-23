@@ -9,6 +9,24 @@ final class TeamPlanModel: ObservableObject {
         case edit(AgentTeamEdit)
         case assign(String, AgentTeamAssignment)
         case decide(String, AgentTeamReview)
+
+        // A peer note or another worker finishing advances the board, but leaves
+        // an unrelated decision valid. Match the revisions the server checks.
+        func isCurrent(on board: AgentTeam) -> Bool {
+            switch self {
+            case .plan: return false
+            case .edit(let edit): return edit.expectedRevision == board.revision
+            case .assign(let key, let assignment):
+                guard let task = board.tasks.first(where: { $0.key == key }),
+                      let role = board.roles.first(where: { $0.key == task.role }) else { return false }
+                return task.state == "ready" && assignment.expectedTaskRevision == task.revision
+                    && assignment.expectedBindingRevision == (role.bindingRevision ?? 1)
+            case .decide(let key, let review):
+                guard let task = board.tasks.first(where: { $0.key == key }) else { return false }
+                return review.expectedTaskRevision == task.revision
+                    && review.attempt == task.attempts.last?.attempt && review.childRunId == task.attempts.last?.childRunId
+            }
+        }
     }
 
     private struct Pending {
@@ -126,8 +144,9 @@ final class TeamPlanModel: ObservableObject {
             notice = "The plan is no longer editable. Check its current state."
             return
         }
-        guard board?.rootRunId == snapshot.rootRunId, board?.revision == snapshot.revision else {
-            notice = "The plan changed. Check its current state before deciding."
+        guard let board, board.rootRunId == snapshot.rootRunId, board.rootRunId == activeRoot,
+              command.isCurrent(on: board) else {
+            notice = "The plan changed. Review the latest task before trying again."
             return
         }
         pending = Pending(root: snapshot.rootRunId, generation: generation, key: UUID().uuidString, command: command)

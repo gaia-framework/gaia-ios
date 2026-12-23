@@ -143,7 +143,7 @@ final class SubagentContractTests: ConfiguredServerTestCase {
                         NavigationLink {
                             SubagentWorkerView(worker: agent, activityOwner: owner, services: services)
                         } label: {
-                            SubagentSummaryRow(worker: agent, status: agent.statusLabel, showsAssignment: true)
+                            SubagentSummaryRow(worker: agent, status: agent.statusLabel, showsAssignment: true, showsRetention: false)
                         }
                     }
                 }
@@ -183,7 +183,16 @@ final class SubagentContractTests: ConfiguredServerTestCase {
         #endif
         let review = AgentTeamReview(expectedTaskRevision: 3, attempt: 1, childRunId: "child-run",
                                      decision: .accept, reason: "Sample verified")
-        await plan.submit(.decide("A", review), on: snapshot, service: service)
+        let unmodifiedTask = board.replacingOccurrences(of: #""revision":3,"status":"active""#,
+                                                        with: #""revision":2,"status":"active""#)
+        let earlier = try JSONDecoder().decode(AgentTeam.self, from: Data(unmodifiedTask.utf8))
+        XCTAssertNotEqual(earlier.revision, snapshot.revision)
+        let stale = AgentTeamReview(expectedTaskRevision: 3, attempt: 1, childRunId: "other-run",
+                                    decision: .accept, reason: "Different run")
+        await plan.submit(.decide("A", stale), on: earlier, service: service)
+        XCTAssertEqual(mutations, 0)
+        XCTAssertFalse(TeamPlanModel.Command.edit(change).isCurrent(on: earlier))
+        await plan.submit(.decide("A", review), on: earlier, service: service)
         XCTAssertEqual(mutations, 1)
         XCTAssertFalse(plan.canRetry)
         XCTAssertEqual(plan.board?.tasks.first?.state, "review")
@@ -1677,6 +1686,21 @@ final class SubagentApprovalPresentationTests: XCTestCase {
         XCTAssertNotNil(model.freshError)
     }
 
+    func testSavedChatReportsWhenServerDroppedTeamSelection() async {
+        let policy = SubagentPolicyFixture()
+        let model = ChatSettingsViewModel(conversations: policy, assistants: policy, chatId: policy.chat.id, loadImmediately: false)
+        let team = DelegationSettings(enabled: true, mode: "team", teamId: "quality")
+        await model.reload()
+        policy.legacyDelegation = true
+        await model.saveDelegation(team)
+        XCTAssertEqual(model.delegation, DelegationSettings(enabled: true))
+        XCTAssertNotNil(model.errorMessage)
+        policy.legacyDelegation = false
+        await model.saveDelegation(team)
+        XCTAssertEqual(model.delegation, team)
+        XCTAssertNil(model.errorMessage)
+    }
+
     func testUncertainPolicyWriteRecoversCanonicalValueRatherThanRollingBack() async {
         let policy = SubagentPolicyFixture()
         policy.throwAfterWrite = true
@@ -1746,8 +1770,10 @@ private final class SubagentPolicyFixture: ConversationPolicyServing, AssistantP
         if failFreshWrite { throw URLError(.networkConnectionLost) }
         chat = Chat(id: chatId, title: "Chat", model: "model", fresh: fresh)
     }
+    var legacyDelegation = false
     func updateDelegation(chatId: String, delegation: DelegationSettings?) async throws {
-        chat = Chat(id: chatId, title: "Chat", model: "model", assistantId: "assistant", delegation: delegation)
+        let saved = legacyDelegation ? delegation.map { DelegationSettings(enabled: $0.enabled) } : delegation
+        chat = Chat(id: chatId, title: "Chat", model: "model", assistantId: "assistant", delegation: saved)
         if failReadAfterWrite { failChat = true }
         if throwAfterWrite { throw URLError(.networkConnectionLost) }
     }

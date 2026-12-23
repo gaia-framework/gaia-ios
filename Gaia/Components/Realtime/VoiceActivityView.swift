@@ -74,8 +74,9 @@ struct VoiceActivityView: View {
             if !attention.isEmpty { Section("Needs attention") { rows(attention) } }
             if !working.isEmpty { Section("In progress") { rows(working) } }
             if !completed.isEmpty { Section("History") { rows(completed) } }
-            if !subagents.workers.isEmpty {
-                Section("Subagents") {
+            let hasTeams = subagents.activities.contains { $0.team != nil || ($0.teamMode && $0.parent.status == .running) }
+            if !subagents.workers.isEmpty || hasTeams {
+                Section(hasTeams ? "Agent Teams and subagents" : "Subagents") {
                     ForEach(subagents.activities) { activity in
                         SubagentActivityLink(activity: subagents, parentRunId: activity.id,
                             open: { openSubagents(activity.id) }, isListRow: true)
@@ -83,7 +84,7 @@ struct VoiceActivityView: View {
                 }
             }
             if let error = subagents.error { Text(error).foregroundStyle(.red) }
-            if tasks.items.isEmpty {
+            if tasks.items.isEmpty && subagents.workers.isEmpty && !hasTeams {
                 VoiceDetailEmptyState(title: "No tasks yet", systemImage: "list.bullet",
                     message: "Tasks GAIA runs during this call appear here.")
             }

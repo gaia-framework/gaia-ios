@@ -235,8 +235,8 @@ struct AssistantsView: View {
                 Text("Required. Describe how this assistant should respond.")
             }
 
-            Section("Subagents") {
-                Toggle("Allow subagents", isOn: $draftAssistant.delegationEnabled)
+            Section("Delegation") {
+                AgentTeamSettings(services: services, value: $draftAssistant.delegation)
                     .accessibilityIdentifier("assistant.delegation")
             }
 
@@ -328,7 +328,7 @@ struct AssistantsView: View {
             description: draftAssistant.trimmedDescription,
             instructions: draftAssistant.trimmedInstructions,
             tools: draftAssistant.selectedToolNames.filter(SettingsManager.ordinaryTool).map { AssistantToolReference(name: $0) },
-            delegation: DelegationSettings(enabled: draftAssistant.delegationEnabled)
+            delegation: draftAssistant.delegation
         )
 
         guard viewModel.errorMessage == nil else {
@@ -384,9 +384,10 @@ struct AssistantsView: View {
                 }
             }
             Section("Configuration") {
-                Toggle("Allow subagents", isOn: Binding(
-                    get: { (viewModel.assistants.first { $0.id == assistant.id } ?? assistant).delegation?.enabled == true },
-                    set: { enabled in Task { await viewModel.setDelegation(id: assistant.id, enabled: enabled) } }))
+                AgentTeamSettings(services: services, value: Binding(
+                    get: { (viewModel.assistants.first { $0.id == assistant.id } ?? assistant).delegation
+                        ?? DelegationSettings(enabled: false) },
+                    set: { value in Task { await viewModel.setDelegation(id: assistant.id, value: value) } }))
                     .accessibilityIdentifier("assistant.delegation")
                     .disabled(viewModel.savingDelegation.contains(assistant.id))
                 if let error = viewModel.errorMessage { Text(error).foregroundStyle(.red) }
@@ -447,7 +448,7 @@ private struct AssistantDraft {
     var model: String = ""
     var instructions: String = ""
     var selectedToolNames: Set<String> = []
-    var delegationEnabled = false
+    var delegation = DelegationSettings(enabled: false)
 
     init(defaultModel: String = "") {
         self.model = defaultModel

@@ -30,10 +30,12 @@ extension SubagentServing {
 }
 
 final class SubagentsService: SubagentsClient, SubagentServing, @unchecked Sendable {
+    let teams: AgentTeamsClient
     private let runs: RunsService
     private let cacheLock = NSLock()
     private var settled: [String: SubagentActivity] = [:]
     init(apiClient: APIClient, runs: RunsService) {
+        self.teams = apiClient.agentTeams
         self.runs = runs
         super.init(apiClient: apiClient)
     }
@@ -57,8 +59,10 @@ final class SubagentsService: SubagentsClient, SubagentServing, @unchecked Senda
         if [.completed, .failed, .cancelled].contains(parent.status),
             let cached = cacheLock.withLock({ settled[parent.id] })
         {
-            return SubagentActivity(parent: parent, workers: cached.workers)
+            return SubagentActivity(parent: parent, workers: cached.workers, team: cached.team, teamMode: cached.teamMode)
         }
+        var team: AgentTeamSummary?
+        var teamMode = false
         var workers: [Subagent] = []
         var cursor: String?
         var seen = Set<String>()
@@ -70,11 +74,15 @@ final class SubagentsService: SubagentsClient, SubagentServing, @unchecked Senda
                         ?? ($0.parentRunId == parent.id)
                 })
             else { throw VoiceProtocolError.incompatible }
+            if cursor == nil {
+                team = response.team
+                teamMode = response.teamMode == true || team != nil
+            }
             workers.append(contentsOf: response.subagents)
             cursor = response.nextCursor.flatMap { $0.isEmpty ? nil : $0 }
             if let cursor, !seen.insert(cursor).inserted { throw VoiceProtocolError.incompatible }
         } while cursor != nil
-        let value = SubagentActivity(parent: parent, workers: workers)
+        let value = SubagentActivity(parent: parent, workers: workers, team: team, teamMode: teamMode)
         if [.completed, .failed, .cancelled].contains(parent.status),
             workers.allSatisfy({ $0.state == "closed" })
         {
@@ -92,7 +100,7 @@ final class SubagentsService: SubagentsClient, SubagentServing, @unchecked Senda
         for parent in parents where parent.conversationId == conversationId && parent.subagentId == nil {
             try Task.checkCancellation()
             let value = try await readActivity(parent: parent)
-            if !value.workers.isEmpty { activities.append(value) }
+            if value.teamMode || !value.workers.isEmpty { activities.append(value) }
         }
         return activities
     }

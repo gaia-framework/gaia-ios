@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Added opt-in Agent Teams for chat, assistants and compatible Live calls.
+  Save Assistant roles, edit dependencies, inspect exact attempts, review results
+  with media evidence and track delivery of peer messages.
+- Added a typed Swift SDK client for teams, presets, evidence and event history.
+
 ## GAIA Apple 1.15.0
 
 App 1.14 (build 15) and GaiaSDK 0.21.0

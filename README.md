@@ -10,6 +10,19 @@ Open **Settings → AI Companion** to preview GAIA's optional character and choo
 
 When your server offers music generation, open **Media Library → Create music**. The app discovers music models through the authenticated `GET /api/v1/music/models` endpoint. You can start with a prompt, upload an instrumental, or edit a saved song. See [Creating music](docs/swift-sdk.md#creating-music) for the chat and Swift SDK workflows.
 
+## Agent Teams
+
+On a server with Agent Teams enabled, open **Chat settings → Delegation → Agent Teams**. Let the lead choose specialists or use **Create team** to save roles with individual Assistants. Choose **Save and use** to select the new team. Assistant settings and compatible Live calls offer the same choice. The lead can answer simple requests directly.
+
+Open **Agent Team** in a reply or **View plans and workers** in chat settings.
+
+- In **Plan**, choose **Add task** or **Task actions → Edit task and dependencies**. Select every prerequisite that must be accepted first. A new role starts a fresh worker. An existing role can reuse its worker.
+- In **Agents**, choose a worker to see its conversation and assignments. Open a specific attempt from Plan to inspect that run, review tool approvals or stop current work.
+- Choose **Review result** to accept work, request changes, block or abandon it. You can attach findings and media to an accepted result. When assigning a dependent task, choose the specific findings to share.
+- In **Activity**, check decisions and peer message delivery. When the server supports messaging, enable **Allow peer messages** on each of two tasks before assigning them. The workers can send notes while both tasks are active. A note never grants approval.
+
+See [Agent Teams in the Swift SDK](docs/swift-sdk.md#agent-teams) for the client contract.
+
 ## Inspect a conversation or a run
 
 On a compatible server, open **Conversation options → Inspect conversation** in a saved chat. The summary covers the current page of turns, including child runs. Select a turn to see its timeline, approval wait, model and tool activity, versions, token usage and costs. Use **Older** and **Newer** to change pages.

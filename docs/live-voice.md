@@ -1,5 +1,13 @@
 # Live voice
 
+On a compatible server, select **Agent Teams** in the call or conversation settings
+to coordinate specialist work. Live advertises team support only after confirming
+the server capability and saved opt-in. An existing conversation uses its own
+setting or inherits its Assistant’s choice. Open **Call details → Activity**
+and choose a team to review its plan, workers and peer messages. Open the
+worker for any tool approval. Accepting its result is a separate decision.
+Saved calls and chats retain their plans after the call ends.
+
 For **Muse Realtime Voice** on a compatible server, select Meta in a conversation
 or the voice call screen. Search large catalogs by name, language or tone.
 Muse uses audio without camera sharing. Models with two delegation modes offer

@@ -377,20 +377,24 @@ struct ChatView: View {
             }
     }
 
+    private var workerDiscoveryScope: SubagentDiscoveryScope {
+        SubagentDiscoveryScope(conversationId: viewModel.currentChatId, activeRunId: viewModel.activeRunId,
+                               includeTeamParent: viewModel.delegationPolicyReady && viewModel.resolvedDelegation?.usesTeam == true)
+    }
+
     private var lifecycleContent: some View {
         inspectedChat
             .onChange(of: viewModel.settledRunStatuses) { _, _ in
                 updateRunStatusObservation()
             }
             .onDisappear(perform: handleChatDisappear)
-            .task(id: SubagentDiscoveryScope(conversationId: viewModel.currentChatId, activeRunId: viewModel.activeRunId)) {
+            .task(id: workerDiscoveryScope) {
                 if activityConversationId != viewModel.currentChatId {
                     subagentActivity.reset()
                     activityConversationId = viewModel.currentChatId
                     selectedSubagentParent = nil
                 }
-                await subagentActivity.observe(scope: SubagentDiscoveryScope(
-                    conversationId: viewModel.currentChatId, activeRunId: viewModel.activeRunId))
+                await subagentActivity.observe(scope: workerDiscoveryScope)
             }
     }
 
@@ -506,12 +510,12 @@ struct ChatView: View {
                                         selection: $viewModel.draftWorkUpdates)
                     Section {
                         if viewModel.draftAssistant == nil {
-                            Toggle("Allow subagents", isOn: $viewModel.draftDelegationEnabled)
+                            AgentTeamSettings(services: services, value: $viewModel.draftDelegation)
                         } else {
-                            Text("New assistant chats start with their assistant’s saved subagent setting.")
+                            Text("New assistant chats use the assistant’s saved delegation setting.")
                         }
                     } header: {
-                        Text("Subagents")
+                        Text("Delegation")
                     } footer: {
                         Text("Let GAIA delegate parts of a task to workers you can inspect and manage.")
                     }
@@ -591,7 +595,8 @@ struct ChatView: View {
                     Button {
                         selectedSubagentParent = SubagentInspectionSelection(conversationId: conversationId)
                     } label: {
-                        Label("Subagents", systemImage: "person.2")
+                        Label(subagentActivity.activities.contains(where: { $0.teamMode })
+                              ? "Teams and subagents" : "Subagents", systemImage: "person.2")
                     }
                     .accessibilityIdentifier("subagents.open.conversation")
                     if conversationInspectionEnabled {
@@ -1279,7 +1284,7 @@ struct ChatView: View {
 
     private func subagentActivityView(for message: ChatMessage) -> AnyView? {
         let activities = subagentActivity.activities.filter {
-            $0.parent.resultMessageId == message.id && !$0.workers.isEmpty
+            $0.parent.resultMessageId == message.id && ($0.team != nil || !$0.workers.isEmpty)
         }
         guard !activities.isEmpty else { return nil }
         return AnyView(VStack(alignment: .leading, spacing: 8) {

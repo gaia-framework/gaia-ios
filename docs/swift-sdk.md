@@ -12,6 +12,39 @@ On servers with Watchers enabled, use `gaia.watchers.list()` to load the current
 
 In the app, open a completed watcher and choose **Watch again** to review its settings. **Create watcher** starts a separate watcher with a quiet first check. The completed watcher retains its history.
 
+## Agent Teams
+
+Use `try await gaia.agentTeams.catalog()` before offering team mode. Set
+`DelegationSettings(enabled: true, mode: "team", teamId: presetID)` on a
+conversation or assistant. Omit the preset ID to let the lead choose roles.
+For standard delegation, use `DelegationSettings(enabled: true)` as before.
+
+```swift
+let board = try await gaia.agentTeams.board(rootRunId: parent.id)
+for task in board.tasks where task.state == "review" {
+    let detail = try await gaia.agentTeams.task(rootRunId: parent.id, key: task.key)
+    // Present detail.acceptance, detail.attempts and detail.findings together.
+}
+```
+
+Keep the board sequence separate from the run sequence. Page events with
+`events(rootRunId:after:limit:)` using the returned cursor. For each change,
+retain its exact payload, root and operation key through an uncertain response.
+A revision conflict requires a new read and a fresh decision. Approval of a tool
+call is independent of acceptance of a task. When an event includes a task,
+attempt and child run, match all three before navigating to a worker. Older
+events can omit these fields.
+
+When present, `catalog.limits` sets deployment limits for new plans. Enforce
+the board’s own `limits` on active work. `maxDependencies` counts edges across
+the entire plan. Editing a task replaces its edges. Use a fresh role key for
+a new worker and keep saved Assistant role keys stable on edits.
+
+A decision can share up to four findings with four media references each.
+Choose up to eight findings from accepted prerequisites when assigning work.
+The input revision must match the accepted source task. Peer messages are
+worker actions. The app displays their delivery history in **Activity**.
+
 ## Interactive answers
 
 The standard GAIA backend offers interactive answers by default. Administrators can disable them by setting `tools.capabilities.interactiveAnswers.enabled` to `false` in the YAML configuration for the API and all Runs workers.

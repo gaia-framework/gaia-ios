@@ -42,9 +42,10 @@ class ChatViewModel: ObservableObject {
     private var requestedWorkUpdates: WorkUpdates? {
         draftFresh != true && draftWorkUpdates == .onRequest ? .onRequest : nil
     }
-    @Published var draftDelegationEnabled = false
+    @Published var draftDelegation = DelegationSettings(enabled: false)
     @Published private(set) var delegationPolicyReady = true
-    @Published private(set) var resolvedDelegationEnabled = false
+    @Published private(set) var resolvedDelegation: DelegationSettings?
+    var resolvedDelegationEnabled: Bool { resolvedDelegation?.enabled == true }
     @Published private(set) var delegationPolicyError: String?
     @Published var isLoading: Bool = false
     @Published var chatResponse: String?
@@ -567,15 +568,16 @@ class ChatViewModel: ObservableObject {
             if let id = expectedChat {
                 guard let conversationService else { throw NetworkError.invalidResponse }
                 let chat = try await conversationService.fetchChat(chatId: id)
-                let enabled: Bool
-                if let explicit = chat.delegation { enabled = explicit.enabled }
-                else if let assistantId = chat.assistantId {
+                var policy = chat.delegation
+                if policy == nil, let assistantId = chat.assistantId {
                     guard let assistantService else { throw NetworkError.invalidResponse }
-                    enabled = try await assistantService.getAssistant(id: assistantId).delegation?.enabled ?? false
-                } else { enabled = false }
+                    let assistant = try await assistantService.getAssistant(id: assistantId)
+                    guard assistant.id == assistantId else { throw NetworkError.invalidResponse }
+                    policy = assistant.delegation
+                }
                 guard expected == viewGeneration, chatId == expectedChat else { return }
                 observeConversationModel(.init(chat))
-                resolvedDelegationEnabled = enabled
+                resolvedDelegation = policy
                 DelegationWriteState.clear(chatId: id)
             } else if expectedChat == nil, let assistantId {
                 guard let assistantService else { throw NetworkError.invalidResponse }
@@ -781,7 +783,7 @@ class ChatViewModel: ObservableObject {
             instructions: instructions,
             assistantId: currentAssistantContextId,
             fresh: draftFresh, workUpdates: requestedWorkUpdates,
-            delegation: currentAssistantContextId == nil ? DelegationSettings(enabled: draftDelegationEnabled) : nil
+            delegation: currentAssistantContextId == nil ? draftDelegation : nil
         )
 
         guard let newChat else {
@@ -1315,14 +1317,15 @@ class ChatViewModel: ObservableObject {
                         instructions: instructions,
                         assistantId: selectedAssistant?.id,
                         fresh: draftFresh, workUpdates: requestedWorkUpdates,
-                        delegation: selectedAssistant == nil ? DelegationSettings(enabled: draftDelegationEnabled) : nil
+                        delegation: selectedAssistant == nil ? draftDelegation : nil
                     )
                     guard isObservingChat, generation == runGeneration, !Task.isCancelled else { return }
                     localConversationTitle = newChat?.title ?? title
                     localConversationCreatedAt = newChat?.createdAt
                     self.chatId = newChat?.id
                     if let newChat { observeConversationModel(.init(newChat)) }
-                    self.resolvedDelegationEnabled = newChat?.delegation?.enabled ?? selectedAssistant?.delegation?.enabled ?? draftDelegationEnabled
+                    self.resolvedDelegation = newChat?.delegation
+                        ?? (selectedAssistant == nil ? draftDelegation : selectedAssistant?.delegation)
                     self.pendingConversationAssistantId = newChat?.assistantId ?? selectedAssistant?.id
                     self.draftAssistant = nil
                 }

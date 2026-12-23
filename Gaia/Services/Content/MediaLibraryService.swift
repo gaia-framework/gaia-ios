@@ -17,7 +17,7 @@ final class MediaLibraryService: MediaClient, @unchecked Sendable {
 
     @MainActor lazy var modelPreferences = ChatModelPreferences()
     @MainActor lazy var renders = MediaRenderStore(service: self)
-    @MainActor private var layerCatalog: (authority: UUID, expires: Date, task: Task<Set<String>, Error>)?
+    @MainActor private var layerCatalog: (authority: UUID, expires: Date, task: Task<[GenerationModel], Error>)?
     @MainActor private var draftAccount: (authority: UUID, task: Task<String, Error>)?
 
     func availableMusicModels() async throws -> [MusicGenerationModel] {
@@ -34,17 +34,20 @@ final class MediaLibraryService: MediaClient, @unchecked Sendable {
         }
     }
 
-    @MainActor func supportsLayers(_ model: String?) async -> Bool {
-        guard let model, !model.isEmpty else { return false }
+    @MainActor func layerModels() async -> [GenerationModel] {
         let authority = authorizationGeneration
         if layerCatalog?.authority != authority || (layerCatalog?.expires ?? .distantPast) < Date() {
-            let task = Task {
-                Set(try await generationModels(.image).filter { $0.capabilities?.supportsLayerEditor == true }.map(\.id))
-            }
+            let task = Task { try await generationModels(.image) }
             layerCatalog = (authority, Date().addingTimeInterval(60), task)
         }
-        let ids = try? await layerCatalog?.task.value
-        return authorizationGeneration == authority && ids?.contains(model) == true
+        guard let task = layerCatalog?.task else { return [] }
+        do {
+            let models = try await task.value
+            return authorizationGeneration == authority ? models : []
+        } catch {
+            if layerCatalog?.task == task { layerCatalog = nil }
+            return []
+        }
     }
 
     // Chat rows, the detail sheet and the editor share one account lookup per

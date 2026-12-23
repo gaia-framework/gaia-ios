@@ -598,8 +598,9 @@ struct ChatRow: View {
                     Text(heading).font(.subheadline.weight(.semibold))
                     ForEach(ImageResultProjection.images(item)) { reference in
                         SavedImageView(reference: reference, service: imageService, onUseForEdit: onUseForEdit, loadWhenVisible: true)
-                        if item.functionName == "generate_image", !reference.isGIF, let imageService {
-                            ChatLayerAction(id: reference.mediaId, model: reference.generationModel, service: imageService)
+                        if !reference.isGIF, let imageService {
+                            ChatLayerAction(reference: reference, documentId: ImageResultProjection.layerDocumentId(item),
+                                            service: imageService)
                                 .id(imageService.authorizationGeneration)
                         }
                     }
@@ -705,43 +706,78 @@ struct ChatRow: View {
     }
 
     private struct ChatLayerAction: View {
-        let id: String
-        let model: String?
+        let reference: SavedImageReference
+        let documentId: String?
         let service: MediaLibraryService
-        @State private var canPrepare = false
+        @State private var models: [GenerationModel] = []
         @State private var hasDraft = false
+        @State private var loading = false
         @State private var source: MediaItem?
         @State private var error: String?
 
+        private var canPrepare: Bool {
+            !LayerChoice.available(for: reference, models: models).isEmpty
+        }
+
         var body: some View {
             VStack(alignment: .leading) {
-                if canPrepare || hasDraft {
-                    Button("Edit layers", systemImage: "square.3.layers.3d") {
-                        let authority = service.authorizationGeneration
-                        Task {
-                            do {
-                                let media = try await service.getMedia(id: id)
-                                guard authority == service.authorizationGeneration else { return }
-                                guard media.id == id, media.type == .image, !media.isGIF else {
-                                    throw NativeImageError.invalid
-                                }
-                                source = media
+                if documentId != nil || canPrepare || hasDraft {
+                    Button {
+                        Task { await open() }
+                    } label: {
+                        if loading {
+                            HStack {
+                                ProgressView().controlSize(.small)
+                                Text("Opening layers…")
                             }
-                            catch { self.error = error.localizedDescription }
+                        } else {
+                            Label(documentId == nil ? "Edit layers" : "Open layers", systemImage: "square.3.layers.3d")
                         }
-                    }.buttonStyle(.bordered)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .disabled(loading)
+                    .accessibilityHint(documentId == nil
+                                       ? "Check for saved edits or choose how to prepare layers."
+                                       : "Opens the prepared layers without a new generation.")
+                    .accessibilityIdentifier("chat.layers.open")
                 }
                 if let error { Text(error).font(.caption).foregroundStyle(.red) }
             }
-            .task(id: model) {
-                let supported = await service.supportsLayers(model)
-                let saved = supported ? false : await service.hasLayerDraft(for: id)
+            .task(id: reference.mediaId) {
+                guard documentId == nil else { return }
+                let catalog = await service.layerModels()
                 guard !Task.isCancelled else { return }
-                canPrepare = supported
-                hasDraft = saved
+                models = catalog
+                if !canPrepare {
+                    let saved = await service.hasLayerDraft(for: reference.mediaId)
+                    guard !Task.isCancelled else { return }
+                    hasDraft = saved
+                }
             }
             .coversInlineVoiceCall(source != nil)
-            .fullScreenCover(item: $source) { NativeLayerEditor(item: $0, service: service, canPrepare: canPrepare) }
+            .fullScreenCover(item: $source) { media in
+                NativeLayerEditor(item: media, service: service, choices: LayerChoice.available(for: media, models: models),
+                                  documentId: documentId)
+            }
+        }
+
+        private func open() async {
+            guard !loading else { return }
+            loading = true
+            defer { loading = false }
+            error = nil
+            let authority = service.authorizationGeneration
+            do {
+                let media = try await service.getMedia(id: reference.mediaId)
+                guard authority == service.authorizationGeneration else { return }
+                guard media.id == reference.mediaId, media.type == .image, !media.isGIF else {
+                    throw NativeImageError.invalid
+                }
+                source = media
+            } catch {
+                self.error = error.localizedDescription
+            }
         }
     }
 

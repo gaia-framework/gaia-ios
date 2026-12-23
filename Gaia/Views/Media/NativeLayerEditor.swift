@@ -21,11 +21,19 @@ struct LayerDraft {
 
     var dictionary: [String: Any] { ["svg": svg, "edits": edits] }
 
-    static func location(_ scope: [String]) throws -> URL {
+    static func location(_ scope: [String], documentId: String? = nil) throws -> URL {
         guard scope.count == 3, scope.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
             throw NativeImageError.unavailable
         }
-        let hash = SHA256.hash(data: try JSONEncoder().encode(scope)).map { String(format: "%02x", $0) }.joined()
+        // Preserve pre-existing media drafts. Each paid chat extraction has its own copy.
+        var key = scope
+        if let documentId {
+            guard !documentId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw NativeImageError.invalid
+            }
+            key.append(documentId)
+        }
+        let hash = SHA256.hash(data: try JSONEncoder().encode(key)).map { String(format: "%02x", $0) }.joined()
         let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                                     appropriateFor: nil, create: true).appendingPathComponent("LayerDrafts", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -59,14 +67,24 @@ final class LayerEditorRegistry: ObservableObject {
     // Tie ownership to the presented editor, including when an export sheet covers it.
     final class Lease {
         let file: URL
-        private let release: @MainActor @Sendable () -> Void
+        private var release: (@MainActor @Sendable () -> Void)?
 
         fileprivate init(file: URL, release: @escaping @MainActor @Sendable () -> Void) {
             self.file = file
             self.release = release
         }
 
-        deinit { Task { @MainActor [release] in release() } }
+        // SwiftUI can retain a dismissed cover. Release synchronously on Close,
+        // and never let that cover's later deinit release a new editor's lease.
+        @MainActor func close() {
+            let callback = release
+            release = nil
+            callback?()
+        }
+
+        deinit {
+            if let release { Task { @MainActor in release() } }
+        }
     }
 }
 
@@ -137,13 +155,153 @@ struct LayerEditingSession {
     }
 }
 
+struct LayerChoice: Identifiable, Equatable {
+    enum Kind: Int { case original, design, text }
+
+    let id: String
+    let title: String
+    let kind: Kind
+
+    static func available(for item: MediaItem, models: [GenerationModel]) -> [Self] {
+        guard item.type == .image, !item.isGIF, item.metadata?["kind"]?.stringValue != "image_edit_mask" else { return [] }
+        return choices(source: item.generationModel, raster: VideoReferencePlan.isSupportedImage(item), models: models)
+    }
+
+    static func available(for reference: SavedImageReference, models: [GenerationModel]) -> [Self] {
+        guard !reference.isGIF else { return [] }
+        // A chat result may omit MIME information. Check the authoritative media item on open.
+        let raster = reference.mimeType.map { ["image/png", "image/jpeg", "image/webp"].contains($0.lowercased()) } ?? true
+        return choices(source: reference.generationModel, raster: raster, models: models)
+    }
+
+    private static func choices(source: String?, raster: Bool, models: [GenerationModel]) -> [Self] {
+        // A provider can keep reporting its legacy source-only route for older clients.
+        // Offer its explicit extraction choices once instead of duplicating that route.
+        let explicitProviders = Set(models.compactMap { model in
+            ["design", "text"].contains(model.capabilities?.layerization ?? "") ? model.provider : nil
+        })
+        var seen = Set<String>()
+        return models.compactMap { model -> Self? in
+            guard !model.id.isEmpty, seen.insert(model.id).inserted, let capabilities = model.capabilities else {
+                return nil
+            }
+            if raster, capabilities.layerization == "design" {
+                return Self(id: model.id, title: model.displayName, kind: .design)
+            }
+            if raster, capabilities.layerization == "text" {
+                return Self(id: model.id, title: model.displayName, kind: .text)
+            }
+            guard source == model.id, capabilities.supportsLayerEditor == true,
+                  capabilities.layerization == nil, !explicitProviders.contains(model.provider) else { return nil }
+            return Self(id: model.id, title: model.displayName, kind: .original)
+        }
+        .sorted { $0.kind.rawValue < $1.kind.rawValue }
+    }
+
+    func request(prompt: String, editableText: Bool) -> ImageLayerRequest {
+        switch kind {
+        case .original: .original
+        case .text: .text(model: id)
+        case .design: .design(model: id, prompt: prompt, editableText: editableText)
+        }
+    }
+}
+
+private struct LayerSetup: View {
+    let item: MediaItem
+    let service: MediaLibraryService
+    let choices: [LayerChoice]
+    let prepare: (ImageLayerRequest) async -> Void
+
+    @Binding var selection: String
+    @Binding var prompt: String
+    @Binding var editableText: Bool
+
+    private var selected: LayerChoice? {
+        choices.first { $0.id == selection } ?? choices.first
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                SavedImageView(reference: SavedImageReference(mediaId: item.id), service: service,
+                               showActions: false, maximumHeight: 210, centersPreview: true)
+                    .frame(maxWidth: .infinity)
+            }
+            if let selected {
+                Section {
+                    if choices.count > 1 {
+                        Picker("Layer model", selection: Binding(get: { selected.id }, set: { selection = $0 })) {
+                            ForEach(choices) { choice in
+                                Text(choice.title).tag(choice.id)
+                            }
+                        }
+                    } else {
+                        LabeledContent("Layer model", value: selected.title)
+                    }
+                    if selected.kind == .design {
+                        Toggle("Editable text", isOn: $editableText)
+                        TextField("Optional instructions", text: $prompt, axis: .vertical)
+                            .lineLimit(2...5)
+                            .accessibilityHint("Describe which objects to separate, or leave blank for automatic detection.")
+                    }
+                } footer: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        explanation(selected.kind)
+                        Text("Preparing layers may incur a charge.")
+                            .fontWeight(.medium)
+                            .foregroundStyle(.primary)
+                    }
+                }
+
+                Section {
+                    Button {
+                        let request = selected.request(prompt: prompt, editableText: editableText)
+                        Task { await prepare(request) }
+                    } label: {
+                        Label("Prepare editable layers", systemImage: "square.3.layers.3d")
+                            .frame(maxWidth: .infinity, minHeight: 34)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(selected.kind == .design && remaining < 0)
+                    .accessibilityIdentifier("layers.prepare")
+                } footer: {
+                    Text("Your original image stays unchanged. Edits are saved on this device.")
+                }
+            }
+        }
+        .gaiaReadableListContent(maxWidth: 640)
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private var remaining: Int {
+        ImageLayerRequest.promptLimit - prompt.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count
+    }
+
+    @ViewBuilder private func explanation(_ kind: LayerChoice.Kind) -> some View {
+        switch kind {
+        case .design:
+            Text("Leave blank for automatic layers, or name the parts to separate.")
+            if remaining < 0 {
+                Text("Shorten your instructions by \(-remaining) characters.").foregroundStyle(.red)
+            }
+        case .text:
+            Text("Separates text from the background. Objects stay together.")
+        case .original:
+            Text("Prepare editable layers using the original image model.")
+        }
+    }
+}
+
 struct NativeLayerEditor: View {
     let item: MediaItem
     let service: MediaLibraryService
-    let canPrepare: Bool
+    let choices: [LayerChoice]
+    var documentId: String? = nil
 
     var body: some View {
-        LayerDocumentView(item: item, service: service, canPrepare: canPrepare)
+        LayerDocumentView(item: item, service: service, choices: choices, documentId: documentId)
+            .id(documentId)
             .id(item.id)
             .id(ObjectIdentifier(service))
     }
@@ -152,19 +310,22 @@ struct NativeLayerEditor: View {
 private struct LayerDocumentView: View {
     let item: MediaItem
     let service: MediaLibraryService
-    let canPrepare: Bool
+    let choices: [LayerChoice]
+    let documentId: String?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.layerEditorWindow) private var window
+    @State private var selection = ""
+    @State private var prompt = ""
+    @State private var editableText = true
     @State private var lease: LayerEditorRegistry.Lease?
     @State private var session = LayerEditingSession()
     @State private var shareURL: IdentifiableURL?
-    @State private var original = false
-    @State private var dirty = false
+    @State private var inspector = LayerInspector()
     @State private var confirmClose = false
     @State private var error: String?
     @State private var authority: UUID?
 
-    private var hasUnsavedWork: Bool { session.needsInitialSave || dirty }
+    private var hasUnsavedWork: Bool { session.needsInitialSave || inspector.dirty || inspector.problem != nil }
 
     var body: some View {
         NavigationStack {
@@ -179,36 +340,41 @@ private struct LayerDocumentView: View {
             .navigationTitle("Edit layers").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { if hasUnsavedWork { confirmClose = true } else { dismiss() } }
+                    Button("Close") { if hasUnsavedWork { confirmClose = true } else { close() } }
                         .disabled(session.blocksClose)
+                }
+                if session.phase == .editing {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Save") { inspector.send(.save) }
+                            .buttonStyle(.borderedProminent)
+                            .keyboardShortcut("s", modifiers: .command)
+                            .accessibilityLabel("Save edits")
+                            .accessibilityIdentifier("layers.save")
+                            .disabled(!hasUnsavedWork || inspector.problem != nil || inspector.comparing)
+                    }
                 }
             }
             .alert(session.needsInitialSave ? "Discard prepared layers?" : "Discard unsaved edits?", isPresented: $confirmClose) {
-                Button("Discard", role: .destructive) { dismiss() }
+                Button("Discard", role: .destructive) { close() }
                 Button("Keep editing", role: .cancel) {}
             } message: {
                 if session.needsInitialSave {
-                    Text("These layers haven’t been saved. Preparing them again may incur another charge.")
-                }
-            }
-            .sheet(isPresented: $original) {
-                NavigationStack {
-                    SavedImageView(reference: SavedImageReference(mediaId: item.id), service: service, showActions: false, maximumHeight: 720)
-                        .navigationTitle("Original image")
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("Close") { original = false }
-                            }
-                        }
+                    Text(documentId == nil
+                         ? "These layers haven’t been saved. Preparing them again may incur another charge."
+                         : "These edits haven’t been saved. You can reopen the original layers from chat.")
                 }
             }
             .sheet(item: $shareURL, onDismiss: cleanExport) { file in LibraryShareSheet(items: [file.url]) }
             .task { if authority == nil { await restore() } }
         }
         .interactiveDismissDisabled(hasUnsavedWork || session.blocksClose)
-        .onChange(of: service.authorizationGeneration) { _, _ in dismiss() }
+        .onChange(of: service.authorizationGeneration) { _, _ in close() }
         .onDisappear { cleanExport() }
+    }
+
+    private func close() {
+        lease?.close()
+        dismiss()
     }
 
     @ViewBuilder private var content: some View {
@@ -231,30 +397,39 @@ private struct LayerDocumentView: View {
             } actions: {
                 Button("Try again") { Task { await restore() } }
             }
-        case .ready where !canPrepare:
+        case .ready where documentId != nil:
+            ContentUnavailableView {
+                Label("Couldn’t open prepared layers", systemImage: "square.3.layers.3d")
+            } description: {
+                Text("Try reopening the saved document. This won’t start another generation.")
+            } actions: {
+                Button("Try again") { Task { await restore() } }
+            }
+        case .ready where choices.isEmpty:
             ContentUnavailableView("Layers unavailable", systemImage: "square.3.layers.3d",
                                    description: Text("There’s no saved draft on this device, and this server can’t prepare new layers for this image."))
         case .ready:
-            ScrollView {
-                SavedImageView(reference: SavedImageReference(mediaId: item.id), service: service, showActions: false, maximumHeight: 300)
-                Button("Prepare editable layers") { Task { await prepare() } }.buttonStyle(.borderedProminent)
-                Text("This uses your image provider and may incur a charge.")
-                    .font(.footnote).foregroundStyle(.secondary).padding()
-            }
+            LayerSetup(item: item, service: service, choices: choices, prepare: prepare,
+                       selection: $selection, prompt: $prompt, editableText: $editableText)
         case .requesting:
-            ProgressView("Preparing editable layers…")
+            ProgressView(documentId == nil ? "Preparing editable layers…" : "Opening prepared layers…")
         case .opening, .editing:
             if let draft = session.draft {
-                LayerCanvas(draft: draft, saveOnOpen: session.needsInitialSave, onMessage: handle, onError: openingFailed)
-                    .disabled(session.phase == .opening)
-                    .accessibilityHidden(session.phase == .opening)
-                    .overlay {
-                        if session.phase == .opening {
-                            ProgressView(session.needsInitialSave ? "Checking and saving layers…" : "Opening layers…")
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .background(Color(uiColor: .systemBackground))
-                        }
+                LayerWorkspace(inspector: inspector) {
+                    LayerCanvas(draft: draft, saveOnOpen: session.needsInitialSave, onMessage: handle, onError: openingFailed)
+                } original: { height in
+                    SavedImageView(reference: SavedImageReference(mediaId: item.id), service: service,
+                                   showActions: false, maximumHeight: height, centersPreview: true)
+                }
+                .disabled(session.phase == .opening)
+                .accessibilityHidden(session.phase == .opening)
+                .overlay {
+                    if session.phase == .opening {
+                        ProgressView(session.needsInitialSave ? "Checking and saving layers…" : "Opening layers…")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(Color(uiColor: .systemBackground))
                     }
+                }
             }
         case .openFailed:
             ContentUnavailableView {
@@ -282,26 +457,30 @@ private struct LayerDocumentView: View {
     private func restore() async {
         guard authority == nil || isCurrent else { dismiss(); return }
         session = LayerEditingSession()
+        error = nil
         authority = service.authorizationGeneration
         do {
             let scope = try await service.layerDraftScope()
             try Task.checkCancellation()
             guard isCurrent else { dismiss(); return }
-            let file = try LayerDraft.location(scope + [item.id])
+            let file = try LayerDraft.location(scope + [item.id], documentId: documentId)
             if lease?.file != file {
                 lease = LayerEditorRegistry.shared.acquire(file, in: window ?? UUID())
             }
             guard lease != nil else { session.alreadyOpen(); return }
             try session.restore(from: file)
+            if session.phase == .ready, let documentId {
+                await prepare(.prepared(layerDocumentId: documentId))
+            }
         } catch { session.restoreFailed() }
     }
 
-    private func prepare() async {
+    private func prepare(_ request: ImageLayerRequest) async {
         guard isCurrent else { dismiss(); return }
-        guard canPrepare, session.beginPreparation() else { return }
+        guard session.beginPreparation() else { return }
         error = nil
         do {
-            let svg = try await service.createLayerDocument(sourceMediaId: item.id)
+            let svg = try await service.createLayerDocument(sourceMediaId: item.id, request: request)
             guard isCurrent else { dismiss(); return }
             try session.prepared(svg)
         } catch {
@@ -312,19 +491,24 @@ private struct LayerDocumentView: View {
 
     private func openingFailed(_ message: String) {
         guard isCurrent else { dismiss(); return }
-        error = dirty ? "The editor stopped. Unsaved edits could not be recovered." : message
-        dirty = false
+        error = inspector.dirty ? "The editor stopped. Unsaved edits could not be recovered." : message
+        inspector = LayerInspector()
         session.openingFailed()
     }
 
     private func handle(_ message: [String: Any], _ web: WKWebView) {
         guard isCurrent else { dismiss(); return }
         switch message["type"] as? String {
-        case "dirty": dirty = message["dirty"] as? Bool == true
-        case "original": original = true
+        case "inspector":
+            do { try inspector.receive(message, from: web) }
+            catch { openingFailed("Couldn’t load the layer controls.") }
+        case "notice":
+            inspector.notice = message["message"] as? String
+            inspector.exporting = false
         case "opened": session.openedStoredDraft()
         case "save": save(message, web)
         case "export":
+            inspector.exporting = false
             do { try export(message) }
             catch { self.error = error.localizedDescription }
         default: break
@@ -335,7 +519,7 @@ private struct LayerDocumentView: View {
         do {
             try session.saveSnapshot(LayerDraft(message))
             web.evaluateJavaScript("window.gaiaLayers.saved()", completionHandler: nil)
-            dirty = false
+            inspector.dirty = false
             error = nil
         } catch {
             web.evaluateJavaScript("window.gaiaLayers.saveFailed()", completionHandler: nil)
@@ -383,13 +567,18 @@ private final class LayerKeyboardWebView: WKWebView {
         guard canvasFocused && isFirstResponder else { return super.keyCommands }
         let arrows = [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow,
                       UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow]
-        return (super.keyCommands ?? []) + arrows.flatMap { arrow in
+        let undo = UIKeyCommand(input: "z", modifierFlags: .command, action: #selector(undoLayerEdit))
+        return (super.keyCommands ?? []) + [undo] + arrows.flatMap { arrow in
             [UIKeyModifierFlags(), .shift].map { flags in
                 let command = UIKeyCommand(input: arrow, modifierFlags: flags, action: #selector(nudge(_:)))
                 command.wantsPriorityOverSystemBehavior = true
                 return command
             }
         }
+    }
+
+    @objc private func undoLayerEdit() {
+        evaluateJavaScript("window.gaiaLayers.command('undo')", completionHandler: nil)
     }
 
     @objc private func nudge(_ command: UIKeyCommand) {
@@ -420,6 +609,11 @@ struct LayerCanvas: UIViewRepresentable {
         config.websiteDataStore = .nonPersistent()
         config.userContentController.add(context.coordinator, name: "gaiaLayers")
         let web = LayerKeyboardWebView(frame: .zero, configuration: config)
+        web.isOpaque = false
+        web.backgroundColor = .clear
+        web.scrollView.backgroundColor = .clear
+        web.scrollView.isScrollEnabled = false
+        web.scrollView.contentInsetAdjustmentBehavior = .never
         web.navigationDelegate = context.coordinator
         context.coordinator.watchOpening(web)
         let rule = #"[{"trigger":{"url-filter":"^https?:"},"action":{"type":"block"}},{"trigger":{"url-filter":"^wss?:"},"action":{"type":"block"}},{"trigger":{"url-filter":"^file:"},"action":{"type":"block"}}]"#
@@ -509,9 +703,15 @@ struct LayerCanvas: UIViewRepresentable {
                     arguments: ["documentData": host.draft.dictionary, "saveOnOpen": host.saveOnOpen],
                     in: nil, contentWorld: .page)
                 guard opening, web.navigationDelegate === self else { return }
+                guard value is [String: Any] || value as? Bool == true else {
+                    fail("This image does not contain a supported layer document.")
+                    return
+                }
+                opened = true
+                _ = try await web.evaluateJavaScript("window.gaiaLayers.present()")
+                guard opening, web.navigationDelegate === self else { return }
                 cancelOpening()
                 opening = false
-                opened = true
                 if var snapshot = value as? [String: Any], host.saveOnOpen {
                     snapshot["type"] = "save"
                     host.onMessage(snapshot, web)

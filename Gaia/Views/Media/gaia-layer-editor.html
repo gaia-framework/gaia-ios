@@ -3,194 +3,48 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-cBTnNNwYET2UZm4+KnFTTZ0bJYsuRU5HdGkhNQAc+/U='; style-src 'sha256-cDHgcg1okNvmNCxjmkzslItX+KBR5w8Ztw7tweSMghk='; img-src blob: data:; base-uri 'none'; form-action 'none'">
-<title>Edit layers</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-D8xn4PMLQT73G/F1uRzN04lHsMG2CgSvUiBCaTCO5is='; style-src 'sha256-PL+7oDA79gKF33Ru5VEfE6/zg2qO9Hr+Hp34rWpr/mI='; img-src blob: data:; base-uri 'none'; form-action 'none'">
+<title>Layer canvas</title>
 <style>
-:root {
-  color-scheme: light dark;
-  font: 100%/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
-  --page: #f8f9fa;
-  --panel: #fff;
-  --field: #f8f9fa;
-  --ink: #202328;
-  --muted: #4f5964;
-  --line: #b7bec6;
-  --edge: #d5d9de;
-  --stage: #e4e7ea;
-  --accent: #006395;
-  --on-accent: #fff;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --page: #202124;
-    --panel: #292b2f;
-    --field: #202226;
-    --ink: #f1f2f3;
-    --muted: #bec4ca;
-    --line: #5b6068;
-    --edge: #42464d;
-    --stage: #17191c;
-    --accent: #85cfff;
-    --on-accent: #062c43;
-  }
-}
-* { box-sizing: border-box; }
-[hidden] { display: none !important; }
-body {
-  margin: 0;
-  height: 100vh;
-  height: 100dvh;
-  display: flex;
-  flex-direction: column;
-  background: var(--page);
-  color: var(--ink);
-}
-button, input, select {
-  font: inherit;
-  color: var(--ink);
-  min-width: 0;
-  max-width: 100%;
-  min-height: 2.5rem;
-  padding: .4rem .7rem;
-  background: var(--field);
-  border: 1px solid var(--line);
-  border-radius: .5rem;
-}
-button { cursor: pointer; font-weight: 550; }
-button:hover:enabled { border-color: var(--accent); }
-button:disabled { opacity: .5; cursor: default; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-main {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(14rem, 18rem);
-  gap: 1rem;
-  padding: 1rem;
-  overflow-y: auto;
-}
-.preview {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  gap: .5rem;
-}
-.toolbar, .row, .commands, footer {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: .5rem;
-}
-.toolbar { justify-content: space-between; }
-.stage {
-  flex: 1;
-  min-height: 7rem;
+html, body, #stage { margin: 0; width: 100%; height: 100%; overflow: hidden; }
+#stage { display: grid; place-items: center; }
+#surface {
+  position: relative;
+  display: block;
   overflow: hidden;
-  display: grid;
-  place-items: center;
-  border-radius: .65rem;
-  border: 1px solid var(--edge);
-  background: var(--stage);
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  touch-action: none;
+  cursor: grab;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
-#surface { position: relative; overflow: hidden; display: block; margin: 0; padding: 0; min-height: 0; border: 0; border-radius: 0; background: transparent; touch-action: none; cursor: grab; }
 #surface:active { cursor: grabbing; }
+#surface[data-bounds]::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  left: max(0px, calc(var(--x) - 5px));
+  top: max(0px, calc(var(--y) - 5px));
+  right: max(0px, calc(100% - var(--x) - var(--w) - 5px));
+  bottom: max(0px, calc(100% - var(--y) - var(--h) - 5px));
+  box-sizing: border-box;
+  outline: 1px solid white;
+  border: 2px solid #007aff;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px white;
+}
 #surface:focus-visible { outline-offset: -3px; }
 #surface > .bitmap { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
 #picture { display: block; max-width: 100%; user-select: none; pointer-events: none; }
-.help, #group, #status { color: var(--muted); font-size: .85rem; }
-.help { margin: 0; }
-aside {
-  align-self: start;
-  padding: .9rem;
-  background: var(--panel);
-  border: 1px solid var(--edge);
-  border-radius: .65rem;
-  display: grid;
-  gap: .95rem;
-  min-width: 0;
-}
-label, .group { display: grid; gap: .4rem; min-width: 0; font-size: .92rem; font-weight: 600; }
-label input, label select { width: 100%; font-weight: 400; }
-#group:empty { display: none; }
-.color-row { display: grid; grid-template-columns: 2.8rem minmax(0, 1fr); gap: .5rem; }
-#color { padding: .25rem; cursor: pointer; }
-#hex, .coordinates input { font-variant-numeric: tabular-nums; }
-.coordinates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
-footer {
-  flex-shrink: 0;
-  justify-content: flex-end;
-  padding: .65rem 1rem;
-  padding-bottom: max(.65rem, env(safe-area-inset-bottom));
-  border-top: 1px solid var(--edge);
-  background: var(--panel);
-}
-#status { margin: 0 auto 0 0; }
-#status:empty, #error:empty { display: none; }
-#error { padding: 1rem; margin: 0; }
-#save { background: var(--accent); color: var(--on-accent); border-color: transparent; }
-@media (max-width: 43rem) {
-  main { display: block; padding: .75rem; }
-  .stage { flex: none; height: clamp(9rem, 35vh, 21rem); }
-  aside { margin-top: .75rem; }
-  footer { padding-inline: .75rem; }
-  #status:not(:empty) { flex-basis: 100%; }
-}
-@media (min-width: 43.01rem) and (max-width: 64rem) and (orientation: portrait) {
-  main { display: flex; flex-direction: column; }
-  .preview { flex: none; }
-  .stage { flex: none; height: clamp(15rem, 45dvh, 36rem); }
-  aside {
-    align-self: stretch;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
-    align-items: start;
-  }
-}
-@media (pointer: coarse) {
-  button, input, select { min-height: 2.75rem; }
-  input, select { font-size: max(1rem, 16px); }
-}
-@media (max-width: 22rem) {
-  .commands { width: 100%; gap: .35rem; }
-  .commands button { flex: 1; padding-inline: .25rem; font-size: .9rem; }
-}
-@media (orientation: landscape) and (max-height: 25rem) {
-  main { padding: .5rem; gap: .75rem; }
-  .help { display: none; }
-  footer { padding-block: .4rem; }
-  aside { max-height: 100%; overflow-y: auto; }
-}
-@media (forced-colors: active) { button, input, select, .stage, aside { border: 1px solid ButtonText; } }
 </style>
 </head>
 <body>
-<main id="editor" hidden>
-  <section class="preview" aria-label="Layer preview">
-    <div class="toolbar">
-      <button id="original" type="button">View original</button>
-      <button id="undo" type="button">Undo</button>
-    </div>
-    <div class="stage" id="stage">
-      <button type="button" id="surface" tabindex="0" aria-label="Select or move a layer" aria-describedby="canvas-help"><img id="picture" alt="Edited image"></button>
-    </div>
-    <p class="help" id="canvas-help">Drag a layer to move it. Use the arrow keys for fine adjustments.</p>
-  </section>
-  <aside aria-label="Layer properties">
-    <div class="group">
-      <label>Layer<select id="layer"></select></label>
-      <span id="group"></span>
-      <div class="row"><button id="link" type="button">Link layers</button><button id="unlink" type="button">Unlink layer</button></div>
-    </div>
-    <label id="textField">Text<input id="textValue" maxlength="4000"></label>
-    <div id="paintField" class="group"><label for="color" id="paintLabel">Fill color</label><div class="color-row"><input type="color" id="color"><input aria-label="Hex color" id="hex" maxlength="7" spellcheck="false"></div></div>
-    <div class="coordinates"><label>X offset<input type="number" step="any" id="x"></label><label>Y offset<input type="number" step="any" id="y"></label></div>
-  </aside>
-</main>
-<p id="error" role="alert"></p>
-<footer id="actions" hidden>
-  <p id="status" role="status"></p>
-  <div class="commands"><button id="svg" type="button">Export SVG</button><button id="png" type="button">Export PNG</button><button id="save" type="button">Save edits</button></div>
-</footer>
+<div id="stage">
+  <button type="button" id="surface" aria-label="Layer canvas"><img id="picture" alt=""></button>
+</div>
 <script>
 "use strict";
 (() => {
@@ -214,6 +68,10 @@ function accept(tag, key, value) {
     }
     if (value.length > (key === 'd' || key === 'points' ? 500000 : 1000))
         return false;
+    if (key === 'textLength')
+        return (tag === 'text' || tag === 'tspan') && scalar.test(value);
+    if (key === 'lengthAdjust')
+        return (tag === 'text' || tag === 'tspan') && ['spacing', 'spacingAndGlyphs'].includes(value);
     if (key === 'id')
         return idPattern.test(value);
     if (paints.has(key))
@@ -335,8 +193,21 @@ function editedRoot(scene, edits) {
         if (!edit)
             continue;
         const el = elements[layer.index];
-        if (layer.text !== undefined && typeof edit.text === 'string')
-            el.textContent = edit.text.slice(0, 4000);
+        if (layer.text !== undefined && typeof edit.text === 'string') {
+            const text = edit.text.slice(0, 4000);
+            el.textContent = text;
+            // Keep the provider's text anchor and cap longer copy at its original width.
+            // A shorter replacement should not stretch to fill the old title.
+            const length = el.getAttribute('textLength');
+            if (!text) {
+                el.removeAttribute('textLength');
+            } else if (length && layer.text) {
+                const ratio = Math.min(1, [...text].length / [...layer.text].length);
+                const units = length.match(/px$|%$/i)?.[0] ?? '';
+                const width = Number.parseFloat(length) * ratio;
+                if (ratio < 1 && Number.isFinite(width)) el.setAttribute('textLength', width + units);
+            }
+        }
         if (layer.paintAttribute && edit.color && /^#[\da-f]{6}$/i.test(edit.color))
             el.setAttribute(layer.paintAttribute, edit.color);
         const { x = 0, y = 0 } = edit;
@@ -522,7 +393,7 @@ async function pickLayer(scene, edits, x, y, signal, visibleInstance = false) {
 }
 
 const byId = id => document.getElementById(id);
-const picker = byId('layer');
+let choices = [];
 const surface = byId('surface');
 const picture = byId('picture');
 let scene, original, edits, savedEdits, submitted, selected, previewUrl, gesture;
@@ -530,13 +401,11 @@ let undoStack = [];
 let linking = false;
 
 function notify(message) {
-  if (window.webkit?.messageHandlers?.gaiaLayers) window.webkit.messageHandlers.gaiaLayers.postMessage(message);
-  else if (window.chrome?.webview) window.chrome.webview.postMessage(message);
-  else window.GaiaLayers?.postMessage(JSON.stringify(message));
+  window.webkit.messageHandlers.gaiaLayers.postMessage(message);
 }
 
 function say(message) {
-  byId('status').textContent = message;
+  notify({type:'notice', message});
 }
 
 function fitArtwork() {
@@ -613,7 +482,79 @@ async function pickBitmap(stack, x, y, signal) {
   }
 }
 
+// The selection ring is chrome outside the document. Measure one isolated layer
+// on a bounded alpha mask, never the live canvas or the exported SVG.
+async function selectionBounds(scene, state, index) {
+  const mask = document.createElement('canvas');
+  const scale = Math.min(1, 320 / Math.max(scene.width, scene.height));
+  const w = mask.width = Math.max(1, Math.round(scene.width * scale));
+  const h = mask.height = Math.max(1, Math.round(scene.height * scale));
+  const context = mask.getContext('2d', {willReadFrequently: true});
+  const bitmap = scene.bitmaps?.find(layer => layer.indices[0] === index);
+  if (bitmap) {
+    const {image} = bitmap;
+    if (!image.complete) await image.decode();
+    const fit = Math.min(w / image.naturalWidth, h / image.naturalHeight);
+    const width = image.naturalWidth * fit, height = image.naturalHeight * fit;
+    context.drawImage(image, (w-width)/2 + bitmap.x*w/scene.width, (h-height)/2 + bitmap.y*h/scene.height, width, height);
+  } else {
+    const root = editedRoot(scene, state);
+    let target = root.querySelectorAll('*')[index];
+    // A definition may be reused in multiple places. It has no unique position.
+    if (!target || target.closest('defs')) return;
+    while (target !== root) {
+      for (const sibling of target.parentElement.children) {
+        if (sibling !== target && draw.has(sibling.localName)) sibling.setAttribute('display', 'none');
+      }
+      target = target.parentElement;
+    }
+    const svg = new XMLSerializer().serializeToString(root);
+    const url = URL.createObjectURL(new Blob([svg], {type:'image/svg+xml'}));
+    try {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      context.drawImage(image, 0, 0, w, h);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+  const pixels = context.getImageData(0, 0, w, h).data;
+  let left = w, top = h, right = -1, bottom = -1;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (pixels[(y*w + x)*4 + 3] < 8) continue;
+      left = Math.min(left, x);
+      top = Math.min(top, y);
+      right = Math.max(right, x);
+      bottom = Math.max(bottom, y);
+    }
+  }
+  if (right >= left) return {x:left/w, y:top/h, w:(right+1-left)/w, h:(bottom+1-top)/h};
+}
+
+let boundsTimer;
+let boundsVersion = 0;
+function highlightSelection() {
+  const version = ++boundsVersion;
+  clearTimeout(boundsTimer);
+  surface.removeAttribute('data-bounds');
+  if (gesture?.preview) return;
+  // Coalesce typing and leave drag frames free for the artwork.
+  boundsTimer = setTimeout(async () => {
+    try {
+      const bounds = await selectionBounds(scene, edits, selected);
+      if (!bounds || boundsVersion !== version) return;
+      for (const [name, value] of Object.entries(bounds)) surface.style.setProperty('--' + name, 100 * value + '%');
+      surface.setAttribute('data-bounds', '');
+    } catch {
+      // An unmeasurable layer is still selectable through the native inspector.
+    }
+  }, 100);
+}
+
 function showImage(state) {
+  highlightSelection();
   if (scene.bitmaps) {
     for (const layer of scene.bitmaps) {
       layer.x = layer.y = 0;
@@ -655,67 +596,55 @@ function referencedTitle(index) {
   if (titles.size === 1) return titles.values().next().value;
 }
 
-const inputs = ['textValue', 'color', 'hex', 'x', 'y'].map(id => byId(id));
-function setFields() {
+// SwiftUI owns the controls. Only validated values leave the offline canvas.
+function inspector() {
   const layer = scene.layers.find(item => item.index === selected);
-  const current = edits[selected] || {};
-  picker.value = String(selected);
-  byId('textField').hidden = layer.text === undefined;
-  byId('textValue').value = current.text ?? layer.text ?? '';
-  byId('paintField').hidden = !layer.paintAttribute;
-  byId('paintLabel').textContent = layer.paintAttribute === 'stroke' ? 'Stroke color' : 'Fill color';
-  const context = document.createElement('canvas').getContext('2d');
-  context.fillStyle = current.color || layer.paint || '#000000';
-  const hex = /^#[0-9a-f]{6}$/i.test(context.fillStyle) ? context.fillStyle : '#000000';
-  byId('color').value = byId('hex').value = hex;
-  const definition = isDefinition(selected);
-  for (const axis of ['x', 'y']) {
-    byId(axis).value = String(current[axis] ?? 0);
-    byId(axis).disabled = definition;
-  }
+  const edit = edits[selected] || {};
   const group = peers(edits, selected).filter(index => index !== selected);
-  const companions = scene.layers.filter(item => group.includes(item.index)).map(item => item.label);
-  byId('group').textContent = companions.length ? 'Linked to ' + companions.join(', ') : '';
-  byId('unlink').hidden = !group.length;
-  byId('link').disabled = definition;
-  byId('link').textContent = linking ? 'Cancel linking' : 'Link layers';
-  byId('undo').disabled = !undoStack.length;
-  for (const input of inputs) input.dataset.initial = input.value;
-}
-
-// A native Close tap can arrive before WebKit sends change on blur. Protect
-// uncommitted typing without rendering the SVG or creating undo steps per key.
-let reportedDirty = false;
-function reportChanges(force = false) {
-  const dirty = edits !== savedEdits || inputs.some(field => field.validity.badInput || field.value !== field.dataset.initial);
-  if (force || dirty !== reportedDirty) {
-    reportedDirty = dirty;
-    notify({ type: 'dirty', dirty });
-    say(dirty ? 'Unsaved changes' : 'Saved on this device');
+  const fields = {
+    id: selected,
+    x: edit.x ?? 0,
+    y: edit.y ?? 0,
+    canMove: !isDefinition(selected),
+    linking,
+    companions: choices.filter(item => group.includes(item.id)).map(item => item.label),
+  };
+  if (layer.text !== undefined) fields.text = edit.text ?? layer.text;
+  if (layer.paintAttribute) {
+    const context = document.createElement('canvas').getContext('2d');
+    context.fillStyle = edit.color || layer.paint || '#000000';
+    fields.color = /^#[0-9a-f]{6}$/i.test(context.fillStyle) ? context.fillStyle : '#000000';
+    fields.stroke = layer.paintAttribute === 'stroke';
   }
+  return fields;
 }
-for (const field of inputs) field.addEventListener('input', () => reportChanges());
-byId('actions').addEventListener('click', () => {
-  if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
-}, true);
 
-function changed() {
-  setFields();
+function present(includeChoices = false, keepTyping = false) {
+  const state = {type:'inspector', dirty:edits !== savedEdits, canUndo:!!undoStack.length};
+  if (!keepTyping) state.fields = inspector();
+  if (includeChoices) state.choices = choices;
+  notify(state);
+}
+
+let lastInput;
+function changed(keepTyping = false) {
   showImage(edits);
-  reportChanges(true);
+  present(false, keepTyping);
 }
 
-function commit(next) {
+function commit(next, field) {
   if (next === edits) return;
-  undoStack = [...undoStack.slice(-39), edits];
+  // A run of keystrokes or color-picker updates is one undoable change.
+  if (!field || lastInput !== field) undoStack = [...undoStack.slice(-39), edits];
+  lastInput = field;
   edits = next;
-  changed();
+  changed(!!field);
 }
 
 function select(index) {
+  lastInput = undefined;
   if (linking) {
     if (!canLink(scene, edits, selected, index)) {
-      picker.value = String(selected);
       say('Choose a separate layer to link.');
       return;
     }
@@ -723,7 +652,51 @@ function select(index) {
     commit(joinLayers(scene, edits, selected, index));
   } else {
     selected = index;
-    setFields();
+    highlightSelection();
+    present();
+  }
+}
+
+function updateField(field, value) {
+  const layer = scene.layers.find(item => item.index === selected);
+  const edit = edits[selected] ?? {};
+  if (field === 'text' && layer.text !== undefined && typeof value === 'string' && value.length <= 4000) {
+    commit({...edits, [selected]: {...edit, text:value}}, field);
+  } else if (field === 'color' && layer.paintAttribute && /^#[0-9a-f]{6}$/i.test(value)) {
+    commit({...edits, [selected]: {...edit, color:value}}, field);
+  } else if ((field === 'x' || field === 'y') && !isDefinition(selected) && Number.isFinite(value)) {
+    const delta = value - (edit[field] ?? 0);
+    commit(moveLayers(scene, edits, selected, field === 'x' ? delta : 0, field === 'y' ? delta : 0, true), field);
+  }
+}
+
+function command(action, value, target) {
+  if (!scene) return;
+  if (action === 'select') {
+    if (choices.some(item => item.id === value)) select(value);
+  } else if (action === 'link' && !isDefinition(selected)) {
+    linking = !linking;
+    present();
+  } else if (action === 'unlink') {
+    linking = false;
+    commit(unlinkLayer(edits, selected));
+  } else if (action === 'undo' && undoStack.length) {
+    lastInput = undefined;
+    edits = undoStack.pop();
+    linking = false;
+    changed();
+  } else if (action === 'save') {
+    lastInput = undefined;
+    submitted = edits;
+    notify({type:'save', svg:original, edits:submitted});
+  } else if (action === 'svg') {
+    notify({type:'export', format:action, data:window.gaiaLayers.exportSVG()});
+  } else if (action === 'png') {
+    exportPNG();
+  } else if (action === 'finish') {
+    lastInput = undefined;
+  } else if (target === selected) {
+    updateField(action, value);
   }
 }
 
@@ -761,7 +734,7 @@ function open({svg, edits: draft}) {
       restored[index] = clean;
     }
     edits = savedEdits = restored;
-    reportedDirty = false;
+    lastInput = undefined;
     submitted = undefined;
     // Do not offer empty placeholder groups or a second handle for the same cutout.
     const rendered = scene.bitmaps
@@ -769,33 +742,29 @@ function open({svg, edits: draft}) {
       : scene.layers.filter(item => !isDefinition(item.index));
     const properties = scene.layers.filter(item => isDefinition(item.index) && (item.text !== undefined || item.paintAttribute));
     if (!rendered.length) throw new Error('No rendered layers.');
-    selected = (scene.bitmaps ? rendered[rendered.length - 1] : rendered[0]).index;
+    // On a poster, make the editable title visible before the full-canvas background.
+    const title = rendered.find(item => item.text?.trim());
+    selected = (scene.bitmaps ? rendered[rendered.length - 1] : title ?? rendered[0]).index;
     undoStack = [];
     linking = false;
-    picker.replaceChildren(...rendered.map(item => new Option(item.label, String(item.index))));
-    if (properties.length) {
-      const group = document.createElement('optgroup');
-      group.label = 'Referenced text and colors';
-      group.append(...properties.map(item => new Option(item.label, String(item.index))));
-      picker.append(group);
-    }
-    byId('editor').hidden = byId('actions').hidden = false;
-    byId('error').textContent = '';
-    byId('save').disabled = false;
+    choices = [...rendered, ...properties].map(item => ({
+      id: item.index,
+      label: item.label.slice(0, 128),
+      definition: isDefinition(item.index),
+    }));
     fitArtwork();
-    setFields();
     showImage(edits);
-    say('');
     return true;
   } catch {
-    byId('editor').hidden = byId('actions').hidden = true;
-    byId('error').textContent = 'This image does not contain a supported layer document.';
     return false;
   }
 }
 
 window.gaiaLayers = Object.freeze({
-  open,
+  open, inspector, command,
+  choices() { return choices; },
+  exportSVG() { return exportScene(scene, edits); },
+  present() { present(true); },
   nudge(dx, dy) {
     if (scene && !isDefinition(selected)) commit(moveLayers(scene, edits, selected, dx, dy));
   },
@@ -806,46 +775,13 @@ window.gaiaLayers = Object.freeze({
     if (!submitted) return;
     savedEdits = submitted;
     submitted = undefined;
-    byId('save').disabled = false;
-    reportChanges(true);
+    present(false, true);
   },
   saveFailed() {
     submitted = undefined;
-    byId('save').disabled = false;
-    say('Edits could not be saved. Try again or export a copy.');
   },
 });
 
-picker.onchange = () => select(Number(picker.value));
-byId('link').onclick = () => {
-  linking = !linking;
-  setFields();
-  say(linking ? 'Choose the other layer in the image or list.' : '');
-};
-byId('unlink').onclick = () => commit(unlinkLayer(edits, selected));
-byId('undo').onclick = () => {
-  if (!undoStack.length) return;
-  edits = undoStack.pop();
-  linking = false;
-  changed();
-};
-byId('textValue').onchange = event => commit({...edits, [selected]: {...edits[selected], text: event.target.value}});
-function applyColor(event) {
-  if (/^#[0-9a-f]{6}$/i.test(event.target.value)) {
-    commit({...edits, [selected]: {...edits[selected], color: event.target.value}});
-  } else {
-    setFields();
-    reportChanges();
-    say('Enter a six-digit hex color, such as #00bbaa.');
-  }
-}
-byId('hex').onchange = byId('color').onchange = applyColor;
-for (const axis of ['x', 'y']) byId(axis).onchange = event => {
-  const value = event.target.valueAsNumber;
-  if (isDefinition(selected) || !Number.isFinite(value)) { setFields(); reportChanges(); return; }
-  const delta = value - (edits[selected]?.[axis] || 0);
-  commit(moveLayers(scene, edits, selected, axis === 'x' ? delta : 0, axis === 'y' ? delta : 0, true));
-};
 surface.onkeydown = event => {
   const vector = {ArrowLeft:[-1,0], ArrowRight:[1,0], ArrowUp:[0,-1], ArrowDown:[0,1]}[event.key];
   if (!vector || event.ctrlKey || event.metaKey || event.altKey) return;
@@ -869,7 +805,11 @@ surface.onpointerdown = async event => {
     const hit = scene.bitmaps
       ? await pickBitmap(scene.bitmaps, x * scene.width, y * scene.height, controller.signal)
       : await pickLayer(scene, edits, x, y, controller.signal, true);
-    if (gesture !== current || hit === undefined) return;
+    if (gesture !== current) return;
+    if (hit === undefined) {
+      gesture = undefined;
+      return;
+    }
     if (!linking) select(hit);
     const initial = edits;
     current.update = () => {
@@ -890,7 +830,10 @@ surface.onpointerdown = async event => {
         return;
       }
       const next = moveLayers(scene, initial, hit, current.dx*scene.width/area.width, current.dy*scene.height/area.height);
-      if (current.released) commit(next);
+      if (current.released) {
+        current.preview = undefined;
+        commit(next);
+      }
       else {
         current.preview = next;
         if (!current.frame) {
@@ -903,11 +846,13 @@ surface.onpointerdown = async event => {
     };
     current.update();
   } catch {
+    if (gesture === current) gesture = undefined;
     if (!controller.signal.aborted) say('Use the layer list to select this object.');
   }
 };
 surface.onpointermove = surface.onpointerup = event => {
-  if (!gesture || gesture.pointer !== event.pointerId) return;
+  // A Pencil or mouse may already be hovering while the async hit test finishes.
+  if (!gesture || gesture.released || gesture.pointer !== event.pointerId) return;
   // movementX/Y can be zero for a captured touch, so measure from its original point.
   const current = gesture;
   current.dx = event.clientX - current.origin.x;
@@ -915,19 +860,6 @@ surface.onpointermove = surface.onpointerup = event => {
   current.released = event.type === 'pointerup';
   current.update();
 };
-document.addEventListener('keydown', event => {
-  if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || !scene) return;
-  const key = event.key.toLowerCase();
-  if (key === 's') {
-    event.preventDefault();
-    if (event.target instanceof HTMLInputElement) event.target.blur();
-    byId('save').click();
-  } else if (key === 'z' && !(event.target instanceof HTMLInputElement)) {
-    event.preventDefault();
-    byId('undo').click();
-  }
-});
-
 surface.onclick = () => {
   surface.focus({preventScroll: true});
   notify({type:'canvasFocus', active:true});
@@ -938,18 +870,14 @@ document.addEventListener('pointerdown', event => {
 document.addEventListener('focusin', event => {
   if (event.target !== surface) notify({type:'canvasFocus', active:false});
 });
-surface.onpointercancel = () => { cancelGesture(); showImage(edits); };
-
-byId('original').onclick = () => notify({type:'original'});
-byId('save').onclick = () => {
-  submitted = edits;
-  byId('save').disabled = true;
-  notify({type:'save', svg:original, edits:submitted});
+surface.onpointercancel = event => {
+  if (!gesture || gesture.released || gesture.pointer !== event.pointerId) return;
+  cancelGesture();
+  showImage(edits);
 };
-byId('svg').onclick = () => notify({type:'export',format:'svg',data:exportScene(scene,edits)});
-byId('png').onclick = async () => {
+
+async function exportPNG() {
   const url = URL.createObjectURL(new Blob([renderScene(scene,edits)], {type:'image/svg+xml'}));
-  byId('png').disabled = true;
   try {
     const image = new Image();
     image.src = url;
@@ -962,8 +890,8 @@ byId('png').onclick = async () => {
     if (!data) throw new Error('No PNG data');
     notify({type:'export',format:'png',data});
   } catch { say('PNG export failed. You can still export the SVG.'); }
-  finally { URL.revokeObjectURL(url); byId('png').disabled = false; }
-};
+  finally { URL.revokeObjectURL(url); }
+}
 notify({type:'ready'});
 
 })();

@@ -363,13 +363,9 @@ class ChatViewModel: ObservableObject {
         guard model?.supportsTools == true else { return "Choose a chat model that supports image-editing tools." }
         if let assistantId = currentAssistantContextId {
             guard let assistant = activeAssistant, assistant.id == assistantId else { return "Image editing could not be verified for this assistant." }
-            return assistant.tools?.contains { $0.name == "edit_image" } == true
-                ? "Image Editing is enabled for this assistant. Approval may be required."
-                : "Image Editing must be enabled in this assistant’s configuration."
+            return NativeImageToolPolicy.guidance(for: assistant.tools?.map(\.name) ?? [], assistantBound: true)
         }
-        return settings.selectedToolNames.contains("edit_image")
-            ? "Image Editing is on. Describe your changes; approval may be required."
-            : "Image Editing is off. Enable edit_image in Settings → Tools."
+        return NativeImageToolPolicy.guidance(for: settings.selectedToolNames, assistantBound: false)
     }
 
     private func imageSafeTools(_ tools: [String]) -> [String] {

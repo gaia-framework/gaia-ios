@@ -92,9 +92,14 @@ ask the user to review again. Do not automatically reapply the command.
 Only compare snapshots for the same session and account. Discard all
 session state and handles when changing accounts or deployments.
 
-For revision actions, check `catalog.allows(action, for: current)` and
-require a fresh, explicit choice before each commit and each push. A push
-requires a destination and commit ID. The separate SwiftUI package product
+For revision actions, check `code.allowsReview(action, on: current, capabilities: catalog)`
+on the same client that will submit the request. Ask for a new decision
+for each commit, push and draft pull request. A push requires the reviewed
+revision, destination and commit ID. Confirm GitHub pushes and `.draft`
+in Assistant. The draft must refer to the current pushed commit and its
+body supplies a single-line title of up to 200 UTF-16 code units.
+
+The separate SwiftUI package product
 `GaiaCodeReview` shares the review and decision controls across Assistant
 and GAIA Code while leaving the transport in `GaiaSDK`.
 

@@ -512,7 +512,7 @@ public struct CodePrompt: View {
                         Toggle("Allow agent debugging this turn", isOn: $allowDebug)
                             .accessibilityIdentifier("code.allowDebug")
                     } footer: {
-                        Text("The agent can run an isolated copy and share variables, output and screenshots with the selected model.")
+                        Text("The agent can run an isolated copy and share variables, output and page text with the selected model.")
                     }
                 }
                 if let failure { Text(failure).foregroundStyle(.secondary) }

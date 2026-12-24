@@ -32,6 +32,93 @@ final class AgentTeamsTests: XCTestCase {
         XCTAssertEqual(roundTrip.teamId, "quality")
     }
 
+    func testProjectPresetsCannotLeakIntoGlobalOrOtherProjectSelections() throws {
+        let payload = #"""
+        {"enabled":true,"messaging":true,"coordinationVersion":1,"presets":[
+            {"id":"one","name":"Core","revision":1,"roles":[]},
+            {"id":"two","name":"Local","revision":2,"roles":[],"projectId":"p"}
+        ]}
+        """#
+        let catalog = try JSONDecoder().decode(AgentTeamCatalog.self, from: Data(payload.utf8))
+        XCTAssertEqual(catalog.availablePresets(projectId: nil).map(\.id), ["one"])
+        XCTAssertEqual(catalog.availablePresets(projectId: "p").map(\.id), ["one", "two"])
+        XCTAssertEqual(catalog.availablePresets(projectId: "other").map(\.id), ["one"])
+    }
+
+    func testAllPeerMessageCategoriesPreserveContentAndUnknownKinds() throws {
+        let known = ["info", "question", "answer", "blocker", "handoff", "review", "broadcast", "assistance"]
+        XCTAssertEqual(Set(AgentTeamNote.Kind.allCases.map(\.rawValue)), Set(known))
+        let text = String(repeating: "a", count: 4000)
+        for kind in known + ["future-kind"] {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "kind": kind, "id": "test", "from": "one", "to": "two", "text": text, "createdAt": "now"
+            ])
+            let note = try JSONDecoder().decode(AgentTeamNote.self, from: data)
+            XCTAssertEqual(note.kind, kind)
+            XCTAssertEqual(note.category?.rawValue, known.contains(kind) ? kind : nil)
+            XCTAssertEqual(note.text, text)
+        }
+    }
+
+    func testAttemptPreservesReviewedRevisions() throws {
+        let json = #"""
+        {"attempt":2,"subagentId":"qa","childRunId":"child","status":"completed",
+         "revision":5,"inputs":[],"prerequisites":[{"key":"summary","revision":3}],
+         "requirements":{"maxRequests":5},"resultTruncated":true}
+        """#
+        let attempt = try JSONDecoder().decode(AgentTeamAttempt.self, from: Data(json.utf8))
+        XCTAssertEqual(attempt.revision, 5)
+        XCTAssertEqual(attempt.prerequisites?.first?.revision, 3)
+        XCTAssertEqual(attempt.requirements?.maxRequests, 5)
+        XCTAssertEqual(attempt.resultTruncated, true)
+    }
+
+    func testTaskContractAndSnapshotMatchWireFormat() throws {
+        let json = #"{"maxRequests":10,"resultSchema":{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}}"#
+        let contract = try JSONDecoder().decode(AgentTeamRequirements.self, from: Data(json.utf8))
+        let schema = AgentTeamResultSchema(properties: ["summary": .init(type: "string")], required: ["summary"])
+        XCTAssertEqual(contract.resultSchema, schema)
+        XCTAssertEqual(contract.maxRequests, 10)
+        let task = AgentTeamTaskSpec(key: "note", role: "worker", instructions: "Summarize", acceptance: "Inspect",
+                                     dependsOn: [], maxRequests: 10, resultSchema: schema)
+        let encoded = try JSONEncoder().encode(task)
+        XCTAssertEqual(try JSONDecoder().decode(AgentTeamRequirements.self, from: encoded), contract)
+    }
+
+    func testOwnerSelectsToolCapableFallbacksByCanonicalID() async throws {
+        let choices = try await gaia.agentTeams.availableFallbackModels()
+        XCTAssertEqual(choices.map(\.id), ["vendor/a", "vendor/b"])
+        XCTAssertNil(AgentTeamTemplate(shareKnowledge: true).shareKnowledge)
+        XCTAssertNil(AgentTeamTemplate(projectId: " ", shareKnowledge: true).shareKnowledge)
+        XCTAssertFalse(AgentTeamRole.validFallbackID(String(repeating: "x", count: 256)))
+    }
+
+    func testTemplateWritesAreFlatRevisionBoundAndPreserveContracts() async throws {
+        let roles = [AgentTeamRole(key: "qa", name: "QA", subagentId: "discard", fallbackModels: ["vendor/b", "vendor/a"])]
+        XCTAssertNil(AgentTeamPlan(objective: "Audit", roles: roles, tasks: []).roles.first?.fallbackModels)
+        XCTAssertNil(AgentTeamEdit(expectedRevision: 1, roles: roles).roles?.first?.fallbackModels)
+        let task = AgentTeamTaskSpec(key: "inspect", role: "qa", instructions: "Run", acceptance: "Verify", dependsOn: [],
+                                    requiredFindings: ["summary"], requiredArtifacts: ["report"],
+                                    resources: ["fixture"], readResources: ["sample"], independentReview: true, maxAttempts: 2, maxRequests: 9,
+                                    resultSchema: .init(properties: ["summary": .init(type: "string"),
+                                                                     "count": .init(type: "integer")], required: ["count"]))
+        let template = AgentTeamTemplate(strategy: "hybrid", strictRoles: true, tasks: [task], objective: "Verify",
+                                         projectId: "project", shareKnowledge: true)
+        let preset = try await gaia.agentTeams.updatePreset(
+            id: "saved", name: "Quality", roles: roles, template: template, expectedRevision: 1, operationKey: "replace")
+        XCTAssertEqual(preset.revision, 2)
+        XCTAssertEqual(preset.strategy, template.strategy)
+        XCTAssertEqual(preset.strictRoles, true)
+        XCTAssertEqual(preset.tasks, [task])
+        XCTAssertEqual(preset.shareKnowledge, true)
+        XCTAssertEqual(preset.roles.first?.fallbackModels, ["vendor/b", "vendor/a"])
+        let finding = AgentTeamFinding(key: "summary", text: "Ready", artifactKeys: ["report"])
+        let encoded = try JSONEncoder().encode(finding)
+        XCTAssertEqual(try JSONDecoder().decode(AgentTeamFinding.self, from: encoded).artifactKeys, ["report"])
+        let legacy = try await gaia.workflows.availableTeams(projectId: nil)
+        XCTAssertTrue(legacy.isEmpty)
+    }
+
     func testPresetDoesNotCopyWorkersAndReviewUsesTheExactAttempt() async throws {
         let api = gaia.agentTeams
         let catalog = try await api.catalog()
@@ -65,7 +152,8 @@ private final class TeamTransport: URLProtocol {
     override func startLoading() {
         guard let url = request.url else { return XCTFail("Expected a URL") }
         let key = request.value(forHTTPHeaderField: "Idempotency-Key")
-        let body = (try? JSONSerialization.jsonObject(with: payload())) as? [String: Any]
+        let data = payload()
+        let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         let response: String
         switch (request.httpMethod, url.path) {
         case ("PUT", "/api/v1/conversations/team"):
@@ -80,9 +168,33 @@ private final class TeamTransport: URLProtocol {
         case ("PUT", "/api/v1/conversations/inherit"):
             XCTAssertTrue(body?["delegation"] is NSNull)
             response = ""
+        case ("GET", "/api/v1/models"):
+            response = #"""
+            {"models":[
+              {"id":"vendor/a","provider":"vendor","name":"A","supportsTools":true},
+              {"id":"vendor/a","provider":"vendor","name":"A2","supportsTools":true},
+              {"id":"vendor/no-tools","provider":"vendor","name":"No tools","supportsTools":false},
+              {"id":"vendor/b","provider":"vendor","name":"B","supportsTools":true},
+              {"id":"vendor/unknown","provider":"vendor","name":"No flag"},
+              {"id":"vendor/bad name","provider":"vendor","name":"Bad ID","supportsTools":true}]}
+            """#
         case ("GET", "/api/v1/agent-teams"):
             response = #"{"enabled":true,"messaging":false,"presets":[],"limits":{"maxTasks":12,"maxDependencies":20,"maxAttempts":3,"maxNotes":4,"messaging":false}}"#
+        case ("PUT", "/api/v1/agent-teams/saved"):
+            let order = #""properties":{"count":{"type":"integer"},"summary":{"type":"string"}}"#
+            XCTAssertTrue(String(decoding: data, as: UTF8.self).contains(order))
+            XCTAssertEqual(key, "replace")
+            XCTAssertEqual(body?["expectedRevision"] as? Int, 1)
+            XCTAssertNil(body?["template"])
+            XCTAssertNil((body?["roles"] as? [[String: Any]])?.first?["subagentId"])
+            var result = body ?? [:]
+            result["id"] = "saved"
+            result["revision"] = 2
+            response = String(decoding: (try? JSONSerialization.data(withJSONObject: result)) ?? Data(), as: UTF8.self)
         case ("POST", "/api/v1/agent-teams"):
+            XCTAssertNil(body?["strategy"])
+            XCTAssertNil(body?["shareKnowledge"])
+            XCTAssertNil((body?["roles"] as? [[String: Any]])?.first?["fallbackModels"])
             XCTAssertEqual(key, "preset")
             let role = (body?["roles"] as? [[String: Any]])?.first
             XCTAssertEqual(role?["name"] as? String, "Tester")

@@ -71,6 +71,7 @@ struct GaiaTabShellView: View {
 
     fileprivate enum CreateRoute: Hashable {
         case assistants
+        case teams
         case prompts
         case speech
         case mediaLibrary
@@ -407,6 +408,8 @@ struct GaiaTabShellView: View {
                 switch route {
                 case .assistants:
                     AssistantsView(services: services)
+                case .teams:
+                    TeamLibrary(clients: TeamClients(services: services))
                 case .prompts:
                     PromptsView(services: services)
                 case .speech:
@@ -714,6 +717,15 @@ private struct CreateHubView: View {
                     tint: Color.gaiaAccentMint
                 ) {
                     onOpenRoute(.assistants)
+                }
+
+                HubRow(
+                    title: "Agent Teams",
+                    subtitle: "Manage specialist roles and reusable plans",
+                    systemImage: "person.3.fill",
+                    tint: Color.gaiaAccentBlue
+                ) {
+                    onOpenRoute(.teams)
                 }
 
                 HubRow(

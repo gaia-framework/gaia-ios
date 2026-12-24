@@ -19,7 +19,8 @@ final class TeamPlanModel: ObservableObject {
             case .assign(let key, let assignment):
                 guard let task = board.tasks.first(where: { $0.key == key }),
                       let role = board.roles.first(where: { $0.key == task.role }) else { return false }
-                return task.state == "ready" && assignment.expectedTaskRevision == task.revision
+                return task.state == "ready" && board.hasAttemptsLeft(task) && board.assignmentBlocker(task) == nil
+                    && assignment.expectedTaskRevision == task.revision
                     && assignment.expectedBindingRevision == (role.bindingRevision ?? 1)
             case .decide(let key, let review):
                 guard let task = board.tasks.first(where: { $0.key == key }) else { return false }
@@ -180,10 +181,15 @@ final class TeamPlanModel: ObservableObject {
             let code = status(error)
             if (400...499).contains(code) && ![408, 429].contains(code) {
                 pending = nil
-                if case let NetworkError.apiError(_, _, reason) = error, reason == "team_evidence_missing" {
+                switch error {
+                case NetworkError.apiError(_, _, "team_evidence_missing"):
                     notice = "Some evidence is no longer available. Update the selection and try again."
-                } else {
-                    notice = code == 409 ? "The plan changed. Review the latest decision before trying again."
+                case NetworkError.apiError(_, _, "team_resource_lost"):
+                    notice = "This assignment lost its resource reservation. Review the latest attempt before continuing."
+                case NetworkError.apiError(_, _, "team_resource_busy"):
+                    notice = "A resource is already in use. Wait for the other assignment to finish."
+                default:
+                    notice = code == 409 ? "The plan changed or a requirement is unmet. Review the latest task before trying again."
                         : "Change declined. Check the current task and permissions."
                 }
             } else {
@@ -217,6 +223,16 @@ extension AgentTeam {
         return "\(key) · \(roleName(for: task))"
     }
 
+    /// A later assignment may use a different role. Label messages and artifacts
+    /// using the exact originating attempt instead of the task's current assignee.
+    func assignmentLabel(taskKey key: String, childRunId: String?) -> String {
+        guard let childRunId, let task = tasks.first(where: { $0.key == key }),
+              let attempt = task.attempts.first(where: { $0.childRunId == childRunId }) else { return key }
+        let role = attempt.role.map { saved in roles.first(where: { $0.key == saved })?.name ?? saved }
+        let parts: [String?] = [key, role, "Attempt \(attempt.attempt)"]
+        return parts.compactMap { $0 }.joined(separator: " · ")
+    }
+
     /// An old event must never open the most recent run for a reused worker.
     func attempt(for event: AgentTeamEvent) -> AgentTeamAttempt? {
         guard let id = event.childRunId, let key = event.taskKey else { return nil }
@@ -225,13 +241,58 @@ extension AgentTeam {
         }
     }
 
+    func hasAttemptsLeft(_ task: AgentTeamTask) -> Bool {
+        task.attempts.count < min(task.maxAttempts ?? Int.max, limits?.maxAttempts ?? Int.max)
+    }
+
+    func assignmentBlocker(_ task: AgentTeamTask) -> String? {
+        if task.independentReview == true, let worker = roles.first(where: { $0.key == task.role })?.subagentId,
+           tasks.contains(where: { task.dependsOn.contains($0.key) && $0.attempts.contains { $0.subagentId == worker } }) {
+            return "This worker contributed to an earlier task. Choose an independent reviewer."
+        }
+        let writes = task.resources ?? []
+        let reads = task.readResources ?? []
+        guard !writes.isEmpty || !reads.isEmpty else { return nil }
+        for other in tasks where other.key != task.key && other.state == "assigned" {
+            let locked = other.resources ?? []
+            let used = locked + (other.readResources ?? [])
+            if let shared = writes.first(where: used.contains) ?? reads.first(where: locked.contains) {
+                return "Waiting for \(taskLabel(other.key)) to release \(shared)."
+            }
+        }
+        return nil
+    }
+
+    func unpublishedRequirements(for task: AgentTeamTask) -> [String] {
+        guard let expected = task.requiredArtifacts, !expected.isEmpty else { return [] }
+        let available = Set(availableArtifacts(for: task).map(\.key))
+        return expected.filter { !available.contains($0) }
+    }
+
+    func fallbackSummary(_ role: AgentTeamRole) -> String? {
+        guard let choices = role.fallbackModels, !choices.isEmpty else { return nil }
+        let state = strategy == "hybrid" || strategy == "automatic" ? "Fallback order" : "Fallbacks inactive"
+        return "\(state) · \(choices.joined(separator: " → "))"
+    }
+
+    func availableArtifacts(for task: AgentTeamTask) -> [AgentTeamArtifact] {
+        guard let child = task.attempts.last?.childRunId else { return [] }
+        var keys: Set<String> = []
+        return (artifacts ?? []).filter { $0.taskKey == task.key && $0.childRunId == child }
+            .sorted { $0.version > $1.version }.filter { keys.insert($0.key).inserted }
+            .sorted { $0.key < $1.key }
+    }
+
     func deliveryStatus(_ note: AgentTeamNote) -> String {
+        if note.acknowledgedAt != nil { return "Acknowledged" }
         if note.deliveredAt != nil { return "Retrieved" }
         // A closed team cannot retrieve more notes, even if an attempt still looks active.
         guard status == "active" || status == "sealed" else { return "Not retrieved" }
         guard let id = note.recipientRunId,
               let recipient = tasks.first(where: { $0.key == note.to }),
               let attempt = recipient.attempts.first(where: { $0.childRunId == id }) else { return "Unknown" }
+        guard recipient.state == "assigned", recipient.attempts.last?.childRunId == id,
+              recipient.allowMessages != false, limits?.messaging != false else { return "Not retrieved" }
         return ["completed", "failed", "cancelled"].contains(attempt.status) ? "Not retrieved" : "Pending"
     }
 }
@@ -250,6 +311,8 @@ struct TeamTaskDraft {
     var acceptance: String
     var dependencies: Set<String>
     var messages: Bool
+    var strategy: String?
+    var requirements: TeamRequirements
 
     init(board: AgentTeam?, task: AgentTeamTask? = nil) {
         self.board = board
@@ -278,13 +341,22 @@ struct TeamTaskDraft {
         acceptance = task?.acceptance ?? ""
         dependencies = Set(task?.dependsOn ?? [])
         messages = task?.allowMessages == true
+        requirements = .init(expected: task?.expectedResult, findings: task?.requiredFindings, artifacts: task?.requiredArtifacts,
+                             resources: task?.resources, readResources: task?.readResources,
+                             independent: task?.independentReview, attempts: task?.maxAttempts,
+                             requests: task?.maxRequests, schema: task?.resultSchema)
+        if role.isEmpty && board?.strictRoles == true { role = board?.roles.first?.key ?? "" }
     }
 
-    var canAddRole: Bool { (board?.roles.count ?? 0) < min(board?.limits?.maxTasks ?? 64, 64) }
+    var canAddRole: Bool { board?.strictRoles != true && (board?.roles.count ?? 0) < min(board?.limits?.maxTasks ?? 64, 64) }
     var choices: [AgentTeamTask] { board?.tasks.filter { !excluded.contains($0.key) } ?? [] }
     var taskKeyValid: Bool {
         key.range(of: #"^[A-Za-z][A-Za-z0-9_-]{0,47}\z"#, options: .regularExpression) != nil
             && (original?.key == key || (original == nil && board?.tasks.contains { $0.key == key } != true))
+    }
+
+    var reviewIssue: String? {
+        requirements.reviewIssue(key: key, role: role, dependencies: dependencies, tasks: board?.tasks ?? [])
     }
 
     func command(messaging: Bool) -> TeamPlanModel.Command? {
@@ -304,14 +376,15 @@ struct TeamTaskDraft {
             guard board?.roles.contains(where: { $0.key == role }) == true else { return nil }
             roles = nil
         }
-        let task = AgentTeamTaskSpec(key: key, role: roles?.first?.key ?? role, instructions: text,
-                                     acceptance: criteria, dependsOn: selected.map(\.key),
+        guard reviewIssue == nil, requirements.valid(maxAttempts: board?.limits?.maxAttempts ?? 64) else { return nil }
+        let task = requirements.spec(key: key, role: roles?.first?.key ?? role, instructions: text,
+                                     acceptance: criteria, dependencies: selected.map(\.key),
                                      allowMessages: messages && messaging)
         if let board {
             return .edit(AgentTeamEdit(expectedRevision: board.revision, roles: roles, tasks: [task]))
         }
         let goal = objective.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !goal.isEmpty, goal.utf16.count <= 2_000, let roles else { return nil }
-        return .plan(AgentTeamPlan(objective: goal, roles: roles, tasks: [task]))
+        return .plan(AgentTeamPlan(objective: goal, roles: roles, tasks: [task], strategy: strategy))
     }
 }

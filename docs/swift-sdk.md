@@ -19,6 +19,29 @@ Use `try await gaia.agentTeams.catalog()` before offering team mode. Set
 conversation or assistant. Omit the preset ID to let the lead choose roles.
 For standard delegation, use `DelegationSettings(enabled: true)` as before.
 
+Use `catalog.availablePresets(projectId:)` to show global teams and only the matching project's teams. When `coordinationVersion` is absent, continue sending role-only presets. Version 1 also accepts an `AgentTeamTemplate` alongside the name and roles. For example, to save a plan with an independent reviewer:
+
+```swift
+let roles = [AgentTeamRole(key: "author", name: "Author"),
+             AgentTeamRole(key: "reviewer", name: "Reviewer")]
+let draft = AgentTeamTaskSpec(key: "draft", role: "author", instructions: "Summarize the sample.",
+                              acceptance: "Include evidence.", dependsOn: [],
+                              requiredFindings: ["summary"], requiredArtifacts: ["report"])
+let check = AgentTeamTaskSpec(key: "check", role: "reviewer", instructions: "Check the report.",
+                              acceptance: "Verify the totals.", dependsOn: ["draft"], independentReview: true)
+let template = AgentTeamTemplate(strategy: "hybrid", strictRoles: true, tasks: [draft, check])
+let team = try await gaia.agentTeams.createPreset(name: "Audit", roles: roles, template: template,
+                                                  operationKey: creationKey)
+```
+
+For coordination version 2 or later, check the catalog for presets and the board for active task edits.
+
+- The owner can opt in with `AgentTeamTemplate(projectId: projectID, shareKnowledge: true)`. Clear consent when changing projects. `board.knowledge` contains prior accepted findings and linked artifact text with source run and task identifiers. Show this separately from current deliverables. It is never proof of current task completion.
+- `readResources` allows simultaneous readers. `resources` requests exclusive access. Use up to eight distinct keys per array with no overlap. The server owns lease renewal across runtimes. Refresh the board on `team_resource_busy` or `team_resource_lost` before another assignment.
+- Use `try await gaia.agentTeams.availableFallbackModels()` when the owner opens the fallback picker. Store up to three unique model IDs in priority order in `AgentTeamRole.fallbackModels` on the saved preset only. Only hybrid and automatic scheduling can switch models for eligible provider failures before side effects. The optional `attempt.model` and `attempt.fallbackReason` describe what happened.
+
+Persist `creationKey` for retries. An update replaces the template, so pass the full desired template and the current revision. Workflow agent nodes pin both `teamId` and `teamRevision`. Use `gaia.workflows.availableTeams(projectId:)` to find eligible presets. Keep a stale pin until the owner explicitly updates or removes it.
+
 ```swift
 let board = try await gaia.agentTeams.board(rootRunId: parent.id)
 for task in board.tasks where task.state == "review" {
@@ -40,10 +63,14 @@ the board’s own `limits` on active work. `maxDependencies` counts edges across
 the entire plan. Editing a task replaces its edges. Use a fresh role key for
 a new worker and keep saved Assistant role keys stable on edits.
 
+Set `maxRequests` to limit model calls for a task. Use either `expectedResult` or `resultSchema` for objective checks. `AgentTeamResultSchema` describes a flat JSON object with 1–12 named fields of type `string`, `number`, `integer` or `boolean`. Include an explicit `required` array, even when empty. Matching a format cannot establish that the result is correct.
+
 A decision can share up to four findings with four media references each.
 Choose up to eight findings from accepted prerequisites when assigning work.
 The input revision must match the accepted source task. Peer messages are
-worker actions. In **Activity**, retrieval means the recipient fetched the note from its inbox. Its response to the note is unknown.
+worker actions. In **Activity**, retrieval means the recipient fetched the note from its inbox. Acknowledgment is distinct from completing a task. Use `AgentTeamNote.category` for the eight known types and preserve `kind` for future types. A broadcast has one note per recipient, each with its own delivery and acknowledgment. Match `senderRunId` and `recipientRunId` to the exact attempts when displaying historical labels.
+
+When accepting an assignment, use `artifactKeys` from the latest attempt only. The server pins each key in `artifactVersions`. Resolve an accepted finding against its exact key and version in `board.artifacts`, even if the workspace has newer versions. Use the authenticated Media Library for referenced files. For truncated results, open the original child run, never the latest run of a reused worker.
 
 ## Pinning chats and reading earlier messages
 
@@ -217,12 +244,12 @@ Use `model.videoUnderstanding` to discover supported execution and review modes.
 
 ## Use it
 
-In Xcode, choose **File → Add Package Dependencies**, enter `https://github.com/gaia-framework/gaia-ios.git`, and add the **GaiaSDK** product to your target. Choose **Exact Version** and enter `0.22.0` for the features in GAIA Apple 1.16.0. For local development, choose **Add Local** and select the checkout instead.
+In Xcode, choose **File → Add Package Dependencies**, enter `https://github.com/gaia-framework/gaia-ios.git`, and add the **GaiaSDK** product to your target. Choose **Exact Version** and enter `0.23.0` for the features in GAIA Apple 1.17.0. For local development, choose **Add Local** and select the checkout instead.
 
 In a Swift package manifest, add the dependency below and include `.product(name: "GaiaSDK", package: "gaia-ios")` in the dependencies of the target that imports it.
 
 ```swift
-.package(url: "https://github.com/gaia-framework/gaia-ios.git", exact: "0.22.0")
+.package(url: "https://github.com/gaia-framework/gaia-ios.git", exact: "0.23.0")
 ```
 
 ```swift

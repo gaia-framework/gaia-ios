@@ -332,6 +332,33 @@ struct WorkflowChildSettings: View {
     }
 }
 
+extension GaiaWorkflowTemplate {
+    /// An imported team and its revision must belong to the same node.
+    func teamRevisionSlot(for team: Slot) -> Slot? {
+        guard team.path.count == 3, team.path.first == "nodes", team.path.last == "teamId", team.type == "string" else { return nil }
+        let path = Array(team.path.dropLast()) + ["teamRevision"]
+        return slots.first { $0.path == path && $0.type == "number" }
+    }
+
+    var validTeamSlots: Bool {
+        let teams = slots.filter { $0.path.count == 3 && $0.path.first == "nodes" && $0.path.last == "teamId" }
+        let revisions = slots.filter { $0.path.count == 3 && $0.path.first == "nodes" && $0.path.last == "teamRevision" }
+        let paired = teams.compactMap(teamRevisionSlot)
+        return Set(slots.map(\.id)).count == slots.count && paired.count == teams.count
+            && paired.count == revisions.count && Set(paired.map(\.id)).count == paired.count
+    }
+
+    func clearProjectBindings(_ values: inout [String: String]) {
+        for slot in slots {
+            let path = Array(slot.path.dropFirst(2))
+            if ["workflowId", "version", "accountSlot"].contains(path.last ?? "") ||
+                path == ["teamId"] || path == ["teamRevision"] || path == ["function", "name"] || path.first == "tools" {
+                values.removeValue(forKey: slot.id)
+            }
+        }
+    }
+}
+
 struct WorkflowTemplateBindingFields: View {
     let service: WorkflowsService
     let template: GaiaWorkflowTemplate
@@ -341,7 +368,12 @@ struct WorkflowTemplateBindingFields: View {
     var body: some View {
         ForEach(template.slots) { slot in
             let path = Array(slot.path.dropFirst(2))
-            if path.last == "workflowId", let version = sibling(slot, "version") {
+            if let revision = template.teamRevisionSlot(for: slot) {
+                WorkflowTeamPicker(node: teamBinding(slot, revision), service: service, projectId: projectId, title: slot.label)
+                    .id([slot.id, projectId ?? ""])
+            } else if path == ["teamRevision"] && sibling(slot, "teamId") != nil {
+                EmptyView()
+            } else if path.last == "workflowId", let version = sibling(slot, "version") {
                 DisclosureGroup(slot.label) {
                     WorkflowChildSettings(node: [
                         "kind": .string("subworkflow"), "workflowId": .string(values[slot.id] ?? ""),
@@ -383,6 +415,23 @@ struct WorkflowTemplateBindingFields: View {
                     .textInputAutocapitalization(.never)
             }
         }
+    }
+
+    func teamBinding(_ team: GaiaWorkflowTemplate.Slot, _ revision: GaiaWorkflowTemplate.Slot) -> Binding<[String: JSONValue]> {
+        Binding(get: {
+            guard let id = values[team.id], let version = values[revision.id].flatMap(Int.init) else { return [:] }
+            return ["teamId": .string(id), "teamRevision": .number(Double(version))]
+        }, set: { node in
+            var next = values
+            next.removeValue(forKey: team.id)
+            next.removeValue(forKey: revision.id)
+            if let id = node["teamId"]?.stringValue, case .number(let n) = node["teamRevision"],
+               let version = Int(exactly: n), version > 0 {
+                next[team.id] = id
+                next[revision.id] = String(version)
+            }
+            values = next
+        })
     }
 
     private func choices(_ path: [String], slot: GaiaWorkflowTemplate.Slot) async throws -> [WorkflowChoice] {

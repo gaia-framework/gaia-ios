@@ -117,7 +117,7 @@ struct ChatSettingsView: View {
                         AgentTeamSettings(services: services, value: Binding(
                             get: { viewModel.delegation ?? viewModel.assistant?.delegation
                                 ?? DelegationSettings(enabled: viewModel.effectiveDelegationEnabled) },
-                            set: { value in Task { await viewModel.saveDelegation(value) } }))
+                            set: { value in Task { await viewModel.saveDelegation(value) } }), projectId: viewModel.projectId)
                             .disabled(!viewModel.canEditDelegation)
                         if viewModel.assistantId != nil {
                             Text(viewModel.delegation == nil ? "Inherits the assistant setting." : "Overrides the assistant setting.")

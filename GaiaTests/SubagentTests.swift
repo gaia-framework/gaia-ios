@@ -17,25 +17,86 @@ final class SubagentContractTests: ConfiguredServerTestCase {
         super.tearDown()
     }
     @MainActor
+    func testProjectConsentAndSharedReservationsAreVersioned() throws {
+        let saved = #"""
+        {"enabled":true,"messaging":true,"coordinationVersion":2,"presets":[{"id":"saved","projectId":"P",
+         "name":"Team","revision":1,"shareKnowledge":true,"roles":[{"key":"qa","name":"QA","fallbackModels":["vendor/b","vendor/a"]}]}]}
+        """#
+        let catalog = try JSONDecoder().decode(AgentTeamCatalog.self, from: Data(saved.utf8))
+        let legacy = try JSONDecoder().decode(AgentTeamCatalog.self, from: Data(#"{"enabled":true,"messaging":true,"coordinationVersion":1,"presets":[]}"#.utf8))
+        XCTAssertFalse(TeamDraft(catalog: legacy).supportsV2)
+        var team = TeamDraft(preset: catalog.presets.first, catalog: catalog)
+        XCTAssertTrue(team.supportsV2)
+        XCTAssertEqual(team.template?.shareKnowledge, true)
+        team.tasks = [.init(key: "Task2", role: "qa", instructions: "First", acceptance: "Review", dependsOn: [])]
+        let suggested = TemplateTaskDraft(newTaskIn: team)
+        XCTAssertEqual(suggested.key, "Task3")
+        XCTAssertEqual(suggested.role, "qa")
+        team.projectId = "Other"
+        XCTAssertEqual(team.template?.shareKnowledge, false)
+        team.projectId = ""
+        XCTAssertNil(team.template?.shareKnowledge)
+        XCTAssertEqual(team.roles[0].savedRole(supportsV2: true).fallbackModels, ["vendor/b", "vendor/a"])
+        XCTAssertNil(team.roles[0].savedRole(supportsV2: false).fallbackModels)
+        team.roles[0].fallbackModels.append("vendor/b")
+        XCTAssertFalse(team.isValid)
+        team.roles[0].fallbackModels = ["a","b","c","d"]
+        XCTAssertFalse(team.isValid)
+
+        var requirements = TeamRequirements(resources: ["output"], readResources: ["input"])
+        XCTAssertTrue(requirements.valid(maxAttempts: 3))
+        let task = requirements.spec(key: "a", role: "qa", instructions: "Check", acceptance: "Done", dependencies: [], allowMessages: false)
+        XCTAssertEqual(TemplateTaskDraft(task: task).requirements.readResources, "input")
+        requirements.readResources = "input, output"
+        XCTAssertFalse(requirements.valid(maxAttempts: 3))
+        requirements.readResources = "a,b,c,d,e,f,g,h,i"
+        XCTAssertFalse(requirements.valid(maxAttempts: 3))
+    }
+
+    @MainActor
+    func testReadersCanOverlapButWritersWaitForEitherMode() throws {
+        let payload = #"""
+        {"objective":"Review","rootRunId":"run","revision":2,"sequence":3,"status":"active","roles":[],"notes":[],"tasks":[
+            {"key":"Busy","role":"r","instructions":"I","acceptance":"A","revision":1,"state":"assigned","attempts":[],"dependsOn":[],
+             "resources":["output"],"readResources":["input"]},
+            {"key":"Reader","role":"r","instructions":"I","acceptance":"A","revision":1,"state":"ready","attempts":[],"dependsOn":[],"readResources":["input"]},
+            {"key":"Writer","role":"r","instructions":"I","acceptance":"A","revision":1,"state":"ready","attempts":[],"dependsOn":[],"resources":["input"]},
+            {"key":"Other","role":"r","instructions":"I","acceptance":"A","revision":1,"state":"ready","attempts":[],"dependsOn":[],"readResources":["output"]}
+        ]}
+        """#
+        let board = try JSONDecoder().decode(AgentTeam.self, from: Data(payload.utf8))
+        XCTAssertNil(board.assignmentBlocker(board.tasks[1]))
+        XCTAssertTrue(board.assignmentBlocker(board.tasks[2])?.contains("input") == true)
+        XCTAssertTrue(board.assignmentBlocker(board.tasks[3])?.contains("output") == true)
+    }
+
+    @MainActor
     func testAgentTeamDiscoveryHistoryAndReviewConflict() async throws {
         let board = #"""
         {
+          "coordinationVersion":2,
+          "knowledge":[{"rootRunId":"prior","taskKey":"Check","key":"summary","text":"Previous run reproduced an empty file.",
+          "artifacts":[{"key":"log","version":1,"title":"Test output","text":"Zero bytes."}]}],
+          "strategy":"hybrid","artifacts":[
+            {"key":"sample","version":1,"title":"Empty export","text":"No rows.","taskKey":"A","childRunId":"old","createdAt":"2026-12-23T09:54:00Z","mediaIds":[]},
+            {"key":"sample","version":2,"title":"Export sample","text":"Header row only.","taskKey":"A","childRunId":"child-run","createdAt":"2026-12-23T10:00:00Z","mediaIds":[]}
+          ],
           "rootRunId":"parent","objective":"Investigate exports","revision":3,"status":"active","sequence":2,
           "limits":{"maxTasks":4,"maxDependencies":3,"maxAttempts":3,"maxNotes":16,"messaging":true},
           "roles":[{"key":"investigator","name":"Investigator","subagentId":"child"},{"key":"fix","name":"Engineer"},{"key":"qa","name":"Tester","subagentId":"tester"}],
           "tasks":[
             {"key":"A","role":"investigator","instructions":"Find the smallest failing input.",
-             "acceptance":"Share a reproducible sample.","dependsOn":[],"revision":3,"state":"review","allowMessages":true,
-             "attempts":[{"attempt":1,"subagentId":"child","childRunId":"child-run","inputs":[],
-                          "status":"completed","result":"A header without rows reproduces the issue."}]},
+             "acceptance":"Share a reproducible sample.","readResources":["schema"],"requiredArtifacts":["sample"],"requiredFindings":["summary"],"dependsOn":[],"revision":3,"state":"review","allowMessages":true,
+             "attempts":[{"attempt":1,"role":"investigator","subagentId":"child","childRunId":"child-run","inputs":[],
+                          "model":"vendor/a","fallbackReason":"provider_timeout","status":"completed","result":"A header without rows reproduces the issue."}]},
             {"key":"C","role":"qa","instructions":"Build a regression fixture.","acceptance":"Reproduce the failure.",
-             "allowMessages":true,"dependsOn":[],"revision":2,"state":"assigned",
-             "attempts":[{"attempt":1,"subagentId":"tester","childRunId":"qa-run","inputs":[],"status":"running"}]},
+             "allowMessages":true,"resources":["report"],"readResources":["schema"],"dependsOn":[],"revision":2,"state":"assigned",
+             "attempts":[{"attempt":1,"role":"qa","subagentId":"tester","childRunId":"qa-run","inputs":[],"status":"running"}]},
             {"key":"B","role":"fix","instructions":"Repair the export.","acceptance":"Verify the sample.",
-             "dependsOn":["A"],"revision":1,"state":"waiting","attempts":[]}
+             "resources":["report"],"dependsOn":["A"],"revision":1,"state":"waiting","attempts":[]}
           ],
-          "notes":[{"id":"n","from":"A","to":"C","text":"Use the empty sample.","createdAt":"2026-12-23T10:00:00Z","recipientRunId":"qa-run"},
-                   {"id":"s","from":"C","to":"A","text":"The fixture is ready.","createdAt":"2026-12-23T09:54:00Z","deliveredAt":"2026-12-23T09:55:00Z"}]
+          "notes":[{"id":"n","kind":"question","from":"A","to":"C","text":"Use the empty sample.","createdAt":"2026-12-23T09:51:00Z","senderRunId":"child-run","recipientRunId":"qa-run","deliveredAt":"2026-12-23T09:52:00Z"},
+                   {"id":"s","kind":"answer","replyTo":"n","from":"C","to":"A","text":"The fixture is ready.","senderRunId":"qa-run","recipientRunId":"child-run","createdAt":"2026-12-23T09:54:00Z","deliveredAt":"2026-12-23T09:55:00Z","acknowledgedAt":"2026-12-23T09:56:00Z"}]
         }
         """#
         let first = #"{"sequence":1,"revision":1,"kind":"planned","actor":"Lead","createdAt":"2026-12-23T09:50:00Z"}"#
@@ -45,7 +106,9 @@ final class SubagentContractTests: ConfiguredServerTestCase {
             let result: String
             switch request.url?.lastPathComponent {
             case "agent-teams":
-                result = #"{"enabled":true,"messaging":true,"presets":[{"id":"saved","name":"Engineering","revision":2,"roles":[{"key":"qa","name":"Tester","assistantId":"specialist"},{"key":"fix","name":"Engineer"}]}]}"#
+                result = #"{"enabled":true,"messaging":true,"coordinationVersion":2,"presets":[{"id":"saved","name":"Engineering","revision":2,"strategy":"automatic","projectId":"work","shareKnowledge":true,"roles":[{"key":"qa","name":"Tester","assistantId":"specialist","fallbackModels":["vendor/a"]},{"key":"fix","name":"Engineer"}]}]}"#
+            case "models":
+                result = #"{"models":[{"id":"vendor/a","name":"Swift","provider":"vendor","supportsTools":true},{"id":"alt/b","name":"Pro","provider":"alt","supportsTools":true}]}"#
             case "assistants":
                 result = #"{"assistants":[{"id":"specialist","name":"Quality analyst","model":"Test model","instructions":"","createdAt":"","createdBy":"owner","description":""}]}"#
             case "parent":
@@ -80,8 +143,28 @@ final class SubagentContractTests: ConfiguredServerTestCase {
         let snapshot = try XCTUnwrap(plan.board)
         XCTAssertEqual(snapshot.tasks.last?.dependsOn, ["A"])
         XCTAssertEqual(plan.events.map(\.sequence), [1, 2])
-        XCTAssertEqual(snapshot.notes.map(snapshot.deliveryStatus), ["Pending", "Retrieved"])
+        XCTAssertEqual(snapshot.notes.map(snapshot.deliveryStatus), ["Retrieved", "Acknowledged"])
         XCTAssertNil(snapshot.attempt(for: plan.events[0]))
+        XCTAssertEqual(snapshot.stages.map { $0.map(\.key) }, [["A", "C"], ["B"]])
+        XCTAssertEqual(snapshot.noteThreads.map { $0.map(\.id) }, [["n", "s"]])
+        XCTAssertEqual(snapshot.availableArtifacts(for: snapshot.tasks[0]).map(\.version), [2])
+        XCTAssertEqual(snapshot.strategy, "hybrid")
+        XCTAssertTrue(snapshot.matchesMessage(snapshot.notes[0], query: "investigator"))
+        XCTAssertTrue(snapshot.matchesMessage(snapshot.notes[0], query: "EmptY Sample"))
+        XCTAssertFalse(snapshot.matchesMessage(snapshot.notes[0], query: "unrelated"))
+        XCTAssertEqual(snapshot.unpublishedRequirements(for: snapshot.tasks[0]), [])
+        let oldOnly = board.replacingOccurrences(of: #""childRunId":"child-run","createdAt""#, with: #""childRunId":"old","createdAt""#)
+        let earlierAttempt = try JSONDecoder().decode(AgentTeam.self, from: Data(oldOnly.utf8))
+        XCTAssertEqual(earlierAttempt.unpublishedRequirements(for: earlierAttempt.tasks[0]), ["sample"])
+        XCTAssertEqual(snapshot.coordinationVersion, 2)
+        XCTAssertEqual(snapshot.tasks.first?.attempts.first?.fallbackReason, "provider_timeout")
+        XCTAssertEqual(snapshot.tasks.first?.attempts.first?.model, "vendor/a")
+        let previous = try XCTUnwrap(snapshot.knowledge?.first)
+        XCTAssertTrue(previous.matches("ZERO BYTES"))
+        XCTAssertFalse(previous.matches("different"))
+        XCTAssertEqual(previous.rootRunId, "prior")
+        XCTAssertNil(snapshot.assignmentBlocker(snapshot.tasks[0]))
+        XCTAssertTrue(snapshot.assignmentBlocker(snapshot.tasks[2])?.contains("report") == true)
         XCTAssertEqual(snapshot.attempt(for: plan.events[1])?.childRunId, "child-run")
         var draft = TeamTaskDraft(board: snapshot)
         draft.specialist.name = "Independent reviewer"
@@ -103,6 +186,7 @@ final class SubagentContractTests: ConfiguredServerTestCase {
         XCTAssertNil(draft.command(messaging: true))
         let original = try XCTUnwrap(snapshot.tasks.first)
         var edit = TeamTaskDraft(board: snapshot, task: original)
+        XCTAssertEqual(edit.requirements.readResources, "schema")
         XCTAssertEqual(edit.excluded, ["A", "B"])
         edit.dependencies = ["B"]
         XCTAssertNil(edit.command(messaging: true))
@@ -130,6 +214,7 @@ final class SubagentContractTests: ConfiguredServerTestCase {
                     Section { TeamViewPicker(selection: .constant(tab)) }
                     TeamPlanSections(plan: plan, group: bound, tab: tab, owner: owner,
                                      services: services, audioPlaybackAllowed: false, showActivity: {}, action: .constant(nil))
+                        .id(bound.id)
                 }.gaiaReadableListContent().navigationTitle("Agent Team").navigationBarTitleDisplayMode(.inline)
             }
             views.append((tab, AnyView(view)))
@@ -151,11 +236,24 @@ final class SubagentContractTests: ConfiguredServerTestCase {
         })))
         let setting = DelegationSettings(enabled: true, mode: "team", teamId: "saved")
         views.append(("Settings", AnyView(NavigationStack {
-            Form { Section("Delegation") { AgentTeamSettings(clients: clients, value: .constant(setting)) } }
+            Form { Section("Delegation") { AgentTeamSettings(clients: clients, value: .constant(setting), projectId: "work") } }
                 .gaiaReadableListContent().navigationTitle("Chat Settings").navigationBarTitleDisplayMode(.inline)
         })))
         views.append(("Roles", AnyView(TeamPresetEditor(clients: clients,
-            draft: TeamDraft(preset: catalog.presets.first, limits: snapshot.limits)) { _ in })))
+            draft: TeamDraft(preset: catalog.presets.first, catalog: catalog)) { _ in })))
+        views.append(("Fallbacks", AnyView(NavigationStack {
+            TeamFallbackEditor(selection: .constant(["vendor/a"]), teams: service.teams)
+        })))
+        views.append(("NewTask", AnyView(TemplateTaskSheet(
+            team: .constant(TeamDraft(preset: catalog.presets.first, catalog: catalog)),
+            task: TemplateTaskDraft(newTaskIn: TeamDraft(preset: catalog.presets.first, catalog: catalog))))))
+        views.append(("TemplateLibrary", AnyView(NavigationStack { TeamLibrary(clients: clients) })))
+        let context = TeamPlanSections(plan: plan, group: bound, tab: "Plan", owner: owner,
+                                       services: services, audioPlaybackAllowed: false, action: .constant(nil))
+        views.append(("Graph", AnyView(NavigationStack { TeamDependencyMap(board: snapshot, context: context) })))
+        views.append(("Workspace", AnyView(NavigationStack {
+            TeamWorkspace(board: snapshot, services: services, audioPlaybackAllowed: false)
+        })))
         views.append(("Dependencies", AnyView(TeamActionSheet(
             action: TeamAction(board: snapshot, kind: .task(snapshot.tasks.last)), clients: clients) { _ in })))
         views.append(("Review", AnyView(TeamActionSheet(
@@ -197,6 +295,120 @@ final class SubagentContractTests: ConfiguredServerTestCase {
         XCTAssertFalse(plan.canRetry)
         XCTAssertEqual(plan.board?.tasks.first?.state, "review")
         XCTAssertTrue(plan.notice?.contains("plan changed") == true)
+    }
+
+    @MainActor func testHistoricalRolesAndBroadcastReceiptsAreAttemptSpecific() throws {
+        let fixture = #"""
+        {"rootRunId":"r","status":"active","objective":"Inspect","revision":6,"sequence":5,
+         "roles":[{"key":"first","name":"Writer"},{"key":"next","name":"Reviewer"}],
+         "tasks":[{"key":"A","role":"next","instructions":"Inspect","acceptance":"Approve",
+           "dependsOn":[],"state":"assigned","revision":5,"allowMessages":true,
+           "attempts":[{"attempt":1,"childRunId":"old","subagentId":"w1","inputs":[],"role":"first","status":"running"},
+             {"attempt":2,"childRunId":"new","subagentId":"w2","inputs":[],"role":"next","status":"running"}]}],
+         "notes":[
+           {"id":"one","from":"B","to":"A","kind":"broadcast","text":"x","recipientRunId":"old","createdAt":"1"},
+           {"id":"two","from":"B","to":"C","kind":"broadcast","text":"x","recipientRunId":"c","createdAt":"1",
+            "deliveredAt":"2","acknowledgedAt":"3"},
+           {"id":"three","from":"C","to":"B","kind":"assistance","text":"help","replyTo":"two","createdAt":"4"},
+           {"id":"four","from":"B","to":"A","kind":"handoff","text":"next","recipientRunId":"new","createdAt":"5"}]}
+        """#
+        let board = try JSONDecoder().decode(AgentTeam.self, from: Data(fixture.utf8))
+        XCTAssertEqual(board.assignmentLabel(taskKey: "A", childRunId: "old"), "A · Writer · Attempt 1")
+        XCTAssertEqual(board.assignmentLabel(taskKey: "A", childRunId: "new"), "A · Reviewer · Attempt 2")
+        XCTAssertEqual(board.assignmentLabel(taskKey: "A", childRunId: "missing"), "A")
+        XCTAssertEqual(board.noteThreads.map { $0.map(\.id) }, [["one"], ["two", "three"], ["four"]])
+        XCTAssertEqual(board.notes.map(board.deliveryStatus), ["Not retrieved", "Acknowledged", "Unknown", "Pending"])
+    }
+
+    @MainActor func testTeamResultContractPreservesFieldsAndRejectsUnsafeOrAmbiguousKeys() throws {
+        var requirements = TeamRequirements(requests: 10, schema: AgentTeamResultSchema(
+            properties: ["count": .init(type: "integer"), "valid": .init(type: "boolean")], required: ["count"]))
+        XCTAssertTrue(requirements.valid(maxAttempts: 3))
+        let task = requirements.spec(key: "A", role: "qa", instructions: "Count", acceptance: "Check",
+                                     dependencies: [], allowMessages: true)
+        let restored = TemplateTaskDraft(task: task).requirements
+        XCTAssertEqual(restored.schema, requirements.schema)
+        XCTAssertEqual(restored.requests, "10")
+        requirements.requests = "1001"
+        XCTAssertFalse(requirements.valid(maxAttempts: 3))
+        requirements.requests = "1"
+        requirements.expectedResult = "OK"
+        XCTAssertFalse(requirements.valid(maxAttempts: 3))
+        requirements.expectedResult = ""
+        requirements.fields.append(.init(key: "valid"))
+        XCTAssertNil(requirements.schema)
+        requirements.fields[2].key = "constructor"
+        XCTAssertNil(requirements.schema)
+        requirements.fields[2].key = "test"
+        XCTAssertTrue(requirements.valid(maxAttempts: 3))
+    }
+
+    @MainActor func testTemplateDependencyBudgetCountsOtherTasksAndAllowsEditingAtLimit() throws {
+        let config = #"{"maxTasks":5,"maxDependencies":1,"maxAttempts":2,"maxNotes":30,"messaging":true}"#
+        let limits = try JSONDecoder().decode(AgentTeamLimits.self, from: Data(config.utf8))
+        var team = TeamDraft(limits: limits, supportsTemplates: true)
+        let role = team.roles[0].id
+        team.tasks = [
+            .init(key: "A", role: role, instructions: "Write", acceptance: "Done", dependsOn: []),
+            .init(key: "B", role: role, instructions: "Review", acceptance: "Done", dependsOn: ["A"])
+        ]
+        let existing = TemplateTaskDraft(task: team.tasks[1])
+        XCTAssertEqual(existing.dependencyBudget(in: team), 1)
+        XCTAssertNotNil(existing.validated(in: team))
+        var new = TemplateTaskDraft(firstRole: role)
+        new.key = "C"
+        new.instructions = "Prepare"
+        new.acceptance = "Done"
+        XCTAssertEqual(new.dependencyBudget(in: team), 0)
+        XCTAssertNotNil(new.validated(in: team))
+        new.dependencies = ["B"]
+        XCTAssertNil(new.validated(in: team))
+    }
+
+    @MainActor func testTemplateRejectsCyclesAndInvalidCriteriaAndPreservesPolicy() throws {
+        var team = TeamDraft(supportsTemplates: true, messaging: true)
+        team.name = "Audit"
+        team.strictRoles = true
+        team.strategy = "hybrid"
+        team.roles[0].name = "Auditor"
+        var a = TemplateTaskDraft(firstRole: team.roles[0].id)
+        a.key = "A"
+        a.instructions = "Count rows"
+        a.acceptance = "Provide result"
+        a.requirements.findings = "summary, summary"
+        XCTAssertNil(a.validated(in: team))
+        a.requirements.findings = "summary, counts"
+        a.requirements.artifacts = "Report"
+        a.requirements.resources = "worksheet"
+        a.requirements.attempts = 2
+        a.requirements.expectedResult = " 42 "
+        team.tasks = [try XCTUnwrap(a.validated(in: team))]
+        var b = TemplateTaskDraft(firstRole: team.roles[0].id)
+        b.key = "B"
+        b.instructions = "Validate"
+        b.acceptance = "Pass"
+        b.requirements.independent = true
+        XCTAssertNil(b.validated(in: team))
+        b.dependencies = ["A"]
+        XCTAssertNil(b.validated(in: team))
+        team.roles.append(.init(name: "Reviewer"))
+        b.role = team.roles[1].id
+        team.tasks.append(try XCTUnwrap(b.validated(in: team)))
+        var sameRole = TemplateTaskDraft(task: team.tasks[0])
+        sameRole.role = b.role
+        XCTAssertNil(sameRole.validated(in: team))
+        var edited = TemplateTaskDraft(task: team.tasks[0])
+        XCTAssertTrue(edited.choices(in: team.tasks).isEmpty)
+        edited.dependencies = ["B"]
+        XCTAssertNil(edited.validated(in: team))
+        let template = try XCTUnwrap(team.template)
+        XCTAssertEqual(template.strategy, "hybrid")
+        XCTAssertEqual(template.strictRoles, true)
+        XCTAssertEqual(template.tasks?.first?.expectedResult, "42")
+        XCTAssertEqual(template.tasks?.first?.requiredFindings, ["summary", "counts"])
+        XCTAssertEqual(template.tasks?.first?.requiredArtifacts, ["Report"])
+        XCTAssertEqual(template.tasks?.first?.resources, ["worksheet"])
+        XCTAssertNil(TeamDraft().template)
     }
 
     @MainActor func testManualTeamStartsWithFreshWorkerAndRetriesOneExactOperation() async throws {

@@ -6,16 +6,20 @@ struct TeamClients {
     let assistants: AssistantsClient
 
     let media: MediaLibraryService
+    let projects: ProjectsClient?
+    let runs: RunsService?
 
-    init(teams: AgentTeamsClient, assistants: AssistantsClient, media: MediaLibraryService) {
+    init(teams: AgentTeamsClient, assistants: AssistantsClient, media: MediaLibraryService, projects: ProjectsClient? = nil, runs: RunsService? = nil) {
         self.teams = teams
         self.assistants = assistants
         self.media = media
+        self.projects = projects
+        self.runs = runs
     }
 
     init(services: ServiceBundle) {
         self.init(teams: services.subagentsService.teams, assistants: services.assistantService,
-                  media: services.mediaLibraryService)
+                  media: services.mediaLibraryService, projects: services.projectsService, runs: services.runsService)
     }
 }
 
@@ -23,13 +27,15 @@ struct TeamClients {
 struct AgentTeamSettings: View {
     let clients: TeamClients
     let controlID: String
+    let projectId: String?
     @Binding var value: DelegationSettings
 
-    init(services: ServiceBundle, value: Binding<DelegationSettings>, controlID: String = "chat.delegation") {
-        self.init(clients: TeamClients(services: services), value: value, controlID: controlID)
+    init(services: ServiceBundle, value: Binding<DelegationSettings>, controlID: String = "chat.delegation", projectId: String? = nil) {
+        self.init(clients: TeamClients(services: services), value: value, controlID: controlID, projectId: projectId)
     }
 
-    init(clients: TeamClients, value: Binding<DelegationSettings>, controlID: String = "chat.delegation") {
+    init(clients: TeamClients, value: Binding<DelegationSettings>, controlID: String = "chat.delegation", projectId: String? = nil) {
+        self.projectId = projectId
         self.clients = clients
         self.controlID = controlID
         _value = value
@@ -50,7 +56,7 @@ struct AgentTeamSettings: View {
         })
     }
 
-    private var current: AgentTeamPreset? { catalog?.presets.first { $0.id == value.teamId } }
+    private var current: AgentTeamPreset? { catalog?.availablePresets(projectId: projectId).first { $0.id == value.teamId } }
 
     var body: some View {
         modePicker
@@ -98,15 +104,20 @@ struct AgentTeamSettings: View {
             value = DelegationSettings(enabled: true, mode: "team", teamId: $0.isEmpty ? nil : $0)
         })) {
             Text("Let the lead choose").tag("")
-            ForEach(catalog.presets) { preset in Text(preset.name).tag(preset.id) }
+            ForEach(catalog.availablePresets(projectId: projectId)) { preset in
+                Text(preset.projectId == nil ? preset.name : "\(preset.name) · Project").tag(preset.id)
+            }
             if let id = value.teamId, current == nil { Text("Unavailable team").tag(id) }
         }
         .pickerStyle(.menu)
         if let current {
             Text(current.roles.map(\.name).joined(separator: " · ")).font(.subheadline)
+            if current.shareKnowledge == true && current.projectId != nil {
+                Label("Reuses project knowledge", systemImage: "books.vertical").font(.footnote).foregroundStyle(.secondary)
+            }
             HStack {
                 Button {
-                    edit = TeamDraft(preset: current, limits: catalog.limits)
+                    edit = TeamDraft(preset: current, catalog: catalog)
                 } label: {
                     Label("Edit team", systemImage: "pencil")
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -134,7 +145,11 @@ struct AgentTeamSettings: View {
             Label("Choose another team before starting new work.", systemImage: "exclamationmark.triangle")
                 .font(.footnote)
         }
-        Button("Create team", systemImage: "person.2.badge.plus") { edit = TeamDraft(limits: catalog.limits) }
+        Button("Create team", systemImage: "person.2.badge.plus") {
+            var draft = TeamDraft(catalog: catalog)
+            draft.projectId = projectId ?? ""
+            edit = draft
+        }
             .accessibilityIdentifier("teams.create")
             .sheet(item: $edit) { draft in
                 TeamPresetEditor(clients: clients, draft: draft) { preset in
@@ -144,7 +159,7 @@ struct AgentTeamSettings: View {
                     }
                 }
             }
-        Text("The lead plans tasks and reviews results. Open the team in chat to adjust dependencies. Extra model calls may increase usage.")
+        Text(TeamStrategyPicker.explanation(current?.strategy ?? "lead") + " Extra model calls may increase usage.")
             .font(.footnote).foregroundStyle(.secondary)
         if catalog.messaging {
             Label("Enable peer messages on each task. Delivery appears in Activity.", systemImage: "bubble.left.and.bubble.right")
@@ -190,18 +205,61 @@ struct TeamDraft: Identifiable {
     let id = UUID()
     let preset: AgentTeamPreset?
     let limit: Int
+    let dependencyLimit: Int
+    let maxAttempts: Int
+    let supportsTemplates: Bool
+    let supportsV2: Bool
+    let messaging: Bool
+    var strategy: String
+    var tasks: [AgentTeamTaskSpec]
+    var strictRoles: Bool
+    var objective: String
+    var projectId: String {
+        didSet { if projectId != oldValue { shareKnowledge = false } }
+    }
+    var shareKnowledge: Bool
     var name: String
     var roles: [Role]
 
-    init(preset: AgentTeamPreset? = nil, limits: AgentTeamLimits? = nil) {
+    init(preset: AgentTeamPreset? = nil, catalog: AgentTeamCatalog) {
+        self.init(preset: preset, limits: catalog.limits, supportsTemplates: (catalog.coordinationVersion ?? 0) >= 1,
+                  messaging: catalog.messaging, supportsV2: (catalog.coordinationVersion ?? 0) >= 2)
+    }
+
+    init(preset: AgentTeamPreset? = nil, limits: AgentTeamLimits? = nil,
+         supportsTemplates: Bool = false, messaging: Bool = false, supportsV2: Bool = false) {
+        self.supportsV2 = supportsV2
+        self.supportsTemplates = supportsTemplates
+        self.messaging = messaging
+        maxAttempts = limits?.maxAttempts ?? 3
+        dependencyLimit = limits?.maxDependencies ?? 96
+        strategy = preset?.strategy ?? "lead"
+        tasks = preset?.tasks ?? []
+        strictRoles = preset?.strictRoles ?? false
+        objective = preset?.objective ?? ""
+        projectId = preset?.projectId ?? ""
+        shareKnowledge = supportsV2 && preset?.projectId != nil && preset?.shareKnowledge == true
+
         self.preset = preset
         limit = min(64, limits?.maxTasks ?? 64)
         name = preset?.name ?? ""
-        roles = preset?.roles.map { Role(id: $0.key, name: $0.name, assistantId: $0.assistantId ?? "") } ?? [Role()]
+        roles = preset?.roles.map {
+            Role(id: $0.key, name: $0.name, assistantId: $0.assistantId ?? "", fallbackModels: $0.fallbackModels ?? [])
+        } ?? [Role()]
+    }
+
+    var template: AgentTeamTemplate? {
+        guard supportsTemplates else { return nil }
+        let goal = objective.trimmingCharacters(in: .whitespacesAndNewlines)
+        return AgentTeamTemplate(strategy: strategy, strictRoles: strictRoles, tasks: tasks.isEmpty ? nil : tasks,
+                                 objective: goal.isEmpty ? nil : goal, projectId: projectId.isEmpty ? nil : projectId,
+                                 shareKnowledge: supportsV2 && !projectId.isEmpty ? shareKnowledge : nil)
     }
 
     var isValid: Bool {
-        !roles.isEmpty && roles.count <= limit
+        tasks.count <= limit && objective.utf16.count <= 2_000
+            && tasks.allSatisfy { task in roles.contains(where: { $0.id == task.role }) }
+            && !roles.isEmpty && roles.count <= limit && roles.allSatisfy(\.validFallbacks)
             && ([name] + roles.map(\.name)).allSatisfy { Subagent.validatedName($0) != nil }
     }
 
@@ -209,6 +267,115 @@ struct TeamDraft: Identifiable {
         var id = "role_" + UUID().uuidString.prefix(8)
         var name = ""
         var assistantId = ""
+        var fallbackModels: [String] = []
+
+        var validFallbacks: Bool {
+            fallbackModels.count <= 3 && Set(fallbackModels).count == fallbackModels.count
+                && fallbackModels.allSatisfy(AgentTeamRole.validFallbackID)
+        }
+
+        func savedRole(supportsV2: Bool) -> AgentTeamRole {
+            AgentTeamRole(key: id, name: Subagent.validatedName(name) ?? name,
+                          assistantId: assistantId.isEmpty ? nil : assistantId,
+                          fallbackModels: supportsV2 && !fallbackModels.isEmpty ? fallbackModels : nil)
+        }
+    }
+}
+
+/// Load only on explicit navigation. Existing selections remain editable even if the catalog is unavailable.
+struct TeamFallbackEditor: View {
+    @Binding var selection: [String]
+    let teams: AgentTeamsClient
+    @State private var choices: [Model]?
+    @State private var failed = false
+    @State private var query = ""
+
+    private var available: [Model] {
+        (choices ?? []).filter { item in
+            !selection.contains(item.id) && (query.isEmpty || [item.name, item.provider, item.id]
+                .contains { $0.localizedCaseInsensitiveContains(query) })
+        }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                if selection.isEmpty {
+                    Text("Only the primary model will run.").foregroundStyle(.secondary)
+                }
+                ForEach(Array(selection.enumerated()), id: \.element) { index, id in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text("\(index + 1). \(choices?.first { $0.id == id }?.name ?? id)").font(.headline)
+                            if let choices {
+                                Text(choices.contains { $0.id == id } ? id : "Unavailable in this catalog")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        Menu {
+                            Button("Move up", systemImage: "arrow.up") { move(id, by: -1) }.disabled(index == 0)
+                            Button("Move down", systemImage: "arrow.down") { move(id, by: 1) }.disabled(index == selection.count - 1)
+                            Button("Remove", systemImage: "trash", role: .destructive) { selection.removeAll { $0 == id } }
+                        } label: {
+                            Image(systemName: "ellipsis.circle").frame(minWidth: 44, minHeight: 44)
+                        }.accessibilityLabel("Options for \(id)")
+                    }
+                }
+            } header: {
+                Text("Fallback order · \(selection.count) of 3")
+            } footer: {
+                Text("Hybrid and Automatic teams try these models in order after a temporary provider failure, before the worker takes action. A fallback may send task data to another provider and change costs.")
+            }
+            if selection.count < 3 {
+                Section("Models with tool support") {
+                    if failed {
+                        Button("Retry loading models", systemImage: "arrow.clockwise") { Task { await load() } }
+                    } else if choices == nil {
+                        ProgressView("Loading models…")
+                    } else if available.isEmpty {
+                        Text(query.isEmpty ? "No other eligible models." : "No matching models.").foregroundStyle(.secondary)
+                    } else {
+                        ForEach(available, id: \.id) { choice in
+                            Button {
+                                guard selection.count < 3, !selection.contains(choice.id) else { return }
+                                selection.append(choice.id)
+                                query = ""
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading) {
+                                        Text(choice.name).foregroundStyle(Color.primary)
+                                        Text(choice.id).font(.caption).foregroundStyle(Color.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "plus.circle").foregroundStyle(Color.accentColor)
+                                }
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                            .accessibilityLabel("Add \(choice.name), \(choice.id)")
+                        }
+                    }
+                }
+            }
+        }
+        .gaiaReadableListContent()
+        .navigationTitle("Fallback models")
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $query, prompt: "Find a model or provider")
+        .task { await load() }
+    }
+
+    private func move(_ id: String, by distance: Int) {
+        guard let index = selection.firstIndex(of: id), selection.indices.contains(index + distance) else { return }
+        selection.swapAt(index, index + distance)
+    }
+
+    private func load() async {
+        failed = false
+        do {
+            choices = try await teams.availableFallbackModels()
+        } catch { if !Task.isCancelled { failed = true } }
     }
 }
 
@@ -233,13 +400,14 @@ struct TeamAssistantPicker: View {
 struct TeamPresetEditor: View {
     let clients: TeamClients
     @State var draft: TeamDraft
+    var useOnSave = true
     let saved: (AgentTeamPreset?) async -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var assistants: [Assistant] = []
     @State private var loading = true
     @State private var loadFailed = false
     @State private var saving = false
-    @State private var pending: (String, [AgentTeamRole], String)?
+    @State private var pending: (String, [AgentTeamRole], AgentTeamTemplate?, String)?
     @State private var issue: String?
     @State private var outdated = false
 
@@ -268,11 +436,23 @@ struct TeamPresetEditor: View {
                     Section {
                         TextField("Role name", text: $role.name)
                         TeamAssistantPicker(selection: $role.assistantId, assistants: assistants)
+                        if draft.supportsV2 {
+                            NavigationLink {
+                                TeamFallbackEditor(selection: $role.fallbackModels, teams: clients.teams)
+                            } label: {
+                                LabeledContent("Fallback models", value: role.fallbackModels.isEmpty ? "Off" : "\(role.fallbackModels.count) of 3")
+                            }
+                        }
+                        if !role.fallbackModels.isEmpty && !["hybrid", "automatic"].contains(draft.strategy) {
+                            Text("Fallbacks are inactive. Choose Hybrid or Automatic under Execution to use them.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                         if draft.roles.count > 1 {
                             Button("Remove role", systemImage: "minus.circle", role: .destructive) {
                                 let id = role.id
                                 draft.roles.removeAll { $0.id == id }
                             }
+                            .disabled(draft.tasks.contains { $0.role == role.id })
                             .accessibilityLabel(role.name.isEmpty ? "Remove unnamed role" : "Remove \(role.name)")
                         }
                     } header: {
@@ -281,8 +461,13 @@ struct TeamPresetEditor: View {
                 }
                 Button("Add role", systemImage: "plus") { draft.roles.append(.init()) }
                     .disabled(draft.roles.count >= draft.limit)
+                if draft.supportsTemplates {
+                    TeamTemplateSections(draft: $draft, projects: useOnSave ? nil : clients.projects)
+                }
                 if draft.roles.count > draft.limit {
                     Text("This server supports up to \(draft.limit) roles. Remove extra roles to continue.")
+                } else if draft.objective.utf16.count > 2_000 {
+                    Text("Use up to 2,000 characters for the objective.")
                 } else if !draft.isValid {
                     Text("Enter a team name and a name for each role, up to 80 characters each.")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -306,7 +491,7 @@ struct TeamPresetEditor: View {
                     if saving {
                         ProgressView().accessibilityLabel("Saving team")
                     } else {
-                        Button(draft.preset == nil ? "Save and use" : "Save") { Task { await save() } }
+                        Button(draft.preset == nil && useOnSave ? "Save and use" : "Save") { Task { await save() } }
                             .disabled(!draft.isValid || unavailable || outdated)
                     }
                 }
@@ -331,20 +516,18 @@ struct TeamPresetEditor: View {
         saving = true
         issue = nil
         defer { saving = false }
-        let roles = draft.roles.map {
-            AgentTeamRole(key: $0.id, name: Subagent.validatedName($0.name) ?? $0.name,
-                          assistantId: $0.assistantId.isEmpty ? nil : $0.assistantId)
-        }
-        let key = pending.flatMap { $0.0 == name && $0.1 == roles ? $0.2 : nil } ?? UUID().uuidString
-        pending = (name, roles, key)
+        let roles = draft.roles.map { $0.savedRole(supportsV2: draft.supportsV2) }
+        let template = draft.template
+        let key = pending.flatMap { $0.0 == name && $0.1 == roles && $0.2 == template ? $0.3 : nil } ?? UUID().uuidString
+        pending = (name, roles, template, key)
         let teams = clients.teams
         do {
             let stored: AgentTeamPreset
             if let preset = draft.preset {
-                stored = try await teams.updatePreset(id: preset.id, name: name, roles: roles,
+                stored = try await teams.updatePreset(id: preset.id, name: name, roles: roles, template: template,
                     expectedRevision: preset.revision, operationKey: key)
             } else {
-                stored = try await teams.createPreset(name: name, roles: roles, operationKey: key)
+                stored = try await teams.createPreset(name: name, roles: roles, template: template, operationKey: key)
             }
             await saved(stored)
             dismiss()

@@ -27,6 +27,11 @@ struct TeamPlanSections: View {
     var showActivity: (() -> Void)? = nil
     @Binding var action: TeamAction?
 
+    @State private var strategyChange: String?
+    @State private var taskFilter = ""
+    @State private var expandedTasks = Set<String>()
+    @State private var inspectionScope: RunAccountScope?
+    @State private var inspection: InspectRunSelection?
     private var board: AgentTeam? { plan.board?.rootRunId == group.id ? plan.board : nil }
 
     var body: some View {
@@ -47,11 +52,37 @@ struct TeamPlanSections: View {
         if plan.writing { ProgressView("Saving change…") }
         if let board {
             if tab == "Activity" {
-                TeamActivitySections(board: board, events: plan.events, context: self)
+                TeamActivitySections(board: board, events: plan.events, context: self).id(board.rootRunId)
             } else {
                 Section { overview(board) }
-                ForEach(board.tasks, id: \.key) { task in
-                    taskSection(task, on: board)
+                    .task(id: board.rootRunId) {
+                        let scope = RunAccountScope()
+                        let enabled = await services.runsService.experienceReporter.discover()
+                        guard !Task.isCancelled, scope.current else { return }
+                        inspectionScope = enabled ? scope : nil
+                    }
+                    .sheet(item: $inspection) { selected in
+                        RunInspector(selection: selected, client: services.runsService).presentationSizing(.page)
+                    }
+                if board.tasks.count > 1 || !taskFilter.isEmpty {
+                    let grouped = Dictionary(grouping: board.tasks, by: \.state)
+                    Picker("Tasks", selection: $taskFilter) {
+                        Text("All · \(board.tasks.count)").tag("")
+                        ForEach(grouped.keys.sorted(), id: \.self) { state in
+                            Text("\(state.teamLabel) · \(grouped[state]?.count ?? 0)").tag(state)
+                        }
+                        if !taskFilter.isEmpty && grouped[taskFilter] == nil {
+                            Text("\(taskFilter.teamLabel) · 0").tag(taskFilter)
+                        }
+                    }
+                }
+                let visible = board.tasks.filter { taskFilter.isEmpty || $0.state == taskFilter }
+                if visible.isEmpty && !taskFilter.isEmpty {
+                    ContentUnavailableView("No matching tasks", systemImage: "checkmark.circle")
+                    Button("Show all tasks") { taskFilter = "" }
+                }
+                ForEach(visible, id: \.key) { task in
+                    taskSection(task, on: board, compact: visible.count > 1)
                 }
             }
         } else if group.team == nil {
@@ -80,12 +111,56 @@ struct TeamPlanSections: View {
                 ProgressView(value: Double(count), total: Double(board.tasks.count))
                     .accessibilityLabel("Accepted tasks")
             }
-            let needsReview = board.tasks.filter { $0.state == "review" }.count
-            if needsReview > 0 {
-                Label("\(needsReview) awaiting review", systemImage: "checklist")
-                    .font(.subheadline.weight(.medium))
-            }
         }.padding(.vertical, 4)
+        if board.tasks.count > 1 {
+            ForEach(["review", "blocked"], id: \.self) { state in
+                let count = board.tasks.filter { $0.state == state }.count
+                if count > 0 {
+                    Button {
+                        taskFilter = taskFilter == state ? "" : state
+                    } label: {
+                        HStack {
+                            Label("\(count) \(state.teamLabel.lowercased())",
+                                  systemImage: state == "review" ? "checklist" : "exclamationmark.triangle")
+                            Spacer()
+                            if taskFilter == state { Image(systemName: "checkmark") }
+                        }
+                    }
+                    .accessibilityHint(taskFilter == state ? "Show all tasks" : "Filter the plan to this status")
+                    .accessibilityAddTraits(taskFilter == state ? .isSelected : [])
+                }
+            }
+        }
+        if inspectionScope?.current == true {
+            Button("Inspect run", systemImage: "chart.bar.xaxis") {
+                guard inspectionScope?.current == true else { return }
+                inspection = InspectRunSelection(id: board.rootRunId)
+            }.accessibilityHint("Review team timing, worker usage and events")
+        }
+        if let strategy = board.strategy {
+            strategyControls(board, strategy)
+        }
+        if board.tasks.count > 1 {
+            NavigationLink {
+                TeamDependencyMap(board: board, context: self)
+            } label: {
+                Label("Dependencies", systemImage: "point.3.connected.trianglepath.dotted")
+            }
+        }
+        if board.strategy != nil || board.artifacts != nil || board.knowledge != nil {
+            NavigationLink {
+                TeamWorkspace(board: board, services: services, audioPlaybackAllowed: audioPlaybackAllowed)
+            } label: {
+                let count = Set((board.artifacts ?? []).map(\.key)).count
+                let reused = board.knowledge?.count ?? 0
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Workspace · \(count + reused)", systemImage: "folder")
+                    if reused > 0 {
+                        Text("Includes \(reused) from project knowledge").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
         if let showActivity, board.limits?.messaging == true || !board.notes.isEmpty {
             Button(action: showActivity) {
                 Label("Peer messages · \(board.notes.count)", systemImage: "bubble.left.and.bubble.right")
@@ -98,50 +173,148 @@ struct TeamPlanSections: View {
         }
     }
 
-    @ViewBuilder private func taskSection(_ task: AgentTeamTask, on board: AgentTeam) -> some View {
-        Section {
-            VStack(alignment: .leading, spacing: 8) {
-                TeamStatusRow(task: task, board: board)
-                Text(task.instructions).textSelection(.enabled)
-                if task.allowMessages == true && board.limits?.messaging == true {
-                    Label("Peer messages enabled", systemImage: "bubble.left.and.bubble.right")
-                        .font(.footnote).foregroundStyle(.secondary)
+    @ViewBuilder private func strategyControls(_ board: AgentTeam, _ strategy: String) -> some View {
+        if plan.canEdit {
+            Menu {
+                ForEach(TeamStrategyPicker.choices, id: \.self) { key in
+                    Button(TeamStrategyPicker.title(key)) { strategyChange = key }.disabled(key == strategy)
                 }
-            }.padding(.vertical, 4)
-            if !task.dependsOn.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Depends on").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                    ForEach(task.dependsOn, id: \.self) { id in
-                        let state = board.tasks.first { $0.key == id }?.state
-                        Label("\(board.taskLabel(id)) · \(state?.teamLabel ?? "Unavailable")",
-                              systemImage: state == "accepted" ? "checkmark.circle" : "clock")
-                            .font(.subheadline)
-                    }
-                }.accessibilityElement(children: .combine)
+            } label: {
+                LabeledContent("Execution", value: TeamStrategyPicker.title(strategy))
             }
-            TeamDetail(label: "Acceptance criteria", value: task.acceptance)
-            if let reason = task.reason, task.attempts.last?.reason != reason {
-                TeamDetail(label: "Reason", value: reason)
-            }
-            ForEach(task.attempts, id: \.childRunId) { attempt in
-                attemptRow(attempt, task: task, board: board)
-            }
-            ForEach(task.findings ?? [], id: \.key) { finding in
-                TeamDetail(label: "Finding · \(finding.key)", value: finding.text)
-                ForEach(Array(Set(finding.mediaIds ?? [])).sorted(), id: \.self) { id in
-                    NavigationLink {
-                        MediaLibraryView(services: services, initialMediaId: id)
-                    } label: {
-                        Label("View evidence · \(id.prefix(8))", systemImage: "paperclip")
-                    }.disabled(!audioPlaybackAllowed)
-                        .accessibilityHint(audioPlaybackAllowed ? "Open in Media Library" : "Available after the call ends")
+            .confirmationDialog("Change execution strategy?", isPresented: Binding(
+                get: { strategyChange != nil }, set: { if !$0 { strategyChange = nil } }
+            ), titleVisibility: .visible, presenting: strategyChange) { next in
+                Button("Use \(TeamStrategyPicker.title(next))") {
+                    let edit = AgentTeamEdit(expectedRevision: board.revision, strategy: next)
+                    Task { await plan.submit(.edit(edit), on: board, service: services.subagentsService) }
                 }
+            } message: { next in
+                Text(TeamStrategyPicker.explanation(next) + " Ready tasks may start immediately and incur usage.")
             }
-            if plan.canEdit { controls(task, board: board) }
+            Text(TeamStrategyPicker.explanation(strategy)).font(.footnote).foregroundStyle(.secondary)
+        } else {
+            LabeledContent("Execution", value: TeamStrategyPicker.title(strategy))
         }
     }
 
+    @ViewBuilder func taskSection(_ task: AgentTeamTask, on board: AgentTeam,
+                                  readOnly: Bool = false, compact: Bool = false) -> some View {
+        let expanded = !compact || expandedTasks.contains(task.key)
+        Section {
+            if compact {
+                Button {
+                    if expanded { expandedTasks.remove(task.key) } else { expandedTasks.insert(task.key) }
+                } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        TeamStatusRow(task: task, board: board)
+                        if !expanded {
+                            Text(task.instructions).font(.subheadline).lineLimit(2).foregroundStyle(.secondary)
+                            if !task.dependsOn.isEmpty {
+                                Label(task.dependsOn.joined(separator: ", "), systemImage: "arrow.turn.down.right")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                    .accessibilityLabel("Depends on \(task.dependsOn.joined(separator: ", "))")
+                            }
+                            if task.state == "ready", let blocker = board.assignmentBlocker(task) {
+                                Label(blocker, systemImage: "clock").font(.caption)
+                            }
+                        }
+                        Label(expanded ? "Hide details" : collapsedTitle(for: task),
+                              systemImage: expanded ? "chevron.up" : "chevron.down")
+                            .font(.subheadline).foregroundStyle(Color.accentColor)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                .accessibilityIdentifier("teams.expand.\(task.key)")
+            }
+            if expanded { taskDetails(task, on: board, readOnly: readOnly, showTitle: !compact) }
+        }
+    }
+
+    private func collapsedTitle(for task: AgentTeamTask) -> String {
+        guard plan.canEdit else { return "View details" }
+        if task.state == "review" { return "View result and review" }
+        return ["ready", "waiting", "blocked"].contains(task.state) ? "View details and actions" : "View details"
+    }
+
+    @ViewBuilder private func taskDetails(_ task: AgentTeamTask, on board: AgentTeam,
+                                          readOnly: Bool, showTitle: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if showTitle { TeamStatusRow(task: task, board: board) }
+            Text(task.instructions).textSelection(.enabled)
+            if task.allowMessages == true && board.limits?.messaging == true {
+                Label("Peer messages enabled", systemImage: "bubble.left.and.bubble.right")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }.padding(.vertical, 4)
+        if !task.dependsOn.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Depends on").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                ForEach(task.dependsOn, id: \.self) { id in
+                    let state = board.tasks.first { $0.key == id }?.state
+                    Label("\(board.taskLabel(id)) · \(state?.teamLabel ?? "Unavailable")",
+                          systemImage: state == "accepted" ? "checkmark.circle" : "clock")
+                        .font(.subheadline)
+                }
+            }.accessibilityElement(children: .combine)
+        }
+        TeamDetail(label: "Acceptance criteria", value: task.acceptance)
+        TeamRequirementsDetails(task: task)
+        if let reason = task.reason, task.attempts.last?.reason != reason {
+            TeamDetail(label: "Reason", value: reason)
+        }
+        ForEach(task.attempts, id: \.childRunId) { attempt in
+            attemptRow(attempt, task: task, board: board)
+        }
+        ForEach(task.findings ?? [], id: \.key) { finding in
+            TeamDetail(label: "Finding · \(finding.key)", value: finding.text)
+            ForEach(finding.artifactVersions ?? [], id: \.key) { source in
+                if let artifact = board.artifacts?.first(where: { $0.key == source.key && $0.version == source.version }) {
+                    NavigationLink {
+                        TeamArtifactDetails(artifact: artifact, board: board, services: services,
+                                            audioPlaybackAllowed: audioPlaybackAllowed)
+                    } label: {
+                        Label("\(artifact.title) · v\(source.version)", systemImage: "doc.text")
+                    }
+                }
+            }
+            ForEach(Array(Set(finding.mediaIds ?? [])).sorted(), id: \.self) { id in
+                NavigationLink {
+                    MediaLibraryView(services: services, initialMediaId: id)
+                } label: {
+                    Label("View evidence · \(id.prefix(8))", systemImage: "paperclip")
+                }.disabled(!audioPlaybackAllowed)
+                    .accessibilityHint(audioPlaybackAllowed ? "Open in Media Library" : "Available after the call ends")
+            }
+        }
+        if !readOnly && plan.canEdit { controls(task, board: board) }
+    }
+
     @ViewBuilder private func attemptRow(_ attempt: AgentTeamAttempt, task: AgentTeamTask, board: AgentTeam) -> some View {
+        if let model = attempt.model {
+            TeamDetail(label: "Attempt \(attempt.attempt) · Model", value: model)
+        }
+        if let reason = attempt.fallbackReason {
+            TeamDetail(label: "Attempt \(attempt.attempt) · Fallback reason", value: reason.teamLabel)
+        }
+        if let prerequisites = attempt.prerequisites, !prerequisites.isEmpty {
+            let labels = prerequisites.map { "\($0.key) · v\($0.revision)" }
+            TeamDetail(label: "Attempt \(attempt.attempt) · Approved prerequisites", value: labels.joined(separator: ", "))
+        }
+        if let role = attempt.role, role != task.role {
+            TeamDetail(label: "Attempt \(attempt.attempt) · Original role", value: role)
+        }
+        if let acceptance = attempt.acceptance, acceptance != task.acceptance {
+            TeamDetail(label: "Attempt \(attempt.attempt) · Original criteria", value: acceptance)
+        }
+        if let contract = attempt.requirements, !contract.matches(task) {
+            DisclosureGroup("Attempt \(attempt.attempt) · Original requirements") {
+                TeamRequirementsDetails(contract: contract)
+            }
+        }
         if let instructions = attempt.instructions, instructions != task.instructions {
             TeamDetail(label: "Attempt \(attempt.attempt) · Original instructions", value: instructions)
         }
@@ -152,6 +325,11 @@ struct TeamPlanSections: View {
                        value: finding?.text ?? "Source revision unavailable.")
         }
         if let result = attempt.result, !result.isEmpty { TeamDetail(label: "Result", value: result) }
+        if attempt.resultTruncated == true {
+            NavigationLink("Read full result") {
+                TeamFullResult(childRunId: attempt.childRunId, runs: services.runsService)
+            }
+        }
         if let decision = attempt.decision {
             TeamDetail(label: "Decision · \(decision.teamLabel)", value: attempt.reason ?? "No reason provided.")
         }
@@ -176,15 +354,25 @@ struct TeamPlanSections: View {
 
     @ViewBuilder private func controls(_ task: AgentTeamTask, board: AgentTeam) -> some View {
         if ["ready", "review", "blocked", "waiting"].contains(task.state) {
-            let remaining = task.attempts.count < (board.limits?.maxAttempts ?? Int.max)
-            if !remaining && task.state != "review" { Text("Attempt limit reached.").font(.footnote) }
+            let remaining = board.hasAttemptsLeft(task)
+            let missing = task.state == "review" ? board.unpublishedRequirements(for: task) : []
+            if !remaining { Text("Attempt limit reached.").font(.footnote) }
+            if !missing.isEmpty {
+                let next = remaining ? "Request changes before accepting." : "Block or abandon this task."
+                Label("This attempt didn’t publish \(missing.joined(separator: ", ")). \(next)",
+                      systemImage: "exclamationmark.triangle").font(.footnote)
+            }
+            let blocker = task.state == "ready" ? board.assignmentBlocker(task) : nil
+            if let blocker {
+                Label(blocker, systemImage: "clock").font(.footnote).foregroundStyle(.secondary)
+            }
             Menu {
-                if task.state == "ready", remaining {
+                if task.state == "ready", remaining, blocker == nil {
                     Button("Assign", systemImage: "person.crop.circle.badge.plus") {
                         action = TeamAction(board: board, kind: .assign(task))
                     }
                 }
-                if task.state == "review", task.attempts.last?.status == "completed" {
+                if task.state == "review", task.attempts.last?.status == "completed", missing.isEmpty {
                     Button("Accept result", systemImage: "checkmark") {
                         action = TeamAction(board: board, kind: .review(task, .accept))
                     }
@@ -224,12 +412,18 @@ private extension String {
         case "abandon": "Abandoned"
         case "send": "Note sent"
         case "inbox": "Inbox checked"
+        case "ack": "Message acknowledged"
+        case "publish": "Artifact published"
+        case "provider_timeout": "Provider timed out"
+        case "provider_rate_limited": "Provider rate limit reached"
+        case "provider_unavailable": "Provider unavailable"
+        case "provider_model_unavailable": "Model unavailable"
         default: replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: ".", with: " ").capitalized
         }
     }
 }
 
-private struct TeamStatusRow: View {
+struct TeamStatusRow: View {
     let task: AgentTeamTask
     let board: AgentTeam
 
@@ -252,7 +446,7 @@ private struct TeamStatusRow: View {
     }
 }
 
-private struct TeamDetail: View {
+struct TeamDetail: View {
     let label: String
     let value: String
 
@@ -265,46 +459,114 @@ private struct TeamDetail: View {
     }
 }
 
+private extension AgentTeamNote.Kind {
+    var label: String {
+        switch self {
+        case .info: "Information"
+        case .review: "Review request"
+        case .assistance: "Assistance request"
+        default: rawValue.capitalized
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .info: "info.circle"
+        case .question: "questionmark.bubble"
+        case .answer: "text.bubble"
+        case .blocker: "exclamationmark.triangle"
+        case .handoff: "arrow.right.circle"
+        case .review: "checklist"
+        case .broadcast: "megaphone"
+        case .assistance: "person.2"
+        }
+    }
+}
+
 private struct TeamActivitySections: View {
     let board: AgentTeam
     let events: [AgentTeamEvent]
     let context: TeamPlanSections
+    @State private var focus = "all"
+    @State private var category: AgentTeamNote.Kind?
+    @State private var search = ""
+
+    private var visibleThreads: [[AgentTeamNote]] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return board.noteThreads.filter { thread in
+            thread.contains { note in
+                if let category, note.category != category { return false }
+                if !board.matchesMessage(note, query: query) { return false }
+                switch focus {
+                case "attention":
+                    guard let type = note.category else { return false }
+                    return [.assistance, .blocker, .question, .review].contains(type)
+                case "pending": return note.acknowledgedAt == nil
+                default: return true
+                }
+            }
+        }
+    }
 
     var body: some View {
         Section {
             if board.notes.isEmpty {
                 Text(board.limits?.messaging == true ? "No peer messages yet." : "Peer messages are off for this plan.")
             }
-            ForEach(board.notes) { note in
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("\(board.taskLabel(note.from)) → \(board.taskLabel(note.to))")
-                        .font(.subheadline.weight(.semibold))
-                    Text(note.text).textSelection(.enabled)
-                    let status = board.deliveryStatus(note)
-                    let time = SubagentActivity.timestamp(note.createdAt) ?? note.createdAt
-                    let icon = deliveryIcon(note)
-                    Label("\(status) · Sent \(time)", systemImage: icon)
-                        .font(.caption).foregroundStyle(.secondary)
-                    if let delivered = note.deliveredAt {
-                        Text("Retrieved \(SubagentActivity.timestamp(delivered) ?? delivered)")
-                            .font(.caption).foregroundStyle(.secondary)
+            if !board.notes.isEmpty {
+                HStack {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                    TextField("Search messages or workers", text: $search)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    if !search.isEmpty {
+                        Button("Clear search", systemImage: "xmark.circle.fill") { search = "" }
+                            .labelStyle(.iconOnly).buttonStyle(.borderless).frame(minWidth: 44, minHeight: 44)
                     }
-                }.padding(.vertical, 4)
+                }
+                Picker("Threads", selection: $focus) {
+                    Text("All").tag("all")
+                    Text("Requests and blockers").tag("attention")
+                    Text("Not acknowledged").tag("pending")
+                }
+                Picker("Message type", selection: $category) {
+                    Text("All types").tag(AgentTeamNote.Kind?.none)
+                    ForEach(AgentTeamNote.Kind.allCases, id: \.self) { kind in
+                        Label(kind.label, systemImage: kind.symbol).tag(Optional(kind))
+                    }
+                }
+                if visibleThreads.isEmpty {
+                    Button("No matches. Show all threads") { focus = "all"; category = nil; search = "" }
+                }
+            }
+            if focus != "all" || category != nil || !search.isEmpty {
+                Text("Matching threads include related replies.").font(.footnote).foregroundStyle(.secondary)
+            }
+            ForEach(visibleThreads, id: \.first?.id) { thread in
+                ForEach(thread) { note in
+                    TeamMessageRow(board: board, note: note)
+                        .padding(.leading, note.replyTo != nil ? 16 : 0)
+                }
             }
         } header: {
             Text("Peer messages")
         } footer: {
             if !board.notes.isEmpty {
-                Text("Retrieved means the worker fetched the message from its inbox. It may not have acted on it.")
+                Text("Retrieved means the worker fetched the note. Acknowledgment confirms receipt, not completion.")
             }
             if let limits = board.limits, limits.messaging {
-                Text("\(board.notes.count) of \(limits.maxNotes) messages used. Only active tasks that both allow messages can exchange notes. Notes can’t grant approvals.")
+                Text("\(board.notes.count) of \(limits.maxNotes) deliveries used. Broadcasts count once per recipient. Both tasks must be active and allow messages. Notes can’t grant approvals.")
             }
         }
+        activity
+    }
+
+    private var activity: some View {
         Section("Plan history") {
             if events.isEmpty { Text("No activity yet.") }
             ForEach(events, id: \.sequence) { event in
-                let heading = [event.taskKey.map(board.taskLabel), event.kind.teamLabel, event.actor.capitalized]
+                let source = event.taskKey.map { board.assignmentLabel(taskKey: $0, childRunId: event.childRunId) }
+                let heading = [source, event.kind.teamLabel, event.actor.capitalized]
                     .compactMap { $0 }.joined(separator: " · ")
                 let time = SubagentActivity.timestamp(event.createdAt) ?? event.createdAt
                 TeamDetail(label: heading, value: [time, event.reason].compactMap { $0 }.joined(separator: "\n"))
@@ -312,10 +574,48 @@ private struct TeamActivitySections: View {
             }
         }
     }
+}
 
-    private func deliveryIcon(_ note: AgentTeamNote) -> String {
+private struct TeamMessageRow: View {
+    let board: AgentTeam
+    let note: AgentTeamNote
+    @State private var expanded = false
+
+    private var deliveryIcon: String {
+        if note.acknowledgedAt != nil { return "checkmark.circle.fill" }
         if note.deliveredAt != nil { return "checkmark.circle" }
         return board.deliveryStatus(note) == "Pending" ? "clock" : "exclamationmark.circle"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                if note.replyTo != nil { Image(systemName: "arrowshape.turn.up.left").accessibilityLabel("Reply") }
+                Label(note.category?.label ?? note.kind ?? "Message",
+                      systemImage: note.category?.symbol ?? "bubble.left")
+            }.font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            Text("From \(board.assignmentLabel(taskKey: note.from, childRunId: note.senderRunId))")
+                .font(.subheadline.weight(.semibold))
+            Text("To \(board.assignmentLabel(taskKey: note.to, childRunId: note.recipientRunId))")
+                .font(.subheadline)
+            let long = note.text.count > 320
+            Text(note.text).lineLimit(long && !expanded ? 5 : nil).textSelection(.enabled)
+            if long {
+                Button(expanded ? "Show less" : "Read full message") { expanded.toggle() }
+                    .buttonStyle(.borderless).font(.subheadline)
+            }
+            let time = SubagentActivity.timestamp(note.createdAt) ?? note.createdAt
+            Label("\(board.deliveryStatus(note)) · Sent \(time)", systemImage: deliveryIcon)
+                .font(.caption).foregroundStyle(.secondary)
+            if let delivered = note.deliveredAt {
+                Text("Retrieved \(SubagentActivity.timestamp(delivered) ?? delivered)")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let confirmed = note.acknowledgedAt {
+                Text("Acknowledged \(SubagentActivity.timestamp(confirmed) ?? confirmed)")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }.padding(.vertical, 4)
     }
 }
 
@@ -381,6 +681,9 @@ struct TeamActionSheet: View {
         } else {
             _draft = State(initialValue: TeamTaskDraft(board: action.board))
         }
+        if case .review(let task, .accept) = action.kind, let required = task.requiredFindings, !required.isEmpty {
+            _findings = State(initialValue: required.map { TeamFindingDraft(requiredKey: $0) })
+        }
         if case .review(let task, .revise) = action.kind { _instructions = State(initialValue: task.instructions) }
     }
 
@@ -410,7 +713,10 @@ struct TeamActionSheet: View {
             }
             .task {
                 guard case .task = action.kind else { return }
-                if action.board == nil { catalog = try? await clients.teams.catalog() }
+                if action.board == nil {
+                    catalog = try? await clients.teams.catalog()
+                    if (catalog?.coordinationVersion ?? 0) >= 1 { draft.strategy = "lead" }
+                }
                 if draft.canAddRole { await loadAssistants() }
             }
         }
@@ -429,6 +735,9 @@ struct TeamActionSheet: View {
         if action.board == nil {
             Section("Plan") {
                 TextField("Objective", text: $draft.objective, axis: .vertical)
+                if draft.strategy != nil {
+                    TeamStrategyPicker(strategy: Binding(get: { draft.strategy ?? "lead" }, set: { draft.strategy = $0 }))
+                }
             }
         }
         Section("Task") {
@@ -505,6 +814,12 @@ struct TeamActionSheet: View {
                 }
             }
         }
+        if draft.strategy != nil || action.board?.strategy != nil {
+            TeamRequirementsSection(requirements: $draft.requirements,
+                                    maxAttempts: action.board?.limits?.maxAttempts ?? catalog?.limits?.maxAttempts ?? 3,
+                                    supportsSharedResources: (action.board?.coordinationVersion ?? catalog?.coordinationVersion ?? 0) >= 2,
+                                    lockedLimit: draft.original?.attempts.isEmpty == false, reviewIssue: draft.reviewIssue)
+        }
         if messaging {
             Section {
                 Toggle("Allow peer messages", isOn: $draft.messages)
@@ -517,8 +832,12 @@ struct TeamActionSheet: View {
     @ViewBuilder private func reviewFields(_ task: AgentTeamTask, decision: AgentTeamDecision) -> some View {
         Section(action.board?.taskLabel(task.key) ?? task.key) {
             TeamDetail(label: "Acceptance criteria", value: task.acceptance)
+            TeamRequirementsDetails(task: task)
             if let result = task.attempts.last?.result, !result.isEmpty {
                 TeamDetail(label: "Result", value: result)
+            }
+            if let last = task.attempts.last, last.resultTruncated == true, let runs = clients.runs {
+                NavigationLink("Read full result") { TeamFullResult(childRunId: last.childRunId, runs: runs) }
             }
         }
         Section {
@@ -544,20 +863,25 @@ struct TeamActionSheet: View {
         if decision == .accept {
             Section {
                 ForEach($findings) { $entry in
-                    TextField("Shared finding (optional)", text: $entry.text, axis: .vertical)
+                    if let key = entry.requiredKey {
+                        Text(key).font(.subheadline.weight(.medium))
+                    }
+                    TextField(entry.requiredKey == nil ? "Shared finding (optional)" : "Required finding",
+                              text: $entry.text, axis: .vertical)
+                    if let board = action.board {
+                        TeamArtifactSelection(board: board, task: task, selection: $entry.artifacts)
+                    }
+                    NavigationLink {
+                        TeamEvidencePicker(service: clients.media, selection: $entry.files)
+                    } label: {
+                        Label(entry.files.isEmpty ? "Attach media" : entry.files.map(\.teamFileLabel).joined(separator: ", "),
+                              systemImage: "paperclip")
+                    }
                     if !entry.valid {
-                        Text("Include a summary up to 2,000 characters for each finding with evidence.")
-                            .font(.footnote)
+                        Text(entry.summary.isEmpty ? "Add a summary for this finding." : "Use up to 2,000 characters for this finding.")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
-                    if !entry.summary.isEmpty || !entry.files.isEmpty {
-                        NavigationLink {
-                            TeamEvidencePicker(service: clients.media, selection: $entry.files)
-                        } label: {
-                            Label(entry.files.isEmpty ? "Attach evidence" : entry.files.map(\.teamFileLabel).joined(separator: ", "),
-                                  systemImage: "paperclip")
-                        }
-                    }
-                    if findings.count > 1 {
+                    if findings.count > 1 && entry.requiredKey == nil {
                         Button("Remove finding", role: .destructive) {
                             let id = entry.id
                             findings.removeAll { $0.id == id }
@@ -570,9 +894,17 @@ struct TeamActionSheet: View {
             } header: {
                 Text("Findings")
             } footer: {
-                Text("Share up to four findings with dependent tasks. Attach up to four media files to each.")
+                if !missingArtifacts(task).isEmpty {
+                    Text("Attach \(missingArtifacts(task).joined(separator: ", ")) to a finding before accepting.")
+                }
+                Text("Share up to four findings. Each may include four media files and four published artifacts.")
             }
         }
+    }
+
+    private func missingArtifacts(_ task: AgentTeamTask) -> [String] {
+        let attached = Set(findings.flatMap(\.artifacts))
+        return (task.requiredArtifacts ?? []).filter { !attached.contains($0) }
     }
 
     private var revisedInstructions: String {
@@ -585,7 +917,16 @@ struct TeamActionSheet: View {
         Section(board.taskLabel(task.key)) {
             Text(task.instructions)
             TeamDetail(label: "Acceptance criteria", value: task.acceptance)
-            if board.roles.first(where: { $0.key == task.role })?.subagentId != nil {
+            TeamRequirementsDetails(task: task)
+            let role = board.roles.first(where: { $0.key == task.role })
+            if let role, let policy = board.fallbackSummary(role) {
+                TeamDetail(label: "Role policy", value: policy)
+            }
+            if let previous = board.knowledge, !previous.isEmpty {
+                Label("This team reuses project knowledge. Check earlier findings in Workspace.", systemImage: "books.vertical")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if role?.subagentId != nil {
                 Label("Reuses this role’s worker", systemImage: "person.crop.circle")
             } else {
                 Label("Starts a fresh worker", systemImage: "person.crop.circle.badge.plus")
@@ -609,7 +950,7 @@ struct TeamActionSheet: View {
             } header: {
                 Text("Share findings · \(inputs.count) of 8")
             } footer: {
-                Text("Only the selected findings and their evidence go to this worker.")
+                Text("Select which findings and linked evidence to share from these prerequisites.")
             }
         }
     }
@@ -623,9 +964,11 @@ struct TeamActionSheet: View {
             let next = revisedInstructions
             guard !text.isEmpty, text.utf16.count <= 2_000, findings.allSatisfy(\.valid),
                   decision != .revise || next.utf16.count <= 12_000 else { return nil }
-            let evidence = findings.filter { !$0.summary.isEmpty }.enumerated().map { index, entry in
-                AgentTeamFinding(key: "finding\(index + 1)", text: entry.summary,
-                                 mediaIds: entry.files.isEmpty ? nil : entry.files.map(\.id))
+            if decision == .accept, !missingArtifacts(task).isEmpty { return nil }
+            let evidence = findings.filter { !$0.summary.isEmpty }.map { entry in
+                AgentTeamFinding(key: entry.requiredKey ?? entry.generatedKey, text: entry.summary,
+                                 mediaIds: entry.files.isEmpty ? nil : entry.files.map(\.id),
+                                 artifactKeys: entry.artifacts.isEmpty ? nil : entry.artifacts.sorted())
             }
             let last = task.attempts.last
             return .decide(task.key, AgentTeamReview(
@@ -647,10 +990,16 @@ private extension MediaItem {
 
 private struct TeamFindingDraft: Identifiable {
     let id = UUID()
+    var requiredKey: String?
+    var generatedKey: String { "finding_" + id.uuidString }
+    var artifacts: Set<String> = []
     var text = ""
     var files: [MediaItem] = []
     var summary: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
-    var valid: Bool { summary.utf16.count <= 2_000 && (files.isEmpty || !summary.isEmpty) && files.count <= 4 }
+    var valid: Bool {
+        summary.utf16.count <= 2_000 && files.count <= 4 && artifacts.count <= 4
+            && (!summary.isEmpty || (files.isEmpty && artifacts.isEmpty && requiredKey == nil))
+    }
 }
 
 private struct TeamEvidencePicker: View {
@@ -706,6 +1055,10 @@ struct TeamRolesSection: View {
             ForEach(board.roles, id: \.key) { role in
                 VStack(alignment: .leading, spacing: 3) {
                     Text(role.name).font(.headline)
+                    if let policy = board.fallbackSummary(role) {
+                        Text(policy)
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     let assigned = board.tasks.filter { $0.role == role.key }.map { "\($0.key) · \($0.state.teamLabel)" }
                     Text(assigned.isEmpty ? "No tasks yet" : assigned.joined(separator: "\n"))
                         .font(.subheadline).foregroundStyle(.secondary)

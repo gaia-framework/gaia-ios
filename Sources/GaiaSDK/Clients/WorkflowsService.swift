@@ -575,6 +575,12 @@ public final class WorkflowsService: Sendable {
         try await api.models.list()
     }
 
+    public func availableTeams(projectId: String?) async throws -> [AgentTeamPreset] {
+        let catalog = try await api.agentTeams.catalog()
+        guard catalog.enabled, (catalog.coordinationVersion ?? 0) >= 1 else { return [] }
+        return catalog.availablePresets(projectId: projectId)
+    }
+
     public func availableAssistants() async throws -> [Assistant] {
         try await api.assistants.getAssistants()
     }

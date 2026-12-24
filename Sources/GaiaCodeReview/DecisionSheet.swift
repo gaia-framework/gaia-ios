@@ -41,6 +41,10 @@ struct DecisionSheet: View {
     @State private var failure: String?
     @State private var requestID = UUID()
 
+    private var actionTitle: String {
+        action == .rerun && item.review?.checkStatus == .noResults ? "Run checks" : action.title
+    }
+
     private var needsText: Bool { action == .commit || action == .comment }
     private var canSubmit: Bool {
         !busy && failure == nil && (!needsText || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -54,13 +58,16 @@ struct DecisionSheet: View {
                     LabeledContent("Repository", value: item.repository)
                     LabeledContent("Host", value: item.host)
                     LabeledContent("Branch", value: item.branch)
-                    LabeledContent(action == .snapshot ? "Starting commit" : "Revision",
-                                   value: action.revision(for: item) ?? "").textSelection(.enabled)
+                    LabeledContent(
+                        action == .snapshot ? "Starting commit" : "Revision",
+                        value: action.revision(for: item) ?? ""
+                    ).textSelection(.enabled)
                     if action == .snapshot {
                         Text("Inspect the retained checkout. No interrupted commands or prompts will run again.")
                     }
                     if action == .recover {
-                        Text("Verify these saved changes against the checkout. Run checks separately before committing.")
+                        Text(
+                            "Verify these saved changes against the checkout. Run checks separately before committing.")
                     }
                     if let destination = item.destination, action == .push {
                         LabeledContent("Destination", value: destination)
@@ -97,18 +104,24 @@ struct DecisionSheet: View {
                                 .foregroundStyle(.secondary)
                         }
                         if review.diff.isEmpty {
-                            Text(action == .recover ? "No saved patch text." : "No patch text is available. Verify the commit and destination before approving.")
+                            Text(
+                                action == .recover
+                                    ? "No saved patch text."
+                                    : "No patch text is available. Verify the commit and destination before approving.")
                         } else {
                             ScrollView([.horizontal, .vertical]) {
-                                Text(verbatim: review.diff).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                                Text(verbatim: review.diff).font(.system(.caption, design: .monospaced)).textSelection(
+                                    .enabled)
                             }.frame(minHeight: 110, idealHeight: 200, maxHeight: 320, alignment: .topLeading)
                         }
                     }
                 }
-                if let failure { Text(failure).foregroundStyle(.secondary) }
-                else if busy { ProgressView("Waiting for confirmation…") }
-                else {
-                    Button(action == .commit ? "Approve commit only" : action == .push ? "Approve push" : action.title) {
+                if let failure {
+                    Text(failure).foregroundStyle(.secondary)
+                } else if busy {
+                    ProgressView("Waiting for confirmation…")
+                } else {
+                    Button(action == .commit ? "Approve commit only" : action == .push ? "Approve push" : actionTitle) {
                         Task { await submit() }
                     }
                     .buttonStyle(.borderedProminent)
@@ -117,7 +130,7 @@ struct DecisionSheet: View {
             }
             .disabled(busy)
             .formStyle(.grouped)
-            .navigationTitle(action.title)
+            .navigationTitle(actionTitle)
             .onAppear {
                 if let anchor {
                     file = anchor.path
@@ -131,7 +144,7 @@ struct DecisionSheet: View {
             }
             .interactiveDismissDisabled(busy)
             #if os(macOS)
-            .frame(minWidth: 520, minHeight: 500)
+                .frame(minWidth: 520, minHeight: 500)
             #endif
         }
     }
@@ -147,14 +160,18 @@ struct DecisionSheet: View {
                     return
                 }
             }
-            let result = try await api.act(action, on: item, capabilities: catalog,
+            let result = try await api.act(
+                action, on: item, capabilities: catalog,
                 body: needsText ? text : nil, path: file.isEmpty ? nil : file,
                 line: Int(line), requestId: requestID)
             if isCurrent() { done(result) }
         } catch NetworkError.httpError(409, _), NetworkError.apiError(409, _, _) {
             failure = "The session changed. Refresh before deciding again."
         } catch {
-            failure = codeDenied(error) ? "Access is no longer available." : "No confirmation received. Refresh and verify the result before trying again."
+            failure =
+                codeDenied(error)
+                ? "Access is no longer available."
+                : "No confirmation received. Refresh and verify the result before trying again."
         }
     }
 }

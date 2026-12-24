@@ -84,6 +84,62 @@ final class CodeSessionsTests: XCTestCase {
         _ = try await api.create(targetId: target.id, prompt: "Fix test", expectedBase: checkout.base, requestId: key)
     }
 
+    func testDebugConsentRequiresPairedTargetAndNeverAppliesToQueue() async throws {
+        let catalog = try JSONDecoder().decode(CodeCapabilities.self, from: Data("""
+            {"enabled":true,"version":1,"canCreate":true,"canReview":true,
+            "targets":[{"id":"calendar","name":"Calendar","host":"Docker","branch":"develop","agentDebug":true}]}
+            """.utf8))
+        let api = CodeSessionsClient(api: client("debug"), isPaired: true)
+        let key = UUID(uuidString: "12345678-1234-1234-1234-123456789012")!
+        for rejected in [client().codeSessions, api] {
+            do {
+                _ = try await rejected.create(
+                    targetId: rejected.isPaired ? "missing" : "calendar", prompt: "Fix test",
+                    capabilities: catalog, allowDebug: true, requestId: key)
+                XCTFail("Sent a debug grant without an eligible target and paired session")
+            } catch NetworkError.invalidResponse {}
+        }
+        let running = try await api.create(
+            targetId: "calendar", prompt: "Fix test", capabilities: catalog, allowDebug: true, requestId: key)
+        XCTAssertFalse(catalog.allowsAgentDebug(targetId: "calendar", task: running))
+        let stopped = try await api.stop(running, requestId: key)
+        let queued = try await api.turn(
+            stopped, prompt: "Rerun tests", capabilities: catalog, allowDebug: true, requestId: key)
+        XCTAssertFalse(catalog.allowsAgentDebug(targetId: "calendar", task: queued))
+        do {
+            _ = try await api.turn(
+                stopped, prompt: "Rerun tests", capabilities: nil, allowDebug: true, requestId: key)
+            XCTFail("Sent debug consent after losing the grant")
+        } catch NetworkError.invalidResponse {}
+    }
+
+    func testDebugEvidenceRejectsExternalAndOversizedImages() throws {
+        for jpeg in ["https://example.invalid/test.jpg", "/9j/" + String(repeating: "A", count: 500_000)] {
+            let data = try JSONSerialization.data(withJSONObject: ["label": "Before", "revision": "abc", "jpeg": jpeg])
+            let capture = try JSONDecoder().decode(CodeDebugEvidence.self, from: data)
+            XCTAssertNil(capture.capture)
+        }
+    }
+
+    func testDebugOnlyLeaseRejectsShellOperations() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CodeProtocol.self]
+        let workspace = try CodeWorkspaceClient(
+            endpoint: URL(string: "https://debug.invalid/api/v1")!, codeToken: "synthetic",
+            expiresAt: nil, session: URLSession(configuration: config))
+        let shell = try JSONDecoder().decode(CodeShell.self, from: Data("""
+            {"id":"debug","revision":"abc","output":"","sequence":1,"debugOnly":true}
+            """.utf8))
+        do {
+            _ = try await workspace.sendLine("pwd", to: shell, sessionID: "calendar")
+            XCTFail("Unexpected shell input")
+        } catch NetworkError.invalidResponse {}
+        do {
+            _ = try await workspace.interrupt(shell, sessionID: "calendar")
+            XCTFail("Unexpected shell interrupt")
+        } catch NetworkError.invalidResponse {}
+    }
+
     private func client(_ route: String = "pilot") -> GaiaClient {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [CodeProtocol.self]
@@ -215,6 +271,11 @@ private final class CodeProtocol: URLProtocol {
                 if length > 0 { data = Data(bytes.prefix(length)) }
             }
             let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            if url.host == "debug.invalid", !url.path.hasSuffix("/stop") {
+                XCTAssertEqual(body?["allowDebug"] as? Bool, true)
+            } else {
+                XCTAssertNil(body?["allowDebug"])
+            }
             let recovery = body?["action"] as? String == "recover"
             XCTAssertEqual(body?["requestId"] as? String, recovery ? "12345678-1234-1234-1234-123456789013" : "12345678-1234-1234-1234-123456789012")
             switch url.path {

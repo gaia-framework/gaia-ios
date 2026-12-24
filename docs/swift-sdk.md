@@ -122,6 +122,59 @@ Assistant can also create a schedule using `CodeRoutine.Bounds` with
 leaves active work running. Paired clients can inspect schedules and
 start a single run. After an uncertain response, reload before retrying.
 
+`CodeRoutine.requiresPassing` identifies a prerequisite checks routine.
+When present, `prerequisiteMet` must be true for `canStart`. Reload
+`routines()` after checks finish. Never infer permission from history.
+
+For a paired interactive managed review, check `allowsManagedReview(_:)`
+and the advertised capability before enabling an operation.
+
+- `revisions(in:)` returns the task’s distinct saved revisions. Call
+  `range(in:from:to:capabilities:)` for a read-only comparison. Both
+  returned endpoints must match. Regular named diff scopes are unchanged.
+- `extensions(for:)` filters recipes by repository. Review the image and
+  command, then submit the original item to `runExtension`. Accept only
+  inert reports through `CodeBrowserReport.parse(_:)`. Never load a URL
+  from output or treat the title as markup.
+- `mergePreview(path:in:capabilities:)` returns base, current, incoming and
+  auto-merged text. Preserve the preview and task while editing. Check
+  `canSave(_:)` and require confirmation before `saveMerge`. It sends the
+  file revision and configured source tip with the task version. Refresh
+  after a conflict or unknown receipt. Never downgrade to an ordinary
+  save or automatically replay a write.
+
+- If `allowsRebase(_:)` is true, call `previewRebase(in:capabilities:)`
+  and review the original base, task head and configured target tip.
+  Send one choice per outstanding conflict to `resolveRebase`. The
+  returned `CodeRebasePlan` includes choices from earlier rounds. After
+  confirmation, pass exactly that ready plan to `applyRebase`. Refresh
+  after a conflict or uncertain response before deciding again.
+- Require a paired client and `allowsAgentDebug(targetId:task:)` before
+  requesting one-turn debugger access. Only pass `allowDebug: true` to
+  `create` or `turn` after explicit consent to share isolated variables,
+  output and screenshots. Omit the flag for queued requests. Display
+  `debugEvidence` with the revision recorded for each capture.
+- Use `CodeShell.debugAdapters` to discover the host’s DAP runtimes, file
+  extensions, launch modes and optional features. A legacy lease offering
+  `dap: true` without an adapter list supports Node.js and Python. An
+  explicit empty catalog offers no launches. Check `action.allowed(in:)`
+  before sending `debug(_:in:sessionID:)` through a paired workspace.
+  A local lease requires `debugOnly: true`. It never accepts shell input
+  or interrupts.
+- Launch with the advertised runtime, a repository-relative path, up to
+  64 distinct breakpoint lines and an optional mode of `run` or `test`.
+  No adapter, compiler or guest browser ships with the Swift package.
+- For per-file breakpoints supply one condition string per line, using
+  empty strings for unconditional stops. Only single-variable comparisons
+  are accepted. Watches toggle simple dotted property paths.
+- Read frames, thread IDs, variable references, exceptions and watches
+  from the latest shell snapshot. Discard expired IDs. A browser click
+  uses 1280 × 720 guest coordinates while the program is running.
+  Validate and bound the decoded JPEG before display.
+- Consume each lease sequence once. Reconnect after a lost receipt and
+  inspect the latest state before deciding whether to repeat an action.
+  Terminal text never establishes debugger state.
+
 Use `catalog.supportsHostedChecks(task)` before `hostedChecks(for:)`.
 The SDK rejects results for a different SHA. The GitHub section in
 the review shows checks for the last pushed commit, independently of
@@ -173,8 +226,9 @@ try await workspace.logout()
 In the standalone app, editing requires a current review, a session version
 and the original file digest. Check `catalog.allowsCommand(task)` before
 showing the single-command panel. A target marked `local: true` can still
-offer file edits and approved checks through `rerun`. Arbitrary commands,
-terminal sessions and checkpoint restores are unavailable on these targets.
+offer file edits and approved checks through `rerun`. Arbitrary commands
+on the originating device and checkpoint restores remain unavailable.
+An explicit interactive shell grant can expose a temporary sandbox copy.
 
 For targets where `catalog.allowsShell(task)` is true,
 `openShell(in:capabilities:)` opens or reattaches to an isolated snapshot

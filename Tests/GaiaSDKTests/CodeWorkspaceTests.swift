@@ -45,6 +45,19 @@ final class CodeWorkspaceTests: XCTestCase {
         XCTAssertFalse(CodeShell.accepts("\u{03}"))
     }
 
+    func testLocalSnapshotShellRequiresExplicitTargetOptInAndNeverEnablesCommand() throws {
+        let catalog: CodeCapabilities = try decode("""
+            {"enabled":true,"version":1,"canCreate":true,"canReview":true,"interactive":true,
+             "targets":[{"id":"local","name":"Example","host":"Local Agent","branch":"develop",
+                         "local":true,"shell":true,"interactive":true}]}
+            """)
+        let current: CodeSession = try decode(
+            review.replacingOccurrences(of: #""id":"a""#, with: #""id":"a","targetId":"local""#))
+        XCTAssertTrue(catalog.allowsShell(current))
+        XCTAssertFalse(catalog.allowsCommand(current))
+        XCTAssertFalse(catalog.allowsManagedReview(current))
+    }
+
     func testLocalCheckoutAllowsChecksAndFilesButNeverArbitraryCommandsOrRestore() async throws {
         let catalog: CodeCapabilities = try decode("""
         {"enabled":true,"version":1,"canCreate":true,"canReview":true,"interactive":true,

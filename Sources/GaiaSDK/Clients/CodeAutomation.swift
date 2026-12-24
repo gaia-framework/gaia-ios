@@ -28,12 +28,18 @@ public struct CodeRoutine: Decodable, Identifiable, Sendable {
     public let revision: String
     public let schedule: Schedule?
     public let recentRuns: [Run]?
+    public let requiresPassing: String?
+    public let prerequisiteMet: Bool?
+
+    public var prerequisiteReady: Bool {
+        guard let prerequisite = requiresPassing else { return prerequisiteMet != false }
+        return !prerequisite.isEmpty && prerequisite != id && prerequisiteMet == true
+    }
 
     public var usesModel: Bool { kind != "checks" }
     public var canStart: Bool {
-        !id.isEmpty && !revision.isEmpty && !targetId.isEmpty &&
-            ["checks","review","maintenance"].contains(kind) &&
-            (!usesModel || (!model.isEmpty && !prompt.isEmpty))
+        prerequisiteReady && !id.isEmpty && !revision.isEmpty && !targetId.isEmpty
+            && ["checks", "review", "maintenance"].contains(kind) && (!usesModel || (!model.isEmpty && !prompt.isEmpty))
     }
 
     public struct Bounds: Sendable {
@@ -66,11 +72,13 @@ private struct RoutineList: Decodable {
 
     func validated() throws -> [CodeRoutine] {
         guard Set(routines.map(\.id)).count == routines.count,
-              routines.allSatisfy({ !$0.id.isEmpty && !$0.revision.isEmpty }) else { throw NetworkError.invalidResponse }
+            routines.allSatisfy({ !$0.id.isEmpty && !$0.revision.isEmpty })
+        else { throw NetworkError.invalidResponse }
         for item in routines {
             guard let runs = item.recentRuns else { continue }
             guard runs.count <= 5, Set(runs.map(\.id)).count == runs.count,
-                  runs.allSatisfy({ CodeHandoff($0.id)?.id == $0.id }) else { throw NetworkError.invalidResponse }
+                runs.allSatisfy({ CodeHandoff($0.id)?.id == $0.id })
+            else { throw NetworkError.invalidResponse }
         }
         return routines
     }
@@ -85,8 +93,8 @@ private struct RoutineRequest: Encodable {
     var cancel: String? = nil
 }
 
-public extension CodeSessionsClient {
-    func routines() async throws -> [CodeRoutine] {
+extension CodeSessionsClient {
+    public func routines() async throws -> [CodeRoutine] {
         try verify()
         let response: RoutineList = try await api.requestJSON("/code/routines")
         try verify()
@@ -95,36 +103,44 @@ public extension CodeSessionsClient {
 
     /// Resolve through the signed-in account, even for a run listed by the server.
     /// The approved routine may have changed since this historical run.
-    func openRun(id: String, of routine: CodeRoutine) async throws -> CodeSession {
+    public func openRun(id: String, of routine: CodeRoutine) async throws -> CodeSession {
         guard routine.recentRuns?.contains(where: { $0.id == id }) == true,
-              CodeHandoff(id)?.id == id else { throw NetworkError.invalidResponse }
+            CodeHandoff(id)?.id == id
+        else { throw NetworkError.invalidResponse }
         let snapshot = try await detail(id: id)
         guard snapshot.routine?.id == routine.id else { throw NetworkError.invalidResponse }
         return snapshot
     }
 
-    func start(_ routine: CodeRoutine, requestId: UUID) async throws -> CodeSession {
+    public func start(_ routine: CodeRoutine, requestId: UUID) async throws -> CodeSession {
         try verify()
         guard routine.canStart else { throw NetworkError.invalidResponse }
         let body = RoutineRequest(id: routine.id, revision: routine.revision, requestId: requestId)
         let result: CodeSession = try await api.requestJSON("/code/routines", method: .POST, payload: body)
         guard result.targetId == routine.targetId, result.routine?.id == routine.id,
-              result.routine?.kind == routine.kind, result.routine?.revision == routine.revision else {
+            result.routine?.kind == routine.kind, result.routine?.revision == routine.revision
+        else {
             throw NetworkError.invalidResponse
         }
         return try checked(result)
     }
 
-    func schedule(_ routine: CodeRoutine, bounds: CodeRoutine.Bounds, requestId: UUID) async throws -> [CodeRoutine] {
+    public func schedule(_ routine: CodeRoutine, bounds: CodeRoutine.Bounds, requestId: UUID) async throws
+        -> [CodeRoutine]
+    {
         guard !isPaired, routine.canStart, routine.schedule == nil else { throw NetworkError.invalidResponse }
-        return try await changeSchedule(RoutineRequest(id: routine.id, revision: routine.revision, requestId: requestId,
-                                                      intervalMinutes: bounds.intervalMinutes, limit: bounds.limit))
+        return try await changeSchedule(
+            RoutineRequest(
+                id: routine.id, revision: routine.revision, requestId: requestId,
+                intervalMinutes: bounds.intervalMinutes, limit: bounds.limit))
     }
 
-    func cancelSchedule(_ routine: CodeRoutine, requestId: UUID) async throws -> [CodeRoutine] {
+    public func cancelSchedule(_ routine: CodeRoutine, requestId: UUID) async throws -> [CodeRoutine] {
         guard !isPaired, let id = routine.schedule?.id, !id.isEmpty else { throw NetworkError.invalidResponse }
-        return try await changeSchedule(RoutineRequest(id: routine.id, revision: routine.revision,
-                                                      requestId: requestId, cancel: id))
+        return try await changeSchedule(
+            RoutineRequest(
+                id: routine.id, revision: routine.revision,
+                requestId: requestId, cancel: id))
     }
 
     private func changeSchedule(_ body: RoutineRequest) async throws -> [CodeRoutine] {
@@ -136,7 +152,7 @@ public extension CodeSessionsClient {
 
     /// CI belongs to the last push. Local edits and a newer unpushed commit
     /// must never inherit checks that ran against another commit.
-    func hostedChecks(for session: CodeSession) async throws -> CodeHostedChecks {
+    public func hostedChecks(for session: CodeSession) async throws -> CodeHostedChecks {
         try verify()
         guard session.github == true, let pushed = session.pushed, !pushed.isEmpty else {
             throw NetworkError.invalidResponse

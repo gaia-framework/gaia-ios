@@ -3,7 +3,8 @@ import SwiftUI
 
 @MainActor
 final class PatchViewModel: ObservableObject {
-    @Published var scope = CodeDiffScope.branch {
+    // A nil scope compares two explicit revisions instead of a named server scope.
+    @Published var scope: CodeDiffScope? = .branch {
         didSet {
             guard oldValue != scope else { return }
             generation = UUID()
@@ -11,6 +12,15 @@ final class PatchViewModel: ObservableObject {
             hunks.removeAll()
         }
     }
+    @Published var start = ""
+    @Published var end = ""
+
+    func endpoints(in revisions: [String]) -> (String, String) {
+        let from = revisions.contains(start) ? start : revisions.first ?? ""
+        let to = revisions.contains(end) && end != from ? end : revisions.last(where: { $0 != from }) ?? ""
+        return (from, to)
+    }
+
     @Published var hunks = [Int: CodeHunk]()
     @Published var collapsed = Set<Int>()
     @Published var shownLines = [Int: Int]()
@@ -32,12 +42,19 @@ final class PatchViewModel: ObservableObject {
         filter = ""
         do {
             let review: CodeSession.Review
-            if scoped { review = try await api.diff(id: session.id, scope: scope) }
-            else if let current = session.review { review = current }
-            else { throw NetworkError.invalidResponse }
+            if scope == nil {
+                let (from, to) = endpoints(in: catalog.revisions(in: session))
+                review = try await api.range(in: session, from: from, to: to, capabilities: catalog)
+            } else if scoped, let scope {
+                review = try await api.diff(id: session.id, scope: scope)
+            } else if let current = session.review {
+                review = current
+            } else {
+                throw NetworkError.invalidResponse
+            }
             let (parsed, selections) = await Task.detached(priority: .userInitiated) { [scope] in
                 let patch = CodePatch(review)
-                return (patch, patch.stageableHunks(scope: scope, in: session, capabilities: catalog))
+                return (patch, scope.map { patch.stageableHunks(scope: $0, in: session, capabilities: catalog) } ?? [:])
             }.value
             guard generation == token && !Task.isCancelled else { return }
             if parsed.files.count > 30 {
@@ -48,7 +65,9 @@ final class PatchViewModel: ObservableObject {
             if review.truncated { error = "Only part of this diff is available." }
         } catch {
             guard generation == token && !Task.isCancelled else { return }
-            self.error = scope == .last ? "The last turn has no saved comparison." : "Couldn’t load changes. Refresh this session."
+            self.error =
+                scope == .last
+                ? "The last turn has no saved comparison." : "Couldn’t load changes. Refresh this session."
         }
     }
 }
@@ -91,24 +110,58 @@ struct PatchReview: View {
     @State private var staging: StageIntent?
     private var scoped: Bool { session.state == "review" && catalog.reviewScopes == true }
 
+    private var revisions: [String] {
+        workspace != nil && api.isPaired ? catalog.revisions(in: session) : []
+    }
+
+    private func revisionLabel(_ id: String) -> String {
+        let prefix: String
+        if id == session.review?.base {
+            prefix = "Base"
+        } else if id == session.review?.revision {
+            prefix = "Current"
+        } else if id == session.commitSha {
+            prefix = "Commit"
+        } else {
+            prefix = "Checkpoint"
+        }
+        return "\(prefix) · \(id.prefix(12))"
+    }
+
+    @ViewBuilder private var rangeControls: some View {
+        let (from, to) = model.endpoints(in: revisions)
+        Picker("From", selection: Binding(get: { from }, set: { model.start = $0 })) {
+            ForEach(revisions, id: \.self) { Text(revisionLabel($0)).tag($0) }
+        }
+        Picker("To", selection: Binding(get: { to }, set: { model.end = $0 })) {
+            ForEach(revisions.filter { $0 != from }, id: \.self) { Text(revisionLabel($0)).tag($0) }
+        }
+        Text("Read-only comparison · staging and line comments are unavailable here.")
+            .font(.caption).foregroundStyle(.secondary)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 if scoped {
                     Picker("Compare", selection: $model.scope) {
-                        ForEach(CodeDiffScope.allCases, id: \.self) { Text($0.title).tag($0) }
+                        ForEach(CodeDiffScope.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
+                        if revisions.count > 1 { Text("Revision range").tag(nil as CodeDiffScope?) }
                     }
                     .labelsHidden().pickerStyle(.menu).fixedSize()
                 }
                 Spacer()
                 if let files = model.patch?.files, !files.isEmpty {
                     Text("\(files.count) \(files.count == 1 ? "file" : "files")").foregroundStyle(.secondary)
-                    Button(model.collapsed.isEmpty ? "Fold all" : "Expand all",
-                           systemImage: model.collapsed.isEmpty ? "chevron.up.chevron.down" : "chevron.down") {
+                    Button(
+                        model.collapsed.isEmpty ? "Fold all" : "Expand all",
+                        systemImage: model.collapsed.isEmpty ? "chevron.up.chevron.down" : "chevron.down"
+                    ) {
                         model.collapsed = model.collapsed.isEmpty ? Set(files.map(\.id)) : []
                     }.labelStyle(.iconOnly)
                 }
             }
+            if model.scope == nil { rangeControls }
             if let error = model.error {
                 Label(error, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary)
             }
@@ -120,7 +173,7 @@ struct PatchReview: View {
                         TextField("Filter changed paths", text: $model.filter)
                             .autocorrectionDisabled()
                             #if os(iOS)
-                            .textInputAutocapitalization(.never)
+                                .textInputAutocapitalization(.never)
                             #endif
                         if !model.filter.isEmpty {
                             Button("Clear filter", systemImage: "xmark.circle.fill") { model.filter = "" }
@@ -138,18 +191,25 @@ struct PatchReview: View {
                 if matches.count > model.visibleCount {
                     Button("Show more files (\(model.visibleCount) of \(matches.count))") { model.visibleCount += 30 }
                 }
-            } else if model.error == nil { ProgressView("Loading changes…") }
+            } else if model.error == nil {
+                ProgressView("Loading changes…")
+            }
         }
         .buttonStyle(.borderless)
         .disabled(model.pending)
-        .task(id: model.scope) { await model.load(api: api, session: session, scoped: scoped, catalog: catalog) }
-        .confirmationDialog(staging?.title ?? "Review staging",
-                            isPresented: Binding(get: { staging != nil }, set: { if !$0 { staging = nil } }),
-                            titleVisibility: .visible, presenting: staging) { intent in
+        .task(id: [model.scope?.rawValue ?? "range", model.start, model.end]) {
+            await model.load(api: api, session: session, scoped: scoped, catalog: catalog)
+        }
+        .confirmationDialog(
+            staging?.title ?? "Review staging",
+            isPresented: Binding(get: { staging != nil }, set: { if !$0 { staging = nil } }),
+            titleVisibility: .visible, presenting: staging
+        ) { intent in
             Button(intent.verb) { Task { await stage(intent) } }
         } message: { intent in
-            Text(verbatim: [intent.path, intent.hunk?.range, "A commit still includes the complete reviewed diff."]
-                .compactMap { $0 }.joined(separator: "\n"))
+            Text(
+                verbatim: [intent.path, intent.hunk?.range, "A commit still includes the complete reviewed diff."]
+                    .compactMap { $0 }.joined(separator: "\n"))
         }
     }
 
@@ -169,11 +229,13 @@ struct PatchReview: View {
                     }
                 }.font(.caption.monospacedDigit()).contentShape(Rectangle())
             }.buttonStyle(.plain)
-            if workspace != nil && catalog.allowsEditing(session) && file.verifiedPath &&
-                (model.scope == .staged || model.scope == .unstaged) &&
-                catalog.actions?.contains(model.scope == .staged ? "unstage" : "stage") == true {
+            if let scope = model.scope,
+                workspace != nil && catalog.allowsEditing(session) && file.verifiedPath
+                    && (model.scope == .staged || model.scope == .unstaged)
+                    && catalog.actions?.contains(model.scope == .staged ? "unstage" : "stage") == true
+            {
                 Button(model.scope == .staged ? "Unstage" : "Stage") {
-                    staging = StageIntent(scope: model.scope, path: file.path, hunk: nil)
+                    staging = StageIntent(scope: scope, path: file.path, hunk: nil)
                 }
             }
         }
@@ -183,23 +245,23 @@ struct PatchReview: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
             #if os(macOS)
-            // An AppKit list row cannot reliably measure a nested lazy stack.
-            // Lay out a bounded slice eagerly so the row includes every shown line.
-            let count = model.shownLines[file.id] ?? 80
-            VStack(spacing: 0) {
-                patchLines(file, count: count)
-            }
-            .font(.system(.caption, design: .monospaced))
-            .clipShape(RoundedRectangle(cornerRadius: 7))
-            if file.lines.count > count {
-                Button("Show more lines (\(count) of \(file.lines.count))") {
-                    model.shownLines[file.id] = count + 80
+                // An AppKit list row cannot reliably measure a nested lazy stack.
+                // Lay out a bounded slice eagerly so the row includes every shown line.
+                let count = model.shownLines[file.id] ?? 80
+                VStack(spacing: 0) {
+                    patchLines(file, count: count)
                 }
-            }
-            #else
-            LazyVStack(spacing: 0) { patchLines(file, count: file.lines.count) }
                 .font(.system(.caption, design: .monospaced))
                 .clipShape(RoundedRectangle(cornerRadius: 7))
+                if file.lines.count > count {
+                    Button("Show more lines (\(count) of \(file.lines.count))") {
+                        model.shownLines[file.id] = count + 80
+                    }
+                }
+            #else
+                LazyVStack(spacing: 0) { patchLines(file, count: file.lines.count) }
+                    .font(.system(.caption, design: .monospaced))
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
             #endif
         }
     }
@@ -217,14 +279,14 @@ struct PatchReview: View {
                 if workspace != nil, let hunk = model.hunks[line.id], hunk.lastLineIndex < count {
                     let label = hunk.scope == .staged ? "Unstage hunk" : "Stage hunk"
                     Button {
-                        staging = StageIntent(scope: model.scope, path: file.path, hunk: hunk)
+                        staging = StageIntent(scope: hunk.scope, path: file.path, hunk: hunk)
                     } label: {
                         Text(label)
                             .font(.caption.weight(.semibold))
                             .lineLimit(2)
                             .layoutPriority(1)
                             #if os(iOS)
-                            .frame(minWidth: 44, minHeight: 44)
+                                .frame(minWidth: 44, minHeight: 44)
                             #endif
                             .contentShape(Rectangle())
                     }
@@ -232,7 +294,8 @@ struct PatchReview: View {
                     .accessibilityLabel("\(label) \(hunk.range) in \(file.path)")
                 }
                 if let target = line.after, file.verifiedPath,
-                   catalog.allows(.comment, for: session), model.scope == .branch {
+                    catalog.allows(.comment, for: session), model.scope == .branch
+                {
                     Button("Comment on line \(target)", systemImage: "plus.bubble") {
                         comment(CommentAnchor(path: file.path, line: target))
                     }.labelStyle(.iconOnly)
@@ -249,7 +312,11 @@ struct PatchReview: View {
     }
 
     private func mark(_ kind: CodePatch.Line.Kind) -> String {
-        switch kind { case .addition: "+"; case .deletion: "−"; default: " " }
+        switch kind {
+        case .addition: "+"
+        case .deletion: "−"
+        default: " "
+        }
     }
 
     private func color(_ kind: CodePatch.Line.Kind) -> Color {
@@ -267,7 +334,8 @@ struct PatchReview: View {
         model.pending = true
         defer { model.pending = false }
         do {
-            let result = try await workspace.setStaged(intent.scope == .unstaged, path: intent.path,
+            let result = try await workspace.setStaged(
+                intent.scope == .unstaged, path: intent.path,
                 in: session, capabilities: catalog, requestId: intent.requestId, hunk: intent.hunk)
             updated(result)
         } catch {

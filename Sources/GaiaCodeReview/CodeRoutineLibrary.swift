@@ -18,9 +18,15 @@ public struct CodeRoutinesButton: View {
         if catalog.supportsRoutines {
             Button("Routines", systemImage: "clock.arrow.2.circlepath") { showing = true }
                 .accessibilityIdentifier("code.routines")
-                .sheet(isPresented: $showing, onDismiss: {
-                    if let started { self.started = nil; onRun(started) }
-                }) {
+                .sheet(
+                    isPresented: $showing,
+                    onDismiss: {
+                        if let started {
+                            self.started = nil
+                            onRun(started)
+                        }
+                    }
+                ) {
                     RoutineLibrary(api: api, catalog: catalog) {
                         started = $0
                         showing = false
@@ -75,11 +81,16 @@ private enum RoutineDecision: String, Identifiable {
         }
     }
 
-    func perform(_ decision: RoutineDecision, routine: CodeRoutine, bounds: CodeRoutine.Bounds?,
-                 api: CodeSessionsClient, onRun: (CodeSession) -> Void) async {
-        guard !busy, failure == nil, items?.contains(where: {
-            $0.id == routine.id && $0.revision == routine.revision && $0.schedule?.id == routine.schedule?.id
-        }) == true else { return }
+    func perform(
+        _ decision: RoutineDecision, routine: CodeRoutine, bounds: CodeRoutine.Bounds?,
+        api: CodeSessionsClient, onRun: (CodeSession) -> Void
+    ) async {
+        guard !busy, failure == nil,
+            items?.contains(where: {
+                $0.id == routine.id && $0.revision == routine.revision && $0.schedule?.id == routine.schedule?.id
+                    && $0.prerequisiteReady == routine.prerequisiteReady
+            }) == true
+        else { return }
         generation = UUID()
         busy = true
         status = nil
@@ -128,7 +139,8 @@ private struct RoutineLibrary: View {
                     Button("Reload routines") { Task { await model.load(api) } }
                 } else if let entries = model.items {
                     if entries.isEmpty {
-                        ContentUnavailableView("No approved routines", systemImage: "clock",
+                        ContentUnavailableView(
+                            "No approved routines", systemImage: "clock",
                             description: Text("Routines approved for your repositories will appear here."))
                     }
                     ForEach(entries) { routine in
@@ -137,6 +149,13 @@ private struct RoutineLibrary: View {
                                 Text(routine.name).font(.headline)
                                 Text("\(routine.kind.capitalized) · \(target(for: routine)?.name ?? routine.targetId)")
                                     .font(.subheadline).foregroundStyle(.secondary)
+                                if routine.requiresPassing != nil {
+                                    Label(
+                                        routine.prerequisiteReady ? "Prerequisite passed" : "Waiting for checks",
+                                        systemImage: routine.prerequisiteReady ? "checkmark.circle" : "clock"
+                                    )
+                                    .font(.caption)
+                                }
                                 if let schedule = routine.schedule {
                                     Label("\(schedule.remaining) remaining", systemImage: "calendar.badge.clock")
                                         .font(.caption).foregroundStyle(.tint)
@@ -144,7 +163,9 @@ private struct RoutineLibrary: View {
                             }.padding(.vertical, 4)
                         }
                     }
-                } else { ProgressView("Loading routines…") }
+                } else {
+                    ProgressView("Loading routines…")
+                }
             }
             .refreshable { await model.load(api) }
             .navigationDestination(for: String.self) { id in
@@ -152,7 +173,8 @@ private struct RoutineLibrary: View {
                     RoutineDetail(api: api, routine: routine, target: target(for: routine), model: model, onRun: onRun)
                         .id(routine.revision + ":" + (routine.schedule?.id ?? ""))
                 } else {
-                    ContentUnavailableView("Routine unavailable", systemImage: "lock",
+                    ContentUnavailableView(
+                        "Routine unavailable", systemImage: "lock",
                         description: Text("Go back to refresh the list."))
                 }
             }
@@ -171,7 +193,7 @@ private struct RoutineLibrary: View {
         .interactiveDismissDisabled(model.busy)
         .task(id: phase) { if phase == .active { await model.load(api) } }
         #if os(macOS)
-        .frame(minWidth: 520, minHeight: 520)
+            .frame(minWidth: 520, minHeight: 520)
         #endif
     }
 
@@ -207,6 +229,15 @@ private struct RoutineDetail: View {
                 }
                 LabeledContent("Model", value: routine.usesModel ? routine.model : "No model · checks only")
             }
+            if let prerequisite = routine.requiresPassing {
+                Section("Required checks") {
+                    Text(model.items?.first { $0.id == prerequisite }?.name ?? prerequisite).font(.headline)
+                    Label(
+                        routine.prerequisiteReady ? "Latest run passed" : "The latest run must pass before starting.",
+                        systemImage: routine.prerequisiteReady ? "checkmark.circle" : "clock")
+                    Button("Refresh checks") { Task { await model.load(api) } }.disabled(model.busy)
+                }
+            }
             Section("Approved instructions") {
                 Text(verbatim: routine.prompt).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 Text("No automatic commit, push or publication.").font(.footnote).foregroundStyle(.secondary)
@@ -228,8 +259,9 @@ private struct RoutineDetail: View {
                         }
                     }
                 }
-                if model.busy { ProgressView("Loading…") }
-                else if target == nil || !routine.canStart {
+                if model.busy {
+                    ProgressView("Loading…")
+                } else if target == nil || !routine.canStart {
                     Text("This routine can’t start with the current configuration.")
                 } else {
                     Section {
@@ -255,7 +287,9 @@ private struct RoutineDetail: View {
             if let runs = routine.recentRuns, !runs.isEmpty {
                 Section("Recent runs") {
                     ForEach(runs) { run in
-                        Button { Task { await model.open(run.id, routine: routine, api: api, onRun: onRun) } } label: {
+                        Button {
+                            Task { await model.open(run.id, routine: routine, api: api, onRun: onRun) }
+                        } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(run.state.capitalized).font(.headline)
@@ -286,7 +320,8 @@ private struct RoutineDetail: View {
                         Text(verbatim: confirmation(action)).fixedSize(horizontal: false, vertical: true)
                     }
                     Section("Approved instructions") {
-                        Text(verbatim: routine.prompt).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        Text(verbatim: routine.prompt).textSelection(.enabled).fixedSize(
+                            horizontal: false, vertical: true)
                         Text("No automatic commit, push or publication.").font(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -300,14 +335,16 @@ private struct RoutineDetail: View {
                         Button(action.rawValue, role: action == .cancel ? .destructive : nil) {
                             let selected = bounds
                             decision = nil
-                            Task { await model.perform(action, routine: routine, bounds: selected, api: api, onRun: onRun) }
+                            Task {
+                                await model.perform(action, routine: routine, bounds: selected, api: api, onRun: onRun)
+                            }
                         }.disabled(model.busy || model.failure != nil)
                     }
                 }
             }
             .privacySensitive()
             #if os(macOS)
-            .frame(minWidth: 470, minHeight: 390)
+                .frame(minWidth: 470, minHeight: 390)
             #endif
         }
     }
@@ -316,7 +353,9 @@ private struct RoutineDetail: View {
         switch result {
         case "passed": Label("Saved checks passed", systemImage: "checkmark.circle").foregroundStyle(.green)
         case "failed": Label("Saved checks failed", systemImage: "xmark.circle").foregroundStyle(.red)
-        default: Label("Saved checks unknown", systemImage: "questionmark.circle").foregroundStyle(.secondary)
+        default:
+            Label("No confirmed result · Open run for details", systemImage: "questionmark.circle").foregroundStyle(
+                .secondary)
         }
     }
 
@@ -327,20 +366,22 @@ private struct RoutineDetail: View {
         }
         .multilineTextAlignment(.trailing)
         #if os(iOS)
-        .keyboardType(.numberPad)
+            .keyboardType(.numberPad)
         #endif
         Text("Use 60–10,080 minutes and 1–30 runs.").font(.footnote)
             .foregroundStyle(bounds == nil ? Color.orange : Color.secondary)
     }
 
     private func confirmation(_ action: RoutineDecision) -> String {
-        let destination = target.map { "\($0.name) (\(routine.targetId)) · \($0.branch) · \($0.host)" } ?? routine.targetId
+        let destination =
+            target.map { "\($0.name) (\(routine.targetId)) · \($0.branch) · \($0.host)" } ?? routine.targetId
         let execution = routine.usesModel ? routine.model : "Checks only · no model"
         let summary = "\(routine.name)\n\(destination)\n\(execution)"
         switch action {
         case .run: return summary + "\nOne run. Existing schedules stay unchanged."
         case .create: return summary + "\nEvery \(interval) minutes, up to \(count) runs."
-        case .cancel: return summary + "\nCancel the remaining \(routine.schedule?.remaining ?? 0) runs. Active work continues."
+        case .cancel:
+            return summary + "\nCancel the remaining \(routine.schedule?.remaining ?? 0) runs. Active work continues."
         }
     }
 }

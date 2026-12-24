@@ -64,13 +64,16 @@ public struct CodeReviewView: View {
 
     private var verificationKey: String? {
         guard let item, catalog.verifiesWorktree(item), phase == .active, failure == nil,
-              !editing && !stopping && decision == nil else { return nil }
+            !editing && !stopping && decision == nil
+        else { return nil }
         return "\(item.version):\(reload.uuidString)"
     }
 
-    public init(api: CodeSessionsClient, id: String, catalog: CodeCapabilities, workspace: CodeWorkspaceClient? = nil,
-                refreshID: UUID? = nil, isCurrent: @escaping () -> Bool = { true },
-                sessionChanged: @escaping (CodeSession?) -> Void = { _ in }) {
+    public init(
+        api: CodeSessionsClient, id: String, catalog: CodeCapabilities, workspace: CodeWorkspaceClient? = nil,
+        refreshID: UUID? = nil, isCurrent: @escaping () -> Bool = { true },
+        sessionChanged: @escaping (CodeSession?) -> Void = { _ in }
+    ) {
         self.api = api
         self.workspace = workspace
         self.refreshID = refreshID
@@ -84,9 +87,9 @@ public struct CodeReviewView: View {
     // asynchronous patch arrives. A grouped form measures the live content.
     private func reviewContainer<Content: View>(@ViewBuilder rows: () -> Content) -> some View {
         #if os(macOS)
-        Form(content: rows).formStyle(.grouped)
+            Form(content: rows).formStyle(.grouped)
         #else
-        List(content: rows)
+            List(content: rows)
         #endif
     }
 
@@ -101,8 +104,7 @@ public struct CodeReviewView: View {
                     HStack(alignment: .top) {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(item.title).font(.headline)
-                            if verification == .current { CodeState(item: item) }
-                            else { verificationMessage }
+                            if verification == .current { CodeState(item: item) } else { verificationMessage }
                         }
                         Spacer()
                         if CodeHandoff(item.id)?.id == item.id {
@@ -119,8 +121,11 @@ public struct CodeReviewView: View {
                         LabeledContent("Branch", value: item.branch)
                         LabeledContent("Host", value: item.host)
                         if let routine = item.routine { LabeledContent("Routine", value: routine.name) }
-                        LabeledContent("Model", value: item.routine?.kind == "checks" ? "No model · checks only" : item.model)
-                        if let commit = item.commitSha { LabeledContent("Commit", value: commit).textSelection(.enabled) }
+                        LabeledContent(
+                            "Model", value: item.routine?.kind == "checks" ? "No model · checks only" : item.model)
+                        if let commit = item.commitSha {
+                            LabeledContent("Commit", value: commit).textSelection(.enabled)
+                        }
                         if let destination = item.destination { LabeledContent("Destination", value: destination) }
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
@@ -131,8 +136,17 @@ public struct CodeReviewView: View {
                     }
                     if let message = item.message { Text(message).textSelection(.enabled) }
                     if item.state == "blocked", workspace == nil, item.interruptedBase != nil || item.review != nil {
-                        Label("To verify the retained checkout, open this session in paired GAIA Code.",
-                              systemImage: "lock").foregroundStyle(.secondary).font(.callout)
+                        Label(
+                            "To verify the retained checkout, open this session in paired GAIA Code.",
+                            systemImage: "lock"
+                        ).foregroundStyle(.secondary).font(.callout)
+                    }
+                }
+                if api.isPaired, catalog.canReview, let captures = item.debugEvidence, !captures.isEmpty {
+                    Section("Debugger captures") {
+                        ForEach(rows(Array(captures.prefix(8)), group: "debug-evidence")) { row in
+                            DebugEvidenceView(evidence: row.value)
+                        }
                     }
                 }
                 if catalog.supportsHostedChecks(item), let sha = item.pushed {
@@ -153,7 +167,8 @@ public struct CodeReviewView: View {
                 if catalog.canReview, let checkpoints = item.checkpoints, !checkpoints.isEmpty {
                     DisclosureGroup("Checkpoints (\(checkpoints.count))") {
                         ForEach(rows(checkpoints, group: "checkpoint")) { row in
-                            Text(verbatim: row.value).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                            Text(verbatim: row.value).font(.system(.caption, design: .monospaced)).textSelection(
+                                .enabled)
                         }
                     }
                 }
@@ -170,29 +185,41 @@ public struct CodeReviewView: View {
                         }
                     }
                 }
-                if failure == nil, let actions = availableActions, !actions.isEmpty {
+                if failure == nil, let actions = availableActions?.filter({ $0 != .rerun }), !actions.isEmpty {
                     Section(item.state == "blocked" ? "Recovery" : "Review actions") {
                         ForEach(actions) { action in
-                            Button { decision = action } label: { Label(action.title, systemImage: action.symbol) }
+                            Button {
+                                decision = action
+                            } label: {
+                                Label(action.title, systemImage: action.symbol)
+                            }
                         }
                     }
                 }
                 if catalog.canCreate && failure == nil {
                     if item.canStop {
-                        Button(role: .destructive) { confirming = true } label: {
+                        Button(role: .destructive) {
+                            confirming = true
+                        } label: {
                             Label(stopping ? "Stopping…" : "Stop task", systemImage: "stop.circle")
                         }
                         .disabled(stopping)
                     } else if item.canContinue && verification == .current {
-                        Button { editing = true } label: { Label("Request changes", systemImage: "arrow.turn.up.right") }
+                        Button {
+                            editing = true
+                        } label: {
+                            Label("Request changes", systemImage: "arrow.turn.up.right")
+                        }
                     }
                 }
-            } else if failure == nil { ProgressView("Opening session…") }
+            } else if failure == nil {
+                ProgressView("Opening session…")
+            }
         }
 
         .navigationTitle("Session")
         #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(.inline)
         #endif
         .refreshable { reload = UUID() }
         .onChange(of: failure == nil && verification == .current ? item?.version : nil, initial: true) {
@@ -206,9 +233,17 @@ public struct CodeReviewView: View {
             guard phase == .active && !editing && !stopping && decision == nil else { return }
             await observe()
         }
-        .sheet(item: $decision, onDismiss: { anchor = nil; reload = UUID() }) { action in
+        .sheet(
+            item: $decision,
+            onDismiss: {
+                anchor = nil
+                reload = UUID()
+            }
+        ) { action in
             if let item {
-                DecisionSheet(api: api, item: item, catalog: catalog, action: action, isCurrent: isCurrent, anchor: anchor) { result in
+                DecisionSheet(
+                    api: api, item: item, catalog: catalog, action: action, isCurrent: isCurrent, anchor: anchor
+                ) { result in
                     if let result { accept(result) }
                     decision = nil
                 }
@@ -219,7 +254,8 @@ public struct CodeReviewView: View {
         }
         .sheet(isPresented: $editing) {
             if let item {
-                CodePrompt(api: api, targets: [], item: item, model: item.model, catalog: catalog, isCurrent: isCurrent) { value in
+                CodePrompt(api: api, targets: [], item: item, model: item.model, catalog: catalog, isCurrent: isCurrent)
+                { value in
                     if let value { accept(value) }
                     editing = false
                     reload = UUID()
@@ -232,6 +268,7 @@ public struct CodeReviewView: View {
         guard let item else { return nil }
         return CodeAction.allCases.filter {
             (!$0.requiresPairing || workspace != nil) && catalog.allows($0, for: item)
+                && (($0 != .commit && $0 != .push) || item.review?.hasVerifiedChanges == true)
                 && (verification == .current || ($0 == .rerun && verification == .changed))
         }
     }
@@ -241,8 +278,10 @@ public struct CodeReviewView: View {
         case .checking:
             ProgressView("Verifying worktree…").controlSize(.small)
         case .changed:
-            Label("Files changed. Rerun checks to review the current worktree.", systemImage: "exclamationmark.triangle")
-                .foregroundStyle(.orange)
+            Label(
+                "Files changed. Rerun checks to review the current worktree.", systemImage: "exclamationmark.triangle"
+            )
+            .foregroundStyle(.orange)
         case .offline:
             Label("Couldn’t reach the agent. Showing the saved review while reconnecting.", systemImage: "wifi.slash")
                 .foregroundStyle(.secondary)
@@ -284,28 +323,38 @@ public struct CodeReviewView: View {
     }
 
     @ViewBuilder private func reviewSections(_ review: CodeSession.Review) -> some View {
-        if !review.checks.isEmpty {
-            Section("Checks") {
-                ForEach(rows(review.checks, group: "check-\(review.revision)")) { row in
-                    let check = row.value
-                    DisclosureGroup {
-                        Text(check.output ?? "No output available.").font(.system(.caption, design: .monospaced))
-                            .textSelection(.enabled)
-                    } label: {
-                        LabeledContent(check.name, value: check.status.capitalized)
-                    }
+        let canRun = failure == nil && availableActions?.contains(.rerun) == true
+        Section("Workspace checks") {
+            if verification == .changed {
+                ReviewCheckResults(review, context: .changed)
+            } else if verification == .current && failure == nil && item?.state == "review" {
+                ReviewCheckResults(review, context: .current(canRerun: canRun))
+            } else {
+                ReviewCheckResults(review, context: .saved)
+            }
+            if canRun {
+                Button {
+                    decision = .rerun
+                } label: {
+                    Label(
+                        review.checkStatus == .noResults ? "Run checks" : "Rerun checks", systemImage: "arrow.clockwise"
+                    )
                 }
             }
         }
         Section("Changes") {
             if let item {
-                PatchReview(api: api, session: item, catalog: catalog, workspace: workspace, comment: { location in
-                    anchor = location
-                    decision = .comment
-                }, updated: { next in
-                    if let next { accept(next) }
-                    reload = UUID()
-                }).id(item.version).disabled(failure != nil || verification != .current)
+                PatchReview(
+                    api: api, session: item, catalog: catalog, workspace: workspace,
+                    comment: { location in
+                        anchor = location
+                        decision = .comment
+                    },
+                    updated: { next in
+                        if let next { accept(next) }
+                        reload = UUID()
+                    }
+                ).id(item.version).disabled(failure != nil || verification != .current)
             }
             Text("Revision \(review.revision)").font(.caption).foregroundStyle(.secondary)
         }
@@ -313,7 +362,8 @@ public struct CodeReviewView: View {
 
     private func accept(_ result: CodeSession) {
         guard isCurrent() else {
-            item = nil; failure = codeUnavailable
+            item = nil
+            failure = codeUnavailable
             return
         }
         if let item, !result.supersedes(item) { return }
@@ -339,7 +389,9 @@ public struct CodeReviewView: View {
                 item = nil
                 failure = codeUnavailable
             } else {
-                failure = item == nil ? "Couldn’t load this session." : "Couldn’t refresh. Showing the last update in read-only mode."
+                failure =
+                    item == nil
+                    ? "Couldn’t load this session." : "Couldn’t refresh. Showing the last update in read-only mode."
             }
         }
     }
@@ -351,8 +403,12 @@ public struct CodeReviewView: View {
         do {
             accept(try await api.stop(item, requestId: stopRequest))
         } catch {
-            if codeDenied(error) { self.item = nil; failure = codeUnavailable }
-            else { failure = "Stopping was not confirmed. Check the latest status." }
+            if codeDenied(error) {
+                self.item = nil
+                failure = codeUnavailable
+            } else {
+                failure = "Stopping was not confirmed. Check the latest status."
+            }
         }
     }
 }
@@ -367,17 +423,20 @@ public struct CodePrompt: View {
     let isCurrent: () -> Bool
     let done: (CodeSession?) -> Void
 
-    public init(api: CodeSessionsClient, targets: [CodeCapabilities.Target], item: CodeSession?, model: String? = nil,
-                models: [String] = [], catalog: CodeCapabilities? = nil,
-                isCurrent: @escaping () -> Bool = { true }, done: @escaping (CodeSession?) -> Void) {
+    public init(
+        api: CodeSessionsClient, targets: [CodeCapabilities.Target], item: CodeSession?, model: String? = nil,
+        models: [String] = [], catalog: CodeCapabilities? = nil,
+        isCurrent: @escaping () -> Bool = { true }, done: @escaping (CodeSession?) -> Void
+    ) {
         self.api = api
         self.targets = targets
         self.model = model
         self.catalog = catalog
         let choices = item == nil ? models : (catalog?.selectableTurnModels ?? [])
         self.models = choices
-        _selectedModel = State(initialValue: model.flatMap { choices.contains($0) ? $0 : nil }
-            ?? (item == nil ? choices.first ?? "" : ""))
+        _selectedModel = State(
+            initialValue: model.flatMap { choices.contains($0) ? $0 : nil }
+                ?? (item == nil ? choices.first ?? "" : ""))
         _selected = State(initialValue: targets.first?.id ?? "")
         self.item = item
         self.isCurrent = isCurrent
@@ -394,6 +453,12 @@ public struct CodePrompt: View {
     private var checkout: CodeSessionsClient.Checkout? {
         localTarget?.id == inspection?.id ? inspection?.checkout : nil
     }
+    @State private var allowDebug = false
+
+    private var canDebug: Bool {
+        api.isPaired && catalog?.allowsAgentDebug(targetId: item?.targetId ?? selected, task: item) == true
+    }
+
     @State private var selectedModel: String
     @State private var text = ""
     @State private var requestID = UUID()
@@ -436,41 +501,61 @@ public struct CodePrompt: View {
                             ForEach(models, id: \.self) { value in Text(verbatim: value).tag(value) }
                         }
                         .accessibilityIdentifier(item == nil ? "code.model" : "code.turnModel")
-                    } else if let model { LabeledContent("Model", value: model) }
+                    } else if let model {
+                        LabeledContent("Model", value: model)
+                    }
                     TextField("Describe the change or checks to run", text: $text, axis: .vertical)
                         .lineLimit(4...12).focused($focused)
+                }
+                if canDebug {
+                    Section {
+                        Toggle("Allow agent debugging this turn", isOn: $allowDebug)
+                            .accessibilityIdentifier("code.allowDebug")
+                    } footer: {
+                        Text("The agent can run an isolated copy and share variables, output and screenshots with the selected model.")
+                    }
                 }
                 if let failure { Text(failure).foregroundStyle(.secondary) }
             }
             .disabled(submitting || refreshRequired)
             .navigationTitle(item == nil ? "New session" : "Request changes")
             #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
+                .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(refreshRequired ? "Refresh" : "Cancel") { done(nil) }.disabled(submitting)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button { Task { await submit() } } label: {
+                    Button {
+                        Task { await submit() }
+                    } label: {
                         if submitting { ProgressView() } else { Text("Send") }
                     }
-                    .disabled(submitting || refreshRequired || (item == nil && selected.isEmpty) ||
-                              (localTarget != nil && checkout == nil) ||
-                              text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(
+                        submitting || refreshRequired || (item == nil && selected.isEmpty)
+                            || (localTarget != nil && checkout == nil)
+                            || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             .interactiveDismissDisabled(submitting || refreshRequired)
             #if os(macOS)
-            .formStyle(.grouped)
-            .frame(minWidth: 460, minHeight: 380)
+                .formStyle(.grouped)
+                .frame(minWidth: 460, minHeight: 380)
             #endif
             .onAppear { focused = true }
             .task(id: selected + ":" + retryInspection.uuidString) { await inspect() }
-            .onChange(of: selectedModel) { requestID = UUID() }
-            .onChange(of: selected) { requestID = UUID() }
+            .onChange(of: selectedModel) { resetConsent() }
+            .onChange(of: selected) { resetConsent() }
+            .onChange(of: canDebug) { resetConsent() }
+            .onChange(of: allowDebug) { requestID = UUID() }
             .onChange(of: text) { requestID = UUID() }
         }
+    }
+
+    private func resetConsent() {
+        allowDebug = false
+        requestID = UUID()
     }
 
     @ViewBuilder private var checkoutDetails: some View {
@@ -487,9 +572,12 @@ public struct CodePrompt: View {
                     if checkout.paths.count < checkout.changed { Text("Some paths omitted.") }
                 }
             }
-            Label(checkout.check ? "Only approved checks can run. Terminal and restore are unavailable."
-                                 : "Checks, terminal and restore are unavailable on this host.",
-                  systemImage: "lock").font(.caption).foregroundStyle(.secondary)
+            Label(
+                checkout.check
+                    ? "Only approved checks run on this host. Direct shell access and restore are unavailable."
+                    : "This host does not allow checks, direct shell access or restore.",
+                systemImage: "lock"
+            ).font(.caption).foregroundStyle(.secondary)
         } else if inspectionFailed {
             Text("Couldn’t inspect the branch. Check that the Local Agent is connected.")
         } else {
@@ -525,13 +613,15 @@ public struct CodePrompt: View {
         do {
             let result: CodeSession
             if let item {
-                result = try await api.turn(item, prompt: prompt, model: selectedModel.isEmpty ? nil : selectedModel,
-                                            capabilities: catalog, requestId: requestID)
-            }
-            else {
-                result = try await api.create(targetId: selected, prompt: prompt,
-                                              model: models.count > 1 ? selectedModel : nil,
-                                              expectedBase: checkout?.base, requestId: requestID)
+                result = try await api.turn(
+                    item, prompt: prompt, model: selectedModel.isEmpty ? nil : selectedModel,
+                    capabilities: catalog, allowDebug: canDebug && allowDebug, requestId: requestID)
+            } else {
+                result = try await api.create(
+                    targetId: selected, prompt: prompt,
+                    model: models.count > 1 ? selectedModel : nil,
+                    expectedBase: checkout?.base, capabilities: catalog,
+                    allowDebug: canDebug && allowDebug, requestId: requestID)
             }
             guard isCurrent() else { return }
             done(result)
@@ -547,7 +637,9 @@ public struct CodePrompt: View {
             }
         } catch {
             refreshRequired = codeDenied(error)
-            failure = refreshRequired ? codeUnavailable : "No confirmation received. Retry without editing to resend the same request."
+            failure =
+                refreshRequired
+                ? codeUnavailable : "No confirmation received. Retry without editing to resend the same request."
         }
     }
 }

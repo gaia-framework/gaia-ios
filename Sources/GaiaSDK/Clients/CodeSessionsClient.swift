@@ -113,21 +113,35 @@ public struct CodeSessionsClient: Sendable {
         return result
     }
 
-    public func create(targetId: String, prompt: String, model: String? = nil,
-                       expectedBase: String? = nil, requestId: UUID) async throws -> CodeSession {
-        try await send("/code/sessions", body: Command(requestId: requestId, targetId: targetId,
-                                                       prompt: prompt, version: nil, model: model, expectedBase: expectedBase))
+    /// Debug consent applies only to this exact task submission.
+    public func create(
+        targetId: String, prompt: String, model: String? = nil, expectedBase: String? = nil,
+        capabilities: CodeCapabilities? = nil, allowDebug: Bool = false, requestId: UUID
+    ) async throws -> CodeSession {
+        if allowDebug, !isPaired || capabilities?.allowsAgentDebug(targetId: targetId) != true {
+            throw NetworkError.invalidResponse
+        }
+        let body = Command(
+            requestId: requestId, targetId: targetId, prompt: prompt, version: nil, model: model,
+            expectedBase: expectedBase, allowDebug: allowDebug ? true : nil)
+        return try await send("/code/sessions", body: body)
     }
 
-    public func turn(_ session: CodeSession, prompt: String, model: String? = nil,
-                     capabilities: CodeCapabilities? = nil, requestId: UUID) async throws -> CodeSession {
+    public func turn(
+        _ session: CodeSession, prompt: String, model: String? = nil,
+        capabilities: CodeCapabilities? = nil, allowDebug: Bool = false, requestId: UUID
+    ) async throws -> CodeSession {
         guard session.canContinue else { throw NetworkError.invalidResponse }
         if let model, capabilities?.selectableTurnModels.contains(model) != true {
             throw NetworkError.invalidResponse
         }
-        return try await send("/code/sessions/\(codeSessionSegment(session.id))/turns",
-                              body: Command(requestId: requestId, targetId: nil, prompt: prompt, version: session.version, model: model),
-                              session: session)
+        if allowDebug, !isPaired || capabilities?.allowsAgentDebug(targetId: session.targetId, task: session) != true {
+            throw NetworkError.invalidResponse
+        }
+        let body = Command(
+            requestId: requestId, targetId: nil, prompt: prompt, version: session.version, model: model,
+            allowDebug: allowDebug ? true : nil)
+        return try await send("/code/sessions/\(codeSessionSegment(session.id))/turns", body: body, session: session)
     }
 
     public func stop(_ session: CodeSession, requestId: UUID) async throws -> CodeSession {
@@ -196,6 +210,7 @@ public struct CodeSessionsClient: Sendable {
         let version: Int?
         var model: String? = nil
         var expectedBase: String? = nil
+        var allowDebug: Bool? = nil
     }
 
     private func send(_ path: String, body: some Encodable, session: CodeSession? = nil) async throws -> CodeSession {

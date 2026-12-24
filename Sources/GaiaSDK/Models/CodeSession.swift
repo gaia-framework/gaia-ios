@@ -7,6 +7,8 @@ public struct CodeCapabilities: Decodable, Sendable {
         public let branch: String
         public let host: String
         public let shell: Bool?
+        public let agentDebug: Bool?
+        public let interactive: Bool?
         public let local: Bool?
     }
 
@@ -23,6 +25,10 @@ public struct CodeCapabilities: Decodable, Sendable {
     public let reviewScopes: Bool?
     public let projects: Bool?
     public let linkedChecks: Bool?
+    public let ranges: Bool?
+    public let mergePreview: Bool?
+    public let rebase: Bool?
+    public let extensions: [CodeExtension]?
     public let archive: Bool?
     public let sideChat: Bool?
     public let model: String?
@@ -39,8 +45,8 @@ public struct CodeCapabilities: Decodable, Sendable {
     }
 
     public func verifiesWorktree(_ session: CodeSession) -> Bool {
-        worktreeStatus == true && session.state == "review" && canReview &&
-            session.review != nil && targets.contains { $0.id == session.targetId && $0.local == true }
+        worktreeStatus == true && session.state == "review" && canReview && session.review != nil
+            && targets.contains { $0.id == session.targetId && $0.local == true }
     }
 
     public var selectableTurnModels: [String] {
@@ -51,13 +57,17 @@ public struct CodeCapabilities: Decodable, Sendable {
 
     public var selectableModels: [String] {
         var seen = Set<String>()
-        return (models ?? []).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && seen.insert($0).inserted }
+        return (models ?? []).filter {
+            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && seen.insert($0).inserted
+        }
     }
 
     public var available: Bool { enabled && version == 1 && (canCreate || canReview) }
 
     public func allows(_ action: CodeAction, for session: CodeSession) -> Bool {
-        guard available, canReview, session.version > 0, actions?.contains(action.rawValue) == true else { return false }
+        guard available, canReview, session.version > 0, actions?.contains(action.rawValue) == true else {
+            return false
+        }
         if action.requiresPairing {
             guard interactive == true, session.state == "blocked" else { return false }
             if action == .snapshot { return session.review == nil && session.interruptedBase?.isEmpty == false }
@@ -74,6 +84,7 @@ public struct CodeCapabilities: Decodable, Sendable {
 
     public func allowsEditing(_ session: CodeSession) -> Bool {
         available && interactive == true && session.version > 0 && session.state == "review"
+            && !targets.contains { $0.id == session.targetId && $0.interactive == false }
     }
 
     /// Device-backed checkouts only accept the approved test command via rerun.
@@ -84,8 +95,21 @@ public struct CodeCapabilities: Decodable, Sendable {
         return target.local != true
     }
 
+    public func allowsAgentDebug(targetId: String?, task: CodeSession? = nil) -> Bool {
+        guard available, canCreate, let targetId, !targetId.isEmpty,
+            targets.contains(where: { $0.id == targetId && $0.agentDebug == true })
+        else { return false }
+        guard let task else { return true }
+        return task.targetId == targetId && task.canContinue && task.queuedPrompt?.isEmpty != false
+    }
+
     public func allowsShell(_ session: CodeSession) -> Bool {
-        allowsCommand(session) && targets.contains { $0.id == session.targetId && $0.shell == true }
+        // Local agents can supply a copy to an approved sandbox. The grant
+        // never enables arbitrary commands on the originating machine.
+        allowsEditing(session) && targets.contains { target in
+            target.id == session.targetId && target.shell == true
+                && (target.local != true || target.interactive == true)
+        }
     }
 }
 
@@ -95,6 +119,10 @@ public struct CodeShell: Decodable, Sendable {
     public let revision: String
     public let output: String
     public let sequence: Int
+    public let dap: Bool?
+    public let debugOnly: Bool?
+    public let adapters: [CodeDebugger.Adapter]?
+    public let debug: CodeDebugger?
 
     public static func accepts(_ line: String) -> Bool {
         line.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil
@@ -118,6 +146,8 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
     public let targetId: String?
     public let destination: String?
     public let commitSha: String?
+    public let commitRevision: String?
+    public let pullRequest: String?
     public let pushed: String?
     public let github: Bool?
     public let routine: Routine?
@@ -131,6 +161,7 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
     public let checkpoints: [String]?
     public let interruptedBase: String?
     public let queuedPrompt: String?
+    public let debugEvidence: [CodeDebugEvidence]?
 
     public struct Turn: Decodable, Sendable {
         public let prompt: String?

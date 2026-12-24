@@ -8,6 +8,7 @@ extension CodeAction {
         case .rerun: "Rerun checks"
         case .commit: "Review commit"
         case .push: "Review push"
+        case .draft: "Review draft pull request"
         case .snapshot: "Inspect retained changes"
         case .recover: "Verify retained checkout"
         }
@@ -19,6 +20,7 @@ extension CodeAction {
         case .rerun: "arrow.clockwise"
         case .commit: "checkmark.seal"
         case .push: "arrow.up.circle"
+        case .draft: "arrow.triangle.pull"
         case .snapshot: "doc.text.magnifyingglass"
         case .recover: "checkmark.shield"
         }
@@ -45,16 +47,26 @@ struct DecisionSheet: View {
         action == .rerun && item.review?.checkStatus == .noResults ? "Run checks" : action.title
     }
 
-    private var needsText: Bool { action == .commit || action == .comment }
+    private var needsText: Bool { action == .commit || action == .comment || action == .draft }
+
+    private var confirmTitle: String {
+        switch action {
+        case .draft: "Create draft on GitHub"
+        case .commit: "Approve commit only"
+        case .push: "Approve push"
+        default: actionTitle
+        }
+    }
     private var canSubmit: Bool {
-        !busy && failure == nil && (!needsText || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        !busy && failure == nil && action.accepts(body: needsText ? text : nil)
+            && api.allowsReview(action, on: item, capabilities: catalog)
             && (line.isEmpty || (Int(line) ?? 0) > 0)
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Review") {
+                Section {
                     LabeledContent("Repository", value: item.repository)
                     LabeledContent("Host", value: item.host)
                     LabeledContent("Branch", value: item.branch)
@@ -69,16 +81,38 @@ struct DecisionSheet: View {
                         Text(
                             "Verify these saved changes against the checkout. Run checks separately before committing.")
                     }
-                    if let destination = item.destination, action == .push {
-                        LabeledContent("Destination", value: destination)
+                    if action == .rerun {
+                        Label("Run the configured checks once on this checkout.", systemImage: "checklist")
+                        if let checks = item.review?.checks, !checks.isEmpty {
+                            DisclosureGroup("Previous checks") {
+                                ForEach(checks.indices, id: \.self) { index in
+                                    Text(verbatim: checks[index].name)
+                                        .font(.callout.monospaced()).textSelection(.enabled)
+                                }
+                            }
+                        }
+                    }
+                    if let destination = item.destination, action == .push || action == .draft {
+                        LabeledContent("Destination", value: destination).textSelection(.enabled)
+                        Label(
+                            action == .draft
+                                ? "Create one draft pull request on GitHub. This will not merge the branch."
+                                : "Publish the reviewed commit to this destination once.",
+                            systemImage: "arrow.up.circle"
+                        )
+                        .font(.callout).foregroundStyle(.secondary)
                     }
                     if action == .commit {
                         Label("Approves this commit only. Pushing requires a separate decision.", systemImage: "lock")
                             .font(.callout).foregroundStyle(.secondary)
                     }
-                    if action == .push, let sha = item.commitSha {
+                    if action == .push || action == .draft, let sha = item.commitSha {
                         LabeledContent("Commit", value: sha).textSelection(.enabled)
                     }
+                } header: {
+                    Text("Review")
+                } footer: {
+                    Text("Cancel to leave this session unchanged.")
                 }
                 if action == .comment, let files = item.review?.files, !files.isEmpty {
                     Section("Location") {
@@ -94,10 +128,25 @@ struct DecisionSheet: View {
                     }
                 }
                 if needsText {
-                    TextField(action == .comment ? "Comment" : "Commit message", text: $text, axis: .vertical)
-                        .lineLimit(3...8)
+                    if action == .draft {
+                        TextField("Pull request title", text: $text)
+                    } else {
+                        TextField(action == .comment ? "Comment" : "Commit message", text: $text, axis: .vertical)
+                            .lineLimit(3...8)
+                    }
+                    if !text.isEmpty && !action.accepts(body: text) {
+                        let limit = action == .draft ? 200 : action == .commit ? 500 : 4000
+                        Text(
+                            action == .draft
+                                ? "Use a single-line title up to 200 characters."
+                                : "Enter text up to \(limit) characters."
+                        )
+                        .font(.callout).foregroundStyle(.secondary)
+                    }
                 }
-                if action == .commit || action == .push || action == .recover, let review = item.review {
+                if action == .commit || action == .push || action == .draft || action == .recover,
+                    let review = item.review
+                {
                     Section(action == .commit ? "Changes to commit" : "Reviewed changes") {
                         if review.truncated {
                             Label("Only part of the patch is available.", systemImage: "exclamationmark.triangle")
@@ -117,11 +166,11 @@ struct DecisionSheet: View {
                     }
                 }
                 if let failure {
-                    Text(failure).foregroundStyle(.secondary)
+                    Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
                 } else if busy {
                     ProgressView("Waiting for confirmation…")
                 } else {
-                    Button(action == .commit ? "Approve commit only" : action == .push ? "Approve push" : actionTitle) {
+                    Button(confirmTitle) {
                         Task { await submit() }
                     }
                     .buttonStyle(.borderedProminent)
@@ -142,7 +191,8 @@ struct DecisionSheet: View {
                     Button(failure == nil ? "Cancel" : "Refresh") { done(nil) }.disabled(busy)
                 }
             }
-            .interactiveDismissDisabled(busy)
+            .interactiveDismissDisabled(busy || !text.isEmpty)
+            .scrollDismissesKeyboard(.interactively)
             #if os(macOS)
                 .frame(minWidth: 520, minHeight: 500)
             #endif

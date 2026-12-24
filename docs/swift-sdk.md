@@ -163,7 +163,10 @@ and the advertised capability before enabling an operation.
   or interrupts.
 - Launch with the advertised runtime, a repository-relative path, up to
   64 distinct breakpoint lines and an optional mode of `run` or `test`.
-  No adapter, compiler or guest browser ships with the Swift package.
+  Supply a separate relative `breakpointPath` for an HTML entry or .NET
+  project when the first stop belongs to a different source file.
+  `pausedLocation` identifies the selected frame before falling back to
+  the entry file. No toolchain or guest browser ships with the Swift package.
 - For per-file breakpoints supply one condition string per line, using
   empty strings for unconditional stops. Only single-variable comparisons
   are accepted. Watches toggle simple dotted property paths.

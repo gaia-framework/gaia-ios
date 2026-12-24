@@ -106,7 +106,7 @@ final class CodeWorkspaceTests: XCTestCase {
          "state":"review","version":2,"model":"synthetic","updatedAt":"2026-01-01T00:00:00Z",
          "comments":[{"body":"Fix","revision":"abc","path":"a.swift","line":2}],
          "review":{"revision":"abc","diff":"+A","truncated":false,
-          "files":[{"path":"a.swift","status":"M"}],"checks":[]}}
+          "files":[{"path":"a.swift","status":"M"}],"checks":[{"name":"suite","status":"passed"}]}}
         """
     }
 
@@ -122,7 +122,7 @@ final class CodeWorkspaceTests: XCTestCase {
         XCTAssertFalse(available.allows(.push, for: original))
         XCTAssertTrue(available.allowsEditing(original))
         let committed: CodeSession = try decode(review.replacingOccurrences(of: #""id":"a""#,
-            with: #""id":"a","commitSha":"deadbeef","destination":"origin/feature""#))
+            with: #""id":"a","commitSha":"deadbeef","commitRevision":"abc","destination":"origin/feature""#))
         XCTAssertTrue(available.allows(.push, for: committed))
         let unknown: CodeSession = try decode(review.replacingOccurrences(of: #""state":"review""#, with: #""state":"future""#))
         XCTAssertFalse(available.allowsEditing(unknown))
@@ -132,6 +132,44 @@ final class CodeWorkspaceTests: XCTestCase {
         let legacy: CodeCapabilities = try decode(#"{"enabled":true,"version":1,"canCreate":true,"canReview":true,"targets":[]}"#)
         XCTAssertFalse(legacy.allowsEditing(original))
         XCTAssertFalse(CodeAction.allCases.contains { legacy.allows($0, for: committed) })
+    }
+
+    func testPublicationRequiresCurrentRevisionAndSeparateAssistantAuthority() throws {
+        let permissions = """
+            {"enabled":true,"version":1,"canCreate":true,"canReview":true,"targets":[],
+             "actions":["push","commit","draft"],"interactive":false}
+            """
+        let catalog: CodeCapabilities = try decode(permissions)
+        let mixed: CodeCapabilities = try decode(permissions.replacingOccurrences(of: "false", with: "true"))
+        let committed = review.replacingOccurrences(of: #""id":"a""#, with:
+            #""id":"a","github":true,"commitSha":"def","commitRevision":"abc","destination":"org/repo""#)
+        let task: CodeSession = try decode(committed)
+        XCTAssertTrue(catalog.allows(.push, for: task))
+        XCTAssertFalse(catalog.allows(.commit, for: task))
+        XCTAssertFalse(catalog.allows(.draft, for: task))
+        XCTAssertFalse(mixed.allows(.push, for: task))
+        let paired = try CodeWorkspaceClient(endpoint: URL(string: "https://example.invalid/api/v1")!, codeToken: "test")
+        XCTAssertFalse(paired.sessions.allowsReview(.push, on: task, capabilities: catalog))
+
+        let pushed = committed.replacingOccurrences(of: #""id":"a""#, with: #""id":"a","pushed":"def""#)
+        let ready: CodeSession = try decode(pushed)
+        XCTAssertFalse(catalog.allows(.push, for: ready))
+        XCTAssertTrue(catalog.allows(.draft, for: ready))
+        XCTAssertFalse(paired.sessions.allowsReview(.draft, on: ready, capabilities: catalog))
+        for invalid in [
+            committed.replacingOccurrences(of: #""commitRevision":"abc""#, with: #""commitRevision":"old""#),
+            committed.replacingOccurrences(of: "passed", with: "failed"),
+            pushed.replacingOccurrences(of: #""id":"a""#, with: #""id":"a","pullRequest":"existing""#),
+            pushed.replacingOccurrences(of: #""github":true"#, with: #""github":false"#)
+        ] {
+            let snapshot: CodeSession = try decode(invalid)
+            XCTAssertFalse(catalog.allows(.draft, for: snapshot))
+            XCTAssertFalse(catalog.allows(.push, for: snapshot))
+        }
+        XCTAssertTrue(CodeAction.draft.accepts(body: "A reviewed change"))
+        XCTAssertFalse(CodeAction.draft.accepts(body: "two\nlines"))
+        XCTAssertFalse(CodeAction.draft.accepts(body: String(repeating: "a", count: 201)))
+        XCTAssertFalse(CodeAction.push.accepts(body: "unexpected"))
     }
 
     func testNoRequestsWithoutAnInteractiveGrant() async throws {

@@ -7,7 +7,7 @@ import XCTest
 
 final class CodeSessionsTests: XCTestCase {
     func testInterruptedCheckoutNeedsTwoSeparateDecisions() async throws {
-        let api = client("recovery").codeSessions
+        let api = CodeSessionsClient(api: client("recovery"), isPaired: true)
         let initial = try await api.detail(id: "calendar")
         let caps = try await api.capabilities()
         XCTAssertTrue(caps.allows(.snapshot, for: initial))
@@ -29,6 +29,18 @@ final class CodeSessionsTests: XCTestCase {
         XCTAssertEqual(verified.state, "review")
         XCTAssertFalse(caps.allows(.recover, for: verified))
         XCTAssertTrue(caps.allows(.rerun, for: verified))
+    }
+
+    func testAssistantDraftApprovalSendsExactReviewedRevisionAndTitle() async throws {
+        let api = client("publication").codeSessions
+        let caps = try JSONDecoder().decode(CodeCapabilities.self, from: Data(
+            #"{"version":1,"enabled":true,"canReview":true,"canCreate":true,"targets":[],"actions":["draft"]}"#.utf8
+        ))
+        let item = try await api.detail(id: "calendar")
+        let request = UUID(uuidString: "12345678-1234-1234-1234-123456789012")!
+        let result = try await api.act(.draft, on: item, capabilities: caps, body: "Update calendar", requestId: request)
+        XCTAssertEqual(result.version, 5)
+        XCTAssertEqual(result.pullRequest, "https://github.com/example/calendar/pull/8")
     }
 
     func testFreshnessIncludesSessionVersionAndSupportsOlderServers() async throws {
@@ -280,6 +292,14 @@ private final class CodeProtocol: URLProtocol {
             XCTAssertEqual(body?["requestId"] as? String, recovery ? "12345678-1234-1234-1234-123456789013" : "12345678-1234-1234-1234-123456789012")
             switch url.path {
             case "/api/v1/code/sessions/calendar/actions":
+                if url.host == "publication.invalid" {
+                    XCTAssertEqual(body?["action"] as? String, "draft")
+                    XCTAssertEqual(body?["body"] as? String, "Update calendar")
+                    XCTAssertEqual(body?["revision"] as? String, "rev-1")
+                    XCTAssertEqual(body?["version"] as? Int, 4)
+                    return snapshot("review", 5).replacingOccurrences(
+                        of: #""future":1"#, with: #""pullRequest":"https://github.com/example/calendar/pull/8""#)
+                }
                 XCTAssertEqual(body?["version"] as? Int, recovery ? 5 : 4)
                 XCTAssertEqual(body?["revision"] as? String, recovery ? "rev-1" : "base123")
                 XCTAssertEqual(body?["action"] as? String, recovery ? "recover" : "snapshot")
@@ -335,6 +355,10 @@ private final class CodeProtocol: URLProtocol {
             }
             return #"{"sessions":[\#(snapshot("review", 4))]}"#
         case "/api/v1/code/sessions/calendar":
+            if url.host == "publication.invalid" {
+                return snapshot("review", 4).replacingOccurrences(
+                    of: #""future":1"#, with: #""github":true,"destination":"example/calendar","commitSha":"a","pushed":"a","commitRevision":"rev-1""#)
+            }
             if url.host == "recovery.invalid" {
                 return #"{"id":"calendar","title":"Recovery","repository":"Test","branch":"develop","host":"Test","state":"blocked","model":"synthetic","version":4,"interruptedBase":"base123","updatedAt":"2026-12-23T12:00:00Z"}"#
             }

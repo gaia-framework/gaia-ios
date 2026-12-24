@@ -26,8 +26,21 @@ public struct CodeState: View {
     let item: CodeSession
     public init(item: CodeSession) { self.item = item }
 
+    private var presentation: (String, String) {
+        switch item.state {
+        case "queued": ("Queued", "clock")
+        case "running": ("Running", "play.circle")
+        case "stopping": ("Stopping", "hourglass")
+        case "stopped": ("Stopped", "stop.circle")
+        case "failed": ("Task failed", "exclamationmark.triangle")
+        case "blocked": ("Needs attention", "exclamationmark.circle")
+        case "review": ("Ready for review", "doc.text.magnifyingglass")
+        default: (item.state.capitalized, "doc.text")
+        }
+    }
+
     public var body: some View {
-        Label(item.state.capitalized, systemImage: item.isActive ? "clock" : "doc.text")
+        Label(presentation.0, systemImage: presentation.1)
             .font(.caption.weight(.medium))
             .foregroundStyle(item.isActive ? Color.accentColor : Color.secondary)
     }
@@ -134,7 +147,14 @@ public struct CodeReviewView: View {
                             Text(verbatim: item.host).font(.subheadline).foregroundStyle(.secondary)
                         }
                     }
-                    if let message = item.message { Text(message).textSelection(.enabled) }
+                    if let message = item.message { CodeMessage(message) }
+                    if let pullRequest = item.pullRequest, !pullRequest.isEmpty {
+                        LabeledContent("Draft pull request", value: pullRequest)
+                            .textSelection(.enabled)
+                    } else if api.isPaired && item.github == true && item.commitSha != nil {
+                        Label("Confirm GitHub publication in GAIA Assistant.", systemImage: "lock")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
                     if item.state == "blocked", workspace == nil, item.interruptedBase != nil || item.review != nil {
                         Label(
                             "To verify the retained checkout, open this session in paired GAIA Code.",
@@ -159,7 +179,7 @@ public struct CodeReviewView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 if let name = row.value.model { Text(name).font(.caption).foregroundStyle(.secondary) }
                                 if let prompt = row.value.prompt { Text(prompt).font(.headline) }
-                                if let summary = row.value.summary { Text(summary) }
+                                if let summary = row.value.summary { CodeMessage(summary) }
                             }.textSelection(.enabled)
                         }
                     }
@@ -188,11 +208,8 @@ public struct CodeReviewView: View {
                 if failure == nil, let actions = availableActions?.filter({ $0 != .rerun }), !actions.isEmpty {
                     Section(item.state == "blocked" ? "Recovery" : "Review actions") {
                         ForEach(actions) { action in
-                            Button {
-                                decision = action
-                            } label: {
-                                Label(action.title, systemImage: action.symbol)
-                            }
+                            Button(action.title, systemImage: action.symbol) { decision = action }
+                                .buttonStyle(.bordered)
                         }
                     }
                 }
@@ -203,6 +220,7 @@ public struct CodeReviewView: View {
                         } label: {
                             Label(stopping ? "Stopping…" : "Stop task", systemImage: "stop.circle")
                         }
+                        .buttonStyle(.bordered)
                         .disabled(stopping)
                     } else if item.canContinue && verification == .current {
                         Button {
@@ -210,6 +228,8 @@ public struct CodeReviewView: View {
                         } label: {
                             Label("Request changes", systemImage: "arrow.turn.up.right")
                         }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut("r", modifiers: [.command, .shift])
                     }
                 }
             } else if failure == nil {
@@ -267,8 +287,7 @@ public struct CodeReviewView: View {
     private var availableActions: [CodeAction]? {
         guard let item else { return nil }
         return CodeAction.allCases.filter {
-            (!$0.requiresPairing || workspace != nil) && catalog.allows($0, for: item)
-                && (($0 != .commit && $0 != .push) || item.review?.hasVerifiedChanges == true)
+            (!$0.requiresPairing || workspace != nil) && api.allowsReview($0, on: item, capabilities: catalog)
                 && (verification == .current || ($0 == .rerun && verification == .changed))
         }
     }
@@ -356,7 +375,7 @@ public struct CodeReviewView: View {
                     }
                 ).id(item.version).disabled(failure != nil || verification != .current)
             }
-            Text("Revision \(review.revision)").font(.caption).foregroundStyle(.secondary)
+            Text("Revision \(review.revision)").font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
         }
     }
 
@@ -518,6 +537,7 @@ public struct CodePrompt: View {
                 if let failure { Text(failure).foregroundStyle(.secondary) }
             }
             .disabled(submitting || refreshRequired)
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(item == nil ? "New session" : "Request changes")
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
@@ -532,13 +552,14 @@ public struct CodePrompt: View {
                     } label: {
                         if submitting { ProgressView() } else { Text("Send") }
                     }
+                    .keyboardShortcut(.return, modifiers: .command)
                     .disabled(
                         submitting || refreshRequired || (item == nil && selected.isEmpty)
                             || (localTarget != nil && checkout == nil)
                             || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-            .interactiveDismissDisabled(submitting || refreshRequired)
+            .interactiveDismissDisabled(submitting || refreshRequired || !text.isEmpty)
             #if os(macOS)
                 .formStyle(.grouped)
                 .frame(minWidth: 460, minHeight: 380)
@@ -606,7 +627,8 @@ public struct CodePrompt: View {
     }
 
     private func submit() async {
-        guard !submitting, isCurrent(), localTarget == nil || checkout != nil else { return }
+        guard !submitting, !refreshRequired, isCurrent(), localTarget == nil || checkout != nil,
+            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         submitting = true
         defer { submitting = false }
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -623,7 +645,7 @@ public struct CodePrompt: View {
                     expectedBase: checkout?.base, capabilities: catalog,
                     allowDebug: canDebug && allowDebug, requestId: requestID)
             }
-            guard isCurrent() else { return }
+            guard isCurrent(), !Task.isCancelled else { return }
             done(result)
         } catch NetworkError.httpError(409, _), NetworkError.apiError(409, _, _) {
             if localTarget != nil {

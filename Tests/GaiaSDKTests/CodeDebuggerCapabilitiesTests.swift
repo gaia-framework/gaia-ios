@@ -97,6 +97,43 @@ final class CodeDebuggerCapabilitiesTests: XCTestCase {
         XCTAssertEqual(try payload(.exceptions(false), in: shell)["enabled"] as? Bool, false)
     }
 
+    func testProjectEntryAndBreakpointSourceAreIndependent() throws {
+        let shell = try lease(state: nil)
+        let runtime = CodeDebugger.Runtime(rawValue: "web")
+        let launch = CodeDebugger.Action.start(
+            runtime, path: "index.html", lines: [7], mode: "run", breakpointPath: "src/Card.tsx")
+        let body = try payload(launch, in: shell)
+        XCTAssertEqual(body["path"] as? String, "index.html")
+        XCTAssertEqual(body["breakpointPath"] as? String, "src/Card.tsx")
+        for blocked in ["../outside.tsx", "index.html", "/home/test.js", "src/File.cs"] {
+            let invalid = CodeDebugger.Action.start(
+                runtime, path: "index.html", lines: [7], breakpointPath: blocked)
+            XCTAssertFalse(invalid.allowed(in: shell))
+        }
+
+        let dotnet = """
+            {"id":"dotnet-release","label":"Release","extensions":[".csproj",".dll",".cs"],
+             "features":["tests"],"modes":["run","test"]}
+            """
+        let managed = try lease(state: nil, catalog: dotnet)
+        let project = CodeDebugger.Action.start(
+            .init(rawValue: "dotnet-release"), path: "App/App.csproj", lines: [10],
+            mode: "test", breakpointPath: "App/Program.cs")
+        XCTAssertEqual(try payload(project, in: managed)["breakpointPath"] as? String, "App/Program.cs")
+    }
+
+    func testPausedLocationUsesTheSelectedFrame() throws {
+        let json = """
+            {"state":"paused","runtime":"browser","path":"index.html","output":"","breakpoints":[],"variables":[],
+             "frameId":8,"frames":[{"id":2,"path":"src/main.ts","name":"start","line":12},
+                                    {"id":8,"path":"src/App.tsx","name":"render","line":4}]}
+            """
+        let frame = try JSONDecoder().decode(CodeDebugger.self, from: Data(json.utf8)).pausedLocation
+        XCTAssertEqual(frame?.path, "src/App.tsx")
+        XCTAssertEqual(frame?.line, 4)
+        XCTAssertNil(try lease(state: "running").debug?.pausedLocation)
+    }
+
     func testConditionsAndWatches() throws {
         let shell = try lease()
         let value = CodeDebugger.Action.fileBreakpoints(path: "Clock.tsx", lines: [2, 7], conditions: ["", "x == 1"])

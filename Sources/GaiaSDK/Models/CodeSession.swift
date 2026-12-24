@@ -75,8 +75,19 @@ public struct CodeCapabilities: Decodable, Sendable {
         }
         guard session.state == "review", session.review?.revision.isEmpty == false else { return false }
         switch action {
-        case .push: return session.destination?.isEmpty == false && session.commitSha?.isEmpty == false
-        case .commit: return session.review?.truncated == false && session.review?.diff.isEmpty == false
+        case .push, .draft, .commit:
+            guard let review = session.review, review.hasVerifiedChanges,
+                  session.queuedPrompt?.isEmpty != false else { return false }
+            if action == .commit {
+                return !review.diff.isEmpty && review.files?.isEmpty != true && session.commitRevision != review.revision
+            }
+            guard let sha = session.commitSha, !sha.isEmpty,
+                  session.destination?.isEmpty == false, session.commitRevision == review.revision else { return false }
+            // The action catalog spans all granted targets. A local publish
+            // grant must never imply GitHub publication for another target.
+            if session.github == true && interactive == true { return false }
+            if action == .push { return session.pushed != sha }
+            return session.github == true && session.pushed == sha && session.pullRequest == nil
         case .rerun, .comment: return true
         case .snapshot, .recover: return false
         }
@@ -208,8 +219,21 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
 }
 
 public enum CodeAction: String, Sendable, Encodable, Identifiable, CaseIterable {
-    case comment, rerun, commit, push, snapshot, recover
+    case comment, rerun, commit, push, draft, snapshot, recover
     public var requiresPairing: Bool { self == .snapshot || self == .recover }
+    public func accepts(body: String?) -> Bool {
+        switch self {
+        case .comment, .commit, .draft:
+            guard let body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+            if self == .draft {
+                return body.utf16.count <= 200 && body.rangeOfCharacter(from: .newlines) == nil
+            }
+            return body.utf16.count <= (self == .comment ? 4000 : 500)
+        case .push, .rerun, .snapshot, .recover:
+            return body == nil
+        }
+    }
+
     public func revision(for session: CodeSession) -> String? {
         self == .snapshot ? session.interruptedBase : session.review?.revision
     }

@@ -2,7 +2,10 @@ import Foundation
 
 extension CodeDebugger {
     public enum Action: Sendable, Equatable {
-        case start(Runtime, path: String, lines: [Int], mode: String? = nil)
+        case start(
+            Runtime, path: String, lines: [Int], mode: String? = nil,
+            breakpointPath: String? = nil
+        )
         case breakpoints([Int])
         case fileBreakpoints(path: String, lines: [Int], conditions: [String])
         case next, stepIn, stepOut, resume, pause, stop
@@ -19,8 +22,13 @@ extension CodeDebugger {
             guard shell.dap == true, !shell.id.isEmpty, !shell.revision.isEmpty,
                 shell.sequence >= 0, shell.sequence < Int.max
             else { return false }
-            if case .start(let runtime, let path, let lines, let mode) = self {
+            if case .start(let runtime, let path, let lines, let mode, let breakpointPath) = self {
                 guard let adapter = shell.debugAdapter(for: runtime) else { return false }
+                if let breakpointPath {
+                    guard shell.adapters != nil, !lines.isEmpty,
+                        adapter.acceptsBreakpointSource(breakpointPath, entry: path)
+                    else { return false }
+                }
                 return shell.debug?.state.active != true && adapter.supports(path)
                     && validBreakpoints(lines) && adapter.modes.contains(mode ?? "run")
                     && (mode == nil || shell.adapters != nil)
@@ -84,6 +92,7 @@ struct DebugRequest: Encodable {
     var path: String?
     var lines: [Int]?
     var mode: String?
+    var breakpointPath: String?
     var conditions: [String]?
     var frameId: Int?
     var threadId: Int?
@@ -98,12 +107,13 @@ struct DebugRequest: Encodable {
         id = shell.id
         sequence = shell.sequence
         switch choice {
-        case .start(let runtime, let path, let lines, let mode):
+        case .start(let runtime, let path, let lines, let mode, let breakpointPath):
             action = "start"
             self.runtime = runtime
             self.path = path
             self.lines = lines
             self.mode = mode
+            self.breakpointPath = breakpointPath
         case .breakpoints(let lines):
             action = "breakpoints"
             self.lines = lines

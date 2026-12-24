@@ -158,6 +158,15 @@ public struct CodeSessionsClient: Sendable {
         return pair
     }
 
+    /// Pairing and the aggregate capabilities list are separate checks. A
+    /// paired token can exist even if none of its targets allows editing.
+    public func allowsReview(_ action: CodeAction, on session: CodeSession, capabilities: CodeCapabilities) -> Bool {
+        guard capabilities.allows(action, for: session) else { return false }
+        if action.requiresPairing { return isPaired }
+        if isPaired && (action == .draft || (action == .push && session.github == true)) { return false }
+        return true
+    }
+
     public func act(_ action: CodeAction, on session: CodeSession, capabilities: CodeCapabilities,
                     body: String? = nil, path: String? = nil, line: Int? = nil, requestId: UUID) async throws -> CodeSession {
         struct Decision: Encodable {
@@ -169,9 +178,8 @@ public struct CodeSessionsClient: Sendable {
             let path: String?
             let line: Int?
         }
-        guard capabilities.allows(action, for: session), let revision = action.revision(for: session),
-              !action.requiresPairing || (body == nil && line == nil && path == nil),
-              (action != .commit && action != .comment) || body?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+        guard allowsReview(action, on: session, capabilities: capabilities), let revision = action.revision(for: session),
+              action.accepts(body: body),
               (path == nil && line == nil) || (action == .comment && path?.isEmpty == false && (line ?? 1) > 0)
         else { throw NetworkError.invalidResponse }
         let choice = Decision(requestId: requestId, version: session.version, revision: revision, action: action,

@@ -55,6 +55,19 @@ public struct CodeDebugger: Decodable, Sendable {
             validPath(path) && extensions.contains(where: path.hasSuffix)
         }
 
+        public func breakpointExtensions(entry: String) -> [String] {
+            guard supports(entry) else { return [] }
+            if features.contains("browser"), entry.hasSuffix(".html") {
+                return [".tsx", ".jsx", ".ts", ".js", ".mts", ".mjs"]
+            }
+            if entry.hasSuffix(".csproj") || entry.hasSuffix(".dll") { return [".cs"] }
+            return []
+        }
+
+        public func acceptsBreakpointSource(_ path: String, entry: String) -> Bool {
+            validPath(path) && breakpointExtensions(entry: entry).contains(where: path.hasSuffix)
+        }
+
         fileprivate var valid: Bool {
             id.range(of: #"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"#, options: .regularExpression) != nil
                 && !label.isEmpty && !extensions.isEmpty
@@ -112,10 +125,22 @@ public struct CodeDebugger: Decodable, Sendable {
     public let threadId: Int?
     public let frameId: Int?
     public let exception: String?
+    public let breakOnExceptions: Bool?
     public let screenshot: String?
     public let page: String?
     public let watches: [Variable]?
     public let expanded: [Variable]?
+
+    /// Project and browser entries may stop in a separate source file.
+    public var pausedLocation: Point? {
+        guard state == .paused else { return nil }
+        let selected = frameId.flatMap { id in frames.first { $0.id == id } } ?? frames.first
+        if let frame = selected, frame.line > 0, Self.validPath(frame.path) {
+            return Point(path: frame.path, line: frame.line, condition: nil)
+        }
+        guard let line, line > 0, Self.validPath(path) else { return nil }
+        return Point(path: path, line: line, condition: nil)
+    }
 
     public var capture: Data? {
         Self.decodeCapture(screenshot)

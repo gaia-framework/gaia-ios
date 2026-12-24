@@ -108,6 +108,9 @@ struct PatchReview: View {
         var title: String { verb + (hunk == nil ? " this file?" : " this hunk?") }
     }
     @State private var staging: StageIntent?
+    @State private var wrapsLines = true
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorSchemeContrast) private var contrast
     private var scoped: Bool { session.state == "review" && catalog.reviewScopes == true }
 
     private var revisions: [String] {
@@ -142,7 +145,9 @@ struct PatchReview: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            let layout =
+                typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+            layout {
                 if scoped {
                     Picker("Compare", selection: $model.scope) {
                         ForEach(CodeDiffScope.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
@@ -150,16 +155,32 @@ struct PatchReview: View {
                     }
                     .labelsHidden().pickerStyle(.menu).fixedSize()
                 }
-                Spacer()
-                if let files = model.patch?.files, !files.isEmpty {
-                    Text("\(files.count) \(files.count == 1 ? "file" : "files")").foregroundStyle(.secondary)
-                    Button(
-                        model.collapsed.isEmpty ? "Fold all" : "Expand all",
-                        systemImage: model.collapsed.isEmpty ? "chevron.up.chevron.down" : "chevron.down"
-                    ) {
-                        model.collapsed = model.collapsed.isEmpty ? Set(files.map(\.id)) : []
-                    }.labelStyle(.iconOnly)
+                if !typeSize.isAccessibilitySize { Spacer() }
+                HStack(spacing: 12) {
+                    if let files = model.patch?.files, !files.isEmpty {
+                        Text("\(files.count) \(files.count == 1 ? "file" : "files")").foregroundStyle(.secondary)
+                        Button(
+                            model.collapsed.isEmpty ? "Fold all" : "Expand all",
+                            systemImage: model.collapsed.isEmpty ? "chevron.up.chevron.down" : "chevron.down"
+                        ) {
+                            model.collapsed = model.collapsed.isEmpty ? Set(files.map(\.id)) : []
+                        }.labelStyle(.iconOnly)
+                            .help(model.collapsed.isEmpty ? "Fold all files" : "Expand all files")
+                        Button(
+                            wrapsLines ? "Show full lines" : "Wrap lines",
+                            systemImage: wrapsLines ? "arrow.left.and.right" : "return"
+                        ) {
+                            wrapsLines.toggle()
+                        }
+                        .labelStyle(.iconOnly)
+                        .help(wrapsLines ? "Show full lines" : "Wrap lines")
+                        .accessibilityValue(wrapsLines ? "Wrapped" : "Horizontal scrolling")
+                    }
                 }
+                #if os(iOS)
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                #endif
             }
             if model.scope == nil { rangeControls }
             if let error = model.error {
@@ -228,7 +249,10 @@ struct PatchReview: View {
                         Text("−\(file.removals)").foregroundStyle(.red)
                     }
                 }.font(.caption.monospacedDigit()).contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            }
+            .buttonStyle(.plain)
+            .help(file.path)
+            .accessibilityValue(model.collapsed.contains(file.id) ? "Collapsed" : "Expanded")
             if let scope = model.scope,
                 workspace != nil && catalog.allowsEditing(session) && file.verifiedPath
                     && (model.scope == .staged || model.scope == .unstaged)
@@ -244,25 +268,26 @@ struct PatchReview: View {
                 Label("No patch text is available for this file.", systemImage: "doc")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            #if os(macOS)
-                // An AppKit list row cannot reliably measure a nested lazy stack.
-                // Lay out a bounded slice eagerly so the row includes every shown line.
-                let count = model.shownLines[file.id] ?? 80
-                VStack(spacing: 0) {
-                    patchLines(file, count: count)
-                }
-                .font(.system(.caption, design: .monospaced))
-                .clipShape(RoundedRectangle(cornerRadius: 7))
-                if file.lines.count > count {
-                    Button("Show more lines (\(count) of \(file.lines.count))") {
-                        model.shownLines[file.id] = count + 80
+            // Keep each expanded file bounded even inside a grouped form.
+            let count = model.shownLines[file.id] ?? 80
+            Group {
+                if wrapsLines {
+                    VStack(spacing: 0) { patchLines(file, count: count) }
+                } else {
+                    ScrollView(.horizontal) {
+                        VStack(alignment: .leading, spacing: 0) { patchLines(file, count: count) }
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.bottom, 6)
                     }
                 }
-            #else
-                LazyVStack(spacing: 0) { patchLines(file, count: file.lines.count) }
-                    .font(.system(.caption, design: .monospaced))
-                    .clipShape(RoundedRectangle(cornerRadius: 7))
-            #endif
+            }
+            .font(.system(.caption, design: .monospaced))
+            .clipShape(RoundedRectangle(cornerRadius: 7))
+            if file.lines.count > count {
+                Button("Show more lines (\(count) of \(file.lines.count))") {
+                    model.shownLines[file.id] = count + 80
+                }
+            }
         }
     }
 
@@ -275,6 +300,7 @@ struct PatchReview: View {
                     Text(mark(line.kind)).foregroundStyle(.secondary)
                 }
                 Text(verbatim: line.text.isEmpty ? " " : line.text)
+                    .fixedSize(horizontal: !wrapsLines, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                 if workspace != nil, let hunk = model.hunks[line.id], hunk.lastLineIndex < count {
                     let label = hunk.scope == .staged ? "Unstage hunk" : "Stage hunk"
@@ -322,8 +348,8 @@ struct PatchReview: View {
     private func color(_ kind: CodePatch.Line.Kind) -> Color {
         switch kind {
         case .header: .accentColor.opacity(0.1)
-        case .deletion: .red.opacity(0.13)
-        case .addition: .green.opacity(0.13)
+        case .deletion: .red.opacity(contrast == .increased ? 0.22 : 0.13)
+        case .addition: .green.opacity(contrast == .increased ? 0.22 : 0.13)
         case .context: .secondary.opacity(0.04)
         }
     }

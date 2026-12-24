@@ -22,6 +22,7 @@ public struct CodeCapabilities: Decodable, Sendable {
     public let actions: [String]?
     public let reviewScopes: Bool?
     public let projects: Bool?
+    public let linkedChecks: Bool?
     public let archive: Bool?
     public let sideChat: Bool?
     public let model: String?
@@ -129,6 +130,7 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
     public let history: [Turn]?
     public let checkpoints: [String]?
     public let interruptedBase: String?
+    public let queuedPrompt: String?
 
     public struct Turn: Decodable, Sendable {
         public let prompt: String?

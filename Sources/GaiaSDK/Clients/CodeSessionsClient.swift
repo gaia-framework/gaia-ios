@@ -165,6 +165,30 @@ public struct CodeSessionsClient: Sendable {
         return try await send("/code/sessions/\(codeSessionSegment(session.id))/actions", body: choice, session: session)
     }
 
+    /// Resume an approved check using the exact server-issued idempotency key.
+    public func rerunLinkedCheck(_ check: CodeProjects.LinkedCheck, on session: CodeSession,
+                                 capabilities: CodeCapabilities) async throws -> CodeSession {
+        guard isPaired, capabilities.linkedChecks == true, capabilities.allows(.rerun, for: session),
+              capabilities.targets.contains(where: { $0.id == session.targetId }),
+              check.matches(session), UUID(uuidString: check.requestId) != nil, session.queuedPrompt?.isEmpty != false
+        else { throw NetworkError.invalidResponse }
+        return try await send("/code/sessions/\(codeSessionSegment(session.id))/actions",
+                              body: LinkedCheckRequest(check), session: session)
+    }
+
+    struct LinkedCheckRequest: Encodable {
+        let requestId: String
+        let version: Int
+        let revision: String
+        let action = CodeAction.rerun
+
+        init(_ check: CodeProjects.LinkedCheck) {
+            requestId = check.requestId
+            version = check.version
+            revision = check.revision
+        }
+    }
+
     private struct Command: Encodable {
         let requestId: UUID
         let targetId: String?

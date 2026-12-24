@@ -42,6 +42,16 @@ or `list()` to follow all pages and merge repeated IDs. The archive decision
 uses both organization and session versions. Only the matching session revision
 is removed from Recent, pinned and project lists.
 
+A paired client with `linkedChecks == true` can save two reviews using
+`updateProjects(.linkChecks(first:second:), version:)`. Check the ordered
+`linkedChecks` in the receipt against both reviewed snapshots before
+calling `rerunLinkedCheck(_:on:capabilities:)` independently for each.
+Keep the server-issued request IDs intact. To resume after an interruption,
+read `projects()` again and reload pending sessions. Only rerun checks whose
+session ID, version and revision still match. `.unlinkChecks` removes the
+saved pair with the current organization version. Without this capability,
+the ordinary `.rerun` action remains available when advertised.
+
 **Open shared session** accepts an opaque ID or a Code web link. The app
 extracts only the ID from the link, looks up that session with the current
 account, and leaves the server address unchanged. The recipient still needs

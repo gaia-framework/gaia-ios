@@ -16,11 +16,26 @@ public struct CodeProjects: Decodable, Sendable {
         public let pinned: Bool
         public let archivedVersion: Int?
     }
+    public struct LinkedCheck: Decodable, Sendable, Equatable {
+        public let sessionId: String
+        public let version: Int
+        public let revision: String
+        /// Keep the original spelling. UUID encoding would uppercase server-issued IDs.
+        public let requestId: String
+
+        public func matches(_ session: CodeSession) -> Bool {
+            sessionId == session.id && version == session.version && revision == session.review?.revision
+        }
+    }
+
+    public let linkedChecks: [LinkedCheck]?
     public let projects: [Project]
     public let items: [Assignment]
     public let version: Int
 
     public enum Change: Sendable {
+        case linkChecks(first: String, second: String)
+        case unlinkChecks
         case create(String)
         case assign(session: String, to: String?)
         case pin(session: String, value: Bool)
@@ -33,11 +48,17 @@ public struct CodeProjects: Decodable, Sendable {
     struct Request: Encodable {
         let change: Change
         let version: Int
-        enum Key: CodingKey { case version, action, projectId, sessionId, name, pinned, archived, sessionVersion }
+        enum Key: CodingKey { case version, action, projectId, sessionId, sessionIds, name, pinned, archived, sessionVersion }
         func encode(to encoder: Encoder) throws {
             var json = encoder.container(keyedBy: Key.self)
             try json.encode(version, forKey: .version)
             switch change {
+            case .linkChecks(let first, let second):
+                guard first != second, !first.isEmpty, !second.isEmpty else { throw NetworkError.invalidResponse }
+                try json.encode("linkChecks", forKey: .action)
+                try json.encode([first, second], forKey: .sessionIds)
+            case .unlinkChecks:
+                try json.encode("unlinkChecks", forKey: .action)
             case .archive(let id, let version, let archived):
                 try json.encode("archive", forKey: .action)
                 try json.encode(id, forKey: .sessionId)
@@ -72,6 +93,13 @@ public struct CodeProjects: Decodable, Sendable {
     func validated() throws -> Self {
         guard version >= 0, Set(projects.map(\.id)).count == projects.count,
               Set(items.map(\.sessionId)).count == items.count else { throw NetworkError.invalidResponse }
+        if let pair = linkedChecks {
+            guard pair.count == 2, pair[0].sessionId != pair[1].sessionId,
+                  pair.allSatisfy({ !$0.sessionId.isEmpty && $0.version > 0 && !$0.revision.isEmpty }),
+                  Set(pair.compactMap { UUID(uuidString: $0.requestId) }).count == 2
+            else { throw NetworkError.invalidResponse }
+            for entry in pair { _ = try codeSessionSegment(entry.sessionId) }
+        }
         return self
     }
 }
@@ -102,6 +130,11 @@ public extension CodeSessionsClient {
 
     func updateProjects(_ change: CodeProjects.Change, version: Int) async throws -> CodeProjects {
         try verify()
+        switch change {
+        case .linkChecks, .unlinkChecks:
+            guard isPaired else { throw NetworkError.invalidResponse }
+        default: break
+        }
         let result: CodeProjects = try await api.requestJSON("/code/projects", method: .POST,
             payload: CodeProjects.Request(change: change, version: version))
         try verify()

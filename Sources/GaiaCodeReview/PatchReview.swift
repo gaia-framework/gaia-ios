@@ -1,0 +1,278 @@
+import GaiaSDK
+import SwiftUI
+
+@MainActor
+final class PatchViewModel: ObservableObject {
+    @Published var scope = CodeDiffScope.branch {
+        didSet {
+            guard oldValue != scope else { return }
+            generation = UUID()
+            patch = nil
+            hunks.removeAll()
+        }
+    }
+    @Published var hunks = [Int: CodeHunk]()
+    @Published var collapsed = Set<Int>()
+    @Published var shownLines = [Int: Int]()
+    @Published var patch: CodePatch?
+    @Published var error: String?
+    @Published var pending = false
+    @Published var filter = "" { didSet { visibleCount = 30 } }
+    @Published var visibleCount = 30
+    private var generation = UUID()
+
+    func load(api: CodeSessionsClient, session: CodeSession, scoped: Bool, catalog: CodeCapabilities) async {
+        let token = UUID()
+        generation = token
+        patch = nil
+        hunks.removeAll()
+        error = nil
+        collapsed.removeAll()
+        shownLines.removeAll()
+        filter = ""
+        do {
+            let review: CodeSession.Review
+            if scoped { review = try await api.diff(id: session.id, scope: scope) }
+            else if let current = session.review { review = current }
+            else { throw NetworkError.invalidResponse }
+            let (parsed, selections) = await Task.detached(priority: .userInitiated) { [scope] in
+                let patch = CodePatch(review)
+                return (patch, patch.stageableHunks(scope: scope, in: session, capabilities: catalog))
+            }.value
+            guard generation == token && !Task.isCancelled else { return }
+            if parsed.files.count > 30 {
+                collapsed = Set(parsed.files.map(\.id))
+            }
+            patch = parsed
+            hunks = selections
+            if review.truncated { error = "Only part of this diff is available." }
+        } catch {
+            guard generation == token && !Task.isCancelled else { return }
+            self.error = scope == .last ? "The last turn has no saved comparison." : "Couldn’t load changes. Refresh this session."
+        }
+    }
+}
+
+extension CodeDiffScope {
+    var title: String {
+        switch self {
+        case .branch: "Branch"
+        case .last: "Last turn"
+        case .uncommitted: "Uncommitted"
+        case .unstaged: "Unstaged"
+        case .staged: "Staged"
+        case .committed: "Committed"
+        }
+    }
+}
+
+struct CommentAnchor {
+    let path: String
+    let line: Int
+}
+
+struct PatchReview: View {
+    let api: CodeSessionsClient
+    let session: CodeSession
+    let catalog: CodeCapabilities
+    let workspace: CodeWorkspaceClient?
+    let comment: (CommentAnchor) -> Void
+    let updated: (CodeSession?) -> Void
+
+    @StateObject private var model = PatchViewModel()
+    private struct StageIntent {
+        let scope: CodeDiffScope
+        let path: String
+        let hunk: CodeHunk?
+        let requestId = UUID()
+        var verb: String { scope == .unstaged ? "Stage" : "Unstage" }
+        var title: String { verb + (hunk == nil ? " this file?" : " this hunk?") }
+    }
+    @State private var staging: StageIntent?
+    private var scoped: Bool { session.state == "review" && catalog.reviewScopes == true }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                if scoped {
+                    Picker("Compare", selection: $model.scope) {
+                        ForEach(CodeDiffScope.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .labelsHidden().pickerStyle(.menu).fixedSize()
+                }
+                Spacer()
+                if let files = model.patch?.files, !files.isEmpty {
+                    Text("\(files.count) \(files.count == 1 ? "file" : "files")").foregroundStyle(.secondary)
+                    Button(model.collapsed.isEmpty ? "Fold all" : "Expand all",
+                           systemImage: model.collapsed.isEmpty ? "chevron.up.chevron.down" : "chevron.down") {
+                        model.collapsed = model.collapsed.isEmpty ? Set(files.map(\.id)) : []
+                    }.labelStyle(.iconOnly)
+                }
+            }
+            if let error = model.error {
+                Label(error, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary)
+            }
+            if let patch = model.patch {
+                if patch.files.isEmpty { Text("No changes in this comparison.").foregroundStyle(.secondary) }
+                if patch.files.count > 8 {
+                    HStack {
+                        Image(systemName: "line.3.horizontal.decrease").foregroundStyle(.secondary)
+                        TextField("Filter changed paths", text: $model.filter)
+                            .autocorrectionDisabled()
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            #endif
+                        if !model.filter.isEmpty {
+                            Button("Clear filter", systemImage: "xmark.circle.fill") { model.filter = "" }
+                                .labelStyle(.iconOnly)
+                        }
+                    }
+                }
+                let matches = patch.matching(model.filter)
+                if matches.isEmpty && !model.filter.isEmpty {
+                    Text("No changed paths match this filter.").foregroundStyle(.secondary)
+                }
+                ForEach(matches.prefix(model.visibleCount)) { file in
+                    fileView(file)
+                }
+                if matches.count > model.visibleCount {
+                    Button("Show more files (\(model.visibleCount) of \(matches.count))") { model.visibleCount += 30 }
+                }
+            } else if model.error == nil { ProgressView("Loading changes…") }
+        }
+        .buttonStyle(.borderless)
+        .disabled(model.pending)
+        .task(id: model.scope) { await model.load(api: api, session: session, scoped: scoped, catalog: catalog) }
+        .confirmationDialog(staging?.title ?? "Review staging",
+                            isPresented: Binding(get: { staging != nil }, set: { if !$0 { staging = nil } }),
+                            titleVisibility: .visible, presenting: staging) { intent in
+            Button(intent.verb) { Task { await stage(intent) } }
+        } message: { intent in
+            Text(verbatim: [intent.path, intent.hunk?.range, "A commit still includes the complete reviewed diff."]
+                .compactMap { $0 }.joined(separator: "\n"))
+        }
+    }
+
+    @ViewBuilder private func fileView(_ file: CodePatch.File) -> some View {
+        HStack {
+            Button {
+                if !model.collapsed.insert(file.id).inserted { model.collapsed.remove(file.id) }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: model.collapsed.contains(file.id) ? "chevron.right" : "chevron.down")
+                    Text(verbatim: file.previous.map { "\($0) → \(file.path)" } ?? file.path)
+                        .font(.callout.weight(.semibold)).lineLimit(2).truncationMode(.middle)
+                    Spacer(minLength: 2)
+                    if !file.lines.isEmpty {
+                        Text("+\(file.additions)").foregroundStyle(.green)
+                        Text("−\(file.removals)").foregroundStyle(.red)
+                    }
+                }.font(.caption.monospacedDigit()).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if workspace != nil && catalog.allowsEditing(session) && file.verifiedPath &&
+                (model.scope == .staged || model.scope == .unstaged) &&
+                catalog.actions?.contains(model.scope == .staged ? "unstage" : "stage") == true {
+                Button(model.scope == .staged ? "Unstage" : "Stage") {
+                    staging = StageIntent(scope: model.scope, path: file.path, hunk: nil)
+                }
+            }
+        }
+        if !model.collapsed.contains(file.id) {
+            if file.lines.isEmpty {
+                Label("No patch text is available for this file.", systemImage: "doc")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            #if os(macOS)
+            // An AppKit list row cannot reliably measure a nested lazy stack.
+            // Lay out a bounded slice eagerly so the row includes every shown line.
+            let count = model.shownLines[file.id] ?? 80
+            VStack(spacing: 0) {
+                patchLines(file, count: count)
+            }
+            .font(.system(.caption, design: .monospaced))
+            .clipShape(RoundedRectangle(cornerRadius: 7))
+            if file.lines.count > count {
+                Button("Show more lines (\(count) of \(file.lines.count))") {
+                    model.shownLines[file.id] = count + 80
+                }
+            }
+            #else
+            LazyVStack(spacing: 0) { patchLines(file, count: file.lines.count) }
+                .font(.system(.caption, design: .monospaced))
+                .clipShape(RoundedRectangle(cornerRadius: 7))
+            #endif
+        }
+    }
+
+    private func patchLines(_ file: CodePatch.File, count: Int) -> some View {
+        ForEach(file.lines.prefix(count)) { line in
+            HStack(alignment: .top, spacing: 5) {
+                if line.kind != .header {
+                    if file.gutters != .new { gutter(line.before) }
+                    if file.gutters != .old { gutter(line.after) }
+                    Text(mark(line.kind)).foregroundStyle(.secondary)
+                }
+                Text(verbatim: line.text.isEmpty ? " " : line.text)
+                    .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                if workspace != nil, let hunk = model.hunks[line.id], hunk.lastLineIndex < count {
+                    let label = hunk.scope == .staged ? "Unstage hunk" : "Stage hunk"
+                    Button {
+                        staging = StageIntent(scope: model.scope, path: file.path, hunk: hunk)
+                    } label: {
+                        Text(label)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(2)
+                            .layoutPriority(1)
+                            #if os(iOS)
+                            .frame(minWidth: 44, minHeight: 44)
+                            #endif
+                            .contentShape(Rectangle())
+                    }
+                    .layoutPriority(1)
+                    .accessibilityLabel("\(label) \(hunk.range) in \(file.path)")
+                }
+                if let target = line.after, file.verifiedPath,
+                   catalog.allows(.comment, for: session), model.scope == .branch {
+                    Button("Comment on line \(target)", systemImage: "plus.bubble") {
+                        comment(CommentAnchor(path: file.path, line: target))
+                    }.labelStyle(.iconOnly)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 5).padding(.vertical, 4)
+            .background(color(line.kind))
+        }
+    }
+
+    private func gutter(_ line: Int?) -> some View {
+        Text(line.map(String.init) ?? "").frame(minWidth: 30, alignment: .trailing).foregroundStyle(.secondary)
+    }
+
+    private func mark(_ kind: CodePatch.Line.Kind) -> String {
+        switch kind { case .addition: "+"; case .deletion: "−"; default: " " }
+    }
+
+    private func color(_ kind: CodePatch.Line.Kind) -> Color {
+        switch kind {
+        case .header: .accentColor.opacity(0.1)
+        case .deletion: .red.opacity(0.13)
+        case .addition: .green.opacity(0.13)
+        case .context: .secondary.opacity(0.04)
+        }
+    }
+
+    private func stage(_ intent: StageIntent) async {
+        guard let workspace, !model.pending, intent.scope == model.scope else { return }
+        if let hunk = intent.hunk, !model.hunks.values.contains(hunk) { return }
+        model.pending = true
+        defer { model.pending = false }
+        do {
+            let result = try await workspace.setStaged(intent.scope == .unstaged, path: intent.path,
+                in: session, capabilities: catalog, requestId: intent.requestId, hunk: intent.hunk)
+            updated(result)
+        } catch {
+            model.error = "Staging wasn’t confirmed. Refresh before trying again."
+            updated(nil)
+        }
+    }
+}

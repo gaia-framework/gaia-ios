@@ -1,0 +1,284 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+import XCTest
+@testable import GaiaSDK
+
+final class CodeSessionsTests: XCTestCase {
+    func testInterruptedCheckoutNeedsTwoSeparateDecisions() async throws {
+        let api = client("recovery").codeSessions
+        let initial = try await api.detail(id: "calendar")
+        let caps = try await api.capabilities()
+        XCTAssertTrue(caps.allows(.snapshot, for: initial))
+        XCTAssertFalse(caps.allows(.recover, for: initial))
+        XCTAssertFalse(initial.canContinue)
+        let unauthorized = try JSONDecoder().decode(CodeCapabilities.self, from: Data(
+            #"{"version":1,"enabled":true,"canReview":true,"canCreate":true,"targets":[],"interactive":false,"actions":["recover","snapshot"]}"#.utf8
+        ))
+        XCTAssertFalse(unauthorized.allows(.snapshot, for: initial))
+        let key = UUID(uuidString: "12345678-1234-1234-1234-123456789012")!
+        let inspected = try await api.act(.snapshot, on: initial, capabilities: caps, requestId: key)
+        XCTAssertEqual(inspected.state, "blocked")
+        XCTAssertFalse(caps.allows(.snapshot, for: inspected))
+        XCTAssertTrue(caps.allows(.recover, for: inspected))
+        XCTAssertFalse(unauthorized.allows(.recover, for: inspected))
+        XCTAssertFalse(caps.allows(.commit, for: inspected))
+        let second = UUID(uuidString: "12345678-1234-1234-1234-123456789013")!
+        let verified = try await api.act(.recover, on: inspected, capabilities: caps, requestId: second)
+        XCTAssertEqual(verified.state, "review")
+        XCTAssertFalse(caps.allows(.recover, for: verified))
+        XCTAssertTrue(caps.allows(.rerun, for: verified))
+    }
+
+    func testFreshnessIncludesSessionVersionAndSupportsOlderServers() async throws {
+        let api = client("local").codeSessions
+        let current = try await api.detail(id: "calendar")
+        let local = try await api.capabilities()
+        XCTAssertTrue(local.verifiesWorktree(current))
+        let managed = try await client().codeSessions.capabilities()
+        XCTAssertFalse(managed.verifiesWorktree(current))
+        let ok = try await api.freshness(of: current)
+        let dirty = try await client("changed").codeSessions.freshness(of: current)
+        let stale = try await client("newer").codeSessions.freshness(of: current)
+        XCTAssertEqual(ok, .current)
+        XCTAssertEqual(dirty, .changed)
+        XCTAssertEqual(stale, .newerVersion)
+    }
+
+    func testReviewModelChangeOnlyWhenTurnSupportIsAdvertised() async throws {
+        func catalog(_ choices: [String], enabled: Bool = true) throws -> CodeCapabilities {
+            let value: [String: Any] = ["enabled":true, "version":1, "targets":[], "canCreate":true,
+                                        "canReview":true, "turnModels":enabled, "models":choices]
+            return try JSONDecoder().decode(CodeCapabilities.self, from: JSONSerialization.data(withJSONObject: value))
+        }
+        XCTAssertTrue(try catalog(["alpha", "alpha"]).selectableTurnModels.isEmpty)
+        XCTAssertTrue(try catalog(["alpha", "beta"], enabled: false).selectableTurnModels.isEmpty)
+        let catalogWithChoices = try catalog(["synthetic", "alternate"])
+        XCTAssertEqual(catalogWithChoices.selectableTurnModels, ["synthetic", "alternate"])
+        let api = client("pick").codeSessions
+        let key = UUID(uuidString: "12345678-1234-1234-1234-123456789012")!
+        let initial = try await api.create(targetId: "calendar", prompt: "Fix test", model: "alternate", requestId: key)
+        let stopped = try await api.stop(initial, requestId: key)
+        for caps in [nil, catalogWithChoices] {
+            do {
+                _ = try await api.turn(stopped, prompt: "Rerun tests", model: caps == nil ? "alternate" : "unknown",
+                                       capabilities: caps, requestId: key)
+                XCTFail("Sent an unsupported model")
+            } catch NetworkError.invalidResponse {}
+        }
+        let next = try await api.turn(stopped, prompt: "Rerun tests", model: "alternate",
+                                      capabilities: catalogWithChoices, requestId: key)
+        XCTAssertEqual(next.model, "alternate")
+        XCTAssertEqual(next.history?.first?.model, "synthetic")
+    }
+
+    func testInspectionBindsApprovedBranchTipToCreate() async throws {
+        let api = client("local").codeSessions
+        let caps = try await api.capabilities()
+        let target = try XCTUnwrap(caps.targets.first)
+        let checkout = try await api.inspect(target)
+        XCTAssertEqual(checkout.changed, 2)
+        XCTAssertEqual(checkout.paths, ["docs/testing.md"])
+        let key = UUID(uuidString: "12345678-1234-1234-1234-123456789012")!
+        _ = try await api.create(targetId: target.id, prompt: "Fix test", expectedBase: checkout.base, requestId: key)
+    }
+
+    private func client(_ route: String = "pilot") -> GaiaClient {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [CodeProtocol.self]
+        return GaiaClient(endpoint: URL(string: "https://\(route).invalid/api/v1")!,
+                          session: URLSession(configuration: configuration)) { _ in "synthetic" }
+    }
+
+    func testNewTaskChoosesFromCatalogWithoutChangingExistingSession() async throws {
+        let data = Data(#"{"enabled":true,"version":1,"canCreate":true,"canReview":true,"targets":[],"model":"recommended","models":["alternate","recommended","alternate",""]}"#.utf8)
+        let caps = try JSONDecoder().decode(CodeCapabilities.self, from: data)
+        XCTAssertEqual(caps.selectableModels, ["alternate","recommended"])
+        let key = UUID(uuidString: "12345678-1234-1234-1234-123456789012")!
+        _ = try await client("pick").codeSessions.create(targetId: "calendar", prompt: "Fix test",
+                                                        model: "alternate", requestId: key)
+    }
+
+    func testCreateRetryStopAndContinue() async throws {
+        let api = client().codeSessions
+        let catalog = try await api.capabilities()
+        XCTAssertTrue(catalog.available)
+        XCTAssertEqual(catalog.targets.first?.branch, "develop")
+        let key = UUID(uuidString: "12345678-1234-1234-1234-123456789012")!
+        let initial = try await api.create(targetId: "calendar", prompt: "Fix test", requestId: key)
+        let retry = try await api.create(targetId: "calendar", prompt: "Fix test", requestId: key)
+        XCTAssertEqual(initial.id, retry.id)
+        XCTAssertFalse(retry.supersedes(initial))
+        XCTAssertTrue(initial.canStop)
+        let stopped = try await api.stop(initial, requestId: key)
+        XCTAssertFalse(stopped.canStop)
+        XCTAssertTrue(stopped.canContinue)
+        let turn = try await api.turn(stopped, prompt: "Rerun tests", requestId: key)
+        XCTAssertTrue(turn.supersedes(stopped))
+        let detail = try await api.detail(id: initial.id)
+        XCTAssertFalse(turn.supersedes(detail))
+        XCTAssertTrue(detail.supersedes(initial))
+        XCTAssertEqual(detail.review?.checks.first?.status, "passed")
+        let page = try await api.list()
+        XCTAssertEqual(page.first?.id, detail.id)
+    }
+
+    func testOlderSessionsDeduplicatesAndPreservesLatestVersion() async throws {
+        let sessions = try await client("pages").codeSessions.list()
+        XCTAssertEqual(sessions.map(\.id), ["calendar", "archive"])
+        XCTAssertEqual(sessions.first?.version, 4)
+    }
+
+    func testUnknownStateAndVersionRemainReadOnly() async throws {
+        let api = client("future").codeSessions
+        let capabilities = try await api.capabilities()
+        XCTAssertFalse(capabilities.available)
+        let future = try await api.detail(id: "calendar")
+        XCTAssertFalse(future.canStop || future.canContinue || future.isActive)
+        do {
+            _ = try await api.stop(future, requestId: UUID())
+            XCTFail("Attempted mutation for a future server state")
+        } catch NetworkError.invalidResponse {}
+    }
+
+    func testUnavailableDeniedAndConflict() async throws {
+        do {
+            _ = try await client("old").codeSessions.capabilities()
+            XCTFail("Expected unavailable")
+        } catch NetworkError.httpError(404, _) {}
+        do {
+            _ = try await client("revoked").codeSessions.detail(id: "calendar")
+            XCTFail("Expected denied")
+        } catch NetworkError.httpError(403, _) {}
+        let stale = try await client().codeSessions.detail(id: "calendar")
+        do {
+            _ = try await client("conflict").codeSessions.turn(stale, prompt: "Rerun tests", requestId: UUID())
+            XCTFail("Expected conflict")
+        } catch NetworkError.httpError(409, _) {}
+    }
+
+    func testSessionIdentityAndCancellation() async throws {
+        let api = client().codeSessions
+        do {
+            _ = try await api.detail(id: "../other")
+            XCTFail("Accepted a path")
+        } catch NetworkError.invalidURL {}
+        do {
+            _ = try await client("mismatch").codeSessions.detail(id: "calendar")
+            XCTFail("Displayed another session")
+        } catch NetworkError.invalidResponse {}
+        let revoked = GaiaClient(endpoint: URL(string: "https://denied.invalid")!,
+                                 captureSession: { { throw CancellationError() } },
+                                 bearerToken: nil)
+        do {
+            _ = try await revoked.codeSessions.list()
+            XCTFail("Used a stale authority")
+        } catch is CancellationError {}
+    }
+}
+
+private final class CodeProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let url = request.url!
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer synthetic")
+        let status = ["old.invalid": 404, "revoked.invalid": 403, "conflict.invalid": 409][url.host ?? ""]
+        let content = status == nil ? responseBody(url) : ""
+        let response = HTTPURLResponse(url: url, statusCode: status ?? (request.httpMethod == "POST" ? 202 : 200),
+                                       httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(content.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    private func responseBody(_ url: URL) -> String {
+        let future = url.host == "future.invalid"
+        let id = url.host == "mismatch.invalid" ? "other" : "calendar"
+        func snapshot(_ state: String, _ version: Int) -> String {
+            """
+            {"id":"\(id)","title":"Fix test","repository":"Calendar","branch":"develop","host":"Local Docker",
+            "model":"synthetic","state":"\(state)","version":\(version),"targetId":"calendar","updatedAt":"2026-12-23T12:00:00Z","future":1,
+            "review":{"revision":"rev-1","diff":"-old\\n+new","truncated":false,
+            "checks":[{"name":"Timezone","status":"passed","output":"1 passing"}]}}
+            """
+        }
+        if request.httpMethod == "POST" {
+            var data = request.httpBody ?? Data()
+            if data.isEmpty, let stream = request.httpBodyStream {
+                stream.open()
+                defer { stream.close() }
+                var bytes = [UInt8](repeating: 0, count: 1024)
+                let length = stream.read(&bytes, maxLength: 1024)
+                if length > 0 { data = Data(bytes.prefix(length)) }
+            }
+            let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let recovery = body?["action"] as? String == "recover"
+            XCTAssertEqual(body?["requestId"] as? String, recovery ? "12345678-1234-1234-1234-123456789013" : "12345678-1234-1234-1234-123456789012")
+            switch url.path {
+            case "/api/v1/code/sessions/calendar/actions":
+                XCTAssertEqual(body?["version"] as? Int, recovery ? 5 : 4)
+                XCTAssertEqual(body?["revision"] as? String, recovery ? "rev-1" : "base123")
+                XCTAssertEqual(body?["action"] as? String, recovery ? "recover" : "snapshot")
+                XCTAssertNil(body?["prompt"])
+                return recovery ? snapshot("review", 6) : snapshot("blocked", 5)
+            case "/api/v1/code/sessions":
+                XCTAssertEqual(body?["expectedBase"] as? String, url.host == "local.invalid" ? String(repeating: "a", count: 40) : nil)
+                XCTAssertEqual(body?["model"] as? String, url.host == "pick.invalid" ? "alternate" : nil)
+                XCTAssertEqual(body?["targetId"] as? String, "calendar")
+                XCTAssertEqual(body?["prompt"] as? String, "Fix test")
+                return snapshot("running", 1)
+            case "/api/v1/code/sessions/calendar/stop":
+                XCTAssertEqual(body?["version"] as? Int, 1)
+                XCTAssertNil(body?["prompt"])
+                return snapshot("stopped", 2)
+            case "/api/v1/code/sessions/calendar/turns":
+                let alternate = url.host == "pick.invalid"
+                XCTAssertEqual(body?["model"] as? String, alternate ? "alternate" : nil)
+                XCTAssertEqual(body?["version"] as? Int, 2)
+                XCTAssertEqual(body?["prompt"] as? String, "Rerun tests")
+                if alternate {
+                    return snapshot("queued", 3).replacingOccurrences(of: #""model":"synthetic""#,
+                        with: #""model":"alternate","history":[{"model":"synthetic"}]"#)
+                }
+                return snapshot("queued", 3)
+            default: XCTFail("Unknown POST")
+            }
+        }
+        switch url.path {
+        case "/api/v1/code/sessions/calendar/freshness":
+            return #"{"current":\#(url.host != "changed.invalid"),"version":\#(url.host == "newer.invalid" ? 5 : 4)}"#
+        case "/api/v1/code/repositories/status":
+            XCTAssertEqual(url.query, "target=calendar")
+            return #"{"base":"\#(String(repeating: "a", count: 40))","changed":2,"paths":["docs/testing.md"],"check":true}"#
+        case "/api/v1/code/capabilities":
+            if url.host == "recovery.invalid" {
+                return #"{"enabled":true,"version":1,"canCreate":true,"canReview":true,"interactive":true,"targets":[],"actions":["snapshot","recover","rerun","commit"]}"#
+            }
+            return """
+            {"enabled":true,"version":\(future ? 2 : 1),"canCreate":true,"canReview":true,
+            "worktreeStatus":\(url.host == "local.invalid"),
+            "targets":[{"id":"calendar","name":"Calendar","branch":"develop","host":"Local Docker","local":\(url.host == "local.invalid")}]}
+            """
+        case "/api/v1/code/sessions":
+            if url.host == "pages.invalid" {
+                if url.query == nil {
+                    return #"{"sessions":[\#(snapshot("review",4))],"next":"old & 2"}"#
+                }
+                XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                               [URLQueryItem(name:"cursor",value:"old & 2")])
+                let other = snapshot("review", 3).replacingOccurrences(of:"calendar",with:"archive")
+                return #"{"sessions":[\#(snapshot("review", 2)),\#(other)]}"#
+            }
+            return #"{"sessions":[\#(snapshot("review", 4))]}"#
+        case "/api/v1/code/sessions/calendar":
+            if url.host == "recovery.invalid" {
+                return #"{"id":"calendar","title":"Recovery","repository":"Test","branch":"develop","host":"Test","state":"blocked","model":"synthetic","version":4,"interruptedBase":"base123","updatedAt":"2026-12-23T12:00:00Z"}"#
+            }
+            return snapshot(future ? "newState" : "review", 4)
+        default: XCTFail("Unknown GET"); return "{}"
+        }
+    }
+}

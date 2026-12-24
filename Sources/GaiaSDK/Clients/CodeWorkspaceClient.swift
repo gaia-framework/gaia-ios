@@ -1,0 +1,137 @@
+import Foundation
+
+/// A dedicated Code credential only. The exchange starts with an anonymous,
+/// cookie-free client. No assistant credential, app session or broad client is exposed.
+public struct CodeWorkspaceClient: Sendable {
+    let api: GaiaClient
+    public var apiRoot: String { api.apiRoot }
+    public var sessions: CodeSessionsClient { CodeSessionsClient(api: api, isPaired: true) }
+    public let expiresAt: String?
+    public let expiration: Date?
+
+    public static func checkedEndpoint(_ url: URL) throws -> URL {
+        guard let host = url.host?.lowercased(), !host.isEmpty,
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+              url.scheme?.lowercased() == "https" ||
+                (url.scheme?.lowercased() == "http" && ["localhost", "127.0.0.1", "[::1]"].contains(host)),
+              url.path == "/api/v1", !url.absoluteString.contains("\\")
+        else { throw NetworkError.invalidURL }
+        return url
+    }
+
+    public static func pair(endpoint: URL, code: String) async throws -> Self {
+        struct Exchange: Decodable { let token: String; let expiresAt: String }
+        let anonymous = GaiaClient(endpoint: try checkedEndpoint(endpoint), bearerToken: nil)
+        let reply: Exchange = try await anonymous.requestJSON("/code/exchange", method: .POST,
+            payload: ["code": code], requiresAuth: false)
+        return try Self(endpoint: endpoint, codeToken: reply.token, expiresAt: reply.expiresAt)
+    }
+
+    /// For deployments that provision a Code-only credential directly.
+    public init(endpoint: URL, codeToken: String, expiresAt: String? = nil) throws {
+        guard !codeToken.isEmpty, codeToken.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+            throw NetworkError.missingBearerToken
+        }
+        let expiry = expiresAt.flatMap(CodePairing.date)
+        guard expiresAt == nil || expiry != nil else { throw NetworkError.invalidResponse }
+        api = GaiaClient(endpoint: try Self.checkedEndpoint(endpoint),
+                         allowsRequest: { $0.path.hasPrefix("/api/v1/code/") },
+                         bearerToken: { _ in expiry.map { $0 <= Date() } == true ? nil : codeToken })
+        self.expiresAt = expiresAt
+        expiration = expiry
+    }
+
+    public func logout() async throws {
+        try await api.requestVoid("/code/logout", method: .POST, payload: [String: String]())
+    }
+
+    /// A snapshot shell belongs to this paired credential. Opening can reattach to a live shell.
+    public func openShell(in session: CodeSession, capabilities: CodeCapabilities) async throws -> CodeShell {
+        guard capabilities.allowsShell(session) else { throw NetworkError.invalidResponse }
+        return try await shell(session.id, ShellRequest(op: "open", version: session.version))
+    }
+
+    public func readShell(_ lease: CodeShell, sessionID: String) async throws -> CodeShell {
+        try await shell(sessionID, ShellRequest(op: "read", id: lease.id))
+    }
+
+    public func sendLine(_ line: String, to lease: CodeShell, sessionID: String) async throws -> CodeShell {
+        guard CodeShell.accepts(line) else { throw NetworkError.invalidResponse }
+        return try await shell(sessionID, ShellRequest(op: "line", id: lease.id, sequence: lease.sequence, line: line))
+    }
+
+    public func interrupt(_ lease: CodeShell, sessionID: String) async throws -> CodeShell {
+        try await shell(sessionID, ShellRequest(op: "interrupt", id: lease.id, sequence: lease.sequence))
+    }
+
+    public func closeShell(_ lease: CodeShell, sessionID: String) async throws {
+        struct Receipt: Decodable { let closed: Bool }
+        let receipt: Receipt = try await api.requestJSON("/code/sessions/\(codeSessionSegment(sessionID))/shell",
+            method: .POST, payload: ShellRequest(op: "close", id: lease.id))
+        guard receipt.closed else { throw NetworkError.invalidResponse }
+    }
+
+    private struct ShellRequest: Encodable {
+        let op: String
+        var id: String?
+        var version: Int?
+        var sequence: Int?
+        var line: String?
+    }
+
+    private func shell(_ sessionID: String, _ request: ShellRequest) async throws -> CodeShell {
+        let snapshot: CodeShell = try await api.requestJSON("/code/sessions/\(codeSessionSegment(sessionID))/shell",
+            method: .POST, payload: request)
+        guard !snapshot.id.isEmpty, !snapshot.revision.isEmpty, snapshot.sequence >= 0,
+            request.id == nil || request.id == snapshot.id else { throw NetworkError.invalidResponse }
+        return snapshot
+    }
+
+    public func files(id: String) async throws -> [String] {
+        struct Tree: Decodable { let files: [String] }
+        let tree: Tree = try await api.requestJSON("/code/sessions/\(codeSessionSegment(id))/tree")
+        guard Set(tree.files).count == tree.files.count else { throw NetworkError.invalidResponse }
+        return tree.files
+    }
+
+    public func file(id: String, path: String) async throws -> CodeFile {
+        let file: CodeFile = try await api.requestJSON("/code/sessions/\(codeSessionSegment(id))/file",
+            queryItems: [URLQueryItem(name: "path", value: path)])
+        guard file.path == path, !file.revision.isEmpty else { throw NetworkError.invalidResponse }
+        return file
+    }
+
+    public func save(_ file: CodeFile, content: String, in session: CodeSession,
+                     capabilities: CodeCapabilities, requestId: UUID) async throws -> CodeSession {
+        struct Change: Encodable {
+            let requestId: UUID
+            let version: Int
+            let path: String
+            let revision: String
+            let content: String
+        }
+        guard capabilities.allowsEditing(session) else { throw NetworkError.invalidResponse }
+        let edit = Change(requestId: requestId, version: session.version, path: file.path,
+                          revision: file.revision, content: content)
+        let result: CodeSession = try await api.requestJSON("/code/sessions/\(codeSessionSegment(session.id))/file",
+            method: .POST, payload: edit)
+        guard result.id == session.id, result.version >= session.version else { throw NetworkError.invalidResponse }
+        return result
+    }
+
+    /// Run one explicitly requested command. Never automatically retry after a lost receipt.
+    public func run(_ command: String, in session: CodeSession,
+                    capabilities: CodeCapabilities, requestId: UUID) async throws -> CodeCommandResult {
+        struct Command: Encodable {
+            let requestId: UUID
+            let version: Int
+            let command: String
+        }
+        guard capabilities.allowsCommand(session), !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { throw NetworkError.invalidResponse }
+        let result: CodeCommandResult = try await api.requestJSON("/code/sessions/\(codeSessionSegment(session.id))/terminal",
+            method: .POST, payload: Command(requestId: requestId, version: session.version, command: command))
+        guard result.session.id == session.id, result.session.version >= session.version else { throw NetworkError.invalidResponse }
+        return result
+    }
+}

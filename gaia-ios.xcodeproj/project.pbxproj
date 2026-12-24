@@ -16,6 +16,7 @@
 		A254E376461F5A0EC732B714 /* CompanionWorkViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A254E376461F5A0EC732B704 /* CompanionWorkViews.swift */; };
 		A254E376461F5A0EC732B715 /* CompanionRenderer in Resources */ = {isa = PBXBuildFile; fileRef = A254E376461F5A0EC732B705 /* CompanionRenderer */; };
 		A18000000000000000000001 /* GaiaSDK in Frameworks */ = {isa = PBXBuildFile; productRef = A18000000000000000000002 /* GaiaSDK */; };
+		D18000000000000000000001 /* GaiaCodeReview in Frameworks */ = {isa = PBXBuildFile; productRef = D18000000000000000000002 /* GaiaCodeReview */; };
         D35000000000000000000003 /* DesktopVP8Notices.txt in Resources */ = {isa = PBXBuildFile; fileRef = D35000000000000000000004 /* DesktopVP8Notices.txt */; };
         6CF100042F50000100000004 /* gaia-layer-editor.html in Resources */ = {isa = PBXBuildFile; fileRef = 6CF200042F50000100000004 /* gaia-layer-editor.html */; };
         D35000000000000000000001 /* DesktopVP8.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = D35000000000000000000002 /* DesktopVP8.xcframework */; };
@@ -165,6 +166,7 @@
 		B62F1079439148D2AA43FA77 /* WorkspaceDesktopView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62EB7A90226A40CE82ACDE27 /* WorkspaceDesktopView.swift */; };
 		09630989B03144A6BA69E898 /* ComputersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10A47BAF535A43C7865AEBE6 /* ComputersView.swift */; };
 		5BA000012FB0000100000001 /* GaiaTabShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BA000022FB0000100000002 /* GaiaTabShellView.swift */; };
+		C0DE01230104000000000001 /* CodeSessionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE01230104000000000002 /* CodeSessionsView.swift */; };
 		5BF000052FC0000100000005 /* MemoryManagementViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BF000062FC0000100000006 /* MemoryManagementViewModel.swift */; };
 		AD0123091200000000000005 /* AdaptiveIdentityViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD0123091200000000000006 /* AdaptiveIdentityViewModel.swift */; };
 		5BF000072FC0000100000007 /* MemoryManagementView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BF000082FC0000100000008 /* MemoryManagementView.swift */; };
@@ -613,6 +615,7 @@
 		62EB7A90226A40CE82ACDE27 /* WorkspaceDesktopView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceDesktopView.swift; sourceTree = "<group>"; };
 		10A47BAF535A43C7865AEBE6 /* ComputersView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComputersView.swift; sourceTree = "<group>"; };
 		5BA000022FB0000100000002 /* GaiaTabShellView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GaiaTabShellView.swift; sourceTree = "<group>"; };
+		C0DE01230104000000000002 /* CodeSessionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeSessionsView.swift; sourceTree = "<group>"; };
 		5BF000062FC0000100000006 /* MemoryManagementViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryManagementViewModel.swift; sourceTree = "<group>"; };
 		AD0123091200000000000006 /* AdaptiveIdentityViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveIdentityViewModel.swift; sourceTree = "<group>"; };
 		5BF000082FC0000100000008 /* MemoryManagementView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryManagementView.swift; sourceTree = "<group>"; };
@@ -674,6 +677,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A18000000000000000000001 /* GaiaSDK in Frameworks */,
+				D18000000000000000000001 /* GaiaCodeReview in Frameworks */,
 				5AA4501A2C363F5D00595A2F /* MarkdownUI in Frameworks */,
 				5AA956332D48A40000BB6890 /* JWTDecode in Frameworks */,
 				5D0900030000000000000001 /* LiveKit in Frameworks */,
@@ -934,6 +938,7 @@
 			children = (
 				5A5629E32BF9A9240008B12C /* MainView.swift */,
 				5BA000022FB0000100000002 /* GaiaTabShellView.swift */,
+				C0DE01230104000000000002 /* CodeSessionsView.swift */,
 				5A5629E52BF9A9390008B12C /* HomeView.swift */,
 				5AA956342D48A5FD00BB6890 /* SplashView.swift */,
 			);
@@ -1478,6 +1483,7 @@
 			name = Gaia;
 			packageProductDependencies = (
 				A18000000000000000000002 /* GaiaSDK */,
+				D18000000000000000000002 /* GaiaCodeReview */,
 				5AA450192C363F5D00595A2F /* MarkdownUI */,
 				5AA956322D48A40000BB6890 /* JWTDecode */,
 				5D0900030000000000000002 /* LiveKit */,
@@ -1773,6 +1779,7 @@
 				5A5629DE2BF9A8CE0008B12C /* GenericModal.swift in Sources */,
 				5A5629E62BF9A9390008B12C /* HomeView.swift in Sources */,
 				5BA000012FB0000100000001 /* GaiaTabShellView.swift in Sources */,
+				C0DE01230104000000000001 /* CodeSessionsView.swift in Sources */,
 				ADEC12061213000000000001 /* InsightsViewModel.swift in Sources */,
 				ADEC12061213000000000003 /* InsightPreferencesModel.swift in Sources */,
 				ADEC12061213000000000005 /* InsightDetailModel.swift in Sources */,
@@ -2433,6 +2440,7 @@
 
 /* Begin XCSwiftPackageProductDependency section */
 		A18000000000000000000002 /* GaiaSDK */ = {isa = XCSwiftPackageProductDependency; productName = GaiaSDK; };
+		D18000000000000000000002 /* GaiaCodeReview */ = {isa = XCSwiftPackageProductDependency; productName = GaiaCodeReview; };
 		5D0900030000000000000002 /* LiveKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 5D0900030000000000000003 /* XCRemoteSwiftPackageReference "client-sdk-swift" */;

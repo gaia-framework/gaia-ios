@@ -40,11 +40,12 @@ final class ProjectsFixture: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let url = request.url!
-        precondition(url.path == "/api/projects")
+        precondition(["/api/projects", "/api/code/sessions"].contains(url.path))
         precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture")
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data("[]".utf8))
+        let payload = url.path == "/api/projects" ? "[]" : #"{"sessions":[]}"#
+        client?.urlProtocol(self, didLoad: Data(payload.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
@@ -59,6 +60,8 @@ let contractProjects = try api.decode([GaiaProject].self, from: data)
 precondition(contractProjects.isEmpty)
 let projects = try await ProjectScreen(client: api).load()
 precondition(projects.isEmpty)
+let sessions = try await api.codeSessions.list()
+precondition(sessions.isEmpty)
 let item = RunContentItem(type: "text", text: "Hello")
 precondition(tryResult(api, item) == "Hello")
 func tryResult(_ client: GaiaClient, _ item: RunContentItem) -> String? {

@@ -1,0 +1,277 @@
+import GaiaSDK
+import SwiftUI
+
+/// Separate from the personal assistant project catalog. All changes are conditional
+/// on the exact version of the Code organization state the user saw.
+@MainActor
+final class CodeOrganizationViewModel: ObservableObject {
+    @Published private(set) var state: CodeProjects?
+    @Published private(set) var busy = false
+    @Published var failure: String?
+    private var latest = UUID()
+
+    func load(api: CodeSessionsClient) async {
+        let token = UUID()
+        latest = token
+        do {
+            let current = try await api.projects()
+            guard latest == token, !Task.isCancelled else { return }
+            if current.version >= (state?.version ?? 0) { state = current }
+            failure = nil
+        } catch {
+            guard latest == token, !Task.isCancelled else { return }
+            failure = "Couldn’t load Code projects."
+            if codeDenied(error) { state = nil }
+        }
+    }
+
+    func apply(_ change: CodeProjects.Change, api: CodeSessionsClient, version: Int) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        latest = UUID()
+        do {
+            let updated = try await api.updateProjects(change, version: version)
+            if updated.version >= (state?.version ?? 0) { state = updated }
+            failure = nil
+        } catch {
+            await load(api: api)
+            failure = "Project change unconfirmed. Check the refreshed list before trying again."
+        }
+    }
+}
+
+public struct SessionOrganizer: View {
+    let api: CodeSessionsClient
+    let items: [CodeSession]
+    let projects: Bool
+    let archive: Bool
+    let selectedID: String?
+    let refreshID: UUID
+    let select: (CodeSession) -> Void
+    @StateObject private var model = CodeOrganizationViewModel()
+    @State private var expanded = Set<String>()
+    @State private var projectName = ""
+    @State private var renaming: CodeProjects.Project?
+    @State private var naming = false
+    @State private var removing: CodeProjects.Project?
+    @State private var editingVersion = 0
+    @State private var showArchived = false
+    @Environment(\.scenePhase) private var phase
+
+    public init(api: CodeSessionsClient, items: [CodeSession], projects: Bool, archive: Bool, refreshID: UUID,
+                selectedID: String? = nil,
+                select: @escaping (CodeSession) -> Void) {
+        self.api = api
+        self.items = items
+        self.projects = projects
+        self.archive = archive
+        self.selectedID = selectedID
+        self.refreshID = refreshID
+        self.select = select
+    }
+
+    public var body: some View {
+        Group {
+            let archived = archivedIDs
+            let visible = items.filter { !archived.contains($0.id) }
+            if let problem = model.failure {
+                Text(problem).font(.caption)
+                Button("Reload projects") { Task { await model.load(api: api) } }
+            }
+            if let state = model.state, projects {
+                let pins = Set(state.items.filter(\.pinned).map(\.sessionId))
+                let pinned = visible.filter { pins.contains($0.id) }
+                if !pinned.isEmpty {
+                    Section("Pinned") { sessionRows(pinned, state: state, group: "pin") }
+                }
+                Section {
+                    ForEach(state.projects.filter(\.pinned) + state.projects.filter { !$0.pinned }) { project in
+                        projectGroup(project, state: state)
+                    }
+                    Button("New project", systemImage: "folder.badge.plus") {
+                        editingVersion = state.version
+                        renaming = nil
+                        projectName = ""
+                        naming = true
+                    }
+                    .buttonStyle(.borderless)
+                } header: { Text("Projects") }
+            }
+            let pinned = projects ? Set(model.state?.items.filter(\.pinned).map(\.sessionId) ?? []) : []
+            let recent = visible.filter { !pinned.contains($0.id) }
+            if !recent.isEmpty {
+                Section("Recent") { sessionRows(recent, state: projects ? model.state : nil, group: "recent") }
+            }
+            if !archived.isEmpty, let state = model.state {
+                Section {
+                    DisclosureGroup("Archived (\(archived.count))", isExpanded: $showArchived) {
+                        sessionRows(items.filter { archived.contains($0.id) }, state: state, group: "archived")
+                    }
+                }
+            }
+        }
+        .task(id: projects && phase == .active ? refreshID : nil) {
+            if projects && phase == .active { await model.load(api: api) }
+        }
+        .alert(renaming == nil ? "New project" : "Rename project", isPresented: $naming) {
+            TextField("Name", text: $projectName)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") {
+                let name = projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+                apply(renaming.map { .rename(id: $0.id, name: name) } ?? .create(name), version: editingVersion)
+            }.disabled(projectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .confirmationDialog("Remove this project?", isPresented: Binding(
+            get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible, presenting: removing) { project in
+            Button("Remove project", role: .destructive) { apply(.remove(id: project.id), version: editingVersion) }
+        } message: { project in Text("Remove \(project.name) from Code projects? The sessions are kept.") }
+    }
+
+    private var archivedIDs: Set<String> {
+        guard archive && projects, let state = model.state else { return [] }
+        let versions = Dictionary(uniqueKeysWithValues: state.items.map { ($0.sessionId, $0.archivedVersion) }).compactMapValues { $0 }
+        return Set(items.filter { !$0.isActive && versions[$0.id] == $0.version }.map(\.id))
+    }
+
+    private func projectGroup(_ project: CodeProjects.Project, state: CodeProjects) -> some View {
+        let ids = Set(state.items.filter { $0.projectId == project.id }.map(\.sessionId))
+        let archived = archivedIDs
+        let children = items.filter { ids.contains($0.id) && !archived.contains($0.id) }
+        return DisclosureGroup(isExpanded: Binding(
+            get: { expanded.contains(project.id) }, set: { value in
+                if value { expanded.insert(project.id) } else { expanded.remove(project.id) }
+            })) {
+                if children.isEmpty { Text("No matching sessions").foregroundStyle(.secondary) }
+                sessionRows(children, state: state, group: "folder-" + project.id)
+            } label: {
+                HStack {
+                    Label(project.name, systemImage: project.pinned ? "pin.fill" : "folder")
+                        .lineLimit(2).truncationMode(.middle)
+                    Spacer()
+                    Text("\(children.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        .accessibilityLabel("\(children.count) matching sessions")
+                    Menu {
+                        Button(project.pinned ? "Unpin project" : "Pin project") {
+                            apply(.pinProject(id: project.id, value: !project.pinned), version: state.version)
+                        }
+                        Button("Rename") {
+                            editingVersion = state.version
+                            renaming = project
+                            projectName = project.name
+                            naming = true
+                        }
+                        Button("Remove", role: .destructive) { editingVersion = state.version; removing = project }
+                    } label: { Image(systemName: "ellipsis") }
+                    .menuStyle(.borderlessButton).fixedSize().disabled(model.busy).accessibilityLabel("Manage \(project.name)")
+                }
+            }
+    }
+
+    private struct Row: Identifiable {
+        let item: CodeSession
+        let id: String
+    }
+
+    private func sessionRows(_ items: [CodeSession], state: CodeProjects?, group: String) -> some View {
+        ForEach(items.map { Row(item: $0, id: group + ":" + $0.id) }) { row in
+            HStack {
+                Button { select(row.item) } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(row.item.title).font(.headline).lineLimit(2).multilineTextAlignment(.leading)
+                        Text("\(row.item.repository) · \(row.item.branch)").lineLimit(1)
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            CodeState(item: row.item)
+                            if let assignment = state?.items.first(where: { $0.sessionId == row.item.id }),
+                               let folder = state?.projects.first(where: { $0.id == assignment.projectId }),
+                               !group.hasPrefix("folder-") {
+                                Text("·").foregroundStyle(.tertiary)
+                                Text(folder.name).lineLimit(1).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .accessibilityAddTraits(row.item.id == selectedID ? .isSelected : [])
+                if let state {
+                    let assignment = state.items.first { $0.sessionId == row.item.id }
+                    Menu {
+                        if archive && !row.item.isActive {
+                            let archived = assignment?.archivedVersion == row.item.version
+                            Button(archived ? "Restore to Recent" : "Archive", systemImage: archived ? "tray.and.arrow.up" : "archivebox") {
+                                apply(.archive(session: row.item.id, sessionVersion: row.item.version, archived: !archived), version: state.version)
+                            }
+                        }
+                        Button(assignment?.pinned == true ? "Unpin" : "Pin", systemImage: "pin") {
+                            apply(.pin(session: row.item.id, value: assignment?.pinned != true), version: state.version)
+                        }
+                        if !state.projects.isEmpty {
+                            Menu("Move to project") {
+                                ForEach(state.projects) { folder in
+                                    Button(folder.name) {
+                                        apply(.assign(session: row.item.id, to: folder.id), version: state.version)
+                                    }.disabled(folder.id == assignment?.projectId)
+                                }
+                                if assignment?.projectId != nil {
+                                    Button("Remove from project") { apply(.assign(session: row.item.id, to: nil), version: state.version) }
+                                }
+                            }
+                        }
+                    } label: { Image(systemName: "ellipsis.circle") }
+                    .menuStyle(.borderlessButton).fixedSize().disabled(model.busy)
+                    .accessibilityLabel("Manage \(row.item.title)")
+                }
+            }
+            .listRowBackground(row.item.id == selectedID ? Color.accentColor.opacity(0.14) : nil)
+        }
+    }
+
+    private func apply(_ change: CodeProjects.Change, version: Int) {
+        Task { await model.apply(change, api: api, version: version) }
+    }
+}
+
+public struct OlderSessions: View {
+    let api: CodeSessionsClient
+    @Binding var items: [CodeSession]
+    @Binding var cursor: String?
+    @State private var pending = false
+    @State private var failed = false
+    @State private var requested = Set<String>()
+
+    public init(api: CodeSessionsClient, items: Binding<[CodeSession]>, cursor: Binding<String?>) {
+        self.api = api
+        _items = items
+        _cursor = cursor
+    }
+
+    public var body: some View {
+        if let cursor {
+            if requested.contains(cursor) {
+                Text("Refresh sessions to continue.").font(.caption).foregroundStyle(.secondary)
+            } else {
+                Button {
+                    pending = true
+                } label: {
+                    if pending { ProgressView() }
+                    else { Label(failed ? "Retry loading older sessions" : "Load older sessions", systemImage: "clock.arrow.circlepath") }
+                }
+                .disabled(pending)
+                .task(id: pending) { if pending { await fetch(cursor) } }
+            }
+        }
+    }
+
+    private func fetch(_ next: String) async {
+        defer { pending = false }
+        do {
+            let page = try await api.page(after: next)
+            guard !Task.isCancelled, next == cursor else { return }
+            requested.insert(next)
+            items = page.appending(to: items)
+            cursor = page.next
+            failed = false
+        } catch { failed = !Task.isCancelled }
+    }
+}

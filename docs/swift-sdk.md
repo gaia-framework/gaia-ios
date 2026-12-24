@@ -12,6 +12,167 @@ On servers with Watchers enabled, use `gaia.watchers.list()` to load the current
 
 In the app, open a completed watcher and choose **Watch again** to review its settings. **Create watcher** starts a separate watcher with a quiet first check. The completed watcher retains its history.
 
+## Code preview
+
+Use `let code = gaia.codeSessions` after signing in. Check
+`try await code.capabilities().available` before showing navigation. A server
+without this feature may return 404. Missing, disabled, denied and unknown
+versions leave the rest of Assistant available.
+
+In Assistant, open **More → Code preview** to browse a session. The detail
+screen shows the host, branch, model and latest status. When permitted, review
+check output and the diff, request another change, or stop active work. Opening
+a session only reads it. Sessions on this pilot use server-configured targets.
+When more than one model appears in `capabilities.selectableModels`, the
+new session form preselects `capabilities.model` and accepts a different
+choice. Pass its identifier in `create`. Omitting it uses the server default.
+For a follow-up, use `catalog.selectableTurnModels`. It is empty unless
+the deployment advertises `turnModels` and at least two distinct choices.
+Pass the selected model and catalog to
+`turn(_:prompt:model:capabilities:requestId:)`. Without an override, the
+session keeps its current model. Display the model returned by the server
+and use `Turn.model` when available for historical turns.
+
+When the server advertises `projects`, the shared native session list also
+supports Code projects, pinned projects and pinned sessions. These are independent
+of personal Assistant projects. Submit the latest organization version with
+each change. On a conflict, reload the list before deciding whether to retry.
+Use `page(after:)` with an opaque cursor to read older sessions incrementally,
+or `list()` to follow all pages and merge repeated IDs. The archive decision
+uses both organization and session versions. Only the matching session revision
+is removed from Recent, pinned and project lists.
+
+**Open shared session** accepts an opaque ID or a Code web link. The app
+extracts only the ID from the link, looks up that session with the current
+account, and leaves the server address unchanged. The recipient still needs
+independent access. Share only with people who should know this identifier.
+Target rows include the branch and host so identical repositories on a
+managed host and a Local Agent remain distinct. Only targets already
+authorized in the server catalog are offered. When `target.local == true`,
+use `inspect(_:)` to show the exact commit and local paths excluded from the
+new worktree. Supply the returned `base` in `create` as `expectedBase`.
+After a conflict, inspect again before authorizing the retry.
+
+When `catalog.verifiesWorktree(session)` is true, both Apple interfaces
+check `freshness(of:)` on focus and every 30 seconds in an open review.
+Offline reviews remain readable. If files changed, rerun checks and review
+the new revision before committing. A change in session version triggers
+a fresh read. The server still authorizes each action independently.
+
+Use `code.diff(id:scope:)` when `reviewScopes` is available during review.
+`CodePatch` groups the resulting unified diff by file and reports old and
+new line numbers from each hunk. A previous turn may lack a saved comparison.
+The native review defaults to the branch diff and anchors new comments only
+to current lines of verified paths in that comparison. In GAIA Code, paired
+interactive users can stage or unstage when permitted. A commit decision still
+covers the entire reviewed change. A separate read-only discussion is available
+when `sideChat` is enabled.
+
+```swift
+let sessions = try await code.list()
+if let first = sessions.first {
+    let current = try await code.detail(id: first.id)
+    print(current.state, current.version)
+}
+```
+
+`create`, `turn` and `stop` take a UUID per user decision. Keep the same UUID and
+original payload for uncertain retries. On HTTP 409 refetch the session and
+ask the user to review again. Do not automatically reapply the command.
+Only compare snapshots for the same session and account. Discard all
+session state and handles when changing accounts or deployments.
+
+For revision actions, check `catalog.allows(action, for: current)` and
+require a fresh, explicit choice before each commit and each push. A push
+requires a destination and commit ID. The separate SwiftUI package product
+`GaiaCodeReview` shares the review and decision controls across Assistant
+and GAIA Code while leaving the transport in `GaiaSDK`.
+
+When `catalog.supportsRoutines`, call `routines()` to read the approved
+definitions. Show the exact target, host, branch, instructions and model
+before calling `start(_:requestId:)`. Checks-only routines skip inference.
+The server receives only the selected ID, revision and request ID. Review
+the resulting session before authorizing any publication.
+
+When `recentRuns` is present, display at most five past tasks and their
+saved check status. Open an entry using `openRun(id:of:)`. It loads the
+task with current permissions and verifies the routine identity again.
+Opening an entry starts no new runs and leaves its schedule untouched.
+
+For paired Code staging, construct `CodePatch` from the current scoped
+comparison. `stageableHunks(scope:in:capabilities:)` maps header line IDs
+to eligible ranges. Pass a confirmed range as the `hunk` argument of
+`setStaged` with the same session, file and direction. Never substitute a
+whole-file request when a range is refused. Changes to the reviewed
+revision or index require a fresh comparison. Commit approval covers the
+full reviewed changes.
+
+Assistant can also create a schedule using `CodeRoutine.Bounds` with
+60–10,080 minutes between runs and 1–30 runs. Canceling a schedule
+leaves active work running. Paired clients can inspect schedules and
+start a single run. After an uncertain response, reload before retrying.
+
+Use `catalog.supportsHostedChecks(task)` before `hostedChecks(for:)`.
+The SDK rejects results for a different SHA. The GitHub section in
+the review shows checks for the last pushed commit, independently of
+the local checkout. While the section is visible and the app is active,
+pending results refresh every 30 seconds.
+
+For large repositories the paired workspace’s `filesPage` method requests
+250 paths at a time. Search is case insensitive on the whole path. A query
+can contain up to 512 UTF-16 code units. The SDK holds an opaque cursor
+trail and rejects moving a cursor between sessions or queries. On a stale
+cursor (HTTP 409), refresh from the first page. A legacy server can still
+return its entire tree. In that case the SDK filters locally and slices the
+snapshot into pages. The original `files(id:)` call remains unpaged.
+
+When `catalog.canPair == true`, **More → Code preview → Pair GAIA Code**
+can issue a one-time pairing code. Never give an Assistant token to the
+dedicated app. The standalone app accepts the issuing HTTPS API endpoint
+ending in `/api/v1` and the one-time code. HTTP is permitted only for
+loopback development. The exchange uses a fresh anonymous transport.
+Expired credentials stop authorizing new requests. Use a fresh pairing
+code and re-open the session after signing in again. Copy unsaved edits
+before closing an expired file editor. No pending request is replayed.
+
+Blocked tasks can support two distinct recovery decisions in the paired
+client. When `catalog.allows(.snapshot, for: task)`, inspect retained
+changes using `task.interruptedBase`. A returned review remains blocked.
+After inspecting it, separately authorize `.recover` against its reviewed
+revision. Rerun checks before committing. Neither step reruns the previous
+model turn or shell. Assistant users can share an opaque ID to resume on
+paired GAIA Code.
+
+```swift
+let workspace = try await CodeWorkspaceClient.pair(endpoint: endpoint, code: pairingCode)
+let catalog = try await workspace.sessions.capabilities()
+let task = try await workspace.sessions.detail(id: chosenSession)
+if catalog.allowsEditing(task) {
+    let page = try await workspace.filesPage(id: task.id)
+    if page.hasNext {
+        let next = try await workspace.filesPage(id: task.id, moving: .next, from: page)
+        // Keep the current page and pass it back with .previous to navigate back.
+    }
+    let matches = try await workspace.filesPage(id: task.id, query: "src/")
+    // Use the same query when changing pages. Open the selected path separately.
+}
+// When the user explicitly disconnects this window
+try await workspace.logout()
+```
+
+In the standalone app, editing requires a current review, a session version
+and the original file digest. Check `catalog.allowsCommand(task)` before
+showing the single-command panel. A target marked `local: true` can still
+offer file edits and approved checks through `rerun`. Arbitrary commands,
+terminal sessions and checkpoint restores are unavailable on these targets.
+
+For targets where `catalog.allowsShell(task)` is true,
+`openShell(in:capabilities:)` opens or reattaches to an isolated snapshot
+for the current credential. Each `readShell` result replaces the output
+buffer. Use the latest sequence for line input or interrupt. A lost receipt
+leaves the outcome uncertain. Reconnect and verify the latest server state
+before sending more input. `closeShell` discards shell changes.
+
 ## Agent Teams
 
 Use `try await gaia.agentTeams.catalog()` before offering team mode. Set

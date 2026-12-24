@@ -1,0 +1,190 @@
+import Foundation
+
+/// Preserve URL-unreserved UUID punctuation for routers that match IDs before decoding.
+func codeSessionSegment(_ value: String) throws -> String {
+    try GaiaOperation.segment(value).replacingOccurrences(of: "%2D", with: "-")
+}
+
+/// Bound to the account that created this handle. Reuse the request ID and original
+/// snapshot for uncertain retries. On conflict, read the latest snapshot before deciding again.
+public struct CodeSessionsClient: Sendable {
+    let api: GaiaClient
+    let verify: @Sendable () throws -> Void
+    /// Only an Assistant credential can create or cancel schedules.
+    public let isPaired: Bool
+
+    public init(api: GaiaClient) {
+        self.init(api: api, isPaired: false)
+    }
+
+    init(api: GaiaClient, isPaired: Bool) {
+        self.api = api
+        self.isPaired = isPaired
+        verify = api.captureSession() ?? {}
+    }
+
+    public func capabilities() async throws -> CodeCapabilities {
+        try verify()
+        let result: CodeCapabilities = try await api.requestJSON("/code/capabilities")
+        try verify()
+        guard Set(result.targets.map(\.id)).count == result.targets.count else { throw NetworkError.invalidResponse }
+        return result
+    }
+
+    public struct Page: Decodable, Sendable {
+        public let sessions: [CodeSession]
+        public let next: String?
+
+        public func appending(to previous: [CodeSession]) -> [CodeSession] {
+            var entries = [CodeSession]()
+            var positions = [String: Int]()
+            for item in previous + sessions {
+                if let i = positions[item.id] {
+                    if item.supersedes(entries[i]) { entries[i] = item }
+                } else {
+                    positions[item.id] = entries.count
+                    entries.append(item)
+                }
+            }
+            return entries
+        }
+    }
+
+    public func page(after cursor: String? = nil) async throws -> Page {
+        try verify()
+        let page: Page = try await api.requestJSON("/code/sessions",
+            queryItems: cursor.map { [.init(name: "cursor", value: $0)] } ?? [])
+        try verify()
+        if let next = page.next, next.isEmpty || next == cursor { throw NetworkError.invalidResponse }
+        for item in page.sessions { _ = try checked(item) }
+        return page
+    }
+
+    public func list() async throws -> [CodeSession] {
+        var result: [CodeSession] = []
+        var seen = Set<String>()
+        var cursor: String?
+        repeat {
+            try Task.checkCancellation()
+            let value = try await page(after: cursor)
+            result = value.appending(to: result)
+            cursor = value.next
+            if let cursor, !seen.insert(cursor).inserted { throw NetworkError.invalidResponse }
+        } while cursor != nil
+        return result
+    }
+
+    public func detail(id: String) async throws -> CodeSession {
+        try verify()
+        let session: CodeSession = try await api.requestJSON("/code/sessions/\(codeSessionSegment(id))")
+        return try checked(session, id: id)
+    }
+
+    public struct Checkout: Decodable, Sendable {
+        public let base: String
+        public let changed: Int
+        public let paths: [String]
+        public let check: Bool
+    }
+
+    public enum Freshness: Sendable { case current, changed, newerVersion }
+
+    public func freshness(of session: CodeSession) async throws -> Freshness {
+        struct Result: Decodable {
+            let current: Bool
+            let version: Int
+        }
+        try verify()
+        let result: Result = try await api.requestJSON("/code/sessions/\(codeSessionSegment(session.id))/freshness")
+        try verify()
+        guard result.version == session.version else { return .newerVersion }
+        return result.current ? .current : .changed
+    }
+
+    public func inspect(_ target: CodeCapabilities.Target) async throws -> Checkout {
+        try verify()
+        guard target.local == true else { throw NetworkError.invalidResponse }
+        let result: Checkout = try await api.requestJSON("/code/repositories/status", queryItems: [
+            .init(name: "target", value: target.id)
+        ])
+        try verify()
+        guard result.base.range(of: #"^[0-9a-f]{40}([0-9a-f]{24})?$"#, options: .regularExpression) != nil,
+              result.changed >= result.paths.count else { throw NetworkError.invalidResponse }
+        return result
+    }
+
+    public func create(targetId: String, prompt: String, model: String? = nil,
+                       expectedBase: String? = nil, requestId: UUID) async throws -> CodeSession {
+        try await send("/code/sessions", body: Command(requestId: requestId, targetId: targetId,
+                                                       prompt: prompt, version: nil, model: model, expectedBase: expectedBase))
+    }
+
+    public func turn(_ session: CodeSession, prompt: String, model: String? = nil,
+                     capabilities: CodeCapabilities? = nil, requestId: UUID) async throws -> CodeSession {
+        guard session.canContinue else { throw NetworkError.invalidResponse }
+        if let model, capabilities?.selectableTurnModels.contains(model) != true {
+            throw NetworkError.invalidResponse
+        }
+        return try await send("/code/sessions/\(codeSessionSegment(session.id))/turns",
+                              body: Command(requestId: requestId, targetId: nil, prompt: prompt, version: session.version, model: model),
+                              session: session)
+    }
+
+    public func stop(_ session: CodeSession, requestId: UUID) async throws -> CodeSession {
+        guard session.canStop else { throw NetworkError.invalidResponse }
+        return try await send("/code/sessions/\(codeSessionSegment(session.id))/stop",
+                              body: Command(requestId: requestId, targetId: nil, prompt: nil, version: session.version),
+                              session: session)
+    }
+
+    public func issuePairing() async throws -> CodePairing {
+        try verify()
+        let pair: CodePairing = try await api.requestJSON("/code/pairings", method: .POST, payload: [String: String]())
+        try verify()
+        return pair
+    }
+
+    public func act(_ action: CodeAction, on session: CodeSession, capabilities: CodeCapabilities,
+                    body: String? = nil, path: String? = nil, line: Int? = nil, requestId: UUID) async throws -> CodeSession {
+        struct Decision: Encodable {
+            let requestId: UUID
+            let version: Int
+            let revision: String
+            let action: CodeAction
+            let body: String?
+            let path: String?
+            let line: Int?
+        }
+        guard capabilities.allows(action, for: session), let revision = action.revision(for: session),
+              !action.requiresPairing || (body == nil && line == nil && path == nil),
+              (action != .commit && action != .comment) || body?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+              (path == nil && line == nil) || (action == .comment && path?.isEmpty == false && (line ?? 1) > 0)
+        else { throw NetworkError.invalidResponse }
+        let choice = Decision(requestId: requestId, version: session.version, revision: revision, action: action,
+                              body: body, path: path, line: line)
+        return try await send("/code/sessions/\(codeSessionSegment(session.id))/actions", body: choice, session: session)
+    }
+
+    private struct Command: Encodable {
+        let requestId: UUID
+        let targetId: String?
+        let prompt: String?
+        let version: Int?
+        var model: String? = nil
+        var expectedBase: String? = nil
+    }
+
+    private func send(_ path: String, body: some Encodable, session: CodeSession? = nil) async throws -> CodeSession {
+        try verify()
+        let result: CodeSession = try await api.requestJSON(path, method: .POST, payload: body)
+        guard result.version >= (session?.version ?? 1) else { throw NetworkError.invalidResponse }
+        return try checked(result, id: session?.id)
+    }
+
+    func checked(_ session: CodeSession, id: String? = nil) throws -> CodeSession {
+        try verify()
+        guard session.version > 0, id == nil || session.id == id else { throw NetworkError.invalidResponse }
+        _ = try codeSessionSegment(session.id)
+        return session
+    }
+}

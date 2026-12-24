@@ -16,6 +16,7 @@ open class GaiaClient: @unchecked Sendable {
     public var users: UsersClient { UsersClient(apiClient: self) }
     public var assistants: AssistantsClient { AssistantsClient(apiClient: self) }
     public var agentTeams: AgentTeamsClient { AgentTeamsClient(api: self) }
+    public var codeSessions: CodeSessionsClient { CodeSessionsClient(api: self) }
     public var subagents: SubagentsClient { SubagentsClient(apiClient: self) }
     public var integrations: IntegrationsClient { IntegrationsClient(apiClient: self) }
     public var models: ModelsClient { ModelsClient(api: self) }
@@ -322,6 +323,11 @@ open class GaiaClient: @unchecked Sendable {
 
         if !queryItems.isEmpty {
             components.queryItems = queryItems
+            // Foundation leaves '+' literal while form-style routers interpret
+            // it as a space. Preserve opaque cursors and C++ paths byte-for-byte.
+            if path.hasPrefix("/code/") {
+                components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            }
         }
 
         guard let url = components.url else {

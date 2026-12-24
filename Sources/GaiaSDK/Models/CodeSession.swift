@@ -1,0 +1,207 @@
+import Foundation
+
+public struct CodeCapabilities: Decodable, Sendable {
+    public struct Target: Decodable, Identifiable, Sendable {
+        public let id: String
+        public let name: String
+        public let branch: String
+        public let host: String
+        public let shell: Bool?
+        public let local: Bool?
+    }
+
+    public let enabled: Bool
+    public let version: Int
+    public let canCreate: Bool
+    public let canReview: Bool
+    public let targets: [Target]
+    public let canPair: Bool?
+    /// Opaque comparison value for paired clients. Never use this as a credential.
+    public let draftScope: String?
+    public let interactive: Bool?
+    public let actions: [String]?
+    public let reviewScopes: Bool?
+    public let projects: Bool?
+    public let archive: Bool?
+    public let sideChat: Bool?
+    public let model: String?
+    public let models: [String]?
+    public let turnModels: Bool?
+    public let worktreeStatus: Bool?
+    public let ci: Bool?
+    public let routines: Bool?
+
+    public var supportsRoutines: Bool { available && canCreate && routines == true }
+
+    public func supportsHostedChecks(_ task: CodeSession) -> Bool {
+        available && canReview && ci == true && task.github == true && task.pushed?.isEmpty == false
+    }
+
+    public func verifiesWorktree(_ session: CodeSession) -> Bool {
+        worktreeStatus == true && session.state == "review" && canReview &&
+            session.review != nil && targets.contains { $0.id == session.targetId && $0.local == true }
+    }
+
+    public var selectableTurnModels: [String] {
+        guard available, canCreate, turnModels == true else { return [] }
+        let choices = selectableModels
+        return choices.count > 1 ? choices : []
+    }
+
+    public var selectableModels: [String] {
+        var seen = Set<String>()
+        return (models ?? []).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && seen.insert($0).inserted }
+    }
+
+    public var available: Bool { enabled && version == 1 && (canCreate || canReview) }
+
+    public func allows(_ action: CodeAction, for session: CodeSession) -> Bool {
+        guard available, canReview, session.version > 0, actions?.contains(action.rawValue) == true else { return false }
+        if action.requiresPairing {
+            guard interactive == true, session.state == "blocked" else { return false }
+            if action == .snapshot { return session.review == nil && session.interruptedBase?.isEmpty == false }
+            return session.review?.revision.isEmpty == false
+        }
+        guard session.state == "review", session.review?.revision.isEmpty == false else { return false }
+        switch action {
+        case .push: return session.destination?.isEmpty == false && session.commitSha?.isEmpty == false
+        case .commit: return session.review?.truncated == false && session.review?.diff.isEmpty == false
+        case .rerun, .comment: return true
+        case .snapshot, .recover: return false
+        }
+    }
+
+    public func allowsEditing(_ session: CodeSession) -> Bool {
+        available && interactive == true && session.version > 0 && session.state == "review"
+    }
+
+    /// Device-backed checkouts only accept the approved test command via rerun.
+    /// Unknown targets must never fall back to the single-command endpoint.
+    public func allowsCommand(_ session: CodeSession) -> Bool {
+        guard allowsEditing(session), let target = targets.first(where: { $0.id == session.targetId })
+        else { return false }
+        return target.local != true
+    }
+
+    public func allowsShell(_ session: CodeSession) -> Bool {
+        allowsCommand(session) && targets.contains { $0.id == session.targetId && $0.shell == true }
+    }
+}
+
+/// The output replaces the prior buffer. Only use the latest sequence when sending input.
+public struct CodeShell: Decodable, Sendable {
+    public let id: String
+    public let revision: String
+    public let output: String
+    public let sequence: Int
+
+    public static func accepts(_ line: String) -> Bool {
+        line.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil
+    }
+}
+
+/// Versions are per session. A fetch returns a complete snapshot, including after a reconnect.
+public struct CodeSession: Decodable, Identifiable, Sendable {
+    public let id: String
+    public let title: String
+    public let repository: String
+    public let branch: String
+    public let host: String
+    public let model: String
+    public let state: String
+    public let version: Int
+    public let updatedAt: String
+    public let message: String?
+    public let review: Review?
+    public let comments: [Comment]?
+    public let targetId: String?
+    public let destination: String?
+    public let commitSha: String?
+    public let pushed: String?
+    public let github: Bool?
+    public let routine: Routine?
+    public struct Routine: Decodable, Sendable {
+        public let id: String
+        public let name: String
+        public let kind: String
+        public let revision: String
+    }
+    public let history: [Turn]?
+    public let checkpoints: [String]?
+    public let interruptedBase: String?
+
+    public struct Turn: Decodable, Sendable {
+        public let prompt: String?
+        public let summary: String?
+        public let model: String?
+    }
+
+    public struct Review: Decodable, Sendable {
+        public let revision: String
+        public let diff: String
+        public let truncated: Bool
+        public let checks: [Check]
+        public let base: String?
+        public let files: [ChangedFile]?
+    }
+
+    public struct ChangedFile: Decodable, Sendable {
+        public let previous: String?
+        public let path: String
+        public let status: String
+    }
+
+    public struct Comment: Decodable, Sendable {
+        public let body: String
+        public let path: String?
+        public let line: Int?
+        public let revision: String
+    }
+
+    public struct Check: Decodable, Sendable {
+        public let name: String
+        public let status: String
+        public let output: String?
+    }
+
+    public var canStop: Bool { version > 0 && (state == "running" || state == "queued") }
+    public var isActive: Bool { canStop || state == "stopping" }
+    public var canContinue: Bool { version > 0 && ["review", "failed", "stopped"].contains(state) }
+
+    /// Apply only to a detail fetched for the same session and authority.
+    public func supersedes(_ previous: CodeSession) -> Bool {
+        id == previous.id && version > previous.version
+    }
+}
+
+public enum CodeAction: String, Sendable, Encodable, Identifiable, CaseIterable {
+    case comment, rerun, commit, push, snapshot, recover
+    public var requiresPairing: Bool { self == .snapshot || self == .recover }
+    public func revision(for session: CodeSession) -> String? {
+        self == .snapshot ? session.interruptedBase : session.review?.revision
+    }
+    public var id: String { rawValue }
+}
+
+public struct CodePairing: Decodable, Sendable {
+    public let code: String
+    public let expiresAt: String
+    public var expiration: Date? { Self.date(expiresAt) }
+
+    static func date(_ source: String) -> Date? {
+        let precise = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        return (try? precise.parse(source)) ?? (try? Date.ISO8601FormatStyle().parse(source))
+    }
+}
+
+public struct CodeFile: Decodable, Sendable {
+    public let path: String
+    public let revision: String
+    public let content: String
+}
+
+public struct CodeCommandResult: Decodable, Sendable {
+    public let output: String
+    public let exitCode: Int
+    public let session: CodeSession
+}

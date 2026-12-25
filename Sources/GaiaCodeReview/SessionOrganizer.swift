@@ -89,17 +89,37 @@ public struct SessionOrganizer: View {
                     ForEach(state.projects.filter(\.pinned) + state.projects.filter { !$0.pinned }) { project in
                         projectGroup(project, state: state)
                     }
-                    Button {
-                        editingVersion = state.version
-                        renaming = nil
-                        projectName = ""
-                        naming = true
-                    } label: {
-                        Label("New project", systemImage: "folder.badge.plus")
-                            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    if state.projects.isEmpty {
+                        Text("No projects yet").font(.callout).foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.borderless)
-                } header: { heading("Projects") }
+                } header: {
+                    HStack {
+                        heading("Projects", inset: false)
+                        Spacer()
+                        Button {
+                            editingVersion = state.version
+                            renaming = nil
+                            projectName = ""
+                            naming = true
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.body.weight(.medium))
+                                #if os(macOS)
+                                .frame(width: 24, height: 24)
+                                #else
+                                .frame(minWidth: 44, minHeight: 44)
+                                #endif
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("New project")
+                        .help("New project")
+                        .disabled(model.busy)
+                    }
+                    #if os(macOS)
+                    .padding(.top, 6)
+                    #endif
+                }
             }
             let pinned = projects ? Set(model.state?.items.filter(\.pinned).map(\.sessionId) ?? []) : []
             let recent = visible.filter { !pinned.contains($0.id) }
@@ -138,12 +158,12 @@ public struct SessionOrganizer: View {
         } message: { project in Text("Remove \(project.name) from Code projects? The sessions are kept.") }
     }
 
-    private func heading(_ title: LocalizedStringKey) -> some View {
+    private func heading(_ title: LocalizedStringKey, inset: Bool = true) -> some View {
         Text(title)
             #if os(macOS)
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(.secondary)
-            .padding(.top, 10)
+            .padding(.top, inset ? 10 : 0)
             .accessibilityAddTraits(.isHeader)
             #endif
     }
@@ -274,7 +294,11 @@ public struct SessionOrganizer: View {
             }
             .padding(.leading, group.hasPrefix("folder-") || group == "archived" ? 16 : 0)
             #else
-            .listRowBackground(row.item.id == selectedID ? Color.accentColor.opacity(0.14) : nil)
+            .listRowBackground(
+                row.item.id == selectedID
+                    ? RoundedRectangle(cornerRadius: 12).fill(Color.accentColor.opacity(0.14))
+                    : nil
+            )
             #endif
         }
     }

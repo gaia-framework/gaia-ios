@@ -54,6 +54,7 @@ public struct CodeReviewView: View {
     let sessionChanged: (CodeSession?) -> Void
     let workspace: CodeWorkspaceClient?
     let refreshID: UUID?
+    let isInspector: Bool
     @State private var anchor: CommentAnchor?
     @Environment(\.scenePhase) private var phase
     @State private var item: CodeSession?
@@ -84,12 +85,13 @@ public struct CodeReviewView: View {
 
     public init(
         api: CodeSessionsClient, id: String, catalog: CodeCapabilities, workspace: CodeWorkspaceClient? = nil,
-        refreshID: UUID? = nil, isCurrent: @escaping () -> Bool = { true },
+        refreshID: UUID? = nil, isInspector: Bool = false, isCurrent: @escaping () -> Bool = { true },
         sessionChanged: @escaping (CodeSession?) -> Void = { _ in }
     ) {
         self.api = api
         self.workspace = workspace
         self.refreshID = refreshID
+        self.isInspector = isInspector
         self.id = id
         self.catalog = catalog
         self.isCurrent = isCurrent
@@ -101,6 +103,7 @@ public struct CodeReviewView: View {
     private func reviewContainer<Content: View>(@ViewBuilder rows: () -> Content) -> some View {
         #if os(macOS)
             Form(content: rows).formStyle(.grouped)
+                .scrollContentBackground(isInspector ? .hidden : .automatic)
         #else
             List(content: rows)
         #endif
@@ -113,55 +116,9 @@ public struct CodeReviewView: View {
                 Button("Refresh session") { reload = UUID() }
             }
             if let item {
-                Section {
-                    HStack(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(item.title).font(.headline)
-                            if verification == .current { CodeState(item: item) } else { verificationMessage }
-                        }
-                        Spacer()
-                        if CodeHandoff(item.id)?.id == item.id {
-                            ShareLink(item: item.id) {
-                                Label("Share session ID", systemImage: "square.and.arrow.up")
-                                    .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
-                            }
-                            .buttonStyle(.borderless)
-                            .accessibilityHint("Shares the ID only. The recipient needs access to this session.")
-                        }
-                    }
-                    DisclosureGroup {
-                        LabeledContent("Repository", value: item.repository)
-                        LabeledContent("Branch", value: item.branch)
-                        LabeledContent("Host", value: item.host)
-                        if let routine = item.routine { LabeledContent("Routine", value: routine.name) }
-                        LabeledContent(
-                            "Model", value: item.routine?.kind == "checks" ? "No model · checks only" : item.model)
-                        if let commit = item.commitSha {
-                            LabeledContent("Commit", value: commit).textSelection(.enabled)
-                        }
-                        if let destination = item.destination { LabeledContent("Destination", value: destination) }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("\(item.repository) / \(item.branch)").font(.callout.weight(.medium))
-                                .lineLimit(2).truncationMode(.middle)
-                            Text(verbatim: item.host).font(.subheadline).foregroundStyle(.secondary)
-                        }
-                    }
-                    if let message = item.message { CodeMessage(message) }
-                    if let pullRequest = item.pullRequest, !pullRequest.isEmpty {
-                        LabeledContent("Draft pull request", value: pullRequest)
-                            .textSelection(.enabled)
-                    } else if api.isPaired && item.github == true && item.commitSha != nil {
-                        Label("Confirm GitHub publication in GAIA Assistant.", systemImage: "lock")
-                            .font(.callout).foregroundStyle(.secondary)
-                    }
-                    if item.state == "blocked", workspace == nil, item.interruptedBase != nil || item.review != nil {
-                        Label(
-                            "To verify the retained checkout, open this session in paired GAIA Code.",
-                            systemImage: "lock"
-                        ).foregroundStyle(.secondary).font(.callout)
-                    }
-                }
+                let diffFirst = isInspector && catalog.canReview && item.state == "review"
+                    && item.review?.hasVerifiedChanges == true && verification == .current && failure == nil
+                if !diffFirst { sessionInformation(item) }
                 if api.isPaired, catalog.canReview, let captures = item.debugEvidence, !captures.isEmpty {
                     Section("Debugger captures") {
                         ForEach(rows(Array(captures.prefix(8)), group: "debug-evidence")) { row in
@@ -172,7 +129,10 @@ public struct CodeReviewView: View {
                 if catalog.supportsHostedChecks(item), let sha = item.pushed {
                     HostedChecksSection(api: api, item: item, sha: sha).id([item.id, sha])
                 }
-                if catalog.canReview, let review = item.review { reviewSections(review) }
+                if catalog.canReview, let review = item.review {
+                    reviewSections(review, diffFirst: diffFirst)
+                }
+                if diffFirst { sessionInformation(item) }
                 if workspace == nil, catalog.canReview, let turns = item.history, !turns.isEmpty {
                     DisclosureGroup("Session history (\(turns.count))") {
                         ForEach(rows(turns, group: "turn")) { row in
@@ -341,30 +301,75 @@ public struct CodeReviewView: View {
         }
     }
 
-    @ViewBuilder private func reviewSections(_ review: CodeSession.Review) -> some View {
-        let canRun = failure == nil && availableActions?.contains(.rerun) == true
-        Section("Workspace checks") {
-            if verification == .changed {
-                ReviewCheckResults(review, context: .changed)
-            } else if verification == .current && failure == nil && item?.state == "review" {
-                ReviewCheckResults(review, context: .current(canRerun: canRun))
-            } else {
-                ReviewCheckResults(review, context: .saved)
-            }
-            if canRun {
-                Button {
-                    decision = .rerun
-                } label: {
-                    Label(
-                        review.checkStatus == .noResults ? "Run checks" : "Rerun checks", systemImage: "arrow.clockwise"
-                    )
+    private func sessionInformation(_ item: CodeSession) -> some View {
+        Section {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(item.title).font(.headline)
+                    if verification == .current { CodeState(item: item) } else { verificationMessage }
+                }
+                Spacer()
+                if CodeHandoff(item.id)?.id == item.id {
+                    ShareLink(item: item.id) {
+                        Label("Share session ID", systemImage: "square.and.arrow.up")
+                            .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityHint("Shares the ID only. The recipient needs access to this session.")
                 }
             }
+            DisclosureGroup {
+                LabeledContent("Repository", value: item.repository)
+                LabeledContent("Branch", value: item.branch)
+                LabeledContent("Host", value: item.host)
+                if let routine = item.routine { LabeledContent("Routine", value: routine.name) }
+                LabeledContent(
+                    "Model", value: item.routine?.kind == "checks" ? "No model · checks only" : item.model)
+                if let commit = item.commitSha {
+                    LabeledContent("Commit", value: commit).textSelection(.enabled)
+                }
+                if let destination = item.destination { LabeledContent("Destination", value: destination) }
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("\(item.repository) / \(item.branch)").font(.callout.weight(.medium))
+                        .lineLimit(2).truncationMode(.middle)
+                    Text(verbatim: item.host).font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            if let message = item.message {
+                if isInspector {
+                    DisclosureGroup("Session summary") { CodeMessage(message) }
+                } else {
+                    CodeMessage(message)
+                }
+            }
+            if let pullRequest = item.pullRequest, !pullRequest.isEmpty {
+                LabeledContent("Draft pull request", value: pullRequest)
+                    .textSelection(.enabled)
+            } else if api.isPaired && item.github == true && item.commitSha != nil {
+                Label("Confirm GitHub publication in GAIA Assistant.", systemImage: "lock")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if item.state == "blocked", workspace == nil, item.interruptedBase != nil || item.review != nil {
+                Label(
+                    "To verify the retained checkout, open this session in paired GAIA Code.",
+                    systemImage: "lock"
+                ).foregroundStyle(.secondary).font(.callout)
+            }
         }
-        Section("Changes") {
+    }
+
+    @ViewBuilder private func reviewSections(_ review: CodeSession.Review, diffFirst: Bool) -> some View {
+        let canRun = failure == nil && availableActions?.contains(.rerun) == true
+        // Keep failed, stale and incomplete checks above the patch. Keep the
+        // patch in one stable position in the view tree as the window resizes.
+        if !diffFirst {
+            Section("Workspace checks") { workspaceChecks(review, canRun: canRun) }
+        }
+        Section {
             if let item {
                 PatchReview(
-                    api: api, session: item, catalog: catalog, workspace: workspace,
+                    api: api, session: item, catalog: catalog, workspace: workspace, isInspector: isInspector,
                     comment: { location in
                         anchor = location
                         decision = .comment
@@ -376,6 +381,40 @@ public struct CodeReviewView: View {
                 ).id(item.version).disabled(failure != nil || verification != .current)
             }
             Text("Revision \(review.revision)").font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+        } header: {
+            if !isInspector { Text("Changes") }
+        }
+        if diffFirst {
+            Section {
+                DisclosureGroup {
+                    workspaceChecks(review, canRun: canRun)
+                } label: {
+                    Label {
+                        Text("Checks passed")
+                    } icon: {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func workspaceChecks(_ review: CodeSession.Review, canRun: Bool) -> some View {
+        if verification == .changed {
+            ReviewCheckResults(review, context: .changed)
+        } else if verification == .current && failure == nil && item?.state == "review" {
+            ReviewCheckResults(review, context: .current(canRerun: canRun))
+        } else {
+            ReviewCheckResults(review, context: .saved)
+        }
+        if canRun {
+            Button {
+                decision = .rerun
+            } label: {
+                Label(
+                    review.checkStatus == .noResults ? "Run checks" : "Rerun checks", systemImage: "arrow.clockwise"
+                )
+            }
         }
     }
 

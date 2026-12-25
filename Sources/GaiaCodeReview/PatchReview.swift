@@ -95,6 +95,7 @@ struct PatchReview: View {
     let session: CodeSession
     let catalog: CodeCapabilities
     let workspace: CodeWorkspaceClient?
+    let isInspector: Bool
     let comment: (CommentAnchor) -> Void
     let updated: (CodeSession?) -> Void
 
@@ -146,7 +147,7 @@ struct PatchReview: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            let stacked = typeSize.isAccessibilitySize || (width == .compact && scoped)
+            let stacked = typeSize.isAccessibilitySize || (scoped && (width == .compact || (isInspector && typeSize > .large)))
             let layout =
                 stacked ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
             layout {
@@ -182,7 +183,7 @@ struct PatchReview: View {
                 }
                 #if os(iOS)
                     .buttonStyle(.bordered)
-                    .controlSize(.large)
+                    .controlSize(isInspector ? .regular : .large)
                 #endif
             }
             if model.scope == nil { rangeControls }

@@ -190,12 +190,32 @@ public struct CodeSessionsClient: Sendable {
     /// Resume an approved check using the exact server-issued idempotency key.
     public func rerunLinkedCheck(_ check: CodeProjects.LinkedCheck, on session: CodeSession,
                                  capabilities: CodeCapabilities) async throws -> CodeSession {
-        guard isPaired, capabilities.linkedChecks == true, capabilities.allows(.rerun, for: session),
+        guard capabilities.linkedChecks == true else { throw NetworkError.invalidResponse }
+        return try await submitCheck(check, on: session, capabilities: capabilities)
+    }
+
+    /// Reuse the exact approved request ID for one unchanged review in a saved group.
+    public func rerunBatchCheck(
+        _ check: CodeProjects.LinkedCheck, on session: CodeSession, capabilities: CodeCapabilities
+    ) async throws -> CodeSession {
+        guard CodeProjects.CheckReview(session, capabilities: capabilities) != nil else {
+            throw NetworkError.invalidResponse
+        }
+        return try await submitCheck(check, on: session, capabilities: capabilities)
+    }
+
+    private func submitCheck(
+        _ check: CodeProjects.LinkedCheck, on session: CodeSession, capabilities: CodeCapabilities
+    ) async throws -> CodeSession {
+        guard isPaired, capabilities.allows(.rerun, for: session),
               capabilities.targets.contains(where: { $0.id == session.targetId }),
               check.matches(session), UUID(uuidString: check.requestId) != nil, session.queuedPrompt?.isEmpty != false
         else { throw NetworkError.invalidResponse }
-        return try await send("/code/sessions/\(codeSessionSegment(session.id))/actions",
-                              body: LinkedCheckRequest(check), session: session)
+        let result = try await send(
+            "/code/sessions/\(codeSessionSegment(session.id))/actions",
+            body: LinkedCheckRequest(check), session: session)
+        guard result.targetId == session.targetId else { throw NetworkError.invalidResponse }
+        return result
     }
 
     struct LinkedCheckRequest: Encodable {

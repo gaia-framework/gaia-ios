@@ -33,6 +33,12 @@ final class CodeWorkspaceTests: XCTestCase {
         let known = review.replacingOccurrences(of: #""id":"a""#, with: #""id":"a","targetId":"allowed""#)
         let current: CodeSession = try decode(known)
         XCTAssertTrue(catalog.allowsShell(current))
+        XCTAssertFalse(catalog.allowsEditing(try decode(review)))
+        XCTAssertFalse(catalog.allowsEditing(try decode(known.replacingOccurrences(of: "allowed", with: "other"))))
+        let duplicate: CodeCapabilities = try decode(permissions.replacingOccurrences(
+            of: #""targets":["#, with: #""targets":[{"id":"allowed","name":"Repo","branch":"main","host":"Old"},"#))
+        XCTAssertFalse(duplicate.allowsEditing(current))
+        XCTAssertFalse(duplicate.allowsShell(current))
         XCTAssertFalse(catalog.allowsShell(try decode(review)))
         XCTAssertFalse(catalog.allowsShell(try decode(known.replacingOccurrences(of: "allowed", with: "other"))))
         let legacy: CodeCapabilities = try decode(permissions.replacingOccurrences(of: #","shell":true"#, with: ""))

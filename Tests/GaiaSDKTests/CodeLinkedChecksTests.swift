@@ -56,11 +56,37 @@ final class CodeLinkedChecksTests: XCTestCase {
 
     func testAssistantCannotUpdateSavedPair() async throws {
         let api = GaiaClient(endpoint: URL(string: "https://fixture.invalid/api/v1")!) { _ in "synthetic" }
-        for change in [CodeProjects.Change.linkChecks(first: "a", second: "b"), .unlinkChecks] {
+        for change in [CodeProjects.Change.linkChecks(first: "a", second: "b"), .unlinkChecks, .forgetCheckBatch, .saveCheckBatch([])] {
             do {
                 _ = try await api.codeSessions.updateProjects(change, version: 1)
                 XCTFail("Assistant accepted an unpaired change")
             } catch NetworkError.invalidResponse {}
         }
+    }
+
+    func testSavedGroupPreservesReceiptsAndRejectsDuplicateOrInvalidReviewSets() throws {
+        func batch(_ entries: [String]) throws -> CodeProjects {
+            try JSONDecoder().decode(CodeProjects.self, from: Data("""
+            {"version":3,"projects":[],"items":[],"checkBatch":[\(entries.joined(separator: ","))]}
+            """.utf8)).validated()
+        }
+        let group = try XCTUnwrap(batch([second, first]).checkBatch)
+        XCTAssertEqual(group.map(\.sessionId), ["b", "a"])
+        XCTAssertEqual(group[1].requestId, "11111111-1111-4111-8111-aaaaaaaaaaaa")
+        XCTAssertNil(try organization().checkBatch)
+        let conflict = first.replacingOccurrences(of: #""a""#, with: #""c""#)
+        for entries in [[], [first], [first, first], [first, conflict], [first, second, conflict]] {
+            XCTAssertThrowsError(try batch(entries))
+        }
+        let nine = (1...9).map { id in
+            first.replacingOccurrences(of: #""a""#, with: "\"s\(id)\"")
+                .replacingOccurrences(of: "aaaaaaaaaaaa", with: "aaaaaaaaaaa\(id)")
+        }
+        XCTAssertEqual(try batch(Array(nine.prefix(8))).checkBatch?.count, 8)
+        XCTAssertThrowsError(try batch(nine))
+        let forget = try payload(CodeProjects.Request(change: .forgetCheckBatch, version: 4))
+        XCTAssertEqual(forget["action"] as? String, "forgetCheckBatch")
+        XCTAssertEqual(forget["version"] as? Int, 4)
+        XCTAssertEqual(forget.count, 2)
     }
 }

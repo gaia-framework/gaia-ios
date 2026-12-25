@@ -143,6 +143,15 @@ private struct RoutineLibrary: View {
                     Label(failure, systemImage: "exclamationmark.triangle")
                     Button("Reload routines") { Task { await model.load(api) } }
                 } else if let entries = model.items {
+                    if api.isPaired && catalog.supportsWorkflows {
+                        NavigationLink {
+                            CodeWorkflowView(api: api, catalog: catalog, onRun: onRun)
+                        } label: {
+                            Label("Run a workflow", systemImage: "point.3.connected.trianglepath.dotted")
+                        }
+                        .accessibilityHint("Combine approved routines or review the latest workflow")
+                        .accessibilityIdentifier("code.workflow")
+                    }
                     if entries.isEmpty {
                         ContentUnavailableView(
                             "No approved routines", systemImage: "clock",

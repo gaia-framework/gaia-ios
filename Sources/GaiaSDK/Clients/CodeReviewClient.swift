@@ -28,7 +28,25 @@ public struct CodeProjects: Decodable, Sendable {
         }
     }
 
+    /// Only a reviewed revision is sent when saving a group. The server assigns every request ID.
+    public struct CheckReview: Encodable, Equatable, Sendable {
+        public let sessionId: String
+        public let version: Int
+        public let revision: String
+
+        public init?(_ task: CodeSession, capabilities: CodeCapabilities) {
+            guard capabilities.checkBatches == true, capabilities.allows(.rerun, for: task),
+                !task.id.isEmpty, task.queuedPrompt?.isEmpty != false, let review = task.review,
+                capabilities.targets.contains(where: { !$0.id.isEmpty && $0.id == task.targetId })
+            else { return nil }
+            sessionId = task.id
+            version = task.version
+            revision = review.revision
+        }
+    }
+
     public let linkedChecks: [LinkedCheck]?
+    public let checkBatch: [LinkedCheck]?
     public let projects: [Project]
     public let items: [Assignment]
     public let version: Int
@@ -36,6 +54,8 @@ public struct CodeProjects: Decodable, Sendable {
     public enum Change: Sendable {
         case linkChecks(first: String, second: String)
         case unlinkChecks
+        case saveCheckBatch([CheckReview])
+        case forgetCheckBatch
         case create(String)
         case assign(session: String, to: String?)
         case pin(session: String, value: Bool)
@@ -48,11 +68,20 @@ public struct CodeProjects: Decodable, Sendable {
     struct Request: Encodable {
         let change: Change
         let version: Int
-        enum Key: CodingKey { case version, action, projectId, sessionId, sessionIds, name, pinned, archived, sessionVersion }
+        enum Key: CodingKey { case version, action, reviews, projectId, sessionId, sessionIds, name, pinned, archived, sessionVersion }
         func encode(to encoder: Encoder) throws {
             var json = encoder.container(keyedBy: Key.self)
             try json.encode(version, forKey: .version)
             switch change {
+            case .saveCheckBatch(let reviews):
+                guard (2...8).contains(reviews.count), Set(reviews.map(\.sessionId)).count == reviews.count else {
+                    throw NetworkError.invalidResponse
+                }
+                for entry in reviews { _ = try codeSessionSegment(entry.sessionId) }
+                try json.encode("saveCheckBatch", forKey: .action)
+                try json.encode(reviews, forKey: .reviews)
+            case .forgetCheckBatch:
+                try json.encode("forgetCheckBatch", forKey: .action)
             case .linkChecks(let first, let second):
                 guard first != second, !first.isEmpty, !second.isEmpty else { throw NetworkError.invalidResponse }
                 try json.encode("linkChecks", forKey: .action)
@@ -93,14 +122,18 @@ public struct CodeProjects: Decodable, Sendable {
     func validated() throws -> Self {
         guard version >= 0, Set(projects.map(\.id)).count == projects.count,
               Set(items.map(\.sessionId)).count == items.count else { throw NetworkError.invalidResponse }
-        if let pair = linkedChecks {
-            guard pair.count == 2, pair[0].sessionId != pair[1].sessionId,
-                  pair.allSatisfy({ !$0.sessionId.isEmpty && $0.version > 0 && !$0.revision.isEmpty }),
-                  Set(pair.compactMap { UUID(uuidString: $0.requestId) }).count == 2
-            else { throw NetworkError.invalidResponse }
-            for entry in pair { _ = try codeSessionSegment(entry.sessionId) }
-        }
+        if let pair = linkedChecks { try Self.validate(pair, count: 2...2) }
+        if let batch = checkBatch { try Self.validate(batch, count: 2...8) }
         return self
+    }
+
+    private static func validate(_ entries: [LinkedCheck], count: ClosedRange<Int>) throws {
+        guard count.contains(entries.count),
+            Set(entries.map(\.sessionId)).count == entries.count,
+            entries.allSatisfy({ !$0.sessionId.isEmpty && $0.version > 0 && !$0.revision.isEmpty }),
+            Set(entries.compactMap { UUID(uuidString: $0.requestId) }).count == entries.count
+        else { throw NetworkError.invalidResponse }
+        for entry in entries { _ = try codeSessionSegment(entry.sessionId) }
     }
 }
 
@@ -131,7 +164,7 @@ public extension CodeSessionsClient {
     func updateProjects(_ change: CodeProjects.Change, version: Int) async throws -> CodeProjects {
         try verify()
         switch change {
-        case .linkChecks, .unlinkChecks:
+        case .linkChecks, .unlinkChecks, .saveCheckBatch, .forgetCheckBatch:
             guard isPaired else { throw NetworkError.invalidResponse }
         default: break
         }
@@ -139,6 +172,18 @@ public extension CodeSessionsClient {
             payload: CodeProjects.Request(change: change, version: version))
         try verify()
         guard result.version >= version else { throw NetworkError.invalidResponse }
+        switch change {
+        case .saveCheckBatch(let approved):
+            guard result.version > version, let saved = result.checkBatch, saved.count == approved.count,
+                zip(saved, approved).allSatisfy({ receipt, review in
+                    receipt.sessionId == review.sessionId && receipt.version == review.version
+                        && receipt.revision == review.revision
+                })
+            else { throw NetworkError.invalidResponse }
+        case .forgetCheckBatch:
+            guard result.version > version, result.checkBatch == nil else { throw NetworkError.invalidResponse }
+        default: break
+        }
         return try result.validated()
     }
 
@@ -173,7 +218,8 @@ struct CodeStagingMutation: Encodable {
     init(_ value: Bool, path: String, in item: CodeSession, capabilities: CodeCapabilities,
          requestId: UUID, hunk: CodeHunk?) throws {
         let action = (value ? "stage" : "unstage") + (hunk == nil ? "" : "Hunk")
-        guard capabilities.allowsEditing(item), capabilities.actions?.contains(action) == true,
+        guard capabilities.canReview, capabilities.allowsEditing(item), item.queuedPrompt?.isEmpty != false,
+              capabilities.actions?.contains(action) == true,
               let revision = item.review?.revision, !revision.isEmpty, !path.isEmpty else { throw NetworkError.invalidResponse }
         if let hunk {
             guard CodeHunk.eligible(item, hunk.scope, capabilities), hunk.path == path,
@@ -196,7 +242,9 @@ public extension CodeWorkspaceClient {
                                                requestId: requestId, hunk: hunk)
         let result: CodeSession = try await api.requestJSON("/code/sessions/\(codeSessionSegment(item.id))/actions",
             method: .POST, payload: mutation)
-        guard result.id == item.id, result.version >= item.version else { throw NetworkError.invalidResponse }
+        guard result.id == item.id, result.targetId == item.targetId, result.version > item.version else {
+            throw NetworkError.invalidResponse
+        }
         return result
     }
 }

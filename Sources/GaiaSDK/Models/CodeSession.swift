@@ -25,6 +25,7 @@ public struct CodeCapabilities: Decodable, Sendable {
     public let reviewScopes: Bool?
     public let projects: Bool?
     public let linkedChecks: Bool?
+    public let checkBatches: Bool?
     public let ranges: Bool?
     public let mergePreview: Bool?
     public let rebase: Bool?
@@ -37,6 +38,9 @@ public struct CodeCapabilities: Decodable, Sendable {
     public let worktreeStatus: Bool?
     public let ci: Bool?
     public let routines: Bool?
+    public let workflows: Bool?
+
+    public var supportsWorkflows: Bool { supportsRoutines && workflows == true }
 
     public var supportsRoutines: Bool { available && canCreate && routines == true }
 
@@ -94,8 +98,11 @@ public struct CodeCapabilities: Decodable, Sendable {
     }
 
     public func allowsEditing(_ session: CodeSession) -> Bool {
-        available && interactive == true && session.version > 0 && session.state == "review"
-            && !targets.contains { $0.id == session.targetId && $0.interactive == false }
+        guard available, interactive == true, session.version > 0, session.state == "review" else { return false }
+        // Legacy single-workspace catalogs did not return target IDs.
+        guard let id = session.targetId else { return targets.isEmpty }
+        let matches = targets.filter { $0.id == id }
+        return !id.isEmpty && matches.count == 1 && matches[0].interactive != false
     }
 
     /// Device-backed checkouts only accept the approved test command via rerun.

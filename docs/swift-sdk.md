@@ -52,6 +52,24 @@ session ID, version and revision still match. `.unlinkChecks` removes the
 saved pair with the current organization version. Without this capability,
 the ordinary `.rerun` action remains available when advertised.
 
+For groups of 2–8 tasks, a paired client also checks `checkBatches == true`.
+Read the latest details, build a `CodeProjects.CheckReview` for each approved
+review, then call `updateProjects(.saveCheckBatch(reviews), version:)`.
+Recheck the ordered `checkBatch` receipts before each pair of submissions.
+Only pass unchanged receipts to `rerunBatchCheck(_:on:capabilities:)`. An
+accepted request is separate from a passing check. Read each task again
+for the result. `.forgetCheckBatch` clears only the group.
+
+Paired deployments advertising `supportsWorkflows` let you combine approved
+routines. Load `workflow(catalog:)` first. Construct 2–8 distinct
+`CodeWorkflow.Selection` values, with prerequisite routines first and
+additional earlier IDs in `after`. The SDK includes mandatory prerequisites
+even when their previous checks passed. Call `startWorkflow(_:catalog:requestId:)`
+once per approved plan. Preserve the request ID for a retry and inspect the
+current workflow if a response is lost. Open a listed task using
+`openWorkflowTask(_:)`. Use `cancelWorkflow(_:catalog:)` to stop pending
+steps while allowing running tasks to finish.
+
 **Open shared session** accepts an opaque ID or a Code web link. The app
 extracts only the ID from the link, looks up that session with the current
 account, and leaves the server address unchanged. The recipient still needs
@@ -134,6 +152,11 @@ to eligible ranges. Pass a confirmed range as the `hunk` argument of
 whole-file request when a range is refused. Changes to the reviewed
 revision or index require a fresh comparison. Commit approval covers the
 full reviewed changes.
+
+Staging requires review and editing access to this task’s target, a
+current revision, and no queued follow-up. The staging receipt must
+advance the task version and match the original task and target. If a
+receipt is missing or inconsistent, refresh the review before retrying.
 
 Assistant can also create a schedule using `CodeRoutine.Bounds` with
 60–10,080 minutes between runs and 1–30 runs. Canceling a schedule

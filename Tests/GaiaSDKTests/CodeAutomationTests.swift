@@ -102,6 +102,49 @@ final class CodeAutomationTests: XCTestCase {
         }
     }
 
+    func testWorkflowUsesApprovedRevisionsAndCancelsOnlyPendingWork() async throws {
+        let api = client("workflow", paired: true)
+        let catalog = try await api.capabilities()
+        XCTAssertTrue(catalog.supportsWorkflows)
+        let routines = try await api.routines()
+        let entries = routines.map { CodeWorkflow.Selection($0) }
+        XCTAssertEqual(entries[1].after, ["test"])
+        XCTAssertFalse(routines[1].canStart)
+        let active = try await api.startWorkflow(entries, catalog: catalog, requestId: key)
+        XCTAssertEqual(active.state, .running)
+        let restored = try await api.workflow(catalog: catalog)
+        XCTAssertEqual(restored?.id, active.id)
+        let task = try await api.openWorkflowTask(active.steps[0])
+        XCTAssertEqual(task.id, "task")
+        let cancelled = try await api.cancelWorkflow(active, catalog: catalog)
+        XCTAssertEqual(cancelled.state, .cancelled)
+        XCTAssertEqual(cancelled.steps.map(\.state), [.running, .blocked])
+        await invalid { _ = try await api.cancelWorkflow(cancelled, catalog: catalog) }
+        await invalid { _ = try await self.client("forbidden").workflow(catalog: catalog) }
+        await invalid {
+            _ = try await self.client("forbidden").startWorkflow(entries, catalog: catalog, requestId: self.key)
+        }
+    }
+
+    func testWorkflowRejectsForwardDuplicateAndChangedPrerequisites() async throws {
+        let api = client("workflow", paired: true)
+        let catalog = try await api.capabilities()
+        let routines = try await api.routines()
+        let first = CodeWorkflow.Selection(routines[0])
+        let second = CodeWorkflow.Selection(routines[1])
+        let duplicate = CodeWorkflow.Selection(routines[1], after: ["test", "test"])
+        let unknown = CodeWorkflow.Selection(routines[1], after: ["other"])
+        for invalidPlan in [[first], [first, first], [second, first], [first, duplicate], [first, unknown]] {
+            XCTAssertThrowsError(try CodeWorkflow.validate(invalidPlan, routines: routines, catalog: catalog))
+        }
+        let legacy = try await client("legacy").capabilities()
+        await invalid { _ = try await api.startWorkflow([first, second], catalog: legacy, requestId: self.key) }
+        let missingRequiredGate = try await client(paired: true).routines().map { CodeWorkflow.Selection($0) }
+        await invalid { _ = try await api.startWorkflow(missingRequiredGate, catalog: catalog, requestId: self.key) }
+        let revoked = client("legacy", paired: true)
+        await invalid { _ = try await revoked.startWorkflow([first, second], catalog: catalog, requestId: self.key) }
+    }
+
     private func invalid(_ operation: () async throws -> Void) async {
         do { try await operation(); XCTFail("Invalid operation accepted") }
         catch NetworkError.invalidResponse {}
@@ -142,13 +185,46 @@ private final class AutomationPeer: URLProtocol {
         """
         switch (request.httpMethod, url.path) {
         case ("GET", "/api/v1/code/capabilities"):
+            if url.host == "workflow.invalid" {
+                return """
+                {"enabled":true,"version":1,"canCreate":true,"canReview":true,"workflows":true,"routines":true,
+                 "targets":[{"id":"calendar","name":"Calendar","host":"Remote","branch":"develop"}]}
+                """
+            }
             let features = url.host == "legacy.invalid" ? "" : #","ci":true,"routines":true"#
             return #"{"enabled":true,"version":1,"canCreate":true,"canReview":true,"targets":[]\#(features)}"#
         case ("GET", "/api/v1/code/routines"):
+            if url.host == "workflow.invalid" {
+                return items(false).replacingOccurrences(of: #""schedule":null"#,
+                    with: #""requiresPassing":"test","prerequisiteMet":false"#)
+            }
             let run = #"{"id":"task","state":"review","updatedAt":"2027-01-01T01:00:00Z","savedChecks":"passed"}"#
             let entries = url.host?.lowercased() == "duplicateruns.invalid" ? "\(run),\(run)" : run
             let tagged = String(checks.dropLast()) + ",\"recentRuns\":[\(entries)]}"
             return items(false).replacingOccurrences(of: checks, with: tagged)
+        case (_, "/api/v1/code/workflow"):
+            let id = "51515151-aaaa-4222-bbbb-cccccccccccc"
+            var cancelled = false
+            if request.httpMethod == "POST" {
+                let body = jsonPayload()
+                if let cancel = body["cancel"] as? String {
+                    XCTAssertEqual(cancel, id)
+                    XCTAssertEqual(body.count, 1)
+                    cancelled = true
+                } else {
+                    XCTAssertEqual(Set(body.keys), ["requestId", "steps"])
+                    XCTAssertEqual(body["requestId"] as? String, "12345678-1234-1234-1234-123456789012")
+                    let steps = body["steps"] as? [[String: Any]] ?? []
+                    XCTAssertEqual(steps.count, 2)
+                    for entry in steps { XCTAssertEqual(Set(entry.keys), ["id", "revision", "after"]) }
+                    XCTAssertEqual(steps.last?["after"] as? [String], ["test"])
+                }
+            }
+            return """
+            {"workflow":{"id":"\(id)","state":"\(cancelled ? "cancelled" : "running")","steps":[
+             {"id":"test","revision":"a","state":"running","after":[],"taskId":"task"},
+             {"id":"review","revision":"b","state":"\(cancelled ? "blocked" : "waiting")","after":["test"]}]}}
+            """
         case ("GET", "/api/v1/code/sessions/task"):
             if url.host == "other.invalid" {
                 return task.replacingOccurrences(of: #""id":"test""#, with: #""id":"another""#)
@@ -182,7 +258,7 @@ private final class AutomationPeer: URLProtocol {
         }
     }
 
-    private func payload(id: String, revision: String) -> [String: Any] {
+    private func jsonPayload() -> [String: Any] {
         var data = request.httpBody ?? Data()
         if data.isEmpty, let stream = request.httpBodyStream {
             stream.open()
@@ -191,7 +267,11 @@ private final class AutomationPeer: URLProtocol {
             let length = stream.read(&bytes, maxLength: 1024)
             if length > 0 { data = Data(bytes.prefix(length)) }
         }
-        let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+    }
+
+    private func payload(id: String, revision: String) -> [String: Any] {
+        let body = jsonPayload()
         XCTAssertEqual(body["requestId"] as? String, "12345678-1234-1234-1234-123456789012")
         XCTAssertEqual(body["id"] as? String, id)
         XCTAssertEqual(body["revision"] as? String, revision)

@@ -12,14 +12,14 @@ On servers with Watchers enabled, use `gaia.watchers.list()` to load the current
 
 In the app, open a completed watcher and choose **Watch again** to review its settings. **Create watcher** starts a separate watcher with a quiet first check. The completed watcher retains its history.
 
-## Code preview
+## Code
 
 Use `let code = gaia.codeSessions` after signing in. Check
 `try await code.capabilities().available` before showing navigation. A server
 without this feature may return 404. Missing, disabled, denied and unknown
 versions leave the rest of Assistant available.
 
-In Assistant, open **More → Code preview** to browse a session. The detail
+In Assistant, open **More → Code** to browse a session. The detail
 screen shows the host, branch, model and latest status. When permitted, review
 check output and the diff, request another change, or stop active work. Opening
 a session only reads it. Sessions on this pilot use server-configured targets.
@@ -216,11 +216,13 @@ cursor (HTTP 409), refresh from the first page. A legacy server can still
 return its entire tree. In that case the SDK filters locally and slices the
 snapshot into pages. The original `files(id:)` call remains unpaged.
 
-When `catalog.canPair == true`, **More → Code preview → Pair GAIA Code**
-can issue a one-time pairing code. Never give an Assistant token to the
-dedicated app. The standalone app accepts the issuing HTTPS API endpoint
-ending in `/api/v1` and the one-time code. HTTP is permitted only for
-loopback development. The exchange uses a fresh anonymous transport.
+When `catalog.canPair == true`, **More → Code → Pair app** shows
+the API address. Choose **Create pairing code** to issue a one-time code.
+The Assistant hides the code when it becomes inactive. Copying the code
+keeps it on this device and sets the clipboard item to expire with the code.
+Never give an Assistant token to the dedicated app. The standalone app
+accepts the issuing HTTPS API endpoint ending in `/api/v1` and the one-time code.
+HTTP is permitted only for loopback development. The exchange uses a fresh anonymous transport.
 Expired credentials stop authorizing new requests. Use a fresh pairing
 code and re-open the session after signing in again. Copy unsaved edits
 before closing an expired file editor. No pending request is replayed.

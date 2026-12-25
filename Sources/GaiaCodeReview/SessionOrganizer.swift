@@ -47,6 +47,8 @@ public struct SessionOrganizer: View {
     let projects: Bool
     let archive: Bool
     let selectedID: String?
+    let showProjectSection: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
     let refreshID: UUID
     let select: (CodeSession) -> Void
     @StateObject private var model = CodeOrganizationViewModel()
@@ -60,13 +62,14 @@ public struct SessionOrganizer: View {
     @Environment(\.scenePhase) private var phase
 
     public init(api: CodeSessionsClient, items: [CodeSession], projects: Bool, archive: Bool, refreshID: UUID,
-                selectedID: String? = nil,
+                selectedID: String? = nil, showProjectSection: Bool = true,
                 select: @escaping (CodeSession) -> Void) {
         self.api = api
         self.items = items
         self.projects = projects
         self.archive = archive
         self.selectedID = selectedID
+        self.showProjectSection = showProjectSection
         self.refreshID = refreshID
         self.select = select
     }
@@ -85,40 +88,42 @@ public struct SessionOrganizer: View {
                 if !pinned.isEmpty {
                     Section { sessionRows(pinned, state: state, group: "pin") } header: { heading("Pinned") }
                 }
-                Section {
-                    ForEach(state.projects.filter(\.pinned) + state.projects.filter { !$0.pinned }) { project in
-                        projectGroup(project, state: state)
-                    }
-                    if state.projects.isEmpty {
-                        Text("No projects yet").font(.callout).foregroundStyle(.secondary)
-                    }
-                } header: {
-                    HStack {
-                        heading("Projects", inset: false)
-                        Spacer()
-                        Button {
-                            editingVersion = state.version
-                            renaming = nil
-                            projectName = ""
-                            naming = true
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.body.weight(.medium))
-                                #if os(macOS)
-                                .frame(width: 24, height: 24)
-                                #else
-                                .frame(minWidth: 44, minHeight: 44)
-                                #endif
-                                .contentShape(Rectangle())
+                if showProjectSection {
+                    Section {
+                        ForEach(state.projects.filter(\.pinned) + state.projects.filter { !$0.pinned }) { project in
+                            projectGroup(project, state: state)
                         }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("New project")
-                        .help("New project")
-                        .disabled(model.busy)
+                        if state.projects.isEmpty {
+                            Text("No projects yet").font(.callout).foregroundStyle(.secondary)
+                        }
+                    } header: {
+                        HStack {
+                            heading("Projects", inset: false)
+                            Spacer()
+                            Button {
+                                editingVersion = state.version
+                                renaming = nil
+                                projectName = ""
+                                naming = true
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.body.weight(.medium))
+                                    #if os(macOS)
+                                    .frame(width: 24, height: 24)
+                                    #else
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    #endif
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("New project")
+                            .help("New project")
+                            .disabled(model.busy)
+                        }
+                        #if os(macOS)
+                        .padding(.top, 6)
+                        #endif
                     }
-                    #if os(macOS)
-                    .padding(.top, 6)
-                    #endif
                 }
             }
             let pinned = projects ? Set(model.state?.items.filter(\.pinned).map(\.sessionId) ?? []) : []
@@ -222,8 +227,10 @@ public struct SessionOrganizer: View {
             HStack {
                 Button { select(row.item) } label: {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(row.item.title).font(.headline).lineLimit(2).multilineTextAlignment(.leading)
-                        Text("\(row.item.repository) · \(row.item.branch)").lineLimit(1)
+                        Text(row.item.title).font(.headline)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                        Text("\(row.item.repository) · \(row.item.branch)")
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                             .font(.subheadline).foregroundStyle(.secondary)
                         if let assignment = state?.items.first(where: { $0.sessionId == row.item.id }),
                            let folder = state?.projects.first(where: { $0.id == assignment.projectId }),
@@ -247,6 +254,7 @@ public struct SessionOrganizer: View {
                             CodeState(item: row.item)
                         }
                     }
+                    .multilineTextAlignment(.leading)
                     .labelStyle(.titleAndIcon)
                     .padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.plain)

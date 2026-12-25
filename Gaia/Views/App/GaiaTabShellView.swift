@@ -445,7 +445,7 @@ struct GaiaTabShellView: View {
                 switch route {
                 case .code(let authority):
                     if authority == OAuthCredentialState.shared.currentAuthority {
-                        CodeSessionsView(api: services.codeAPI.codeSessions, authority: authority)
+                        CodeSessionsView(client: services.codeAPI, authority: authority)
                             .id(authority)
                     }
                 case .projects:
@@ -766,6 +766,7 @@ private struct GaiaMoreView: View {
     let codeAPI: GaiaClient
     @Environment(\.scenePhase) private var phase
     @State private var codeAuthority: UUID?
+    @State private var canPairCode = false
     let activityAvailable: Bool
     let needsYou: Int
     let unreadNotificationCount: Int
@@ -777,7 +778,7 @@ private struct GaiaMoreView: View {
         List {
             Section("Work") {
                 if let codeAuthority, codeAuthority == OAuthCredentialState.shared.currentAuthority {
-                    MoreRow(title: "Code preview", subtitle: "Start coding tasks and review changes",
+                    MoreRow(title: "Code", subtitle: canPairCode ? "Sessions, reviews and app pairing" : "Start coding tasks and review changes",
                             systemImage: "chevron.left.forwardslash.chevron.right", tint: Color.gaiaAccentBlue) {
                         onOpenRoute(.code(codeAuthority))
                     }
@@ -907,6 +908,7 @@ private struct GaiaMoreView: View {
             let authority = OAuthCredentialState.shared.currentAuthority
             let catalog = try? await codeAPI.codeSessions.capabilities()
             guard !Task.isCancelled, authority == OAuthCredentialState.shared.currentAuthority else { return }
+            canPairCode = catalog?.canPair == true
             codeAuthority = catalog?.available == true ? authority : nil
         }
     }

@@ -122,6 +122,24 @@ final class CodeDebuggerCapabilitiesTests: XCTestCase {
         XCTAssertEqual(try payload(project, in: managed)["breakpointPath"] as? String, "App/Program.cs")
     }
 
+    func testPausedLocationDoesNotInventSourceFromLaunchTarget() throws {
+        func location(_ path: String, frame: String = "") throws -> CodeDebugger.Point? {
+            let json = """
+                {"state":"paused","runtime":"dotnet","path":"\(path)","line":12,"output":"",
+                 "breakpoints":[],"variables":[],"frames":[\(frame)]}
+                """
+            return try JSONDecoder().decode(CodeDebugger.self, from: Data(json.utf8)).pausedLocation
+        }
+
+        XCTAssertNil(try location("app.csproj"))
+        XCTAssertNil(try location("build/app.dll"))
+        XCTAssertEqual(try location("Program.cs")?.line, 12)
+        for path in ["../../lib.cs", "lib.dll", "/runtime/system.cs"] {
+            let foreign = #"{"path":"\#(path)","line":7,"name":"main"}"#
+            XCTAssertNil(try location("Program.cs", frame: foreign))
+        }
+    }
+
     func testPausedLocationUsesTheSelectedFrame() throws {
         let json = """
             {"state":"paused","runtime":"browser","path":"index.html","output":"","breakpoints":[],"variables":[],

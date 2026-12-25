@@ -155,7 +155,11 @@ and the advertised capability before enabling an operation.
   inert reports through `CodeBrowserReport.parse(_:)`. Never load a URL
   from output or treat the title as markup.
 - `mergePreview(path:in:capabilities:)` returns base, current, incoming and
-  auto-merged text. Preserve the preview and task while editing. Check
+  auto-merged text. Preserve the preview and task while editing.
+  `CodeMergeConflict(in: draft)` compares the first complete diff3 block.
+  Apply the chosen side using `resolving(_:in:)` on the latest draft, then
+  parse again for the next conflict. The choice is local and refuses a
+  stale draft. Resolve incomplete or ambiguous markers manually. Check
   `canSave(_:)` and require confirmation before `saveMerge`. It sends the
   file revision and configured source tip with the task version. Refresh
   after a conflict or unknown receipt. Never downgrade to an ordinary
@@ -183,8 +187,10 @@ and the advertised capability before enabling an operation.
   64 distinct breakpoint lines and an optional mode of `run` or `test`.
   Supply a separate relative `breakpointPath` for an HTML entry or .NET
   project when the first stop belongs to a different source file.
-  `pausedLocation` identifies the selected frame before falling back to
-  the entry file. No toolchain or guest browser ships with the Swift package.
+  `pausedLocation` identifies the selected source frame. A snapshot with
+  no frames or selected frame ID can use the reported line in a source
+  entry. Project files and assemblies are never treated as source.
+  No toolchain or guest browser ships with the Swift package.
 - For per-file breakpoints supply one condition string per line, using
   empty strings for unconditional stops. Only single-variable comparisons
   are accepted. Watches toggle simple dotted property paths.

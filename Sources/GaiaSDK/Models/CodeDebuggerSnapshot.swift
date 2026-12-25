@@ -134,12 +134,18 @@ public struct CodeDebugger: Decodable, Sendable {
     /// Project and browser entries may stop in a separate source file.
     public var pausedLocation: Point? {
         guard state == .paused else { return nil }
-        let selected = frameId.flatMap { id in frames.first { $0.id == id } } ?? frames.first
-        if let frame = selected, frame.line > 0, Self.validPath(frame.path) {
-            return Point(path: frame.path, line: frame.line, condition: nil)
+        if !frames.isEmpty {
+            // An unavailable frame is not evidence that execution stopped in the launch file.
+            let selected = frameId.map { id in frames.first { $0.id == id } } ?? frames.first
+            guard let selected, selected.line > 0, Self.validSource(selected.path) else { return nil }
+            return Point(path: selected.path, line: selected.line, condition: nil)
         }
-        guard let line, line > 0, Self.validPath(path) else { return nil }
+        guard frameId == nil, let line, line > 0, Self.validSource(path) else { return nil }
         return Point(path: path, line: line, condition: nil)
+    }
+
+    private static func validSource(_ path: String) -> Bool {
+        validPath(path) && ![".dll", ".csproj"].contains(where: path.lowercased().hasSuffix)
     }
 
     public var capture: Data? {

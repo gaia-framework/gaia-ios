@@ -78,6 +78,19 @@ interactive users can stage or unstage when permitted. A commit decision still
 covers the entire reviewed change. A separate read-only discussion is available
 when `sideChat` is enabled.
 
+Open **Diff display** to switch between inline and side-by-side review,
+wrap inline changes, highlight changed words, or hide import lines and
+whitespace-only edits. Narrow views and accessibility text sizes use inline
+review. New and deleted files always use one line-number column.
+Filters affect only the display. Totals and commits include every change.
+Clear both line filters before staging or unstaging a file or hunk.
+
+For a custom review, pass `CodePatch.DisplayOptions` to
+`file.displayRows(options:limit:)`. The limit counts original patch lines
+before filtering or alignment. Anchor comments to the original line’s
+`after` value on the new side of the branch diff, never to a visible row
+index. Highlights are ranges in the original line text.
+
 ```swift
 let sessions = try await code.list()
 if let first = sessions.first {

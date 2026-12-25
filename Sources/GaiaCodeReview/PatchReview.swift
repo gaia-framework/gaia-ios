@@ -110,6 +110,16 @@ struct PatchReview: View {
     }
     @State private var staging: StageIntent?
     @State private var wrapsLines = true
+    @State private var options = CodePatch.DisplayOptions()
+    @State private var wide = false
+    @ScaledMetric(relativeTo: .caption) private var gutterWidth: CGFloat = 30
+
+    private var display: CodePatch.DisplayOptions {
+        var display = options
+        display.split = options.split && wide && !typeSize.isAccessibilitySize
+        return display
+    }
+
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.horizontalSizeClass) private var width
     @Environment(\.colorSchemeContrast) private var contrast
@@ -145,6 +155,48 @@ struct PatchReview: View {
             .font(.caption).foregroundStyle(.secondary)
     }
 
+    @ViewBuilder private var displayMenu: some View {
+        Menu {
+            Section {
+                Toggle("Side by side", isOn: $options.split)
+                Toggle("Wrap inline changes", isOn: $wrapsLines)
+                Toggle("Highlight changed words", isOn: $options.highlightWords)
+            }
+            Section("Filters") {
+                Toggle("Hide whitespace-only edits", isOn: $options.hideWhitespace)
+                Toggle("Hide import lines", isOn: $options.hideImports)
+            }
+        } label: {
+            Label(
+                "Diff display",
+                systemImage: options.filtersActive ? "line.3.horizontal.decrease.circle.fill" : "slider.horizontal.3"
+            )
+                .labelStyle(.iconOnly)
+        }
+        .help("Diff display")
+        .accessibilityValue(options.filtersActive ? "Filtered" : "All lines")
+        .accessibilityIdentifier("review.diff.display")
+    }
+
+    @ViewBuilder private var displayNotes: some View {
+        if options.split && !display.split {
+            Label("Showing inline changes to fit this view.", systemImage: "rectangle.split.2x1")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        if options.filtersActive {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Lines may be hidden. Counts and commits still include all changes.",
+                      systemImage: "line.3.horizontal.decrease.circle")
+                    .font(.caption).foregroundStyle(.secondary)
+                if model.scope == .staged || model.scope == .unstaged {
+                    Text("Clear filters to stage or unstage changes.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Button("Clear line filters") { options.resetFilters() }
+            }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             let stacked = typeSize.isAccessibilitySize || (scoped && (width == .compact || (isInspector && typeSize > .large)))
@@ -170,15 +222,7 @@ struct PatchReview: View {
                             model.collapsed = model.collapsed.isEmpty ? Set(files.map(\.id)) : []
                         }.labelStyle(.iconOnly)
                             .help(model.collapsed.isEmpty ? "Fold all files" : "Expand all files")
-                        Button(
-                            wrapsLines ? "Show full lines" : "Wrap lines",
-                            systemImage: wrapsLines ? "arrow.left.and.right" : "return"
-                        ) {
-                            wrapsLines.toggle()
-                        }
-                        .labelStyle(.iconOnly)
-                        .help(wrapsLines ? "Show full lines" : "Wrap lines")
-                        .accessibilityValue(wrapsLines ? "Wrapped" : "Horizontal scrolling")
+                        displayMenu
                     }
                 }
                 #if os(iOS)
@@ -187,6 +231,7 @@ struct PatchReview: View {
                 #endif
             }
             if model.scope == nil { rangeControls }
+            if model.patch?.files.isEmpty == false { displayNotes }
             if let error = model.error {
                 Label(error, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary)
             }
@@ -222,6 +267,8 @@ struct PatchReview: View {
         }
         .buttonStyle(.borderless)
         .disabled(model.pending)
+        .onGeometryChange(for: Bool.self) { $0.size.width >= 640 } action: { wide = $0 }
+        .onChange(of: options.filtersActive) { _, _ in staging = nil }
         .task(id: [model.scope?.rawValue ?? "range", model.start, model.end]) {
             await model.load(api: api, session: session, scoped: scoped, catalog: catalog)
         }
@@ -264,7 +311,7 @@ struct PatchReview: View {
             .buttonStyle(.plain)
             .help(file.path)
             .accessibilityValue(model.collapsed.contains(file.id) ? "Collapsed" : "Expanded")
-            if let scope = model.scope,
+            if !options.filtersActive, let scope = model.scope,
                 workspace != nil && catalog.allowsEditing(session) && file.verifiedPath
                     && (model.scope == .staged || model.scope == .unstaged)
                     && catalog.actions?.contains(model.scope == .staged ? "unstage" : "stage") == true
@@ -282,7 +329,7 @@ struct PatchReview: View {
             // Keep each expanded file bounded even inside a grouped form.
             let count = model.shownLines[file.id] ?? 80
             Group {
-                if wrapsLines {
+                if wraps(file) {
                     VStack(spacing: 0) { patchLines(file, count: count) }
                 } else {
                     ScrollView(.horizontal) {
@@ -302,50 +349,125 @@ struct PatchReview: View {
         }
     }
 
-    private func patchLines(_ file: CodePatch.File, count: Int) -> some View {
-        ForEach(file.lines.prefix(count)) { line in
-            HStack(alignment: .top, spacing: 5) {
-                if line.kind != .header {
-                    if file.gutters != .new { gutter(line.before) }
-                    if file.gutters != .old { gutter(line.after) }
-                    Text(mark(line.kind)).foregroundStyle(.secondary)
-                }
-                Text(verbatim: line.text.isEmpty ? " " : line.text)
-                    .fixedSize(horizontal: !wrapsLines, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-                if workspace != nil, let hunk = model.hunks[line.id], hunk.lastLineIndex < count {
-                    let label = hunk.scope == .staged ? "Unstage hunk" : "Stage hunk"
-                    Button {
-                        staging = StageIntent(scope: hunk.scope, path: file.path, hunk: hunk)
-                    } label: {
-                        Text(label)
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(2)
-                            .layoutPriority(1)
-                            #if os(iOS)
-                                .frame(minWidth: 44, minHeight: 44)
-                            #endif
-                            .contentShape(Rectangle())
-                    }
-                    .layoutPriority(1)
-                    .accessibilityLabel("\(label) \(hunk.range) in \(file.path)")
-                }
-                if let target = line.after, file.verifiedPath,
-                    catalog.allows(.comment, for: session), model.scope == .branch
-                {
-                    Button("Comment on line \(target)", systemImage: "plus.bubble") {
-                        comment(CommentAnchor(path: file.path, line: target))
-                    }.labelStyle(.iconOnly)
-                }
+    @ViewBuilder private func patchLines(_ file: CodePatch.File, count: Int) -> some View {
+        if display.split && file.gutters == .both {
+            HStack(spacing: 0) {
+                Text("Before").frame(maxWidth: .infinity, alignment: .leading)
+                Text("After").frame(maxWidth: .infinity, alignment: .leading)
             }
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 5).padding(.vertical, 4)
-            .background(color(line.kind))
+            .font(.caption.weight(.semibold))
+            .padding(6)
+            .foregroundStyle(.secondary)
+        }
+        ForEach(file.displayRows(options: display, limit: count)) { row in
+            switch row {
+            case .single(let cell):
+                patchCell(cell, file: file, gutters: file.gutters, count: count)
+            case .pair(let before, let after):
+                HStack(alignment: .top, spacing: 0) {
+                    splitCell(before, file: file, gutters: .old, count: count)
+                    splitCell(after, file: file, gutters: .new, count: count)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .overlay { Rectangle().fill(.separator).frame(width: 1).allowsHitTesting(false) }
+            }
         }
     }
 
-    private func gutter(_ line: Int?) -> some View {
-        Text(line.map(String.init) ?? "").frame(minWidth: 30, alignment: .trailing).foregroundStyle(.secondary)
+    private func splitCell(
+        _ cell: CodePatch.Cell?, file: CodePatch.File, gutters: CodePatch.Gutters, count: Int
+    ) -> some View {
+        Group {
+            if let cell {
+                patchCell(cell, file: file, gutters: gutters, count: count)
+            } else {
+                Color.clear.frame(height: 1)
+            }
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(cell.map { color($0.line.kind) } ?? .secondary.opacity(0.08))
+    }
+
+    private func patchCell(
+        _ cell: CodePatch.Cell, file: CodePatch.File, gutters: CodePatch.Gutters, count: Int
+    ) -> some View {
+        let line = cell.line
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 5))
+        return layout {
+            if line.kind != .header {
+                if typeSize.isAccessibilitySize {
+                    lineLabel(line).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                } else {
+                    if gutters != .new { gutter(line.before, old: true) }
+                    if gutters != .old { gutter(line.after, old: false) }
+                    Text(mark(line.kind)).foregroundStyle(.secondary)
+                }
+            }
+            sourceText(cell)
+                .fixedSize(horizontal: !wraps(file), vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+            if !options.filtersActive, workspace != nil, let hunk = model.hunks[line.id], hunk.lastLineIndex < count {
+                let label = hunk.scope == .staged ? "Unstage hunk" : "Stage hunk"
+                Button {
+                    staging = StageIntent(scope: hunk.scope, path: file.path, hunk: hunk)
+                } label: {
+                    Text(label)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(2)
+                        .layoutPriority(1)
+                        #if os(iOS)
+                            .frame(minWidth: 44, minHeight: 44)
+                        #endif
+                        .contentShape(Rectangle())
+                }
+                .layoutPriority(1)
+                .accessibilityLabel("\(label) \(hunk.range) in \(file.path)")
+            }
+            if gutters != .old, let target = line.after, file.verifiedPath,
+                catalog.allows(.comment, for: session), model.scope == .branch
+            {
+                Button("Comment on line \(target)", systemImage: "plus.bubble") {
+                    comment(CommentAnchor(path: file.path, line: target))
+                }
+                .labelStyle(.iconOnly)
+                .frame(minWidth: typeSize.isAccessibilitySize ? 44 : 24, minHeight: typeSize.isAccessibilitySize ? 44 : 14)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 5).padding(.vertical, 4)
+        .background(display.split && file.gutters == .both && line.kind != .header ? .clear : color(line.kind))
+    }
+
+    private func wraps(_ file: CodePatch.File) -> Bool {
+        wrapsLines || (display.split && file.gutters == .both)
+    }
+
+    private func sourceText(_ cell: CodePatch.Cell) -> Text {
+        let text = cell.line.text
+        guard let range = cell.highlight else { return Text(verbatim: text.isEmpty ? " " : text) }
+        var emphasized = AttributedString(text[range])
+        let tint = cell.line.kind == .addition ? Color.green : Color.red
+        emphasized.backgroundColor = tint.opacity(contrast == .increased ? 0.4 : 0.26)
+        return Text(AttributedString(text[..<range.lowerBound]) + emphasized + AttributedString(text[range.upperBound...]))
+    }
+
+    private func lineLabel(_ line: CodePatch.Line) -> Text {
+        switch (line.before, line.after) {
+        case (let old?, let new?): Text("Old \(old) · New \(new)")
+        case (let old?, nil): Text("− Removed line \(old)")
+        case (nil, let new?): Text("+ Added line \(new)")
+        case (nil, nil): Text("")
+        }
+    }
+
+    private func gutter(_ number: Int?, old: Bool) -> some View {
+        Text(number.map(String.init) ?? "")
+            .frame(minWidth: gutterWidth, alignment: .trailing)
+            .foregroundStyle(.secondary)
+            .accessibilityLabel(old ? "Old line \(number ?? 0)" : "New line \(number ?? 0)")
+            .accessibilityHidden(number == nil)
     }
 
     private func mark(_ kind: CodePatch.Line.Kind) -> String {
@@ -366,7 +488,7 @@ struct PatchReview: View {
     }
 
     private func stage(_ intent: StageIntent) async {
-        guard let workspace, !model.pending, intent.scope == model.scope else { return }
+        guard let workspace, !model.pending, !options.filtersActive, intent.scope == model.scope else { return }
         if let hunk = intent.hunk, !model.hunks.values.contains(hunk) { return }
         model.pending = true
         defer { model.pending = false }

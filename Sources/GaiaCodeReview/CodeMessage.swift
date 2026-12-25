@@ -82,15 +82,14 @@ public struct CodeMessage: View {
                         if let language = block.language {
                             CodeSnippet(language: language, code: block.source)
                         } else {
-                            Text(block.content).fixedSize(horizontal: false, vertical: true)
+                            Text(block.content).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                         }
                     }
                 }
             } else {
-                Text(verbatim: text)
+                Text(verbatim: text).textSelection(.enabled)
             }
         }
-        .textSelection(.enabled)
         .task(id: text) {
             guard rendered?.source != text else { return }
             let task = Task.detached(priority: .userInitiated) { [text] in MessageBlock.parse(text) }
@@ -105,41 +104,65 @@ private struct CodeSnippet: View {
     let language: String
     let code: String
     @State private var copied = false
-    @State private var wraps = false
+    @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var wrapOverride: Bool?
+
+    private var wraps: Bool { wrapOverride ?? (width == .compact || typeSize.isAccessibilitySize) }
+
+    private func header(iconsOnly: Bool) -> some View {
+        HStack(spacing: 8) {
+            Text(verbatim: language.isEmpty ? "Code" : language)
+                .font(.caption.monospaced().weight(.medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 0)
+            let wrapTitle = wraps ? "Show full lines" : "Wrap lines"
+            Button { wrapOverride = !wraps } label: {
+                action(wrapTitle, icon: wraps ? "arrow.left.and.right" : "return",
+                       iconsOnly: iconsOnly)
+            }
+            .accessibilityLabel(Text(wrapTitle))
+            .accessibilityValue(wraps ? "Wrapped" : "Horizontal scrolling")
+            .help(wrapTitle)
+            Button {
+                #if os(macOS)
+                NSPasteboard.general.clearContents()
+                copied = NSPasteboard.general.setString(code, forType: .string)
+                #else
+                UIPasteboard.general.string = code
+                copied = true
+                #endif
+            } label: {
+                action(copied ? "Copied" : "Copy code", icon: copied ? "checkmark" : "doc.on.doc",
+                       iconsOnly: iconsOnly)
+            }
+            .accessibilityLabel(copied ? "Copied" : "Copy code")
+            .help("Copy code")
+        }
+        .textSelection(.disabled)
+        .buttonStyle(.plain)
+        .font(.callout)
+    }
+
+    private func action(_ title: String, icon: String, iconsOnly: Bool) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+            if !iconsOnly { Text(title) }
+        }
+        .fixedSize()
+        #if os(iOS)
+        .frame(minWidth: 44, minHeight: 44)
+        #endif
+        .foregroundStyle(.tint)
+        .contentShape(Rectangle())
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(verbatim: language.isEmpty ? "Code" : language)
-                    .font(.caption.monospaced().weight(.medium)).foregroundStyle(.secondary)
-                Spacer()
-                Button(wraps ? "Show full lines" : "Wrap lines", systemImage: wraps ? "arrow.left.and.right" : "return")
-                {
-                    wraps.toggle()
-                }
-                .buttonStyle(.borderless)
-                .labelStyle(.iconOnly)
-                .accessibilityValue(wraps ? "Wrapped" : "Horizontal scrolling")
-                .help(wraps ? "Show full lines" : "Wrap lines")
-                #if os(iOS)
-                    .frame(minWidth: 44, minHeight: 44)
-                #endif
-                Button(copied ? "Copied" : "Copy code", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                    #if os(macOS)
-                        NSPasteboard.general.clearContents()
-                        copied = NSPasteboard.general.setString(code, forType: .string)
-                    #else
-                        UIPasteboard.general.string = code
-                        copied = true
-                    #endif
-                }
-                .buttonStyle(.borderless)
-                .help("Copy code")
-                .font(.callout)
-                #if os(iOS)
-                    .frame(minHeight: 44)
-                #endif
-            }
+            header(iconsOnly: width == .compact || typeSize.isAccessibilitySize)
+            Divider()
             Group {
                 if wraps {
                     Text(verbatim: code).fixedSize(horizontal: false, vertical: true)
@@ -149,6 +172,7 @@ private struct CodeSnippet: View {
                     }
                 }
             }
+            .textSelection(.enabled)
             .font(.callout.monospaced())
             .padding(.bottom, 6)
         }

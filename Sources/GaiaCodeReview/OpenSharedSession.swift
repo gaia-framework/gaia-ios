@@ -24,6 +24,9 @@ public struct OpenSharedSession: View {
             showing = true
         } label: {
             Label("Open shared session", systemImage: "link")
+                #if os(macOS)
+                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                #endif
         }
         .keyboardShortcut("o", modifiers: [.command, .shift])
         .sheet(isPresented: $showing) {

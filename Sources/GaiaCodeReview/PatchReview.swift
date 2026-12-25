@@ -110,6 +110,7 @@ struct PatchReview: View {
     @State private var staging: StageIntent?
     @State private var wrapsLines = true
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.horizontalSizeClass) private var width
     @Environment(\.colorSchemeContrast) private var contrast
     private var scoped: Bool { session.state == "review" && catalog.reviewScopes == true }
 
@@ -145,8 +146,9 @@ struct PatchReview: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            let stacked = typeSize.isAccessibilitySize || (width == .compact && scoped)
             let layout =
-                typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+                stacked ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
             layout {
                 if scoped {
                     Picker("Compare", selection: $model.scope) {
@@ -155,10 +157,11 @@ struct PatchReview: View {
                     }
                     .labelsHidden().pickerStyle(.menu).fixedSize()
                 }
-                if !typeSize.isAccessibilitySize { Spacer() }
+                if !stacked { Spacer() }
                 HStack(spacing: 12) {
                     if let files = model.patch?.files, !files.isEmpty {
                         Text("\(files.count) \(files.count == 1 ? "file" : "files")").foregroundStyle(.secondary)
+                        if stacked { Spacer(minLength: 0) }
                         Button(
                             model.collapsed.isEmpty ? "Fold all" : "Expand all",
                             systemImage: model.collapsed.isEmpty ? "chevron.up.chevron.down" : "chevron.down"
@@ -235,18 +238,25 @@ struct PatchReview: View {
     }
 
     @ViewBuilder private func fileView(_ file: CodePatch.File) -> some View {
-        HStack {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+        layout {
             Button {
                 if !model.collapsed.insert(file.id).inserted { model.collapsed.remove(file.id) }
             } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: model.collapsed.contains(file.id) ? "chevron.right" : "chevron.down")
-                    Text(verbatim: file.previous.map { "\($0) → \(file.path)" } ?? file.path)
-                        .font(.callout.weight(.semibold)).lineLimit(2).truncationMode(.middle)
-                    Spacer(minLength: 2)
+                layout {
+                    HStack(spacing: 6) {
+                        Image(systemName: model.collapsed.contains(file.id) ? "chevron.right" : "chevron.down")
+                        Text(verbatim: file.previous.map { "\($0) → \(file.path)" } ?? file.path)
+                            .font(.callout.weight(.semibold))
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 2).truncationMode(.middle)
+                        Spacer(minLength: 2)
+                    }
                     if !file.lines.isEmpty {
-                        Text("+\(file.additions)").foregroundStyle(.green)
-                        Text("−\(file.removals)").foregroundStyle(.red)
+                        HStack {
+                            Text("+\(file.additions)").foregroundStyle(.green)
+                            Text("−\(file.removals)").foregroundStyle(.red)
+                        }.fixedSize(horizontal: true, vertical: false)
                     }
                 }.font(.caption.monospacedDigit()).contentShape(Rectangle())
             }

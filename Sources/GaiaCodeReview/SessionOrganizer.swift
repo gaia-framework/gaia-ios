@@ -83,25 +83,35 @@ public struct SessionOrganizer: View {
                 let pins = Set(state.items.filter(\.pinned).map(\.sessionId))
                 let pinned = visible.filter { pins.contains($0.id) }
                 if !pinned.isEmpty {
-                    Section("Pinned") { sessionRows(pinned, state: state, group: "pin") }
+                    Section { sessionRows(pinned, state: state, group: "pin") } header: { heading("Pinned") }
                 }
                 Section {
                     ForEach(state.projects.filter(\.pinned) + state.projects.filter { !$0.pinned }) { project in
                         projectGroup(project, state: state)
                     }
-                    Button("New project", systemImage: "folder.badge.plus") {
+                    Button {
                         editingVersion = state.version
                         renaming = nil
                         projectName = ""
                         naming = true
+                    } label: {
+                        Label("New project", systemImage: "folder.badge.plus")
+                            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
-                } header: { Text("Projects") }
+                } header: { heading("Projects") }
             }
             let pinned = projects ? Set(model.state?.items.filter(\.pinned).map(\.sessionId) ?? []) : []
             let recent = visible.filter { !pinned.contains($0.id) }
-            if !recent.isEmpty {
-                Section("Recent") { sessionRows(recent, state: projects ? model.state : nil, group: "recent") }
+            // Wait for the initial organization before placing sessions. Otherwise
+            // archived and pinned items briefly appear in Recent and AppKit
+            // remeasures rows while moving them into their final sections.
+            if projects && model.state == nil && model.failure == nil && !items.isEmpty {
+                ProgressView("Loading projects…")
+            } else if !recent.isEmpty {
+                Section {
+                    sessionRows(recent, state: projects ? model.state : nil, group: "recent")
+                } header: { heading("Recent") }
             }
             if !archived.isEmpty, let state = model.state {
                 Section {
@@ -126,6 +136,16 @@ public struct SessionOrganizer: View {
             get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible, presenting: removing) { project in
             Button("Remove project", role: .destructive) { apply(.remove(id: project.id), version: editingVersion) }
         } message: { project in Text("Remove \(project.name) from Code projects? The sessions are kept.") }
+    }
+
+    private func heading(_ title: LocalizedStringKey) -> some View {
+        Text(title)
+            #if os(macOS)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.top, 10)
+            .accessibilityAddTraits(.isHeader)
+            #endif
     }
 
     private var archivedIDs: Set<String> {
@@ -163,7 +183,11 @@ public struct SessionOrganizer: View {
                         }
                         Button("Remove", role: .destructive) { editingVersion = state.version; removing = project }
                     } label: { Image(systemName: "ellipsis") }
-                    .menuStyle(.borderlessButton).fixedSize().disabled(model.busy).accessibilityLabel("Manage \(project.name)")
+                    .menuStyle(.borderlessButton)
+                    #if os(macOS)
+                    .menuIndicator(.hidden)
+                    #endif
+                    .fixedSize().disabled(model.busy).accessibilityLabel("Manage \(project.name)")
                 }
             }
     }
@@ -181,16 +205,29 @@ public struct SessionOrganizer: View {
                         Text(row.item.title).font(.headline).lineLimit(2).multilineTextAlignment(.leading)
                         Text("\(row.item.repository) · \(row.item.branch)").lineLimit(1)
                             .font(.subheadline).foregroundStyle(.secondary)
-                        HStack(spacing: 6) {
-                            CodeState(item: row.item)
-                            if let assignment = state?.items.first(where: { $0.sessionId == row.item.id }),
-                               let folder = state?.projects.first(where: { $0.id == assignment.projectId }),
-                               !group.hasPrefix("folder-") {
-                                Text("·").foregroundStyle(.tertiary)
-                                Text(folder.name).lineLimit(1).font(.caption).foregroundStyle(.secondary)
+                        if let assignment = state?.items.first(where: { $0.sessionId == row.item.id }),
+                           let folder = state?.projects.first(where: { $0.id == assignment.projectId }),
+                           !group.hasPrefix("folder-") {
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 6) {
+                                    CodeState(item: row.item)
+                                    Text("·").foregroundStyle(.tertiary)
+                                    Text(folder.name).font(.caption).foregroundStyle(.secondary)
+                                }
+                                .fixedSize()
+                                VStack(alignment: .leading, spacing: 3) {
+                                    CodeState(item: row.item)
+                                    Label(folder.name, systemImage: "folder")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                        .lineLimit(2).truncationMode(.middle)
+                                }
                             }
+                            .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            CodeState(item: row.item)
                         }
                     }
+                    .labelStyle(.titleAndIcon)
                     .padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.plain)
                     .accessibilityAddTraits(row.item.id == selectedID ? .isSelected : [])
@@ -219,11 +256,26 @@ public struct SessionOrganizer: View {
                             }
                         }
                     } label: { Image(systemName: "ellipsis.circle") }
-                    .menuStyle(.borderlessButton).fixedSize().disabled(model.busy)
+                    .menuStyle(.borderlessButton)
+                    #if os(macOS)
+                    .menuIndicator(.hidden)
+                    #endif
+                    .fixedSize().disabled(model.busy)
                     .accessibilityLabel("Manage \(row.item.title)")
                 }
             }
+            #if os(macOS)
+            .background {
+                if row.item.id == selectedID {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.accentColor.opacity(0.16))
+                        .padding(.horizontal, -7)
+                }
+            }
+            .padding(.leading, group.hasPrefix("folder-") || group == "archived" ? 16 : 0)
+            #else
             .listRowBackground(row.item.id == selectedID ? Color.accentColor.opacity(0.14) : nil)
+            #endif
         }
     }
 

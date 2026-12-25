@@ -16,7 +16,12 @@ public struct CodeRoutinesButton: View {
 
     public var body: some View {
         if catalog.supportsRoutines {
-            Button("Routines", systemImage: "clock.arrow.2.circlepath") { showing = true }
+            Button { showing = true } label: {
+                Label("Routines", systemImage: "clock.arrow.2.circlepath")
+                    #if os(macOS)
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    #endif
+            }
                 .accessibilityIdentifier("code.routines")
                 .sheet(
                     isPresented: $showing,

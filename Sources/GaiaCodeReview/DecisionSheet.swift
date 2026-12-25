@@ -47,6 +47,17 @@ struct DecisionSheet: View {
         action == .rerun && item.review?.checkStatus == .noResults ? "Run checks" : action.title
     }
 
+    // Keep the full approval text on the action. A short navigation title
+    // leaves room for Cancel and larger text on compact devices.
+    private var navigationTitle: String {
+        switch action {
+        case .draft: "Draft pull request"
+        case .snapshot: "Retained changes"
+        case .recover: "Verify checkout"
+        default: actionTitle
+        }
+    }
+
     private var needsText: Bool { action == .commit || action == .comment || action == .draft }
 
     private var confirmTitle: String {
@@ -179,7 +190,10 @@ struct DecisionSheet: View {
             }
             .disabled(busy)
             .formStyle(.grouped)
-            .navigationTitle(actionTitle)
+            .navigationTitle(navigationTitle)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
             .onAppear {
                 if let anchor {
                     file = anchor.path

@@ -536,6 +536,7 @@ public struct CodePrompt: View {
                 }
                 if let failure { Text(failure).foregroundStyle(.secondary) }
             }
+            .formStyle(.grouped)
             .disabled(submitting || refreshRequired)
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle(item == nil ? "New session" : "Request changes")

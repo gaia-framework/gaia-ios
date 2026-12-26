@@ -66,9 +66,9 @@ public struct CodeSessionActivity: View {
 
     private func shownInHistory(_ event: CodeSession.Compaction) -> Bool {
         guard historyVisible || followUp != nil, event.state == "compacted" else { return false }
-        return session.history?.contains(where: { turn in
-            turn.activity?.entries.contains(where: { $0.kind == "compaction" && $0.at == event.at }) == true
-        }) == true
+        return session.history?.last(where: { turn in
+            turn.activity?.entries.last(where: { $0.kind == "compaction" && $0.at == event.at }) != nil
+        }) != nil
     }
 
     @ViewBuilder
@@ -172,7 +172,7 @@ private struct SessionQuestion: View {
                                     Spacer(minLength: 0)
                                 }
                                 .padding(.vertical, 6)
-                                .frame(minHeight: 38)
+                                .frame(minHeight: activityHitHeight)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.bordered)
@@ -185,7 +185,7 @@ private struct SessionQuestion: View {
                             .lineLimit(3...8)
                             .disabled(sending || needsRefresh)
                             .accessibilityIdentifier("code.question.answer")
-                        if answer.utf16.count > 4000 {
+                        if answer.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count > 4000 {
                             Text("Use up to 4,000 characters.").font(.caption).foregroundStyle(.red)
                         }
                         if let problem {
@@ -195,6 +195,7 @@ private struct SessionQuestion: View {
                     }
                     .padding()
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .safeAreaInset(edge: .bottom, spacing: 0) { actions }
                 .navigationTitle("Question")
                 #if os(iOS)
@@ -228,7 +229,11 @@ private struct SessionQuestion: View {
                 Button("Refresh question") { Task { await checkStatus() } }
                     .disabled(sending)
             } else {
-                Button("Skip") { Task { await submit(.skip) } }
+                Button { Task { await submit(.skip) } } label: {
+                    Text("Skip")
+                        .frame(minWidth: activityHitHeight, minHeight: activityHitHeight)
+                        .contentShape(Rectangle())
+                }
                     .disabled(sending)
                     .accessibilityIdentifier("code.question.skip")
                 Button("Send reply") { Task { await submit(.answer(answer)) } }

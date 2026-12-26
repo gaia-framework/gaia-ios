@@ -48,13 +48,15 @@ public struct CodeModelPicker: View {
     private let previous: CodeSession?
     private let compact: Bool
     private let identifier: String
+    private let nameForModel: (String) -> String
     private let onPresent: () -> Void
     @State private var presented = false
     @State private var query = ""
+    @FocusState private var searching: Bool
 
     public init(model: Binding<String>, models: [String], choices: Binding<CodeReasoningPreferences>,
                 catalog: CodeCapabilities?, previous: CodeSession?, identifier: String, compact: Bool = false,
-                onPresent: @escaping () -> Void = {}) {
+                nameForModel: @escaping (String) -> String = { $0 }, onPresent: @escaping () -> Void = {}) {
         _model = model
         _choices = choices
         self.models = models
@@ -62,6 +64,7 @@ public struct CodeModelPicker: View {
         self.previous = previous
         self.identifier = identifier
         self.compact = compact
+        self.nameForModel = nameForModel
         self.onPresent = onPresent
     }
 
@@ -84,24 +87,24 @@ public struct CodeModelPicker: View {
                 query = ""
                 presented = true
             } label: {
-                HStack(spacing: 6) {
-                    if compact {
-                        Image(systemName: "cpu")
-                    } else {
+                if compact {
+                    ViewThatFits(in: .horizontal) {
+                        pickerLabel(showEffort: true).fixedSize()
+                        pickerLabel(showEffort: false)
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                    .frame(minHeight: activityHitHeight)
+                    .contentShape(Rectangle())
+                } else {
+                    HStack {
                         Text("Model").foregroundStyle(.primary)
                         Spacer(minLength: 8)
+                        pickerLabel(showEffort: true)
                     }
-                    Text(verbatim: model.isEmpty ? "Choose a model" : model)
-                        .lineLimit(1).truncationMode(.middle)
-                    if !levels.isEmpty {
-                        Text("·").foregroundStyle(.secondary)
-                        Text(verbatim: selected.title).lineLimit(1).layoutPriority(1)
-                    }
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.caption2.weight(.semibold))
+                    .frame(minHeight: 28)
+                    .contentShape(Rectangle())
                 }
-                .frame(minHeight: compact ? 36 : 28)
-                .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .accessibilityLabel("Model and reasoning")
@@ -110,28 +113,68 @@ public struct CodeModelPicker: View {
             .help(summary)
             .popover(isPresented: $presented) { picker }
         } else if !model.isEmpty {
-            LabeledContent("Model", value: model)
+            if compact {
+                Text(verbatim: nameForModel(model)).lineLimit(1).truncationMode(.middle)
+                    .font(.callout).foregroundStyle(.secondary).help(model)
+            } else {
+                LabeledContent("Model", value: model)
+            }
+        }
+    }
+
+    private func pickerLabel(showEffort: Bool) -> some View {
+        HStack(spacing: 5) {
+            Text(verbatim: model.isEmpty ? "Choose a model" : nameForModel(model))
+                .lineLimit(1).truncationMode(.middle)
+            if showEffort && !levels.isEmpty {
+                Text("·").foregroundStyle(.secondary)
+                Text(verbatim: selected.title).lineLimit(1).layoutPriority(1)
+            }
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.caption2.weight(.semibold))
+        }
+    }
+
+    private var filteredModels: [String] {
+        var names = models
+        if let previous, !models.contains(previous.model), model == previous.model {
+            names.insert(previous.model, at: 0)
+        }
+        let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !terms.isEmpty else { return names }
+        return names.filter { name in
+            let title = nameForModel(name)
+            return terms.allSatisfy { term in
+                name.localizedStandardContains(term) || (title != name && title.localizedStandardContains(term))
+            }
         }
     }
 
     private var picker: some View {
         NavigationStack {
             List {
-                if models.count > 6 { effortSection }
+                let matches = filteredModels
+                let searchingModels = query.contains { !$0.isWhitespace }
+                if models.count > 6 && !searchingModels { effortSection }
                 Section("Model") {
                     if models.isEmpty {
                         Text(verbatim: model)
+                    } else if matches.isEmpty {
+                        Text("No matching models").foregroundStyle(.secondary)
+                        Button("Clear search") { query = "" }
                     } else {
-                        if let previous, !models.contains(previous.model), model == previous.model {
-                            row(previous.model, selected: true) {}
-                        }
-                        ForEach(models.filter { query.isEmpty || $0.localizedStandardContains(query) }, id: \.self) { name in
-                            row(name, selected: model == name) { model = name }
+                        ForEach(matches, id: \.self) { name in
+                            row(nameForModel(name), selected: model == name) {
+                                model = name
+                                searching = false
+                                query = ""
+                            }
                         }
                     }
                 }
-                if models.count <= 6 { effortSection }
+                if models.count <= 6 && !searchingModels { effortSection }
             }
+            .scrollDismissesKeyboard(.interactively)
             #if os(iOS)
             .listStyle(.insetGrouped)
             .navigationBarTitleDisplayMode(.inline)
@@ -144,19 +187,40 @@ public struct CodeModelPicker: View {
                 }
             }
             .safeAreaInset(edge: .top) {
-                if models.count > 6 {
-                    TextField("Filter models", text: $query)
-                        .textFieldStyle(.roundedBorder)
-                        .padding(.horizontal)
-                        .padding(.vertical, 6)
+                if models.count > 1 {
+                    HStack {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField("Search models", text: $query)
+                            .accessibilityIdentifier("code.model.search")
+                            .focused($searching)
+                            .autocorrectionDisabled()
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            #endif
+                        if !query.isEmpty {
+                            Button { query = "" } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .frame(width: activityHitHeight, height: activityHitHeight)
+                                    .contentShape(Rectangle())
+                            }
+                            .accessibilityLabel("Clear search")
+                            .buttonStyle(.plain).foregroundStyle(.secondary)
+                        }
+                    }
+                    .textFieldStyle(.plain)
+                    .padding(.leading, 12)
+                    .frame(minHeight: activityHitHeight)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 11))
+                    .padding(.horizontal)
+                    .padding(.vertical, 5)
                 }
             }
         }
         #if os(macOS)
-        .frame(width: 374, height: 376)
+        .frame(width: 374, height: 456)
         #else
-        .frame(idealWidth: 380, idealHeight: 530)
-        .presentationDetents([.fraction(0.76), .large])
+        .frame(idealWidth: 380, idealHeight: 610)
+        .presentationDetents([.fraction(0.86), .large])
         #endif
     }
 
@@ -190,7 +254,7 @@ public struct CodeModelPicker: View {
                         .accessibilityHidden(true)
                 }
             }
-            .padding(.vertical, 4)
+            .frame(minHeight: activityHitHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

@@ -125,26 +125,63 @@ public struct CodeSessionsClient: Sendable {
         return result
     }
 
-    /// Debug consent applies only to this exact task submission.
+    /// No inherited permission is sent by a linked handoff or routine.
+    private func allowedPermissions(
+        _ permissions: CodeSession.Permissions?, for target: String?, task: CodeSession? = nil,
+        capabilities: CodeCapabilities?, allowDebug: Bool
+    ) throws -> CodeSession.Permissions? {
+        guard let permissions, permissions.active || task?.permissions?.active == true else { return nil }
+        guard isPaired, let capabilities, capabilities.sessionPermissions == true, capabilities.available,
+              capabilities.canCreate, task?.routine == nil, let target, !target.isEmpty,
+              capabilities.targets.filter({ $0.id.utf8.elementsEqual(target.utf8) }).count == 1,
+              !permissions.debug || (!allowDebug && capabilities.allowsAgentDebug(targetId: target, task: task)),
+              !permissions.autoApprove || !capabilities.approvalTools(for: target).isEmpty
+        else { throw NetworkError.invalidResponse }
+        return permissions
+    }
+
+    /// Active tasks can only lose permissions. A separate pending proposal still requires its own decision.
+    public func revokePermissions(
+        _ session: CodeSession, capabilities: CodeCapabilities
+    ) async throws -> CodeSession {
+        struct Revocation: Encodable {
+            let permissions: CodeSession.Permissions
+            let version: Int
+        }
+        guard isPaired, capabilities.sessionPermissions == true, capabilities.available,
+              session.version > 0, session.permissions?.active == true else { throw NetworkError.invalidResponse }
+        let path = "/code/sessions/\(try codeSessionSegment(session.id))/permissions"
+        let result = try await send(path, body: Revocation(permissions: .init(), version: session.version),
+                                    session: session)
+        guard result.version > session.version, result.permissions?.active != true,
+              session.targetId.map({ Data($0.utf8) }) == result.targetId.map({ Data($0.utf8) })
+        else { throw NetworkError.invalidResponse }
+        return result
+    }
+
     public func create(
         targetId: String, prompt: String, model: String? = nil, reasoningEffort: CodeReasoning? = nil,
         expectedBase: String? = nil,
-        capabilities: CodeCapabilities? = nil, allowDebug: Bool = false, requestId: UUID
+        capabilities: CodeCapabilities? = nil, allowDebug: Bool = false,
+        permissions: CodeSession.Permissions? = nil, requestId: UUID
     ) async throws -> CodeSession {
         if allowDebug, !isPaired || capabilities?.allowsAgentDebug(targetId: targetId) != true {
             throw NetworkError.invalidResponse
         }
         try check(reasoningEffort, model: model ?? capabilities?.model, capabilities: capabilities)
+        let scope = try allowedPermissions(permissions, for: targetId, capabilities: capabilities, allowDebug: allowDebug)
         let body = Command(
             requestId: requestId, targetId: targetId, prompt: prompt, version: nil, model: model,
-            reasoningEffort: reasoningEffort, expectedBase: expectedBase, allowDebug: allowDebug ? true : nil)
+            reasoningEffort: reasoningEffort, expectedBase: expectedBase, allowDebug: allowDebug ? true : nil,
+            permissions: scope)
         return try await send("/code/sessions", body: body)
     }
 
     public func turn(
         _ session: CodeSession, prompt: String, model: String? = nil,
         reasoningEffort: CodeReasoning? = nil,
-        capabilities: CodeCapabilities? = nil, allowDebug: Bool = false, requestId: UUID
+        capabilities: CodeCapabilities? = nil, allowDebug: Bool = false,
+        permissions: CodeSession.Permissions? = nil, requestId: UUID
     ) async throws -> CodeSession {
         guard session.canContinue else { throw NetworkError.invalidResponse }
         if let model, capabilities?.selectableTurnModels.contains(model) != true {
@@ -154,9 +191,11 @@ public struct CodeSessionsClient: Sendable {
             throw NetworkError.invalidResponse
         }
         try check(reasoningEffort, model: model ?? session.model, capabilities: capabilities)
+        let scope = try allowedPermissions(permissions, for: session.targetId, task: session,
+                                           capabilities: capabilities, allowDebug: allowDebug)
         let body = Command(
             requestId: requestId, targetId: nil, prompt: prompt, version: session.version, model: model,
-            reasoningEffort: reasoningEffort, allowDebug: allowDebug ? true : nil)
+            reasoningEffort: reasoningEffort, allowDebug: allowDebug ? true : nil, permissions: scope)
         return try await send("/code/sessions/\(codeSessionSegment(session.id))/turns", body: body, session: session)
     }
 
@@ -355,6 +394,7 @@ public struct CodeSessionsClient: Sendable {
         var reasoningEffort: CodeReasoning? = nil
         var expectedBase: String? = nil
         var allowDebug: Bool? = nil
+        var permissions: CodeSession.Permissions? = nil
         var attempt: String? = nil
     }
 

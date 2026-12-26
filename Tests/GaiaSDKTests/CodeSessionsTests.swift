@@ -6,6 +6,38 @@ import XCTest
 @testable import GaiaSDK
 
 final class CodeSessionsTests: XCTestCase {
+    func testSessionPermissionsAreExplicitAndRevocationIsVersionBound() async throws {
+        let catalog = try JSONDecoder().decode(CodeCapabilities.self, from: Data("""
+        {"enabled":true,"version":1,"canCreate":true,"canReview":true,"sessionPermissions":true,
+         "targets":[{"id":"calendar","host":"QA","name":"Calendar","branch":"develop","agentDebug":true,
+                      "autoApproveTools":["code_workspace","code_workspace","workspace_debug_start"]},
+                    {"id":"limited","host":"QA","name":"Docs","branch":"main"}]}
+        """.utf8))
+        let paired = CodeSessionsClient(api: client("policy"), isPaired: true)
+        let assistant = CodeSessionsClient(api: client("policy"), isPaired: false)
+        let all = CodeSession.Permissions(debug: true, autoApprove: true)
+        XCTAssertEqual(catalog.approvalTools(for: "calendar"), ["code_workspace", "workspace_debug_start"])
+        XCTAssertEqual(catalog.approvalTools(for: "limited"), [])
+        for (api, target, once) in [(assistant, "calendar", false), (paired, "limited", false),
+                                    (paired, "calendar", true), (paired, "unknown", false)] {
+            do {
+                _ = try await api.create(targetId: target, prompt: "Unused", capabilities: catalog, allowDebug: once,
+                                         permissions: all, requestId: UUID())
+                XCTFail("Invalid permissions must not reach the server")
+            } catch NetworkError.invalidResponse {}
+        }
+        let task = try await paired.create(targetId: "calendar", prompt: "Check", capabilities: catalog,
+                                           permissions: all, requestId: UUID())
+        XCTAssertEqual(task.permissions, all)
+        let next = try await paired.turn(task, prompt: "Again", capabilities: catalog, permissions: all, requestId: UUID())
+        let revoked = try await paired.revokePermissions(next, capabilities: catalog)
+        XCTAssertNil(revoked.permissions)
+        do {
+            _ = try await paired.revokePermissions(revoked, capabilities: catalog)
+            XCTFail("Revocation is a single operation")
+        } catch NetworkError.invalidResponse {}
+    }
+
     func testDecisionsRequireCurrentApprovalAndCapabilities() async throws {
         let decoder = JSONDecoder()
         func session(_ id: String) throws -> CodeSession {
@@ -75,6 +107,21 @@ final class CodeSessionsTests: XCTestCase {
                 XCTFail("Sent an unsupported queued effort")
             } catch NetworkError.invalidResponse {}
         }
+    }
+
+    func testNewestContextMustIncludeCompaction() throws {
+        func sample(_ seconds: Int, accuracy: String = "estimated") throws -> CodeSession.Activity {
+            try JSONDecoder().decode(CodeSession.Activity.self, from: Data("""
+            {"id":"x","status":"running","startedAt":"2026-12-23T08:10:00Z",
+             "context":{"inputTokens":80,"usableTokens":1000,"windowTokens":1200,"reservedOutputTokens":200,
+                        "accuracy":"\(accuracy)","at":"2026-12-23T08:10:\(seconds)Z"},
+             "entries":[{"kind":"compaction","at":"2026-12-23T08:10:20Z","text":"Compacted"}]}
+            """.utf8))
+        }
+        XCTAssertNil(try sample(19).latestContext)
+        XCTAssertNil(try sample(21, accuracy: "unavailable").latestContext)
+        XCTAssertEqual(try sample(21).latestContext?.percentage, "≈8%")
+        XCTAssertEqual(try sample(22, accuracy: "measured").latestContext?.percentage, "8%")
     }
 
     func testContextDisplaysPartialPercentAndRejectsInconsistentBudgets() throws {
@@ -558,6 +605,18 @@ private final class CodeProtocol: URLProtocol {
                 if length > 0 { data = Data(bytes.prefix(length)) }
             }
             let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            if url.host == "policy.invalid" {
+                let revoke = url.lastPathComponent == "permissions"
+                XCTAssertNil(body?["allowDebug"])
+                XCTAssertEqual(body?["permissions"] as? [String: Bool], ["debug": !revoke, "autoApprove": !revoke])
+                if revoke {
+                    XCTAssertEqual(body?.count, 2)
+                    XCTAssertEqual(body?["version"] as? Int, 3)
+                    return snapshot("running", 4)
+                }
+                return (url.lastPathComponent == "turns" ? snapshot("running", 3) : snapshot("review", 2))
+                    .replacingOccurrences(of: #""future":1"#, with: #""permissions":{"debug":true,"autoApprove":true}"#)
+            }
             if url.host == "decision.invalid" {
                 XCTAssertEqual(url.path, "/api/v1/code/sessions/calendar/approval")
                 XCTAssertEqual(body?.count, 2)

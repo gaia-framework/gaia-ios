@@ -13,7 +13,11 @@ struct ContextDetails: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if let model { Text(verbatim: model).foregroundStyle(.secondary) }
-                    Text("\(percent) used").font(.title2.bold()).monospacedDigit()
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("\(percent) used").font(.title2.bold()).monospacedDigit()
+                        Text(context.accuracy == "estimated" ? "Estimated" : "Measured")
+                            .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                    }
                     ProgressView(value: Double(context.inputTokens), total: Double(context.usableTokens))
                         .accessibilityHidden(true)
                     ContextTokenRows(context: context)
@@ -35,7 +39,7 @@ struct ContextDetails: View {
         #if os(macOS)
         .frame(width: 370, height: 390)
         #else
-        .frame(idealWidth: 370, idealHeight: 436)
+        .frame(idealWidth: 370, idealHeight: 480)
         .presentationDetents([.medium, .large])
         #endif
     }
@@ -46,7 +50,8 @@ struct ContextTokenRows: View {
 
     var body: some View {
         Group {
-            LabeledContent("Input", value: context.inputTokens.formatted())
+            LabeledContent(context.accuracy == "estimated" ? "Estimated input" : "Input",
+                           value: context.inputTokens.formatted())
             LabeledContent("Usable input", value: context.usableTokens.formatted())
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("Usable input")
@@ -81,9 +86,12 @@ public struct CodeContextIndicator: View {
     }
 
     public var body: some View {
-        if let turn = session.history?.last, let context = turn.activity?.context,
+        if let turn = session.history?.last, let context = turn.activity?.latestContext,
            let percent = context.percentage {
-            Button { onPresent(); showingContext = true } label: {
+            Button {
+                onPresent()
+                showingContext = true
+            } label: {
                 HStack(spacing: 6) {
                     ZStack {
                         Circle().stroke(.quaternary, lineWidth: 2)
@@ -95,7 +103,7 @@ public struct CodeContextIndicator: View {
                     .frame(width: 16, height: 16)
                     Text(verbatim: percent).font(.caption.monospacedDigit().weight(.medium))
                 }
-                .fixedSize().frame(minWidth: 44, minHeight: 40).contentShape(Rectangle())
+                .fixedSize().frame(minWidth: 44, minHeight: activityHitHeight).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Inspect last request context")

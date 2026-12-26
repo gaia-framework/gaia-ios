@@ -1,12 +1,25 @@
 import GaiaSDK
 import SwiftUI
 
-/// Preserve the raw boundaries between tool calls, including hidden reasoning and compaction events.
+public extension EnvironmentValues {
+    /// Publish the expanded row without retaining a scroll proxy in every operation.
+    @Entry var pendingCodeActivityAnchor: Binding<Namespace.ID?>?
+}
+
+/// Only adjacent operations group. Keep public reasoning summaries at their original position.
 struct CodeActivityBlock: Identifiable {
     typealias Entry = CodeSession.Activity.Entry
     let id: String
     private(set) var entries: [Entry]
     var isTool: Bool { entries.first?.kind == "tool" }
+
+    static func visible(_ entry: Entry) -> Bool {
+        switch entry.kind {
+        case "progress", "tool", "compaction": return true
+        case "reasoning": return entry.text.contains { !$0.isWhitespace }
+        default: return false
+        }
+    }
 
     static func blocks(_ events: [Entry]) -> [Self] {
         var blocks = [Self]()
@@ -15,7 +28,7 @@ struct CodeActivityBlock: Identifiable {
             let tool = event.kind == "tool" && event.operation != nil
             if tool && adjacent {
                 blocks[blocks.count - 1].entries.append(event)
-            } else if event.kind == "progress" || event.kind == "tool" {
+            } else if visible(event) {
                 let key = event.id ?? "\(offset)-\(event.at)"
                 blocks.append(Self(id: key, entries: [event]))
             }
@@ -29,22 +42,37 @@ struct CodeActivityBlock: Identifiable {
     }
 
     var summary: String {
-        let edits = entries.filter { $0.operation == "edit" || $0.operation == "create" }
-        let reads = entries.filter { $0.operation == "read" }
-        let checks = entries.filter { $0.operation == "check" }
-        let others = entries.count - edits.count - reads.count - checks.count
-        func files(_ group: [Entry]) -> Int {
-            Set(group.compactMap { $0.path.map { Data($0.utf8) } }).count + group.filter { $0.path == nil }.count
+        // Preserve byte-distinct paths without allocating a filtered entry array for each verb.
+        var edits = Set<Data>(), reads = Set<Data>()
+        var unnamedEdits = 0, unnamedReads = 0, checks = 0, others = 0
+        var editing = false, reading = false, running = false
+        for entry in entries {
+            switch entry.operation {
+            case "edit", "create":
+                if let path = entry.path { edits.insert(Data(path.utf8)) }
+                else { unnamedEdits += 1 }
+                editing = editing || entry.state == "running"
+            case "read":
+                if let path = entry.path { reads.insert(Data(path.utf8)) }
+                else { unnamedReads += 1 }
+                reading = reading || entry.state == "running"
+            case "check":
+                checks += 1
+                running = running || entry.state == "running"
+            default:
+                others += 1
+            }
         }
+
         var parts = [String]()
         func append(_ count: Int, _ verb: String, _ unit: String) {
             guard count > 0 else { return }
             let action = parts.isEmpty ? verb.capitalized : verb
             parts.append("\(action) \(count == 1 ? "a \(unit)" : "\(count) \(unit)s")")
         }
-        append(files(edits), edits.contains { $0.state == "running" } ? "editing" : "edited", "file")
-        append(files(reads), reads.contains { $0.state == "running" } ? "reading" : "read", "file")
-        append(checks.count, checks.contains { $0.state == "running" } ? "running" : "ran", "command")
+        append(edits.count + unnamedEdits, editing ? "editing" : "edited", "file")
+        append(reads.count + unnamedReads, reading ? "reading" : "read", "file")
+        append(checks, running ? "running" : "ran", "command")
         append(others, "used", "tool")
         return parts.joined(separator: ", ")
     }
@@ -65,14 +93,12 @@ struct CodeToolGroup: View {
                             .accessibilityHidden(true)
                         Text(verbatim: block.summary).multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
-                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                            .font(.caption.weight(.semibold))
+                        ActivityChevron(expanded: expanded)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: activityHitHeight, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier("code.run.tools")
-                .accessibilityActivationPoint(.center)
                 .accessibilityValue([block.state?.capitalized, expanded ? "Expanded" : "Collapsed"]
                     .compactMap { $0 }.joined(separator: ", "))
             }
@@ -117,6 +143,8 @@ private struct CodeToolRow: View {
     let load: CodeDetailLoader?
     let openFile: ((String) -> Void)?
     @State private var expanded = false
+    @Namespace private var anchor
+    @Environment(\.pendingCodeActivityAnchor) private var pendingAnchor
 
     var body: some View {
         let disclosure = entry.detailID != nil && load != nil
@@ -127,15 +155,15 @@ private struct CodeToolRow: View {
                         HStack(alignment: .center, spacing: 8) {
                             label
                             if entry.path == nil { Spacer(minLength: 0) }
-                            Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            ActivityChevron(expanded: expanded)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                        .frame(maxWidth: .infinity, minHeight: activityHitHeight, alignment: .leading)
                         .contentShape(Rectangle())
                     }
                     .multilineTextAlignment(.leading)
                     .accessibilityIdentifier(entry.command != nil ? "code.run.output" : "code.run.patch")
                     .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                    .id(anchor)
                 } else {
                     label
                     if entry.path == nil { Spacer(minLength: 0) }
@@ -145,7 +173,8 @@ private struct CodeToolRow: View {
                 }
                 if let openFile, let path = entry.path, entry.operation != "list", CodeDebugger.validPath(path) {
                     Button { openFile(path) } label: {
-                        Image(systemName: "arrow.up.right.square").frame(minWidth: 32, minHeight: 34)
+                        Image(systemName: "arrow.up.right.square")
+                            .frame(minWidth: activityHitHeight, minHeight: activityHitHeight)
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel(Text("Open \(path)"))
@@ -154,7 +183,7 @@ private struct CodeToolRow: View {
                 }
             }
             if disclosure, expanded, let load {
-                CodeToolDetail(entry: entry, load: load)
+                CodeToolDetail(entry: entry, load: load, reveal: { pendingAnchor?.wrappedValue = anchor })
                     .id(entry.detailID)
             }
         }

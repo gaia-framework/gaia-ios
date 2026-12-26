@@ -8,6 +8,7 @@ public struct CodeCapabilities: Decodable, Sendable {
         public let host: String
         public let shell: Bool?
         public let agentDebug: Bool?
+        public let autoApproveTools: [String]?
         public let interactive: Bool?
         public let local: Bool?
     }
@@ -27,6 +28,7 @@ public struct CodeCapabilities: Decodable, Sendable {
     public let renameSessions: Bool?
     public let questions: Bool?
     public let toolApprovals: Bool?
+    public let sessionPermissions: Bool?
     public let linkedChecks: Bool?
     public let checkBatches: Bool?
     public let ranges: Bool?
@@ -132,6 +134,14 @@ public struct CodeCapabilities: Decodable, Sendable {
         return task.targetId == targetId && task.canContinue && task.queuedPrompt?.isEmpty != false
     }
 
+    public func approvalTools(for targetId: String?) -> [String] {
+        guard available, canCreate, sessionPermissions == true, let targetId, !targetId.isEmpty else { return [] }
+        let matches = targets.filter { $0.id.utf8.elementsEqual(targetId.utf8) }
+        guard matches.count == 1, let names = matches[0].autoApproveTools else { return [] }
+        var seen = Set<String>()
+        return names.filter { !$0.isEmpty && $0.allSatisfy { !$0.isWhitespace } && seen.insert($0).inserted }
+    }
+
     public func allowsShell(_ session: CodeSession) -> Bool {
         // Local agents can supply a copy to an approved sandbox. The grant
         // never enables arbitrary commands on the originating machine.
@@ -168,6 +178,19 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
     public let host: String
     public let model: String
     public let reasoningEffort: String?
+    public let permissions: Permissions?
+
+    public struct Permissions: Codable, Sendable, Equatable {
+        public var debug: Bool
+        public var autoApprove: Bool
+
+        public init(debug: Bool = false, autoApprove: Bool = false) {
+            self.debug = debug
+            self.autoApprove = autoApprove
+        }
+
+        public var active: Bool { debug || autoApprove }
+    }
     public let state: String
     public let version: Int
     public let updatedAt: String
@@ -313,7 +336,7 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
                       accuracy == "measured" || accuracy == "estimated"
                 else { return nil }
                 let percent = 100 * Double(inputTokens) / Double(usableTokens)
-                if inputTokens > 0, percent < 1 { return "<1%" }
+                if inputTokens > 0, percent < 1 { return accuracy == "estimated" ? "≈<1%" : "<1%" }
                 let rounded = inputTokens < usableTokens ? min(99, percent.rounded()) : 100
                 return (accuracy == "estimated" ? "≈" : "") + rounded.formatted() + "%"
             }
@@ -328,6 +351,15 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
         public let inputTokens: Int?
         public let outputTokens: Int?
         public let context: Context?
+
+        /// A stale sample must never describe the reduced prompt after compaction.
+        public var latestContext: Context? {
+            guard let context, context.percentage != nil, let at = context.timestamp else { return nil }
+            if let event = entries.last(where: { $0.kind == "compaction" }) {
+                guard let reduced = Self.date(event.at), reduced <= at else { return nil }
+            }
+            return context
+        }
 
         public var updates: [Entry] { entries.filter { $0.kind == "progress" || $0.kind == "tool" } }
         public var reasoning: [Entry] {

@@ -10,6 +10,7 @@ import UIKit
 struct CodeToolDetail: View {
     let entry: CodeSession.Activity.Entry
     let load: CodeDetailLoader
+    let reveal: () -> Void
     @State private var content: Content?
     @State private var failed = false
     @State private var retry = 0
@@ -59,6 +60,9 @@ struct CodeToolDetail: View {
             }
         }
         .privacySensitive()
+        .onChange(of: content != nil || failed) {
+            if content != nil || failed { reveal() }
+        }
         .task(id: retry) {
             guard content == nil else { return }
             failed = false
@@ -142,7 +146,8 @@ struct CodeCopyButton: View {
             #endif
         } label: {
             Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                .frame(minWidth: 32, minHeight: 34).contentShape(Rectangle())
+                .frame(minWidth: activityHitHeight, minHeight: activityHitHeight)
+                .contentShape(Rectangle())
         }
         .accessibilityLabel(copied ? "Copied" : title)
         .help(title)

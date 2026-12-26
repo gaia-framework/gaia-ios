@@ -67,7 +67,7 @@ struct CodeToolApproval: View {
                         Text("Proposed actions (\(approval.tools.count))")
                     } footer: {
                         Text(approval.reviewable
-                             ? "Approving allows the listed actions once. Future requests still need your decision."
+                             ? "Approve once allows only the actions above. It doesn’t change this session’s permissions."
                              : "The proposal is incomplete. Approval is unavailable.")
                     }
                 }

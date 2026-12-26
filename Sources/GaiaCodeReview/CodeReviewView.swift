@@ -543,6 +543,7 @@ public struct CodePrompt: View {
                 ?? (item == nil ? choices.first ?? "" : ""))
         _selected = State(initialValue: targets.first?.id ?? "")
         self.item = item
+        _permissions = State(initialValue: item?.permissions ?? .init())
         self.isCurrent = isCurrent
         self.done = done
     }
@@ -558,6 +559,16 @@ public struct CodePrompt: View {
         localTarget?.id == inspection?.id ? inspection?.checkout : nil
     }
     @State private var allowDebug = false
+    @State private var permissions: CodeSession.Permissions
+
+    private var sessionSupported: Bool {
+        api.isPaired && item?.routine == nil && catalog?.sessionPermissions == true
+    }
+
+    private var tools: [String] {
+        guard sessionSupported else { return [] }
+        return catalog?.approvalTools(for: item?.targetId ?? selected) ?? []
+    }
 
     private var canDebug: Bool {
         api.isPaired && catalog?.allowsAgentDebug(targetId: item?.targetId ?? selected, task: item) == true
@@ -629,8 +640,10 @@ public struct CodePrompt: View {
                         models: models, choices: $reasoning, catalog: catalog, previous: item,
                         identifier: item == nil ? "code.model" : "code.turnModel",
                         onPresent: { focused = false })
-                    if canDebug {
-                        CodeDebugPermissions(allowed: $allowDebug, onPresent: { focused = false })
+                    if canDebug || !tools.isEmpty {
+                        CodeDebugPermissions(allowed: $allowDebug, permissions: $permissions,
+                                             sessionSupported: sessionSupported, canDebug: canDebug, tools: tools,
+                                             onPresent: { focused = false })
                     }
                     TextField("Describe the change or checks to run", text: $text, axis: .vertical)
                         .lineLimit(4...12).focused($focused)
@@ -670,8 +683,9 @@ public struct CodePrompt: View {
             .task(id: selected + ":" + retryInspection.uuidString) { await inspect() }
             .onChange(of: selectedModel) { resetConsent() }
             .onChange(of: effort) { resetConsent() }
-            .onChange(of: selected) { resetConsent() }
+            .onChange(of: selected) { permissions = .init(); resetConsent() }
             .onChange(of: canDebug) { resetConsent() }
+            .onChange(of: permissions) { requestID = UUID() }
             .onChange(of: allowDebug) { requestID = UUID() }
             .onChange(of: text) { requestID = UUID() }
         }
@@ -741,13 +755,14 @@ public struct CodePrompt: View {
                 result = try await api.turn(
                     item, prompt: prompt, model: selectedModel.isEmpty ? nil : selectedModel,
                     reasoningEffort: effort, capabilities: catalog, allowDebug: canDebug && allowDebug,
-                    requestId: requestID)
+                    permissions: sessionSupported ? permissions : nil, requestId: requestID)
             } else {
                 result = try await api.create(
                     targetId: selected, prompt: prompt,
                     model: models.count > 1 ? selectedModel : nil, reasoningEffort: effort,
                     expectedBase: checkout?.base, capabilities: catalog,
-                    allowDebug: canDebug && allowDebug, requestId: requestID)
+                    allowDebug: canDebug && allowDebug, permissions: sessionSupported ? permissions : nil,
+                    requestId: requestID)
             }
             guard isCurrent(), !Task.isCancelled else { return }
             done(result)

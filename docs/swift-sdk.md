@@ -28,10 +28,41 @@ new session form preselects `capabilities.model` and accepts a different
 choice. Pass its identifier in `create`. Omitting it uses the server default.
 For a follow-up, use `catalog.selectableTurnModels`. It is empty unless
 the deployment advertises `turnModels` and at least two distinct choices.
-Pass the selected model and catalog to
-`turn(_:prompt:model:capabilities:requestId:)`. Without an override, the
+Pass the selected model and catalog to `turn`. Without an override, the
 session keeps its current model. Display the model returned by the server
 and use `Turn.model` when available for historical turns.
+
+Check `catalog.reasoningLevels(for:)` using the exact model ID. Only offer
+the returned levels. For a model that supports reasoning, pass
+`reasoningEffort: .level(value)` on create, follow-up or queue. Use
+`.automatic` to reset an explicit setting and omit the field to preserve it
+when continuing with the same model.
+
+Use the ordered `Turn.activity.entries` to display public summaries, tool
+activity and progress in sequence. Load a command result or patch only
+after opening it. `Activity.latestContext` reports the most recent usable
+sample, excluding samples from before compaction. Its percentage is
+relative to the input budget after reserving output. Keep estimates
+labelled and cumulative run totals separate.
+
+### Session permissions
+
+Show session-wide controls only for paired clients when
+`catalog.sessionPermissions == true`. For a direct request, offer a single
+debug turn through `allowDebug` or a session grant through
+`CodeSession.Permissions.debug`. Only enable Auto when
+`catalog.approvalTools(for:)` returns eligible tools for the target.
+Show the exact list before a decision. The `code_workspace` tool includes
+edits and checks in this task's checkout.
+
+Pass both permission flags with each direct submission that uses an active
+grant. A queue entry cannot expand permissions. Use
+`revokePermissions(_:capabilities:)` with the current version to withdraw
+both flags immediately. A pending proposal requires its own explicit
+`decide` action. After a lost reply or conflict, fetch the task again before
+another decision. Publishing has a separate approval path.
+
+### Organizing sessions
 
 When the server advertises `projects`, the shared native session list also
 supports Code projects, pinned projects and pinned sessions. These are independent
@@ -246,7 +277,8 @@ keeps it on this device and sets the clipboard item to expire with the code.
 Never give an Assistant token to the dedicated app. The standalone app
 accepts the issuing HTTPS API endpoint ending in `/api/v1` and the one-time code.
 HTTP is permitted only for loopback development. The exchange uses a fresh anonymous transport.
-Expired credentials stop authorizing new requests. Use a fresh pairing
+Renewable access is checked before a write. An inactive client also checks
+the lease on return. Expired credentials stop authorizing new requests. Use a fresh pairing
 code and re-open the session after signing in again. Copy unsaved edits
 before closing an expired file editor. No pending request is replayed.
 

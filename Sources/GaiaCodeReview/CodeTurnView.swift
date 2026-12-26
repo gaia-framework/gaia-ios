@@ -10,7 +10,7 @@ public struct CodeTurnView: View {
     @State private var showingDetails = false
     @State private var showingWork: Bool?
     @State private var expandedTools = Set<String>()
-    @State private var showingReasoning = false
+    @State private var expandedSummaries = Set<String>()
 
     public init(turn: CodeSession.Turn) {
         self.turn = turn
@@ -44,17 +44,6 @@ public struct CodeTurnView: View {
             }
             if let activity = turn.activity {
                 work(activity)
-                reasoning(activity.reasoning)
-                let compactions = activity.compactions
-                ForEach(compactions.indices, id: \.self) { index in
-                    Label {
-                        Text(verbatim: compactions[index].text)
-                    } icon: {
-                        Image(systemName: "text.line.first.and.arrowtriangle.forward")
-                    }
-                    .font(.callout).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("code.run.compaction")
-                }
             }
             CodeClarifications(turn: turn)
             if let summary = turn.summary, !summary.isEmpty {
@@ -68,21 +57,22 @@ public struct CodeTurnView: View {
     }
 
     private func work(_ activity: CodeSession.Activity) -> some View {
-        let updates = CodeActivityBlock.blocks(activity.entries)
-        let hasOperations = activity.entries.contains { $0.kind == "tool" && $0.operation != nil }
-        let expanded = showingWork ?? (latest && hasOperations)
-        let canExpand = !updates.isEmpty || (activity.omitted ?? 0) > 0
+        let expanded = showingWork ?? (latest && (activity.status == "running"
+            || activity.entries.contains { $0.kind == "tool" && $0.operation != nil }))
+        // A collapsed historical turn only needs its disclosure and most recent notice.
+        let canExpand = (activity.omitted ?? 0) > 0 || activity.entries.contains(where: CodeActivityBlock.visible)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 if canExpand {
                     Button { showingWork = !expanded } label: {
                         HStack(spacing: 7) {
                             workLabel(activity)
-                            Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                                .font(.caption.weight(.semibold))
+                            ActivityChevron(expanded: expanded)
                         }
+                        .frame(minHeight: activityHitHeight)
                         .contentShape(Rectangle())
                     }
+                    .textSelection(.disabled)
                     .accessibilityIdentifier("code.run.work")
                     .accessibilityValue(expanded ? "Expanded" : "Collapsed")
                 } else {
@@ -93,7 +83,7 @@ public struct CodeTurnView: View {
                     Button("Inspect run details", systemImage: "info.circle") { showingDetails = true }
                 } label: {
                     Image(systemName: "ellipsis")
-                        .frame(minWidth: 34, minHeight: 32)
+                        .frame(minWidth: activityHitHeight, minHeight: activityHitHeight)
                         .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton)
@@ -111,7 +101,7 @@ public struct CodeTurnView: View {
                     if let omitted = activity.omitted, omitted > 0 {
                         Text("\(omitted) earlier updates omitted").font(.caption)
                     }
-                    ForEach(updates) { block in
+                    ForEach(CodeActivityBlock.blocks(activity.entries)) { block in
                         if block.isTool, block.entries.first?.operation != nil {
                             CodeToolGroup(block: block, load: load, openFile: openFile, expanded: Binding(
                                 get: { expandedTools.contains(block.id) },
@@ -120,14 +110,24 @@ public struct CodeTurnView: View {
                                     else { expandedTools.remove(block.id) }
                                 }))
                         } else if let entry = block.entries.first {
-                            update(entry)
+                            switch entry.kind {
+                            case "reasoning": reasoning(entry, id: block.id)
+                            case "compaction": compaction(entry)
+                            default: update(entry)
+                            }
                         }
                     }
                 }
                 .padding(.leading, 12)
                 .overlay(alignment: .leading) { Capsule().fill(.tertiary).frame(width: 2) }
-            } else if activity.status == "running", let latest = updates.last?.entries.last {
-                update(latest).lineLimit(3)
+            } else {
+                if activity.status == "running",
+                   let latest = activity.entries.last(where: { $0.kind == "progress" || $0.kind == "tool" }) {
+                    update(latest).lineLimit(3)
+                }
+                if let notice = activity.entries.last(where: { $0.kind == "compaction" }) {
+                    compaction(notice)
+                }
             }
         }
         .sheet(isPresented: $showingDetails) {
@@ -180,42 +180,66 @@ public struct CodeTurnView: View {
             .formatted(.units(allowed: [.hours, .minutes, .seconds], width: .narrow))
     }
 
-    @ViewBuilder
-    private func reasoning(_ entries: [CodeSession.Activity.Entry]) -> some View {
-        if !entries.isEmpty {
-            let label = showingReasoning ? "Hide reasoning" : "Show reasoning"
-            VStack(alignment: .leading, spacing: 8) {
-                Button { showingReasoning.toggle() } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: "lightbulb")
-                        Text(verbatim: entries.count == 1 ? label : "\(label) (\(entries.count))")
-                            .monospacedDigit()
-                        Image(systemName: showingReasoning ? "chevron.down" : "chevron.right")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .font(.callout)
-                    .frame(minHeight: 30)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("code.run.reasoning")
-                .accessibilityLabel(entries.count == 1 ? label : "\(label) (\(entries.count))")
-                .accessibilityValue(showingReasoning ? "Expanded" : "Collapsed")
-                if showingReasoning {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(entries.indices, id: \.self) { index in
-                            if index > 0 { Divider() }
-                            Text(verbatim: entries[index].text)
-                                .font(.callout)
-                                .textSelection(.enabled)
-                        }
-                    }
-                    .padding(.leading, 12)
-                    .overlay(alignment: .leading) { Capsule().fill(.tertiary).frame(width: 2) }
-                }
-            }
-            .foregroundStyle(.primary.opacity(0.78))
+    private func compaction(_ entry: CodeSession.Activity.Entry) -> some View {
+        Label {
+            Text(verbatim: entry.text)
+        } icon: {
+            Image(systemName: "text.line.first.and.arrowtriangle.forward")
         }
+        .font(.callout).foregroundStyle(.secondary)
+        .accessibilityIdentifier("code.run.compaction")
+    }
+
+    private func reasoning(_ entry: CodeSession.Activity.Entry, id: String) -> some View {
+        let expanded = expandedSummaries.contains(id)
+        let title = expanded ? "Hide reasoning" : "Show reasoning"
+        return VStack(alignment: .leading, spacing: 4) {
+            Button {
+                if expanded { expandedSummaries.remove(id) } else { expandedSummaries.insert(id) }
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "lightbulb")
+                        .frame(width: 16)
+                        .accessibilityHidden(true)
+                    Text(verbatim: title)
+                    Spacer(minLength: 4)
+                    ActivityChevron(expanded: expanded)
+                }
+                .frame(maxWidth: .infinity, minHeight: activityHitHeight, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .textSelection(.disabled)
+            .accessibilityIdentifier("code.run.reasoning")
+            .accessibilityLabel(title)
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            .accessibilityHint("Toggles the model’s summary for this update.")
+            if expanded {
+                Text(verbatim: entry.text)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    .padding(.leading, 23)
+            }
+        }
+        .font(.callout)
+        .foregroundStyle(.primary.opacity(0.78))
+    }
+}
+
+/// Native pointer spacing on Mac, a full touch target on iPhone and iPad.
+#if os(macOS)
+let activityHitHeight: CGFloat = 30
+#else
+let activityHitHeight: CGFloat = 44
+#endif
+
+struct ActivityChevron: View {
+    let expanded: Bool
+
+    var body: some View {
+        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+            .font(.footnote.weight(.semibold))
+            .frame(width: 16)
+            .accessibilityHidden(true)
     }
 }
 
@@ -248,7 +272,7 @@ struct RunDetails: View {
                         LabeledContent("Finished", value: finish.formatted(date: .abbreviated, time: .standard))
                     }
                 }
-                if let context = activity.context, let percent = context.percentage {
+                if let context = activity.latestContext, let percent = context.percentage {
                     Section {
                         LabeledContent("Context used", value: percent)
                         ContextTokenRows(context: context)
@@ -256,6 +280,10 @@ struct RunDetails: View {
                         Text("Last model request")
                     } footer: {
                         Text(context.explanation)
+                    }
+                } else {
+                    Section("Last model request") {
+                        LabeledContent("Context used", value: "Unavailable")
                     }
                 }
                 if activity.inputTokens != nil || activity.outputTokens != nil {

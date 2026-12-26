@@ -27,6 +27,7 @@ public struct CodeCapabilities: Decodable, Sendable {
     public let projects: Bool?
     public let renameSessions: Bool?
     public let questions: Bool?
+    public let groupedQuestions: Bool?
     public let toolApprovals: Bool?
     public let sessionPermissions: Bool?
     public let linkedChecks: Bool?
@@ -276,6 +277,25 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
         public let id: String
         public let text: String
         public let options: [String]
+        public let items: [Item]?
+
+        /// A voice draft is provisional until the whole group is submitted.
+        public struct Item: Decodable, Identifiable, Equatable, Sendable {
+            public let id: String
+            public let text: String
+            public let options: [String]
+            public let draft: String?
+            public let skipped: Bool?
+        }
+
+        public var validGroup: Bool {
+            guard let items, (2...5).contains(items.count), !id.isEmpty,
+                  Set(items.map(\.id)).count == items.count else { return false }
+            return items.allSatisfy {
+                !$0.id.isEmpty && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && !($0.draft != nil && $0.skipped == true)
+            }
+        }
 
         public enum Reply: Sendable {
             case answer(String)

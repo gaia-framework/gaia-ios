@@ -232,7 +232,7 @@ public struct CodeSessionsClient: Sendable {
             let answer: String?
             let skip: Bool?
         }
-        guard capabilities.available, capabilities.questions == true,
+        guard capabilities.available, capabilities.questions == true, question.items == nil,
               !question.id.isEmpty, session.question == question else { throw NetworkError.invalidResponse }
         let body: Reply
         switch reply {
@@ -244,6 +244,40 @@ public struct CodeSessionsClient: Sendable {
         }
         let path = "/code/sessions/\(try codeSessionSegment(session.id))/answer"
         return try await send(path, body: body, session: session)
+    }
+
+    /// Submit a complete group in the original item order. An unanswered item
+    /// is never implicitly skipped, even if another item has a voice draft.
+    public func answerAll(
+        _ session: CodeSession, question: CodeSession.Question, replies: [String: CodeSession.Question.Reply],
+        capabilities: CodeCapabilities
+    ) async throws -> CodeSession {
+        struct Answer: Encodable {
+            let id: String
+            let answer: String?
+            let skip: Bool?
+        }
+        struct Payload: Encodable {
+            let questionId: String
+            let answers: [Answer]
+        }
+
+        guard capabilities.available, capabilities.questions == true, capabilities.groupedQuestions == true,
+              session.question == question, question.validGroup, let items = question.items,
+              replies.count == items.count else { throw NetworkError.invalidResponse }
+
+        let answers = try items.map { item -> Answer in
+            switch replies[item.id] {
+            case .answer(let text) where CodeSession.Question.accepts(text):
+                return Answer(id: item.id, answer: text.trimmingCharacters(in: .whitespacesAndNewlines), skip: nil)
+            case .skip:
+                return Answer(id: item.id, answer: nil, skip: true)
+            default:
+                throw NetworkError.invalidResponse
+            }
+        }
+        let path = "/code/sessions/\(try codeSessionSegment(session.id))/answer"
+        return try await send(path, body: Payload(questionId: question.id, answers: answers), session: session)
     }
 
     /// One explicit decision for this exact pending list. Re-read on conflict or a lost response.

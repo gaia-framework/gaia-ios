@@ -3,6 +3,7 @@ import SwiftUI
 
 /// A tool decision never shares the question draft or the debugging consent toggle.
 struct CodeToolApproval: View {
+    @Environment(\.codeDecisionCallBar) private var callBar
     let api: CodeSessionsClient
     let session: CodeSession
     let approval: CodeSession.ToolApproval
@@ -72,6 +73,7 @@ struct CodeToolApproval: View {
                     }
                 }
                 .formStyle(.grouped)
+                .safeAreaInset(edge: .top, spacing: 0) { callBar }
                 .navigationTitle("Review actions")
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)

@@ -291,6 +291,50 @@ final class CodeSessionsTests: XCTestCase {
         }
     }
 
+    func testGroupedRepliesAreCompleteAndSentInTheOriginalOrder() async throws {
+        for paired in [true, false] {
+            let api = CodeSessionsClient(api: client("grouped"), isPaired: paired)
+            let capabilities = try await api.capabilities()
+            let session = try await api.detail(id: "calendar")
+            let group = try XCTUnwrap(session.question)
+            XCTAssertTrue(group.validGroup)
+            XCTAssertEqual(group.items?.first?.draft, "UTC")
+            let result = try await api.answerAll(
+                session, question: group,
+                replies: ["style": .answer("  Short  "), "notify": .skip, "time": .answer("UTC")],
+                capabilities: capabilities
+            )
+            XCTAssertNil(result.question)
+        }
+    }
+
+    func testGroupRejectsMissingInvalidMismatchedAndLegacyReplies() async throws {
+        let api = client("grouped").codeSessions
+        let capabilities = try await api.capabilities()
+        let session = try await api.detail(id: "calendar")
+        let group = try XCTUnwrap(session.question)
+        let legacy = try await client("question").codeSessions.capabilities()
+        let old = try await client("question").codeSessions.detail(id: "calendar")
+        let complete: [String: CodeSession.Question.Reply] = ["time": .skip, "style": .skip, "notify": .skip]
+        let samples: [(CodeSession, CodeCapabilities, [String: CodeSession.Question.Reply])] = [
+            (session, capabilities, ["time": .answer("UTC")]),
+            (session, capabilities, ["time": .skip, "style": .skip, "other": .skip]),
+            (session, capabilities, ["time": .skip, "style": .skip, "notify": .answer(" ")]),
+            (old, capabilities, complete),
+            (session, legacy, complete)
+        ]
+        for (snapshot, catalog, replies) in samples {
+            do {
+                _ = try await api.answerAll(snapshot, question: group, replies: replies, capabilities: catalog)
+                XCTFail("An incomplete or stale group was sent")
+            } catch NetworkError.invalidResponse {}
+        }
+        do {
+            _ = try await api.answer(session, question: group, reply: .skip, capabilities: capabilities)
+            XCTFail("Single-question submission must not skip a group")
+        } catch NetworkError.invalidResponse {}
+    }
+
     func testSessionQuestionsRejectStaleAndUnsupportedOperations() async throws {
         let api = client("question").codeSessions
         let catalog = try await api.capabilities()
@@ -646,6 +690,17 @@ private final class CodeProtocol: URLProtocol {
                 XCTAssertEqual(body?.count, 0)
                 return #"{"expiresAt":"2099-01-01T00:00:00Z","renewable":false}"#
             }
+            if url.host == "grouped.invalid" {
+                XCTAssertEqual(url.path, "/api/v1/code/sessions/calendar/answer")
+                XCTAssertEqual(body?.count, 2)
+                XCTAssertEqual(body?["questionId"] as? String, "batch")
+                let answers = body?["answers"] as? [[String: Any]]
+                XCTAssertEqual(answers?.compactMap { $0["id"] as? String }, ["time", "style", "notify"])
+                XCTAssertEqual(answers?.map(\.count), [2, 2, 2])
+                XCTAssertEqual(answers?.compactMap { $0["answer"] as? String }, ["UTC", "Short"])
+                XCTAssertEqual(answers?.last?["skip"] as? Bool, true)
+                return snapshot("running", 5)
+            }
             if url.host == "question.invalid" {
                 XCTAssertEqual(body?.count, 2)
                 if url.path == "/api/v1/code/sessions/calendar/rename" {
@@ -731,6 +786,12 @@ private final class CodeProtocol: URLProtocol {
             XCTAssertEqual(url.query, "target=calendar")
             return #"{"base":"\#(String(repeating: "a", count: 40))","changed":2,"paths":["docs/testing.md"],"check":true}"#
         case "/api/v1/code/capabilities":
+            if url.host == "grouped.invalid" {
+                return """
+                {"enabled":true,"version":1,"canCreate":true,"canReview":true,"interactive":true,
+                "targets":[],"questions":true,"groupedQuestions":true}
+                """
+            }
             if url.host == "question.invalid" {
                 return """
                 {"enabled":true,"version":1,"canCreate":true,"canReview":true,"interactive":true,
@@ -758,6 +819,15 @@ private final class CodeProtocol: URLProtocol {
             }
             return #"{"sessions":[\#(snapshot("review", 4))]}"#
         case "/api/v1/code/sessions/calendar":
+            if url.host == "grouped.invalid" {
+                return snapshot("running", 4).replacingOccurrences(of: #""future":1"#, with: """
+                "question":{"id":"batch","text":"Calendar","options":[],"items":[
+                  {"id":"time","text":"Time zone?","options":["UTC","Local"],"draft":"UTC"},
+                  {"id":"style","text":"Format?","options":[]},
+                  {"id":"notify","text":"Notify?","options":[],"skipped":true}
+                ]}
+                """)
+            }
             if url.host == "question.invalid" { return question() }
             if url.host == "queue.invalid" {
                 return snapshot("running", 4).replacingOccurrences(

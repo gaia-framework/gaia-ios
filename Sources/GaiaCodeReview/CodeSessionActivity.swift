@@ -1,6 +1,30 @@
 import GaiaSDK
 import SwiftUI
 
+public extension EnvironmentValues {
+    /// Supply the active call's controls without owning audio in a review sheet.
+    @Entry var codeDecisionCallBar: CodeDecisionCallBar?
+}
+
+/// Keep the environment value stable while session snapshots refresh. The
+/// hosted controls observe their transport directly for mute and end events.
+public struct CodeDecisionCallBar: View, Equatable {
+    private let id: ObjectIdentifier
+    private let controls: @MainActor @Sendable () -> AnyView
+
+    public init<Content: View>(
+        observing call: AnyObject,
+        @ViewBuilder controls: @escaping @MainActor @Sendable () -> Content
+    ) {
+        id = ObjectIdentifier(call)
+        self.controls = { AnyView(controls()) }
+    }
+
+    public nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+
+    public var body: some View { controls() }
+}
+
 /// One surface for the paired workbench and the Assistant's review screen.
 /// The workbench keeps the review alive while other panes are visible.
 public struct CodeSessionActivity: View {
@@ -11,16 +35,19 @@ public struct CodeSessionActivity: View {
     private let refresh: (CodeSession?) -> Void
     private let historyVisible: Bool
     private let followUp: CodeFollowUpDraft?
+    private let questionDrafts: CodeQuestionDraftStorage?
 
     public init(
         api: CodeSessionsClient, session: CodeSession, catalog: CodeCapabilities,
         followUp: CodeFollowUpDraft? = nil, historyVisible: Bool = false,
+        questionDrafts: CodeQuestionDraftStorage? = nil,
         isCurrent: @escaping () -> Bool = { true }, refresh: @escaping (CodeSession?) -> Void
     ) {
         self.api = api
         self.session = session
         self.catalog = catalog
         self.followUp = followUp
+        self.questionDrafts = questionDrafts
         self.historyVisible = historyVisible
         self.isCurrent = isCurrent
         self.refresh = refresh
@@ -48,7 +75,7 @@ public struct CodeSessionActivity: View {
             if !ending, let question = session.question, catalog.questions == true {
                 Divider()
                 SessionQuestion(
-                    api: api, session: session, question: question, catalog: catalog,
+                    api: api, session: session, question: question, catalog: catalog, storage: questionDrafts,
                     isCurrent: isCurrent, refresh: refresh
                 )
                 // Preserve an answer draft as work continues, but never reuse it for a new question.
@@ -127,6 +154,8 @@ public struct CodeClarifications: View {
 }
 
 private struct SessionQuestion: View {
+    @Environment(\.codeDecisionCallBar) private var callBar
+    @State private var openedInCall = false
     #if os(iOS)
     // A form sheet can itself be compact even in a full-width iPad window.
     @Environment(\.horizontalSizeClass) private var windowWidth
@@ -135,12 +164,18 @@ private struct SessionQuestion: View {
     let session: CodeSession
     let question: CodeSession.Question
     let catalog: CodeCapabilities
+    let storage: CodeQuestionDraftStorage?
     let isCurrent: () -> Bool
     let refresh: (CodeSession?) -> Void
 
     @State private var presented = false
     @State private var suggestion: String?
     @State private var draft = ""
+    @State private var group = QuestionGroupDraft()
+    @State private var restored = false
+    @State private var recoveryWarning = false
+    @State private var persistence: Task<Void, Never>?
+    @Environment(\.scenePhase) private var phase
     @State private var sending = false
     @State private var needsRefresh = false
     @State private var problem: String?
@@ -162,12 +197,30 @@ private struct SessionQuestion: View {
     }
 
     private var needsRoom: Bool {
-        typeSize >= .xxLarge || question.options.count > 2
+        if openedInCall { return true }
+        if let items = question.items {
+            return typeSize >= .xLarge || items.count > 3 || items.contains {
+                $0.text.count > 85 || $0.text.contains(where: \.isNewline)
+                    || $0.options.count > 2 || $0.options.contains { $0.count > 36 }
+            }
+        }
+        return typeSize >= .xxLarge || question.options.count > 2
             || question.text.contains(where: \.isNewline) || question.text.count > 90
     }
 
+    private var selection: CodeSession.Question.Item? {
+        question.items.flatMap { group.current(in: $0) }
+    }
+
+    private var caption: String {
+        if let items = question.items {
+            return "Question \(group.position + 1) of \(items.count) · \(group.completed(in: items)) ready"
+        }
+        return hasReply ? "Continue your reply" : "Reply requested"
+    }
+
     private var prompt: some View {
-        Text(verbatim: question.text)
+        Text(verbatim: selection?.text ?? question.text)
             .lineLimit(nil)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
@@ -195,11 +248,15 @@ private struct SessionQuestion: View {
     }
 
     var body: some View {
-        Button { presented = true } label: {
+        Button {
+            // Keep the enlarged sheet steady if the user hangs up while editing.
+            openedInCall = callBar != nil
+            presented = true
+        } label: {
             HStack(spacing: 12) {
                 Image(systemName: "questionmark.bubble").foregroundStyle(.tint)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(hasReply ? "Continue your reply" : "Reply requested")
+                    Text(verbatim: caption)
                         .font(.caption.weight(.semibold)).foregroundStyle(.tint)
                     pendingPrompt
                 }
@@ -214,30 +271,97 @@ private struct SessionQuestion: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("code.question")
-        .accessibilityLabel(Text(verbatim: question.text))
+        .accessibilityLabel(Text(verbatim: selection?.text ?? question.text))
+        .accessibilityValue(Text(verbatim: caption))
         .accessibilityHint(hasReply ? "Continue your reply" : "Open question and reply")
+        .task { await restore() }
+        .onChange(of: group) { save() }
+        .onChange(of: phase) {
+            if phase != .active { save(immediately: true) }
+        }
+        .onChange(of: presented) {
+            if !presented { save(immediately: true) }
+        }
+        .onDisappear { save(immediately: true) }
         .sheet(isPresented: $presented) {
-            QuestionForm(question: question, presented: $presented, suggestion: $suggestion, draft: $draft,
-                         sending: sending, needsRefresh: needsRefresh, problem: problem,
-                         submit: submit, checkStatus: checkStatus)
+            form
                 .interactiveDismissDisabled(sending)
                 #if os(macOS)
-                .frame(minWidth: 430, idealWidth: 480, minHeight: 240,
-                       idealHeight: needsRoom ? 540 : min(500, 240 + 52 * CGFloat(question.options.count)))
+                .frame(minWidth: 430, idealWidth: 480, minHeight: question.items == nil ? 240 : 355,
+                       idealHeight: needsRoom ? 540 : (question.items != nil ? 410 : min(500, 240 + 52 * CGFloat(question.options.count))))
                 #else
                 .modifier(QuestionSheetSize(optionCount: question.options.count, regularWidth: windowWidth == .regular,
-                                            needsRoom: needsRoom))
+                                            needsRoom: needsRoom, grouped: question.items != nil))
                 #endif
         }
     }
 
-    private func submit(_ reply: CodeSession.Question.Reply) async {
+    private func restore() async {
+        guard !restored, question.validGroup, let items = question.items, let storage else { return }
+        do {
+            if let data = try await storage.read() {
+                let restoredDraft = try JSONDecoder().decode(QuestionGroupDraft.self, from: data)
+                guard !Task.isCancelled else { return }
+                if restoredDraft.matches(items) { group = restoredDraft }
+            }
+        } catch {
+            recoveryWarning = true
+        }
+        restored = true
+    }
+
+    private func save(immediately: Bool = false) {
+        guard restored, question.validGroup, let storage else { return }
+        persistence?.cancel()
+        let snapshot = group
+        persistence = Task {
+            do {
+                if !immediately { try await Task.sleep(for: .milliseconds(260)) }
+                try Task.checkCancellation()
+                try await storage.write(JSONEncoder().encode(snapshot))
+                if !Task.isCancelled { recoveryWarning = false }
+            } catch {
+                if !Task.isCancelled { recoveryWarning = true }
+            }
+        }
+    }
+
+    @ViewBuilder private var form: some View {
+        if let items = question.items {
+            if question.validGroup && storage != nil && !restored {
+                ProgressView("Restoring replies…")
+            } else if question.validGroup && catalog.groupedQuestions == true {
+                QuestionGroupForm(items: items, group: $group, presented: $presented, sending: sending,
+                                  needsRefresh: needsRefresh, recoveryWarning: recoveryWarning,
+                                  problem: problem, checkStatus: checkStatus) { replies in
+                    await submit {
+                        try await api.answerAll(session, question: question, replies: replies, capabilities: catalog)
+                    }
+                }
+            } else {
+                VStack(spacing: 16) {
+                    Text("These questions are unavailable. Refresh the session and try again.")
+                    Button("Close") { presented = false }
+                }
+                .padding()
+            }
+        } else {
+            QuestionForm(question: question, presented: $presented, suggestion: $suggestion, draft: $draft,
+                         sending: sending, needsRefresh: needsRefresh, problem: problem, submit: { reply in
+                await submit {
+                    try await api.answer(session, question: question, reply: reply, capabilities: catalog)
+                }
+            }, checkStatus: checkStatus)
+        }
+    }
+
+    private func submit(_ operation: () async throws -> CodeSession) async {
         guard !sending, !needsRefresh, isCurrent() else { return }
         sending = true
         problem = nil
         defer { sending = false }
         do {
-            let updated = try await api.answer(session, question: question, reply: reply, capabilities: catalog)
+            let updated = try await operation()
             guard isCurrent() else { return }
             if updated.question?.id == question.id {
                 await reconcile()
@@ -280,12 +404,18 @@ private struct SessionQuestion: View {
 
     private func finish(_ result: CodeSession?) {
         guard isCurrent() else { return }
+        if let storage, let result, result.question?.id != question.id {
+            persistence?.cancel()
+            restored = false
+            Task { await storage.clear() }
+        }
         presented = false
         refresh(result)
     }
 }
 
 private struct QuestionForm: View {
+    @Environment(\.codeDecisionCallBar) private var callBar
     let question: CodeSession.Question
     @Binding var presented: Bool
     @Binding var suggestion: String?
@@ -296,10 +426,7 @@ private struct QuestionForm: View {
     let submit: (CodeSession.Question.Reply) async -> Void
     let checkStatus: () async -> Void
 
-    private enum Target {
-        case editor
-        case problem
-    }
+    private typealias Target = QuestionAnchor
 
     @State private var confirmingSkip = false
     @FocusState private var editing: Bool
@@ -325,8 +452,7 @@ private struct QuestionForm: View {
                             .lineLimit(nil)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
-                        if !question.options.isEmpty { suggestions }
-                        replyEditor.id(Target.editor)
+                        fields
                         if answer.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count > 4000 {
                             Text("Use up to 4,000 characters.").font(.caption).foregroundStyle(.red)
                         }
@@ -369,6 +495,7 @@ private struct QuestionForm: View {
                     if problem != nil { reader.scrollTo(Target.problem, anchor: .bottom) }
                 }
             }
+            .safeAreaInset(edge: .top, spacing: 0) { callBar }
             .navigationTitle("Question")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -447,83 +574,9 @@ private struct QuestionForm: View {
         }
     }
 
-    private var suggestions: some View {
-        VStack(spacing: 8) {
-            ForEach(question.options.indices, id: \.self) { index in
-                let option = question.options[index]
-                let selected = suggestion == option
-                Button {
-                    editing = false
-                    suggestion = option
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(selected ? Color.accentColor : .secondary)
-                            .accessibilityHidden(true)
-                        Text(verbatim: option)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, minHeight: max(44, activityHitHeight), alignment: .leading)
-                    .background(selected ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.09),
-                                in: RoundedRectangle(cornerRadius: 14))
-                    .overlay {
-                        if selected {
-                            RoundedRectangle(cornerRadius: 14).strokeBorder(.tint, lineWidth: 1)
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
-        }
-        .disabled(sending || needsRefresh)
-    }
-
-    @ViewBuilder
-    private var replyEditor: some View {
-        if suggestion != nil {
-            Button {
-                suggestion = nil
-                editing = true
-            } label: {
-                Label(draft.isEmpty ? "Write your own reply" : "Continue your draft", systemImage: "pencil")
-                    .foregroundStyle(.tint)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 14))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("code.question.custom")
-            .disabled(sending || needsRefresh)
-        } else {
-            TextField(question.options.isEmpty ? "Your reply" : "Or write your own reply", text: $draft, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(.body)
-                .lineLimit(compactEditing ? 1...2 : 2...6)
-                .focused($editing)
-                .padding(.horizontal, 14)
-                .padding(.vertical, compactEditing ? 8 : 14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.background, in: RoundedRectangle(cornerRadius: 16))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 16)
-                        .strokeBorder(editing ? Color.accentColor : Color.secondary.opacity(0.35),
-                                      lineWidth: editing ? 1.5 : 1)
-                        .allowsHitTesting(false)
-                }
-                .contentShape(Rectangle())
-                .onTapGesture { editing = true }
-                .accessibilityLabel("Your reply")
-                .accessibilityIdentifier("code.question.answer")
-                .disabled(sending || needsRefresh)
-        }
+    private var fields: some View {
+        QuestionFields(options: question.options, suggestion: $suggestion, draft: $draft, editing: $editing,
+                       compactEditing: compactEditing, sending: sending, needsRefresh: needsRefresh)
     }
 }
 
@@ -532,6 +585,7 @@ private struct QuestionSheetSize: ViewModifier {
     let optionCount: Int
     let regularWidth: Bool
     let needsRoom: Bool
+    let grouped: Bool
     @ScaledMetric(relativeTo: .body) private var baseHeight: CGFloat = 300
 
     func body(content: Content) -> some View {
@@ -539,10 +593,10 @@ private struct QuestionSheetSize: ViewModifier {
             // Center a form on iPad. Reserve a stable row for each short option
             // so selecting an answer doesn't move the toolbar or the next row.
             content
-                .frame(idealHeight: needsRoom ? 640 : min(640, baseHeight + 52 * CGFloat(optionCount)))
+                .frame(idealHeight: needsRoom ? 640 : (grouped ? 506 : min(640, baseHeight + 52 * CGFloat(optionCount))))
                 .presentationSizing(.form.fitted(horizontal: false, vertical: true))
         } else {
-            let short: PresentationDetent = optionCount == 0 ? .height(baseHeight) : .medium
+            let short: PresentationDetent = grouped ? .height(492) : (optionCount == 0 ? .height(baseHeight) : .medium)
             content.presentationDetents(needsRoom ? [.large] : [short, .large])
         }
     }

@@ -13,6 +13,8 @@ public struct CodeExtension: Decodable, Sendable, Identifiable, Equatable {
 public struct CodeBrowserReport: Decodable, Sendable {
     public let title: String
     public let viewport: String
+    /// Older probes reported only the measured CSS viewport.
+    public let requestedWidth: Int?
     public let width: Int
     public let content: Int
     public let missingAlt: Int
@@ -23,7 +25,8 @@ public struct CodeBrowserReport: Decodable, Sendable {
         guard output.utf8.count <= 2_000_000,
             let report = try? JSONDecoder().decode(Self.self, from: Data(output.utf8)),
             ["phone", "tablet", "desktop"].contains(report.viewport),
-            report.width > 0, report.content >= 0, report.missingAlt >= 0,
+            report.width > 0, (report.requestedWidth ?? report.width) > 0,
+            report.content >= 0, report.missingAlt >= 0,
             report.url.hasPrefix("file:///work/"),
             let path = URL(string: report.url)?.standardizedFileURL.path, path.hasPrefix("/work/")
         else { return nil }

@@ -164,10 +164,25 @@ final class CodeAdvancedReviewTests: XCTestCase {
         let output =
             #"{"title":"Demo","viewport":"tablet","width":800,"content":820,"missingAlt":3,"url":"file:///work/home.html"}"#
         XCTAssertEqual(CodeBrowserReport.parse(output)?.missingAlt, 3)
+        XCTAssertNil(CodeBrowserReport.parse(output)?.requestedWidth)
         for replacement in ["https://example.org/", "file:///work/../", "file:///else/"] {
             XCTAssertNil(CodeBrowserReport.parse(output.replacingOccurrences(of: "file:///work/", with: replacement)))
         }
         XCTAssertNil(CodeBrowserReport.parse(output.replacingOccurrences(of: "tablet", with: "other")))
+    }
+
+    func testBrowserReportKeepsRequestedAndMeasuredWidthsSeparate() throws {
+        func report(_ requested: Int) -> CodeBrowserReport? {
+            CodeBrowserReport.parse(
+                #"{"title":"Demo","viewport":"phone","requestedWidth":\#(requested),"width":980,"content":980,"missingAlt":0,"url":"file:///work/home.html"}"#
+            )
+        }
+        let scaled = try XCTUnwrap(report(390))
+        XCTAssertEqual(scaled.requestedWidth, 390)
+        XCTAssertEqual(scaled.width, 980)
+        XCTAssertEqual(report(980)?.requestedWidth, 980)
+        XCTAssertNil(report(0))
+        XCTAssertNil(report(-1))
     }
 
     func testRoutineRequiresCurrentPassingReceipt() throws {

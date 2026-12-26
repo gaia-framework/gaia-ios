@@ -33,6 +33,7 @@ public struct CodeRoutinesButton: View {
                     }
                 ) {
                     RoutineLibrary(api: api, catalog: catalog) {
+                        guard showing else { return }
                         started = $0
                         showing = false
                     }
@@ -51,7 +52,13 @@ private enum RoutineDecision: String, Identifiable {
 @MainActor private final class RoutineLibraryModel: ObservableObject {
     @Published var items: [CodeRoutine]?
     @Published var failure: String?
-    @Published var status: String?
+    struct Update {
+        let id: String
+        let message: String
+    }
+
+    @Published var status: Update?
+    @Published private(set) var refreshing = false
     @Published var busy = false
     private var generation = UUID()
 
@@ -59,6 +66,9 @@ private enum RoutineDecision: String, Identifiable {
         guard !busy else { return }
         let token = UUID()
         generation = token
+        refreshing = true
+        status = nil
+        defer { if generation == token { refreshing = false } }
         do {
             let list = try await api.routines()
             guard generation == token, !Task.isCancelled else { return }
@@ -72,13 +82,16 @@ private enum RoutineDecision: String, Identifiable {
     }
 
     func open(_ id: String, routine: CodeRoutine, api: CodeSessionsClient, onRun: (CodeSession) -> Void) async {
-        guard !busy, failure == nil else { return }
+        guard !busy, !refreshing, failure == nil,
+            let current = items?.first(where: { $0.id == routine.id && $0.revision == routine.revision }),
+            current.recentRuns?.contains(where: { $0.id == id }) == true
+        else { return }
         generation = UUID()
         busy = true
         status = nil
         defer { busy = false }
         do {
-            let result = try await api.openRun(id: id, of: routine)
+            let result = try await api.openRun(id: id, of: current)
             if !Task.isCancelled { onRun(result) }
         } catch {
             if codeDenied(error) { items = nil }
@@ -90,7 +103,7 @@ private enum RoutineDecision: String, Identifiable {
         _ decision: RoutineDecision, routine: CodeRoutine, bounds: CodeRoutine.Bounds?,
         api: CodeSessionsClient, onRun: (CodeSession) -> Void
     ) async {
-        guard !busy, failure == nil,
+        guard !busy, !refreshing, failure == nil,
             items?.contains(where: {
                 $0.id == routine.id && $0.revision == routine.revision && $0.schedule?.id == routine.schedule?.id
                     && $0.prerequisiteReady == routine.prerequisiteReady
@@ -107,10 +120,10 @@ private enum RoutineDecision: String, Identifiable {
             case .create:
                 guard let bounds else { return }
                 items = try await api.schedule(routine, bounds: bounds, requestId: UUID())
-                status = "Schedule created for \(routine.name)."
+                status = Update(id: routine.id, message: "Schedule created for \(routine.name).")
             case .cancel:
                 items = try await api.cancelSchedule(routine, requestId: UUID())
-                status = "Schedule canceled. Any active run continues."
+                status = Update(id: routine.id, message: "Schedule canceled. Any active run continues.")
             }
         } catch NetworkError.httpError(409, _), NetworkError.apiError(409, _, _) {
             failure = "This routine changed or is already running. Reload before deciding again."
@@ -132,21 +145,20 @@ private struct RoutineLibrary: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @StateObject private var model = RoutineLibraryModel()
+    private enum Destination: Hashable { case workflow }
 
     var body: some View {
         NavigationStack {
             List {
                 if let status = model.status {
-                    Label(status, systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                    Label(status.message, systemImage: "checkmark.circle").foregroundStyle(.secondary)
                 }
                 if let failure = model.failure {
                     Label(failure, systemImage: "exclamationmark.triangle")
                     Button("Reload routines") { Task { await model.load(api) } }
                 } else if let entries = model.items {
                     if api.isPaired && catalog.supportsWorkflows {
-                        NavigationLink {
-                            CodeWorkflowView(api: api, catalog: catalog, onRun: onRun)
-                        } label: {
+                        NavigationLink(value: Destination.workflow) {
                             Label("Run a workflow", systemImage: "point.3.connected.trianglepath.dotted")
                         }
                         .accessibilityHint("Combine approved routines or review the latest workflow")
@@ -182,6 +194,11 @@ private struct RoutineLibrary: View {
                 }
             }
             .refreshable { await model.load(api) }
+            .navigationDestination(for: Destination.self) { _ in
+                if api.isPaired && catalog.supportsWorkflows {
+                    CodeWorkflowView(api: api, catalog: catalog, onRun: onRun)
+                }
+            }
             .navigationDestination(for: String.self) { id in
                 if let routine = model.items?.first(where: { $0.id == id }) {
                     RoutineDetail(api: api, routine: routine, target: target(for: routine), model: model, onRun: onRun)
@@ -226,6 +243,11 @@ private struct RoutineDetail: View {
     @State private var count = "3"
     @State private var decision: RoutineDecision?
     @State private var scheduling = false
+    private enum TimingField { case interval, count }
+    @FocusState private var timingFocus: TimingField?
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.scenePhase) private var phase
+
     private var bounds: CodeRoutine.Bounds? {
         guard let minutes = Int(interval), let runs = Int(count) else { return nil }
         return CodeRoutine.Bounds(intervalMinutes: minutes, limit: runs)
@@ -252,11 +274,10 @@ private struct RoutineDetail: View {
                     Button("Refresh checks") { Task { await model.load(api) } }.disabled(model.busy)
                 }
             }
-            Section("Approved instructions") {
-                Text(verbatim: routine.prompt).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                Text("No automatic commit, push or publication.").font(.footnote).foregroundStyle(.secondary)
+            instructions
+            if let status = model.status, status.id == routine.id {
+                Label(status.message, systemImage: "checkmark.circle")
             }
-            if let status = model.status { Label(status, systemImage: "checkmark.circle") }
             if let failure = model.failure {
                 Label(failure, systemImage: "exclamationmark.triangle")
                 Button("Reload routines") { Task { await model.load(api) } }
@@ -280,14 +301,18 @@ private struct RoutineDetail: View {
                 } else {
                     Section {
                         if !api.isPaired && routine.schedule == nil {
-                            Picker("When", selection: $scheduling) {
-                                Text("Run once").tag(false)
-                                Text("Schedule").tag(true)
-                            }.pickerStyle(.segmented)
+                            if typeSize.isAccessibilitySize {
+                                timingPicker.pickerStyle(.menu)
+                            } else {
+                                timingPicker.pickerStyle(.segmented)
+                            }
                         }
                         if scheduling && !api.isPaired {
                             timing
-                            Button("Schedule") { decision = .create }.disabled(bounds == nil)
+                            Button("Schedule") {
+                                timingFocus = nil
+                                decision = .create
+                            }.disabled(bounds == nil)
                                 .buttonStyle(.borderedProminent)
                         } else {
                             Button("Run once") { decision = .run }.buttonStyle(.borderedProminent)
@@ -325,19 +350,32 @@ private struct RoutineDetail: View {
             }
         }
         .formStyle(.grouped)
-        .disabled(model.busy)
+        .disabled(model.busy || model.refreshing)
         .navigationTitle("Routine")
+        .onChange(of: model.refreshing) { _, refreshing in if refreshing { decision = nil } }
+        .onChange(of: phase) { _, phase in if phase != .active { decision = nil } }
+        .onChange(of: scheduling) { timingFocus = nil }
+        #if os(iOS)
+        .scrollDismissesKeyboard(.interactively)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                if timingFocus != nil {
+                    Spacer()
+                    if timingFocus == .interval {
+                        Button("Next") { timingFocus = .count }
+                    }
+                    Button("Done") { timingFocus = nil }
+                }
+            }
+        }
+        #endif
         .sheet(item: $decision) { action in
             NavigationStack {
                 Form {
                     Section("Run details") {
                         Text(verbatim: confirmation(action)).fixedSize(horizontal: false, vertical: true)
                     }
-                    Section("Approved instructions") {
-                        Text(verbatim: routine.prompt).textSelection(.enabled).fixedSize(
-                            horizontal: false, vertical: true)
-                        Text("No automatic commit, push or publication.").font(.footnote).foregroundStyle(.secondary)
-                    }
+                    instructions
                 }
                 .formStyle(.grouped)
                 .navigationTitle("Confirm routine")
@@ -352,7 +390,7 @@ private struct RoutineDetail: View {
                             Task {
                                 await model.perform(action, routine: routine, bounds: selected, api: api, onRun: onRun)
                             }
-                        }.disabled(model.busy || model.failure != nil)
+                        }.disabled(model.busy || model.refreshing || model.failure != nil || phase != .active)
                     }
                 }
             }
@@ -373,10 +411,36 @@ private struct RoutineDetail: View {
         }
     }
 
+    private var instructions: some View {
+        Section("Approved instructions") {
+            if !routine.usesModel && routine.prompt.isEmpty {
+                Text("Runs the repository’s configured checks.")
+            } else {
+                Text(verbatim: routine.prompt).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+            Text("No automatic commit, push or publication.").font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    private var timingPicker: some View {
+        Picker("When", selection: $scheduling) {
+            Text("Run once").tag(false)
+            Text("Schedule").tag(true)
+        }
+    }
+
     @ViewBuilder private var timing: some View {
         Group {
-            LabeledContent("Every (minutes)") { TextField("1440", text: $interval) }
-            LabeledContent("Maximum runs") { TextField("3", text: $count) }
+            LabeledContent("Every (minutes)") {
+                TextField("1440", text: $interval)
+                    .accessibilityIdentifier("routine.interval")
+                    .focused($timingFocus, equals: .interval)
+            }
+            LabeledContent("Maximum runs") {
+                TextField("3", text: $count)
+                    .accessibilityIdentifier("routine.count")
+                    .focused($timingFocus, equals: .count)
+            }
         }
         .multilineTextAlignment(.trailing)
         #if os(iOS)

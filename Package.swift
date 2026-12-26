@@ -11,6 +11,7 @@ let package = Package(
     targets: [
         .target(name: "GaiaSDK"),
         .target(name: "GaiaCodeReview", dependencies: ["GaiaSDK"]),
-        .testTarget(name: "GaiaSDKTests", dependencies: ["GaiaSDK"])
+        .testTarget(name: "GaiaSDKTests", dependencies: ["GaiaSDK"]),
+        .testTarget(name: "GaiaCodeReviewTests", dependencies: ["GaiaCodeReview", "GaiaSDK"])
     ]
 )

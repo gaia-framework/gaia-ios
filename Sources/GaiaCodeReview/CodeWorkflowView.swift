@@ -2,31 +2,34 @@ import GaiaSDK
 import SwiftUI
 
 @MainActor
-private final class WorkflowModel: ObservableObject {
+final class WorkflowModel: ObservableObject {
     @Published private(set) var definitions = [CodeRoutine]()
     @Published private(set) var plan: CodeWorkflow?
     @Published private(set) var draft = [CodeWorkflow.Selection]()
     @Published private(set) var busy = false
     @Published private(set) var failure: String?
     @Published private(set) var ready = false
+    @Published private(set) var notice: String?
 
     func name(_ id: String) -> String { definitions.first { $0.id == id }?.name ?? id }
 
     func contains(_ id: String) -> Bool { draft.contains { $0.id == id } }
 
     func append(_ routine: CodeRoutine) {
-        guard !busy, ready, draft.count < 8, !contains(routine.id),
+        guard !busy, ready, plan?.state != .running, draft.count < 8, !contains(routine.id),
+            definitions.contains(where: { $0.id == routine.id && $0.revision == routine.revision }),
             routine.requiresPassing.map(contains) ?? true else { return }
+        notice = nil
         draft.append(.init(routine))
     }
 
     func undo() {
-        guard !busy, !draft.isEmpty else { return }
+        guard !busy, ready, !draft.isEmpty else { return }
         draft.removeLast()
     }
 
     func toggle(_ prerequisite: String, for routine: CodeRoutine) {
-        guard !busy, let index = draft.firstIndex(where: { $0.id == routine.id }),
+        guard !busy, ready, let index = draft.firstIndex(where: { $0.id == routine.id && $0.revision == routine.revision }),
             draft[..<index].contains(where: { $0.id == prerequisite }), prerequisite != routine.requiresPassing
         else { return }
         let after = draft[index].after
@@ -56,20 +59,25 @@ private final class WorkflowModel: ObservableObject {
                 definitions = entries.filter { routine in
                     routine.canJoinWorkflow && catalog.targets.contains { $0.id == routine.targetId }
                 }
-                if current?.state == .running || draft.contains(where: { pending in
-                    !definitions.contains { $0.id == pending.id && $0.revision == pending.revision }
+                if current?.state == .running {
+                    draft = []
+                    notice = nil
+                } else if draft.contains(where: { pending in
+                    !definitions.contains { CodeWorkflow.Selection($0, after: pending.after) == pending }
                 }) {
                     draft = []
+                    notice = "A selected routine changed or is no longer available. Choose your routines again."
                 }
                 plan = current
             case .start(let approved, let request):
-                guard ready, draft == approved, plan?.state != .running else { return }
+                guard ready, (2...8).contains(approved.count), draft == approved, plan?.state != .running else { return }
                 plan = try await api.startWorkflow(approved, catalog: catalog, requestId: request)
                 draft = []
             case .stop(let current):
                 guard ready, plan?.id == current.id, plan?.state == .running else { return }
                 plan = try await api.cancelWorkflow(current, catalog: catalog)
             case .open(let step):
+                guard ready else { return }
                 let snapshot = try await api.openWorkflowTask(step)
                 if !Task.isCancelled { onRun(snapshot) }
             }
@@ -80,8 +88,32 @@ private final class WorkflowModel: ObservableObject {
             ready = false
             plan = nil
             definitions = []
-            draft = []
-            failure = "Couldn’t confirm the workflow. Refresh to review current access and any work already started."
+            notice = nil
+            switch action {
+            case .start, .stop:
+                draft = []
+                failure = "Couldn’t confirm the workflow. Refresh to review any work already started."
+            case .refresh, .open:
+                // Keep only identifiers and revisions until a fresh read confirms access.
+                // A missing individual task does not invalidate the routine library.
+                if codeDenied(error) {
+                    if case .open = action, isMissingTask(error) {
+                        failure = "This task is unavailable. Refresh to check the workflow."
+                        return
+                    }
+                    draft = []
+                }
+                failure = draft.isEmpty
+                    ? "Couldn’t load the workflow. Refresh to check your access."
+                    : "Couldn’t verify your selections. Refresh to check them before starting."
+            }
+        }
+    }
+
+    private func isMissingTask(_ error: Error) -> Bool {
+        switch error {
+        case NetworkError.httpError(404, _), NetworkError.apiError(404, _, _): true
+        default: false
         }
     }
 }
@@ -91,6 +123,8 @@ struct CodeWorkflowView: View {
     let catalog: CodeCapabilities
     let onRun: (CodeSession) -> Void
     @StateObject private var model = WorkflowModel()
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var refreshPending = false
     @State private var confirmingStart = false
     @State private var confirmingStop = false
     @Environment(\.scenePhase) private var phase
@@ -101,6 +135,9 @@ struct CodeWorkflowView: View {
                 Label(failure, systemImage: "exclamationmark.triangle")
                 Button("Refresh workflow") { request(.refresh) }
             } else if model.ready {
+                if let notice = model.notice {
+                    Label(notice, systemImage: "exclamationmark.triangle")
+                }
                 if let plan = model.plan { latest(plan) }
                 if model.plan?.state != .running { builder }
             } else {
@@ -109,9 +146,10 @@ struct CodeWorkflowView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if model.ready, model.plan?.state != .running, model.draft.count >= 2 {
-                HStack {
+                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
+                layout {
                     Text("\(model.draft.count) selected").font(.callout).foregroundStyle(.secondary)
-                    Spacer()
+                        .frame(maxWidth: .infinity, alignment: typeSize.isAccessibilitySize ? .center : .leading)
                     Button("Start workflow") { confirmingStart = true }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.large)
@@ -128,13 +166,14 @@ struct CodeWorkflowView: View {
             }
         }
         .disabled(model.busy)
+        .interactiveDismissDisabled(model.busy)
         .navigationTitle("Workflow")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
             ToolbarItem {
-                if model.busy && model.ready {
+                if model.busy && (model.ready || model.failure != nil) {
                     ProgressView().controlSize(.small)
                 } else {
                     Button("Refresh workflow", systemImage: "arrow.clockwise") { request(.refresh) }
@@ -146,7 +185,16 @@ struct CodeWorkflowView: View {
             if phase == .active {
                 confirmingStart = false
                 confirmingStop = false
-                await model.perform(.refresh, api: api, catalog: catalog, onRun: onRun)
+                refreshPending = model.busy
+                if !refreshPending {
+                    await model.perform(.refresh, api: api, catalog: catalog, onRun: onRun)
+                }
+            }
+        }
+        .onChange(of: model.busy) { _, busy in
+            if !busy, refreshPending, phase == .active {
+                refreshPending = false
+                request(.refresh)
             }
         }
     }

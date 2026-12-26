@@ -192,11 +192,14 @@ public struct CodeReviewView: View {
                         .keyboardShortcut("r", modifiers: [.command, .shift])
                     }
                 }
-            } else if failure == nil {
-                ProgressView("Opening session…")
             }
         }
-
+        // A recycled list cell can keep its spinner animating after the session opens.
+        .overlay {
+            if item == nil, failure == nil {
+                ProgressView("Opening session…").padding()
+            }
+        }
         .navigationTitle("Session")
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

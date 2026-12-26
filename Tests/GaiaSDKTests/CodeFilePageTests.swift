@@ -67,6 +67,48 @@ final class CodeFilePageTests: XCTestCase {
         } catch NetworkError.httpError(409, _) {}
     }
 
+    func testCanonicalSiblingsSurviveTreeSearchAndExactRead() async throws {
+        let workspace = try pathWorkspace()
+        let expected = ExactPathProtocol.names.map { Data($0.utf8) }
+        let all = try await workspace.files(id: "task")
+        let page = try await workspace.filesPage(id: "task")
+        let search = try await workspace.filesPage(id: "task", query: ".txt")
+        XCTAssertEqual(all.map { Data($0.utf8) }, expected)
+        XCTAssertEqual(page.paths.map { Data($0.utf8) }, expected)
+        XCTAssertEqual(search.paths.map { Data($0.utf8) }, expected)
+        XCTAssertNil(page.commonDirectory)
+        XCTAssertEqual(page.nodes.count, 2)
+        let leaves = page.nodes.flatMap { $0.children ?? [] }
+        XCTAssertEqual(Set(leaves.map { Data($0.path.utf8) }), Set(expected))
+        for path in all {
+            let file = try await workspace.file(id: "task", path: path)
+            XCTAssertTrue(file.path.utf8.elementsEqual(path.utf8))
+        }
+    }
+
+    func testWorkspaceRejectsDuplicateBytesAndWrongUnicodeResponse() async throws {
+        let workspace = try pathWorkspace()
+        do {
+            _ = try await workspace.files(id: "duplicate")
+            XCTFail("Accepted a repeated path")
+        } catch NetworkError.invalidResponse {}
+        let requested = ExactPathProtocol.names[0]
+        XCTAssertEqual(requested, ExactPathProtocol.names[1])
+        XCTAssertFalse(requested.utf8.elementsEqual(ExactPathProtocol.names[1].utf8))
+        do {
+            _ = try await workspace.file(id: "mismatch", path: requested)
+            XCTFail("Accepted the wrong file with a canonically equivalent name")
+        } catch NetworkError.invalidResponse {}
+    }
+
+    private func pathWorkspace() throws -> CodeWorkspaceClient {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ExactPathProtocol.self]
+        return try CodeWorkspaceClient(endpoint: URL(string: "https://paths.invalid/api/v1")!,
+                                       codeToken: "synthetic", expiresAt: nil,
+                                       session: URLSession(configuration: config))
+    }
+
     func testLargeRenameReviewPreservesOriginalIdentifiersAndPreviousPathSearch() throws {
         let files = (0..<3000).map { ["path": "src/v\($0)", "previous":"old/name\($0)", "status":"renamed"] }
         let patch = files.reversed().map { "diff --git a/\($0["previous"]!) b/\($0["path"]!)\n" }.joined()
@@ -143,6 +185,41 @@ private final class TreeProtocol: URLProtocol {
         if let next { body["next"] = next }
         let response = HTTPURLResponse(url: url, statusCode: host == "changed.invalid" ? 409 : 200,
                                        httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: body))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+private final class ExactPathProtocol: URLProtocol {
+    static let names = [
+        "caf\u{E9}/r\u{E9}sum\u{E9}.txt", "caf\u{E9}/re\u{301}sume\u{301}.txt",
+        "cafe\u{301}/r\u{E9}sum\u{E9}.txt", "cafe\u{301}/\u{301}note.txt"
+    ]
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let url = request.url!
+        XCTAssertEqual(request.httpMethod, "GET")
+        let body: [String: Any]
+        switch url.path {
+        case "/api/v1/code/sessions/task/tree":
+            body = ["files": Self.names]
+        case "/api/v1/code/sessions/duplicate/tree":
+            body = ["files": [Self.names[0], Self.names[0]]]
+        case "/api/v1/code/sessions/task/file", "/api/v1/code/sessions/mismatch/file":
+            let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            let requested = params?.first(where: { $0.name == "path" })?.value ?? ""
+            let returned = url.pathComponents.contains("mismatch") ? Self.names[1] : requested
+            body = ["path": returned, "revision": "1", "content": "sample"]
+        default:
+            XCTFail("Unexpected request")
+            body = [:]
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: body))
         client?.urlProtocolDidFinishLoading(self)

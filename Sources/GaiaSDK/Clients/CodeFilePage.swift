@@ -36,7 +36,7 @@ public struct CodeFilePage: Sendable {
     }
 
     private init(id: String, query: String, trail: [String], response: Response) throws {
-        guard Set(response.files).count == response.files.count else { throw NetworkError.invalidResponse }
+        guard CodePathNode.hasUniquePaths(response.files) else { throw NetworkError.invalidResponse }
         session = id
         self.query = query
         self.trail = trail
@@ -80,7 +80,7 @@ public struct CodeFilePage: Sendable {
         guard query.utf16.count <= queryLimit else { throw NetworkError.invalidURL }
         var trail: [String] = []
         if direction != .first {
-            guard let page, page.session == id, page.query == query,
+            guard let page, page.session == id, page.query.utf8.elementsEqual(query.utf8),
                   direction == .next ? page.hasNext : page.hasPrevious else { throw NetworkError.invalidResponse }
             if let snapshot = page.legacy {
                 return Self(snapshot: snapshot, previous: page, number: page.number + (direction == .next ? 1 : -1))

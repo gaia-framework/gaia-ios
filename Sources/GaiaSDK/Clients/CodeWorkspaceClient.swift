@@ -117,7 +117,7 @@ public struct CodeWorkspaceClient: Sendable {
     public func files(id: String) async throws -> [String] {
         struct Tree: Decodable { let files: [String] }
         let tree: Tree = try await api.requestJSON("/code/sessions/\(codeSessionSegment(id))/tree")
-        guard Set(tree.files).count == tree.files.count else { throw NetworkError.invalidResponse }
+        guard CodePathNode.hasUniquePaths(tree.files) else { throw NetworkError.invalidResponse }
         return tree.files
     }
 
@@ -125,7 +125,9 @@ public struct CodeWorkspaceClient: Sendable {
         let file: CodeFile = try await api.requestJSON(
             "/code/sessions/\(codeSessionSegment(id))/file",
             queryItems: [URLQueryItem(name: "path", value: path)])
-        guard file.path == path, !file.revision.isEmpty else { throw NetworkError.invalidResponse }
+        guard file.path.utf8.elementsEqual(path.utf8), !file.revision.isEmpty else {
+            throw NetworkError.invalidResponse
+        }
         return file
     }
 

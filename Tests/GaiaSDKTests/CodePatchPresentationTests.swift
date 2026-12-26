@@ -15,6 +15,75 @@ final class CodePatchPresentationTests: XCTestCase {
         return try XCTUnwrap(patch.files.first)
     }
 
+    private let composed = "caf\u{E9}.txt"
+    private let decomposed = "cafe\u{301}.txt"
+
+    private func unicodePatch(_ diff: String, paths: [String], truncated: Bool = false) -> CodePatch {
+        CodePatch(.init(
+            revision: "compared", diff: diff, truncated: truncated, checks: [], base: "index",
+            files: paths.map { .init(previous: nil, path: $0, status: "M") }
+        ))
+    }
+
+    private func block(_ path: String) -> String {
+        """
+        diff --git a/\(path) b/\(path)
+        --- a/\(path)
+        +++ b/\(path)
+        @@ -1 +1 @@
+        -old
+        +new
+        """
+    }
+
+    func testDiffMetadataUsesExactPathsForCanonicallyEquivalentFiles() {
+        let paths = [composed, decomposed]
+        let expected = paths.reversed().map { Data($0.utf8) }
+        let reversed = paths.reversed().map { block($0) }.joined(separator: "\n")
+        let patch = unicodePatch(reversed, paths: paths)
+        XCTAssertEqual(patch.files.map { Data($0.path.utf8) }, expected)
+        XCTAssertTrue(patch.files.allSatisfy(\.verifiedPath))
+
+        let unlisted = unicodePatch(block(decomposed), paths: [composed])
+        XCTAssertEqual(unlisted.files.first?.verifiedPath, false)
+    }
+
+    func testMissingAndTruncatedDiffPreserveBothUnicodePaths() {
+        let paths = [composed, decomposed]
+        let expected = paths.map { Data($0.utf8) }
+        let missing = unicodePatch("", paths: paths)
+        XCTAssertEqual(missing.files.map { Data($0.path.utf8) }, expected)
+        XCTAssertTrue(missing.files.allSatisfy { !$0.verifiedPath })
+        let partial = unicodePatch(block(composed), paths: paths, truncated: true)
+        XCTAssertEqual(partial.files.map { Data($0.path.utf8) }, expected)
+        XCTAssertEqual(partial.files.map(\.verifiedPath), [true, false])
+    }
+
+    func testHunksCannotCrossCanonicallyEquivalentPaths() throws {
+        let task = try JSONDecoder().decode(CodeSession.self, from: Data("""
+        {"id":"task","version":4,"title":"Demo","state":"review","repository":"Repo",
+        "host":"test","branch":"develop","model":"a","updatedAt":"2026-01-01T00:00:00Z",
+        "review":{"revision":"working","checks":[],"diff":"","truncated":false}}
+        """.utf8))
+        let catalog = try JSONDecoder().decode(CodeCapabilities.self, from: Data("""
+        {"enabled":true,"canCreate":true,"canReview":true,"version":1,"targets":[],
+        "interactive":true,"reviewScopes":true,"actions":["stage","unstage","stageHunk","unstageHunk"]}
+        """.utf8))
+        let paths = [composed, decomposed]
+        let diff = paths.map { block($0) }.joined(separator: "\n")
+        let patch = unicodePatch(diff, paths: paths)
+        let hunks = patch.stageableHunks(scope: .unstaged, in: task, capabilities: catalog)
+        XCTAssertEqual(hunks.count, 2)
+        let hunk = try XCTUnwrap(hunks[3])
+        XCTAssertTrue(hunk.path.utf8.elementsEqual(composed.utf8))
+        XCTAssertThrowsError(try CodeStagingMutation(true, path: decomposed, in: task,
+                                                     capabilities: catalog, requestId: UUID(), hunk: hunk))
+
+        let mismatch = block(composed).replacingOccurrences(of: "--- a/\(composed)", with: "--- a/\(decomposed)")
+        let invalid = unicodePatch(mismatch, paths: [composed])
+        XCTAssertTrue(invalid.stageableHunks(scope: .unstaged, in: task, capabilities: catalog).isEmpty)
+    }
+
     private let mixed = """
         @@ -8,5 +11,6 @@
          import Foundation

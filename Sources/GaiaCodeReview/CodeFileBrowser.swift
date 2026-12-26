@@ -1,6 +1,12 @@
 import GaiaSDK
 import SwiftUI
 
+// String equality folds canonically equivalent names. SwiftUI must be able
+// to identify each native row independently, even in a single directory.
+private extension String {
+    var repositoryPathID: Data { Data(utf8) }
+}
+
 /// Retained by the editor so Back returns to the same search and page.
 @MainActor public final class CodeFileBrowser: ObservableObject {
     fileprivate struct Request: Equatable {
@@ -11,7 +17,7 @@ import SwiftUI
     @Published fileprivate var request: Request? = Request(direction: .first)
     @Published fileprivate var problem: String?
     @Published fileprivate var query = "" {
-        didSet { if oldValue != query { navigate(.first) } }
+        didSet { if !oldValue.utf8.elementsEqual(query.utf8) { navigate(.first) } }
     }
 
     public init() {}
@@ -151,7 +157,7 @@ public struct CodeFileList: View {
                         .lineLimit(2).truncationMode(.middle)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                List(root?.children ?? page.nodes, children: \.children) { node in
+                List(root?.children ?? page.nodes, id: \.path.repositoryPathID, children: \.children) { node in
                     if node.children != nil {
                         Label(node.name, systemImage: "folder").font(.body.weight(.medium))
                     } else { row(path: node.path, name: node.name) }
@@ -159,8 +165,8 @@ public struct CodeFileList: View {
                 .listStyle(.plain)
             }
         } else {
-            List(page.paths, id: \.self) { path in
-                row(path: path, name: path.split(separator: "/").last.map(String.init) ?? path)
+            List(page.paths, id: \.repositoryPathID) { path in
+                row(path: path, name: path.unicodeScalars.split(separator: "/").last.map(String.init) ?? path)
             }
             .listStyle(.plain)
             .scrollDismissesKeyboard(.interactively)

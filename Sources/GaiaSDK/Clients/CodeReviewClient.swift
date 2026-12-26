@@ -222,7 +222,7 @@ struct CodeStagingMutation: Encodable {
               capabilities.actions?.contains(action) == true,
               let revision = item.review?.revision, !revision.isEmpty, !path.isEmpty else { throw NetworkError.invalidResponse }
         if let hunk {
-            guard CodeHunk.eligible(item, hunk.scope, capabilities), hunk.path == path,
+            guard CodeHunk.eligible(item, hunk.scope, capabilities), hunk.path.utf8.elementsEqual(path.utf8),
                   hunk.sessionID == item.id, hunk.version == item.version, hunk.revision == revision,
                   hunk.scope == (value ? .unstaged : .staged) else { throw NetworkError.invalidResponse }
         }

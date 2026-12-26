@@ -40,12 +40,15 @@ public struct CodePatch: Sendable {
         // Keep the first matching entry in metadata order, even on renames
         // where both the old header and new path identify a changed file.
         let metadata = review.files ?? []
-        var byPath = [String: Int]()
-        var byHeader = [String: Int]()
+        // Staging and line comments use the resolved path. Canonically equivalent
+        // spellings may be two different files in the same Git checkout.
+        var byPath = [Data: Int]()
+        var byHeader = [Data: Int]()
         for index in metadata.indices.reversed() {
             let file = metadata[index]
-            byPath[file.path] = index
-            byHeader["diff --git a/\(file.previous ?? file.path) b/\(file.path)"] = index
+            byPath[Data(file.path.utf8)] = index
+            let header = "diff --git a/\(file.previous ?? file.path) b/\(file.path)"
+            byHeader[Data(header.utf8)] = index
         }
         var files = [File]()
         var lines = [Line]()
@@ -57,8 +60,8 @@ public struct CodePatch: Sendable {
         var noNewFile = false
         func finish() {
             guard !header.isEmpty || !lines.isEmpty else { return }
-            let name = (new ?? old).flatMap { byPath[$0] }
-            let index = min(name ?? metadata.count, byHeader[header] ?? metadata.count)
+            let name = (new ?? old).flatMap { byPath[Data($0.utf8)] }
+            let index = min(name ?? metadata.count, byHeader[Data(header.utf8)] ?? metadata.count)
             let supplied = index < metadata.count ? metadata[index] : nil
             let path = supplied?.path ?? new ?? old ?? header
             let status = supplied?.status.lowercased() ?? ""
@@ -102,8 +105,8 @@ public struct CodePatch: Sendable {
         // A snapshot can keep its changed paths even when the patch body is omitted.
         // Show the paths without inventing line numbers or offering staging on unseen edits.
         if files.isEmpty || review.truncated {
-            var listed = Set(files.map(\.path))
-            for entry in review.files ?? [] where !entry.path.isEmpty && listed.insert(entry.path).inserted {
+            var listed = Set(files.map { Data($0.path.utf8) })
+            for entry in review.files ?? [] where !entry.path.isEmpty && listed.insert(Data(entry.path.utf8)).inserted {
                 files.append(File(id: files.count, path: entry.path, previous: entry.previous,
                     status: entry.status, lines: [], additions: 0, removals: 0,
                     verifiedPath: false, gutters: .both))
@@ -156,22 +159,37 @@ public struct CodePathNode: Identifiable, Sendable {
     public let name: String
     public let children: [CodePathNode]?
 
+    // Repository path identity is the exact sequence of UTF-8 bytes. String
+    // equality would conflate composed and decomposed filenames.
+    static func hasUniquePaths(_ paths: [String]) -> Bool {
+        var seen = Set<Data>()
+        return paths.allSatisfy { seen.insert(Data($0.utf8)).inserted }
+    }
+
     public static func tree(paths: [String]) -> [Self] {
-        let valid = Set(paths.filter { path in
-            let parts = path.split(separator: "/", omittingEmptySubsequences: false)
-            return parts.count <= 128 && !parts.isEmpty && parts.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
-        })
-        func build(_ entries: [String], prefix: String) -> [Self] {
-            let groups = Dictionary(grouping: entries) { String($0.dropFirst(prefix.count).prefix { $0 != "/" }) }
-            return groups.map { name, entries in
+        let valid = paths.compactMap { path -> [Data]? in
+            // Split on the literal slash, including before a combining mark.
+            let parts = path.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
+            guard (1...128).contains(parts.count), parts.allSatisfy({
+                !$0.isEmpty && !$0.elementsEqual(".".utf8) && !$0.elementsEqual("..".utf8)
+            }) else { return nil }
+            return parts.map { Data($0) }
+        }
+        func build(_ entries: [[Data]], depth: Int, prefix: String) -> [Self] {
+            let groups = Dictionary(grouping: entries) { $0[depth] }
+            return groups.map { component, entries in
+                let name = String(decoding: component, as: UTF8.self)
                 let full = prefix + name
-                let children = entries.filter { $0 != full }
-                return Self(path: full, name: name, children: children.isEmpty ? nil : build(children, prefix: full + "/"))
+                let children = entries.filter { $0.count > depth + 1 }
+                return Self(path: full, name: name,
+                            children: children.isEmpty ? nil : build(children, depth: depth + 1, prefix: full + "/"))
             }.sorted { lhs, rhs in
                 if (lhs.children == nil) != (rhs.children == nil) { return lhs.children != nil }
-                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+                let order = lhs.name.localizedStandardCompare(rhs.name)
+                if order == .orderedSame { return lhs.name.utf8.lexicographicallyPrecedes(rhs.name.utf8) }
+                return order == .orderedAscending
             }
         }
-        return build(Array(valid), prefix: "")
+        return build(valid, depth: 0, prefix: "")
     }
 }

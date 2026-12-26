@@ -259,12 +259,13 @@ struct CodeWorkflowView: View {
                 Button("Remove last routine", systemImage: "arrow.uturn.backward") { model.undo() }
             }
         }
-        if model.draft.count < 8 {
+        let available = model.definitions.filter { !model.contains($0.id) }
+        if model.draft.count < 8 && (!available.isEmpty || model.definitions.count < 2) {
             Section("Available routines") {
                 if model.definitions.count < 2 {
                     Text("This workspace needs at least two approved routines.")
                 }
-                ForEach(model.definitions.filter { !model.contains($0.id) }) { routine in
+                ForEach(available) { routine in
                     let missing = routine.requiresPassing.flatMap { model.contains($0) ? nil : $0 }
                     Button {
                         model.append(routine)

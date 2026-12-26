@@ -31,20 +31,22 @@ public extension CodePatch {
                   $0.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) ||
                       (97...122).contains($0) || $0 == 45 || $0 == 95 }) }),
               let paths = comparison.files, paths.count == files.count,
-              Set(paths.map(\.path)).count == paths.count else { return [:] }
+              CodePathNode.hasUniquePaths(paths.map(\.path)) else { return [:] }
         let rows = comparison.diff.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         let starts = rows.indices.filter { rows[$0].hasPrefix("diff --git ") }
         guard starts.first == 0, starts.count == files.count else { return [:] }
         var result = [Int: CodeHunk]()
         for (index, file) in files.enumerated() {
-            guard file.verifiedPath, file.status == "M", file.previous == nil, paths[index].path == file.path else { continue }
+            guard file.verifiedPath, file.status == "M", file.previous == nil,
+                  paths[index].path.utf8.elementsEqual(file.path.utf8) else { continue }
             let end = index + 1 < starts.count ? starts[index + 1] : rows.count
             let block = rows[starts[index]..<end]
             let metadata = block.prefix { !$0.hasPrefix("@@ ") }
             // Leave Git-quoted or ambiguous paths to file staging. A name
             // inferred from only one side of a split header is insufficient.
-            guard metadata.first == "diff --git a/\(file.path) b/\(file.path)",
-                  metadata.contains("--- a/\(file.path)"), metadata.contains("+++ b/\(file.path)"),
+            guard metadata.first?.utf8.elementsEqual("diff --git a/\(file.path) b/\(file.path)".utf8) == true,
+                  metadata.contains(where: { $0.utf8.elementsEqual("--- a/\(file.path)".utf8) }),
+                  metadata.contains(where: { $0.utf8.elementsEqual("+++ b/\(file.path)".utf8) }),
                   !metadata.contains(where: { row in
                       ["old mode ", "new mode ", "rename ", "Binary "].contains { row.hasPrefix($0) }
                   }), !block.contains(where: { $0.contains("\u{fffd}") }) else { continue }

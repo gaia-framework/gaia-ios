@@ -594,15 +594,18 @@ public struct CodePrompt: View {
     let isCurrent: () -> Bool
     let onInteraction: () -> Void
     let done: (CodeSession?) -> Void
+    let voiceTask: ((CodeSpeech.NewTask) -> Void)?
 
     public init(
         api: CodeSessionsClient, targets: [CodeCapabilities.Target], item: CodeSession?, model: String? = nil,
         models: [String] = [], catalog: CodeCapabilities? = nil,
+        voiceTask: ((CodeSpeech.NewTask) -> Void)? = nil,
         isCurrent: @escaping () -> Bool = { true }, onInteraction: @escaping () -> Void = {},
         done: @escaping (CodeSession?) -> Void
     ) {
         self.api = api
         self.targets = targets
+        self.voiceTask = voiceTask
         self.model = model
         self.catalog = catalog
         let choices = item == nil ? models : (catalog?.selectableTurnModels ?? [])
@@ -658,6 +661,19 @@ public struct CodePrompt: View {
     private var effort: CodeReasoning? {
         reasoning.parameter(for: effortModel, in: catalog, previous: item)
     }
+
+    private var voiceOptions: CodeSpeech.NewTask? {
+        guard api.isPaired, item == nil, !submitting, !refreshRequired,
+              !allowDebug, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              validSelection, !effortModel.isEmpty,
+              localTarget == nil || checkout != nil else { return nil }
+        let level: String?
+        if case .level(let selected)? = effort { level = selected } else { level = nil }
+        return CodeSpeech.NewTask(
+            targetId: selected, model: effortModel, reasoningEffort: level,
+            permissions: sessionSupported ? permissions : nil, expectedBase: checkout?.base
+        )
+    }
     @State private var text = ""
     @State private var requestID = UUID()
     @State private var submitting = false
@@ -705,6 +721,9 @@ public struct CodePrompt: View {
                             LabeledContent("Host", value: target.host)
                             if target.local == true {
                                 checkoutDetails
+                            } else if target.host.localizedCaseInsensitiveContains("managed") {
+                                Text("GAIA runs this task in a separate checkout on the server. Your local files stay unchanged.")
+                                    .font(.callout).foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -729,6 +748,23 @@ public struct CodePrompt: View {
                     } else {
                         TextField("Describe the change or checks to run", text: $text, axis: .vertical)
                             .lineLimit(4...12).focused($focused)
+                    }
+                    if item == nil, api.isPaired, let voiceTask {
+                        Button("Start with voice", systemImage: "headphones") {
+                            guard isCurrent(), let options = voiceOptions else { return }
+                            focused = false
+                            onInteraction()
+                            voiceTask(options)
+                        }
+                        .disabled(voiceOptions == nil)
+                        .accessibilityIdentifier("voice.new")
+                        if allowDebug {
+                            Text("One-turn debugging applies only to written requests.")
+                                .font(.callout).foregroundStyle(.secondary)
+                        } else if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Text("Send or clear this draft before starting a voice call.")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 if let failure { Text(failure).foregroundStyle(.secondary) }
@@ -776,8 +812,12 @@ public struct CodePrompt: View {
                 // Keep the destination visible when an iPad sheet opens. A docked
                 // keyboard can consume most of the sheet in landscape.
                 if item == nil && UIDevice.current.userInterfaceIdiom == .pad { return }
+                // The call catalog may still be loading. Focusing the draft
+                // here would bring up the keyboard over Start with voice.
+                focused = item != nil || !api.isPaired
+                #else
+                focused = item != nil || !api.isPaired || voiceTask == nil
                 #endif
-                focused = true
             }
             .task(id: selected + ":" + retryInspection.uuidString) { await inspect() }
             .onChange(of: selectedModel) { resetConsent() }

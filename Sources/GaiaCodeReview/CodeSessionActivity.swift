@@ -127,10 +127,15 @@ private struct SessionQuestion: View {
     let refresh: (CodeSession?) -> Void
 
     @State private var presented = false
-    @State private var answer = ""
+    @State private var suggestion: String?
+    @State private var draft = ""
+    @FocusState private var editing: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var sending = false
     @State private var needsRefresh = false
     @State private var problem: String?
+
+    private var answer: String { suggestion ?? draft }
 
     var body: some View {
         Button { presented = true } label: {
@@ -156,44 +161,30 @@ private struct SessionQuestion: View {
         .sheet(isPresented: $presented) {
             NavigationStack {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        Text(verbatim: question.text).font(.headline).textSelection(.enabled)
-                        Text(question.options.isEmpty
-                             ? "You can reply or skip. A late reply may start a follow-up."
-                             : "Choose an answer or write your own. A late reply may start a follow-up.")
-                            .font(.callout).foregroundStyle(.secondary)
-                        ForEach(question.options.indices, id: \.self) { index in
-                            let option = question.options[index]
-                            Button { answer = option } label: {
-                                HStack {
-                                    Image(systemName: answer == option ? "checkmark.circle.fill" : "circle")
-                                        .foregroundStyle(answer == option ? Color.accentColor : .secondary)
-                                    Text(verbatim: option).multilineTextAlignment(.leading)
-                                    Spacer(minLength: 0)
-                                }
-                                .padding(.vertical, 6)
-                                .frame(minHeight: activityHitHeight)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.bordered)
-                            .tint(answer == option ? Color.accentColor : .secondary)
-                            .accessibilityAddTraits(answer == option ? .isSelected : [])
-                            .disabled(sending || needsRefresh)
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text(verbatim: question.text)
+                            .font(.headline)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                        if !question.options.isEmpty {
+                            suggestions
                         }
-                        TextField("Your reply", text: $answer, axis: .vertical)
-                            .textFieldStyle(.roundedBorder)
-                            .lineLimit(3...8)
-                            .disabled(sending || needsRefresh)
-                            .accessibilityIdentifier("code.question.answer")
+                        replyEditor
                         if answer.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count > 4000 {
                             Text("Use up to 4,000 characters.").font(.caption).foregroundStyle(.red)
                         }
+                        Text("If this task finishes first, your reply may start a follow-up.")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.primary.opacity(0.78))
+                            .fixedSize(horizontal: false, vertical: true)
                         if let problem {
                             Label(problem, systemImage: "exclamationmark.triangle")
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .padding()
+                    .frame(maxWidth: 580, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 16)
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .safeAreaInset(edge: .bottom, spacing: 0) { actions }
@@ -211,8 +202,81 @@ private struct SessionQuestion: View {
             #if os(macOS)
             .frame(minWidth: 430, idealWidth: 480, minHeight: 330, idealHeight: 400)
             #else
-            .presentationDetents([.fraction(0.72), .large])
+            .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.fraction(0.64), .large])
             #endif
+        }
+    }
+
+    private var suggestions: some View {
+        VStack(spacing: 8) {
+            ForEach(question.options.indices, id: \.self) { index in
+                let option = question.options[index]
+                let selected = suggestion == option
+                Button {
+                    editing = false
+                    suggestion = option
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(selected ? Color.accentColor : .secondary)
+                            .accessibilityHidden(true)
+                        Text(verbatim: option)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, minHeight: max(44, activityHitHeight), alignment: .leading)
+                    .background(selected ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.09),
+                                in: RoundedRectangle(cornerRadius: 14))
+                    .overlay {
+                        if selected {
+                            RoundedRectangle(cornerRadius: 14).strokeBorder(.tint, lineWidth: 1)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .disabled(sending || needsRefresh)
+    }
+
+    @ViewBuilder
+    private var replyEditor: some View {
+        if suggestion != nil {
+            Button {
+                suggestion = nil
+                editing = true
+            } label: {
+                Label(draft.isEmpty ? "Write your own reply" : "Continue your draft", systemImage: "pencil")
+                    .frame(minHeight: activityHitHeight)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("code.question.custom")
+            .disabled(sending || needsRefresh)
+        } else {
+            TextField(question.options.isEmpty ? "Your reply" : "Or write your own reply", text: $draft, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(.body)
+                .lineLimit(2...6)
+                .focused($editing)
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.background, in: RoundedRectangle(cornerRadius: 16))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16)
+                        .strokeBorder(editing ? Color.accentColor : Color.secondary.opacity(0.35),
+                                      lineWidth: editing ? 1.5 : 1)
+                        .allowsHitTesting(false)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { editing = true }
+                .accessibilityLabel("Your reply")
+                .accessibilityIdentifier("code.question.answer")
+                .disabled(sending || needsRefresh)
         }
     }
 

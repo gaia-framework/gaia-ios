@@ -1,0 +1,253 @@
+import Foundation
+
+/// Paired Code speech is scoped to a task. It never uses the Assistant voice credential.
+public enum CodeSpeech {
+    public struct Catalog: Decodable, Sendable {
+        public let account: String?
+        public let tts: [Model]
+        public let calls: [Model]
+    }
+
+    public struct Model: Decodable, Identifiable, Sendable {
+        public struct ID: Hashable, Sendable {
+            public let provider: String
+            public let model: String
+        }
+
+        public struct Voice: Decodable, Identifiable, Sendable {
+            public let id: String
+            public let label: String
+        }
+
+        public let provider: String
+        public let model: String
+        public let label: String
+        public let voices: [Voice]
+        public let defaultVoice: String?
+        public let textInput: Bool?
+        public var id: ID { ID(provider: provider, model: model) }
+
+        public func choice(voice: String? = nil) -> Choice? {
+            let selected = voices.first { $0.id == voice } ?? voices.first { $0.id == defaultVoice } ?? voices.first
+            guard let selected else { return nil }
+            return Choice(provider: provider, model: model, voice: selected.id)
+        }
+    }
+
+    public struct Choice: Codable, Sendable, Equatable {
+        public let provider: String
+        public let model: String
+        public let voice: String
+        public var id: Model.ID { Model.ID(provider: provider, model: model) }
+    }
+
+    /// A snapshot of the confirmed new-task options. A call never sends an unsent
+    /// composer draft or upgrades one-turn consent to session-wide permission.
+    public struct NewTask: Encodable, Sendable, Equatable {
+        public let targetId: String
+        public let model: String
+        public let reasoningEffort: String?
+        public let permissions: CodeSession.Permissions?
+        public let projectId: String?
+        public let expectedBase: String?
+
+        public init(
+            targetId: String, model: String, reasoningEffort: String? = nil,
+            permissions: CodeSession.Permissions? = nil, projectId: String? = nil,
+            expectedBase: String? = nil
+        ) {
+            self.targetId = targetId
+            self.model = model
+            self.reasoningEffort = reasoningEffort
+            self.permissions = permissions?.active == true ? permissions : nil
+            self.projectId = projectId
+            self.expectedBase = expectedBase
+        }
+    }
+
+    public enum Destination: Sendable, Equatable {
+        case existing(String)
+        case newTask(NewTask)
+    }
+
+    public struct Recording: Decodable, Sendable {
+        public let audio: Data
+        public let mimeType: String
+        public let parts: Int
+    }
+
+    public struct Message: Decodable, Identifiable, Sendable {
+        public let id: String
+        /// Opaque grouping identifier. Older saved conversations lack one.
+        public let callId: String?
+        public let kind: String?
+        public let speaker: String
+        public let text: String
+        public let clip: Bool?
+        public let at: String?
+    }
+
+    public struct Exchange: Decodable, Sendable {
+        public let sessionId: String?
+        public let ready: Bool
+        public let closed: Bool
+        public let events: [Event]
+    }
+
+    public enum Event: Decodable, Sendable {
+        case audio(Data)
+        case interrupted
+        case transcript(Message)
+        case error(String)
+        case unknown
+
+        private enum Keys: CodingKey { case type, pcm, message }
+
+        public init(from decoder: Decoder) throws {
+            let row = try decoder.container(keyedBy: Keys.self)
+            switch try row.decode(String.self, forKey: .type) {
+            case "audio":
+                let pcm = try row.decode(Data.self, forKey: .pcm)
+                guard !pcm.isEmpty, pcm.count.isMultiple(of: 2) else { throw NetworkError.invalidResponse }
+                self = .audio(pcm)
+            case "interrupted": self = .interrupted
+            case "transcript": self = .transcript(try Message(from: decoder))
+            case "error": self = .error(try row.decode(String.self, forKey: .message))
+            default: self = .unknown
+            }
+        }
+    }
+}
+
+extension CodeWorkspaceClient {
+    private struct SpeechRequest: Encodable {
+        let sessionId: String
+        let provider: String
+        let model: String
+        let voice: String
+        let turn: Int?
+        let part: Int?
+
+        init(_ session: String, _ choice: CodeSpeech.Choice, turn: Int? = nil, part: Int? = nil) {
+            sessionId = session
+            provider = choice.provider
+            model = choice.model
+            voice = choice.voice
+            self.turn = turn
+            self.part = part
+        }
+    }
+
+    private func speechRequest<T: Decodable>(
+        _ path: String, payload: (some Encodable)? = Optional<String>.none,
+        query: [URLQueryItem] = [], renew: Bool = true
+    ) async throws -> T {
+        if renew { try await renewIfDue() }
+        let verify = api.captureSession()
+        try verify?()
+        let result: T
+        if let payload {
+            result = try await api.requestJSON(path, method: .POST, payload: payload)
+        } else {
+            result = try await api.requestJSON(path, queryItems: query)
+        }
+        try verify?()
+        return result
+    }
+
+    public func speechCatalog() async throws -> CodeSpeech.Catalog {
+        let catalog: CodeSpeech.Catalog = try await speechRequest("/code/speech")
+        for models in [catalog.tts, catalog.calls] {
+            guard Set(models.map(\.id)).count == models.count,
+                  models.allSatisfy({ item in
+                      !item.provider.isEmpty && !item.model.isEmpty
+                          && Set(item.voices.map(\.id)).count == item.voices.count
+                          && item.voices.allSatisfy { !$0.id.isEmpty }
+                  }) else { throw NetworkError.invalidResponse }
+        }
+        return catalog
+    }
+
+    public func readAnswer(
+        sessionID: String, turn: Int, choice: CodeSpeech.Choice, part: Int
+    ) async throws -> CodeSpeech.Recording {
+        guard turn >= 0, part >= 0 else { throw NetworkError.invalidResponse }
+        let result: CodeSpeech.Recording = try await speechRequest(
+            "/code/speech/read", payload: SpeechRequest(sessionID, choice, turn: turn, part: part))
+        guard result.parts > part, !result.audio.isEmpty else { throw NetworkError.invalidResponse }
+        return result
+    }
+
+    public func startCall(destination: CodeSpeech.Destination, choice: CodeSpeech.Choice) async throws -> String {
+        struct Start: Encodable {
+            let provider: String
+            let model: String
+            let voice: String
+            let delegate = true
+            var sessionId: String?
+            var newTask: CodeSpeech.NewTask?
+        }
+        struct Call: Decodable { let id: String }
+        var start = Start(provider: choice.provider, model: choice.model, voice: choice.voice)
+        switch destination {
+        case .existing(let id):
+            guard !id.isEmpty else { throw NetworkError.invalidResponse }
+            start.sessionId = id
+        case .newTask(let options):
+            guard !options.targetId.isEmpty, !options.model.isEmpty else { throw NetworkError.invalidResponse }
+            start.newTask = options
+        }
+        let result: Call = try await speechRequest("/code/voice/start", payload: start)
+        guard !result.id.isEmpty else { throw NetworkError.invalidResponse }
+        return result.id
+    }
+
+    public func exchangeVoice(
+        id: String, sequence: Int, pcm: Data? = nil, text: String? = nil
+    ) async throws -> CodeSpeech.Exchange {
+        struct Request: Encodable {
+            let id: String
+            let sequence: Int
+            let pcm: Data?
+            let text: String?
+        }
+        guard !id.isEmpty, sequence >= 0, pcm == nil || text == nil else { throw NetworkError.invalidResponse }
+        if let text, text.utf16.count > 4000 || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw NetworkError.invalidResponse
+        }
+        if let pcm, pcm.isEmpty || pcm.count > 24_000 || !pcm.count.isMultiple(of: 2) {
+            throw NetworkError.invalidResponse
+        }
+        let request = Request(id: id, sequence: sequence, pcm: pcm, text: text)
+        return try await speechRequest("/code/voice/exchange", payload: request)
+    }
+
+    public func stopCall(id: String) async throws {
+        struct Receipt: Decodable { let closed: Bool }
+        do {
+            let result: Receipt = try await speechRequest("/code/voice/stop", payload: ["id": id], renew: false)
+            guard result.closed else { throw NetworkError.invalidResponse }
+        } catch NetworkError.apiError(410, _, _), NetworkError.httpError(410, _) {
+            // This call already ended. Do not retry or touch a newer call.
+        }
+    }
+
+    public func callHistory(sessionID: String) async throws -> [CodeSpeech.Message] {
+        struct History: Decodable { let messages: [CodeSpeech.Message] }
+        let result: History = try await speechRequest(
+            "/code/voice/history", query: [.init(name: "sessionId", value: sessionID)])
+        guard Set(result.messages.map(\.id)).count == result.messages.count else {
+            throw NetworkError.invalidResponse
+        }
+        return result.messages
+    }
+
+    public func replayVoice(sessionID: String, messageID: String) async throws -> CodeSpeech.Recording {
+        let result: CodeSpeech.Recording = try await speechRequest(
+            "/code/voice/replay", payload: ["sessionId": sessionID, "id": messageID])
+        guard result.parts == 1, !result.audio.isEmpty, result.mimeType == "audio/wav" else {
+            throw NetworkError.invalidResponse
+        }
+        return result
+    }
+}

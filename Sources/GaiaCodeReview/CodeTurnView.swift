@@ -1,12 +1,24 @@
 import GaiaSDK
 import SwiftUI
 
+/// Only the host that owns the paired workspace may offer playback.
+public struct CodeAnswerReader {
+    let reading: Bool
+    let toggle: () -> Void
+
+    public init(reading: Bool, toggle: @escaping () -> Void) {
+        self.reading = reading
+        self.toggle = toggle
+    }
+}
+
 /// Shared by the paired Activity pane and Assistant's session history.
 public struct CodeTurnView: View {
     private let turn: CodeSession.Turn
     private let load: CodeDetailLoader?
     private let openFile: ((String) -> Void)?
     private let latest: Bool
+    private let reader: CodeAnswerReader?
     @State private var showingDetails = false
     @State private var showingWork: Bool?
     @State private var expandedTools = Set<String>()
@@ -15,14 +27,17 @@ public struct CodeTurnView: View {
     public init(turn: CodeSession.Turn) {
         self.turn = turn
         latest = true
+        reader = nil
         load = nil
         openFile = nil
     }
 
     public init(turn: CodeSession.Turn, api: CodeSessionsClient, sessionID: String, latest: Bool = true,
+                reader: CodeAnswerReader? = nil,
                 isCurrent: @escaping () -> Bool = { true }, openFile: ((String) -> Void)? = nil) {
         self.turn = turn
         self.latest = latest
+        self.reader = reader
         self.openFile = openFile
         load = { entry in
             guard isCurrent() else { throw CancellationError() }
@@ -44,13 +59,39 @@ public struct CodeTurnView: View {
             }
             CodeClarifications(turn: turn)
             if let summary = turn.summary, !summary.isEmpty {
-                CodeMessage(summary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityLabel("GAIA")
+                VStack(alignment: .leading, spacing: 6) {
+                    CodeMessage(summary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel("GAIA")
+                    HStack(spacing: 4) {
+                        CodeResponseActions(answer: summary, reader: reader)
+                        if turn.activity != nil { runMenu }
+                    }
+                    .font(.callout)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.disabled)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var runMenu: some View {
+        Menu {
+            Button("Inspect run details", systemImage: "info.circle") { showingDetails = true }
+        } label: {
+            Image(systemName: "ellipsis")
+                .frame(minWidth: max(34, activityHitHeight), minHeight: activityHitHeight)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Run options")
+        .accessibilityIdentifier("code.run.options")
+        .help("Run options")
     }
 
     private func work(_ activity: CodeSession.Activity) -> some View {
@@ -76,19 +117,7 @@ public struct CodeTurnView: View {
                     workLabel(activity)
                 }
                 Spacer(minLength: 0)
-                Menu {
-                    Button("Inspect run details", systemImage: "info.circle") { showingDetails = true }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .frame(minWidth: max(34, activityHitHeight), minHeight: activityHitHeight)
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .accessibilityLabel("Run options")
-                .accessibilityIdentifier("code.run.options")
-                .help("Run options")
+                if turn.summary?.isEmpty != false { runMenu }
             }
             .font(.callout.weight(.medium))
             .buttonStyle(.plain)

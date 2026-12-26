@@ -321,6 +321,32 @@ buffer. Use the latest sequence for line input or interrupt. A lost receipt
 leaves the outcome uncertain. Reconnect and verify the latest server state
 before sending more input. `closeShell` discards shell changes.
 
+### Paired Code speech
+
+Use `CodeWorkspaceClient.speechCatalog()` on the paired credential and
+select separate `CodeSpeech.Model` entries for read-aloud and calls.
+Use `choice(voice:)` to resolve an advertised voice. Empty lists or a
+missing speech route leave ordinary Code sessions available.
+
+For saved answers, `readAnswer` takes a zero-based history turn and part.
+Play each returned part in order. To replay a saved assistant clip, use
+`callHistory` and `replayVoice` with its exact session and message IDs.
+The optional `callId` groups saved lines by conversation. The optional
+`kind` distinguishes a coding receipt (`status`) from speech (`speech`).
+Older messages may omit both fields. Preserve arrival order for lines with
+identical server timestamps and keep separate calls distinct.
+
+After explicit disclosure and microphone permission, use
+`startCall(destination:choice:)` with an existing session or
+`CodeSpeech.NewTask`. A new local checkout requires the inspected
+`expectedBase`. Voice calls can submit work under session permissions.
+The server records transcripts and assistant audio on the task. Send
+only one `exchangeVoice` at a time, starting at sequence zero. Wait for
+`ready` before sending 24 kHz mono PCM16 or text. Offer text only on
+models with `textInput == true`. Retain the assigned `sessionId` to
+open the submitted task while the call continues. Stop capture on interruption or
+dismissal and close the call using `stopCall`.
+
 ## Agent Teams
 
 Use `try await gaia.agentTeams.catalog()` before offering team mode. Set

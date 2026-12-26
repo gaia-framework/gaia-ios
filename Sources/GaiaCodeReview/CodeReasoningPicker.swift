@@ -53,8 +53,8 @@ public struct CodeModelPicker: View {
     private let onPresent: () -> Void
     @State private var presented = false
     @State private var query = ""
-    @FocusState private var searching: Bool
     #if os(iOS)
+    @State private var searchSession = 0
     @Environment(\.verticalSizeClass) private var height
     @Environment(\.dynamicTypeSize) private var typeSize
     #endif
@@ -105,7 +105,7 @@ public struct CodeModelPicker: View {
         // Keep a way back to the remaining model if a catalog refresh removed
         // the draft's override. Keep the popover mounted until Done.
         if presented || models.count > 1 || !levels.isEmpty || (!models.isEmpty && !models.contains(model)) {
-            Button {
+            let control = Button {
                 onPresent()
                 query = ""
                 presented = true
@@ -123,7 +123,17 @@ public struct CodeModelPicker: View {
             .accessibilityValue(Text(verbatim: summary))
             .accessibilityIdentifier(identifier)
             .help(summary)
-            .popover(isPresented: $presented) { picker }
+            #if os(iOS)
+            // The full-width form row leaves very little room for an
+            // anchored popover in the middle of a landscape iPad.
+            if compact {
+                control.popover(isPresented: $presented) { picker }
+            } else {
+                control.sheet(isPresented: $presented) { picker }
+            }
+            #else
+            control.popover(isPresented: $presented) { picker }
+            #endif
         } else if !model.isEmpty {
             Group {
                 if compact {
@@ -221,8 +231,12 @@ public struct CodeModelPicker: View {
                     ForEach(matches, id: \.self) { name in
                         row(title(name), selected: model == name) {
                             if model != name { model = name }
-                            searching = false
                             query = ""
+                            #if os(iOS)
+                            // Retire the popover's first responder, including
+                            // when reselecting the current model after a search.
+                            searchSession += 1
+                            #endif
                         }
                         .help(name)
                     }
@@ -242,9 +256,9 @@ public struct CodeModelPicker: View {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     TextField("Search models", text: $query)
                         .accessibilityIdentifier("code.model.search")
-                        .focused($searching)
                         .autocorrectionDisabled()
                         #if os(iOS)
+                        .id(searchSession)
                         .textInputAutocapitalization(.never)
                         #endif
                     if !query.isEmpty {

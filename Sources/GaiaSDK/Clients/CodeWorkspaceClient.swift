@@ -59,9 +59,14 @@ public struct CodeWorkspaceClient: Sendable {
     }
 
     /// A snapshot shell belongs to this paired credential. Opening can reattach to a live shell.
-    public func openShell(in session: CodeSession, capabilities: CodeCapabilities) async throws -> CodeShell {
+    /// A debug-only request can return a shared terminal. Use the returned lease’s
+    /// debugOnly flag when deciding whether the preview owns the session.
+    public func openShell(
+        in session: CodeSession, capabilities: CodeCapabilities, debugOnly: Bool = false
+    ) async throws -> CodeShell {
         guard capabilities.allowsShell(session) else { throw NetworkError.invalidResponse }
-        let lease = try await shell(session.id, ShellRequest(op: "open", version: session.version))
+        let lease = try await shell(session.id, ShellRequest(
+            op: "open", version: session.version, debugOnly: debugOnly ? true : nil))
         if capabilities.targets.contains(where: { $0.id == session.targetId && $0.local == true }),
             lease.debugOnly != true
         {
@@ -100,6 +105,7 @@ public struct CodeWorkspaceClient: Sendable {
         let op: String
         var id: String?
         var version: Int?
+        var debugOnly: Bool?
         var sequence: Int?
         var line: String?
     }

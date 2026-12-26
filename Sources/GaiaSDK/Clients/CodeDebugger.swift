@@ -17,11 +17,17 @@ extension CodeDebugger {
         case exceptions(Bool)
         case capture
         case click(x: Int, y: Int)
+        case startBrowser(path: String, viewport: CodeBrowserViewport? = nil)
+        case browserInput(CodeBrowserInput)
 
         public func allowed(in shell: CodeShell) -> Bool {
             guard shell.dap == true, !shell.id.isEmpty, !shell.revision.isEmpty,
                 shell.sequence >= 0, shell.sequence < Int.max
             else { return false }
+            if case .startBrowser(let path, let viewport) = self {
+                return (viewport == nil || shell.supportsBrowserViewport)
+                    && Self.start(.browser, path: path, lines: [], mode: "run").allowed(in: shell)
+            }
             if case .start(let runtime, let path, let lines, let mode, let breakpointPath) = self {
                 guard let adapter = shell.debugAdapter(for: runtime) else { return false }
                 if let breakpointPath {
@@ -45,7 +51,7 @@ extension CodeDebugger {
             let features = adapter.features
 
             switch self {
-            case .start, .stop:
+            case .start, .startBrowser, .stop:
                 return false
             case .breakpoints(let lines):
                 return interactive && validBreakpoints(lines)
@@ -77,7 +83,9 @@ extension CodeDebugger {
                 return interactive && features.contains("browser")
             case .click(let x, let y):
                 return running && features.contains("browser")
-                    && (0..<1280).contains(x) && (0..<720).contains(y)
+                    && debug.viewport?.contains(x: x, y: y) == true
+            case .browserInput(let input):
+                return input.allowed(in: shell)
             }
         }
     }
@@ -101,6 +109,13 @@ struct DebugRequest: Encodable {
     var enabled: Bool?
     var x: Int?
     var y: Int?
+    var width: Int?
+    var height: Int?
+    var operation: String?
+    var text: String?
+    var key: String?
+    var deltaX: Int?
+    var deltaY: Int?
 
     init(_ choice: CodeDebugger.Action, shell: CodeShell) throws {
         guard choice.allowed(in: shell) else { throw NetworkError.invalidResponse }
@@ -114,6 +129,37 @@ struct DebugRequest: Encodable {
             self.lines = lines
             self.mode = mode
             self.breakpointPath = breakpointPath
+        case .startBrowser(let path, let viewport):
+            action = "start"
+            runtime = .browser
+            self.path = path
+            lines = []
+            mode = "run"
+            width = viewport?.width
+            height = viewport?.height
+        case .browserInput(let input):
+            action = "browserInput"
+            switch input {
+            case .text(let text):
+                operation = "text"
+                self.text = text
+            case .key(let key):
+                operation = "key"
+                self.key = key
+            case .scroll(let x, let y, let deltaX, let deltaY):
+                operation = "scroll"
+                self.x = x
+                self.y = y
+                self.deltaX = deltaX
+                self.deltaY = deltaY
+            case .back: operation = "back"
+            case .forward: operation = "forward"
+            case .reload: operation = "reload"
+            case .resize(let viewport):
+                operation = "resize"
+                width = viewport.width
+                height = viewport.height
+            }
         case .breakpoints(let lines):
             action = "breakpoints"
             self.lines = lines

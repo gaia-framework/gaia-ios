@@ -2,6 +2,16 @@ import Foundation
 
 /// Only the current authenticated shell supplies the available adapters.
 extension CodeShell {
+    /// Available before launch, including when the lease has no debugger yet.
+    public var supportsBrowserViewport: Bool {
+        debugAdapter(for: .browser)?.supportsBrowserViewport == true
+    }
+
+    public var supportsBrowserInput: Bool {
+        debug?.runtime == .browser && debug?.browserInput == true
+            && debugAdapter(for: .browser)?.features.contains("browserInput") == true
+    }
+
     public var debugAdapters: [CodeDebugger.Adapter] {
         guard dap == true else { return [] }
         guard let adapters else { return CodeDebugger.Adapter.legacy }
@@ -33,6 +43,7 @@ public struct CodeDebugger: Decodable, Sendable {
             try box.encode(rawValue)
         }
 
+        public static let browser = Self(rawValue: "browser")
         public static let node = Self(rawValue: "node")
         public static let python = Self(rawValue: "python")
 
@@ -50,6 +61,10 @@ public struct CodeDebugger: Decodable, Sendable {
         public let modes: [String]
 
         public var runtime: Runtime { Runtime(rawValue: id) }
+
+        public var supportsBrowserViewport: Bool {
+            runtime == .browser && features.contains("browserViewport")
+        }
 
         public func supports(_ path: String) -> Bool {
             validPath(path) && extensions.contains(where: path.hasSuffix)
@@ -128,8 +143,20 @@ public struct CodeDebugger: Decodable, Sendable {
     public let breakOnExceptions: Bool?
     public let screenshot: String?
     public let page: String?
+    public let browserInput: Bool?
+    public let viewportWidth: Int?
+    public let viewportHeight: Int?
     public let watches: [Variable]?
     public let expanded: [Variable]?
+
+    /// Only legacy snapshots omit both dimensions. Never clamp a malformed
+    /// acknowledgement into a different coordinate space.
+    public var viewport: CodeBrowserViewport? {
+        if viewportWidth == nil && viewportHeight == nil { return .legacy }
+        guard let viewportWidth, let viewportHeight else { return nil }
+        let value = CodeBrowserViewport(width: viewportWidth, height: viewportHeight)
+        return value.width == viewportWidth && value.height == viewportHeight ? value : nil
+    }
 
     /// Project and browser entries may stop in a separate source file.
     public var pausedLocation: Point? {

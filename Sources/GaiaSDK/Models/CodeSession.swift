@@ -139,6 +139,7 @@ public struct CodeShell: Decodable, Sendable {
     public let sequence: Int
     public let dap: Bool?
     public let debugOnly: Bool?
+    public let idleTimeoutSeconds: Int?
     public let adapters: [CodeDebugger.Adapter]?
     public let debug: CodeDebugger?
 

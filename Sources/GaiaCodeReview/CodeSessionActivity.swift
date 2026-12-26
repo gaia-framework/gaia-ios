@@ -26,9 +26,11 @@ public struct CodeSessionActivity: View {
         self.refresh = refresh
     }
 
+    private var ending: Bool { session.state == "stopping" || session.state == "stopped" }
+
     public var body: some View {
         VStack(spacing: 0) {
-            if let event = session.compaction, !shownInHistory(event) {
+            if let event = session.compaction, !(ending && event.state == "compacting"), !shownInHistory(event) {
                 compaction(event)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -37,13 +39,13 @@ public struct CodeSessionActivity: View {
                     .padding(.vertical, 6)
                     .id(event.at)
             }
-            if let approval = session.approval, catalog.toolApprovals == true {
+            if !ending, let approval = session.approval, catalog.toolApprovals == true {
                 Divider()
                 CodeToolApproval(api: api, session: session, approval: approval, catalog: catalog,
                                  isCurrent: isCurrent, refresh: refresh)
                     .id(approval)
             }
-            if let question = session.question, catalog.questions == true {
+            if !ending, let question = session.question, catalog.questions == true {
                 Divider()
                 SessionQuestion(
                     api: api, session: session, question: question, catalog: catalog,
@@ -119,6 +121,10 @@ public struct CodeClarifications: View {
 }
 
 private struct SessionQuestion: View {
+    #if os(iOS)
+    // A form sheet can itself be compact even in a full-width iPad window.
+    @Environment(\.horizontalSizeClass) private var windowWidth
+    #endif
     let api: CodeSessionsClient
     let session: CodeSession
     let question: CodeSession.Question
@@ -129,20 +135,19 @@ private struct SessionQuestion: View {
     @State private var presented = false
     @State private var suggestion: String?
     @State private var draft = ""
-    @FocusState private var editing: Bool
-    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var sending = false
     @State private var needsRefresh = false
     @State private var problem: String?
 
     private var answer: String { suggestion ?? draft }
+    private var hasReply: Bool { !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
         Button { presented = true } label: {
             HStack(spacing: 12) {
                 Image(systemName: "questionmark.bubble").foregroundStyle(.tint)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(answer.isEmpty ? "Reply requested" : "Continue your reply")
+                    Text(hasReply ? "Continue your reply" : "Reply requested")
                         .font(.caption.weight(.semibold)).foregroundStyle(.tint)
                     Text(verbatim: question.text).lineLimit(2).multilineTextAlignment(.leading)
                 }
@@ -159,162 +164,17 @@ private struct SessionQuestion: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("code.question")
         .sheet(isPresented: $presented) {
-            NavigationStack {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        Text(verbatim: question.text)
-                            .font(.headline)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
-                        if !question.options.isEmpty {
-                            suggestions
-                        }
-                        replyEditor
-                        if answer.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count > 4000 {
-                            Text("Use up to 4,000 characters.").font(.caption).foregroundStyle(.red)
-                        }
-                        Text("If this task finishes first, your reply may start a follow-up.")
-                            .font(.subheadline)
-                            .foregroundStyle(Color.primary.opacity(0.78))
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let problem {
-                            Label(problem, systemImage: "exclamationmark.triangle")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(maxWidth: 580, alignment: .leading)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 16)
-                }
-                .scrollDismissesKeyboard(.interactively)
-                .safeAreaInset(edge: .bottom, spacing: 0) { actions }
-                .navigationTitle("Question")
-                #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Close") { presented = false }.disabled(sending)
-                    }
-                }
+            QuestionForm(question: question, presented: $presented, suggestion: $suggestion, draft: $draft,
+                         sending: sending, needsRefresh: needsRefresh, problem: problem,
+                         submit: submit, checkStatus: checkStatus)
+                .interactiveDismissDisabled(sending)
+                #if os(macOS)
+                .frame(minWidth: 430, idealWidth: 480, minHeight: 240,
+                       idealHeight: min(500, 240 + 52 * CGFloat(question.options.count)))
+                #else
+                .modifier(QuestionSheetSize(optionCount: question.options.count, regularWidth: windowWidth == .regular))
                 #endif
-            }
-            .interactiveDismissDisabled(sending)
-            #if os(macOS)
-            .frame(minWidth: 430, idealWidth: 480, minHeight: 330, idealHeight: 400)
-            #else
-            .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.fraction(0.64), .large])
-            #endif
         }
-    }
-
-    private var suggestions: some View {
-        VStack(spacing: 8) {
-            ForEach(question.options.indices, id: \.self) { index in
-                let option = question.options[index]
-                let selected = suggestion == option
-                Button {
-                    editing = false
-                    suggestion = option
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(selected ? Color.accentColor : .secondary)
-                            .accessibilityHidden(true)
-                        Text(verbatim: option)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, minHeight: max(44, activityHitHeight), alignment: .leading)
-                    .background(selected ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.09),
-                                in: RoundedRectangle(cornerRadius: 14))
-                    .overlay {
-                        if selected {
-                            RoundedRectangle(cornerRadius: 14).strokeBorder(.tint, lineWidth: 1)
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
-        }
-        .disabled(sending || needsRefresh)
-    }
-
-    @ViewBuilder
-    private var replyEditor: some View {
-        if suggestion != nil {
-            Button {
-                suggestion = nil
-                editing = true
-            } label: {
-                Label(draft.isEmpty ? "Write your own reply" : "Continue your draft", systemImage: "pencil")
-                    .frame(minHeight: activityHitHeight)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless)
-            .accessibilityIdentifier("code.question.custom")
-            .disabled(sending || needsRefresh)
-        } else {
-            TextField(question.options.isEmpty ? "Your reply" : "Or write your own reply", text: $draft, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(.body)
-                .lineLimit(2...6)
-                .focused($editing)
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.background, in: RoundedRectangle(cornerRadius: 16))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 16)
-                        .strokeBorder(editing ? Color.accentColor : Color.secondary.opacity(0.35),
-                                      lineWidth: editing ? 1.5 : 1)
-                        .allowsHitTesting(false)
-                }
-                .contentShape(Rectangle())
-                .onTapGesture { editing = true }
-                .accessibilityLabel("Your reply")
-                .accessibilityIdentifier("code.question.answer")
-                .disabled(sending || needsRefresh)
-        }
-    }
-
-    private var actions: some View {
-        HStack {
-            #if os(macOS)
-            Button("Close") { presented = false }
-                .keyboardShortcut(.cancelAction)
-                .disabled(sending)
-            #endif
-            if sending { ProgressView().controlSize(.small) }
-            Spacer()
-            if needsRefresh {
-                Button("Refresh question") { Task { await checkStatus() } }
-                    .disabled(sending)
-            } else {
-                Button { Task { await submit(.skip) } } label: {
-                    Text("Skip")
-                        .frame(minWidth: activityHitHeight, minHeight: activityHitHeight)
-                        .contentShape(Rectangle())
-                }
-                    .disabled(sending)
-                    .accessibilityIdentifier("code.question.skip")
-                Button("Send reply") { Task { await submit(.answer(answer)) } }
-                    .help("Send reply")
-                    #if os(iOS)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.large)
-                    #endif
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(sending || !CodeSession.Question.accepts(answer))
-                    .accessibilityIdentifier("code.question.send")
-            }
-        }
-        .padding(.horizontal)
-        .padding(.vertical, 10)
-        .background(.bar)
     }
 
     private func submit(_ reply: CodeSession.Question.Reply) async {
@@ -370,3 +230,243 @@ private struct SessionQuestion: View {
         refresh(result)
     }
 }
+
+private struct QuestionForm: View {
+    let question: CodeSession.Question
+    @Binding var presented: Bool
+    @Binding var suggestion: String?
+    @Binding var draft: String
+    let sending: Bool
+    let needsRefresh: Bool
+    let problem: String?
+    let submit: (CodeSession.Question.Reply) async -> Void
+    let checkStatus: () async -> Void
+
+    @State private var confirmingSkip = false
+    @FocusState private var editing: Bool
+    #if os(iOS)
+    @Environment(\.verticalSizeClass) private var height
+    private var compactEditing: Bool { height == .compact && editing }
+    #else
+    private var compactEditing: Bool { false }
+    #endif
+
+    private var answer: String { suggestion ?? draft }
+    private var hasReply: Bool { !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if !compactEditing {
+                        Text(verbatim: question.text)
+                            .font(.title3.weight(.semibold))
+                            .accessibilityAddTraits(.isHeader)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                        if !question.options.isEmpty {
+                            suggestions
+                        }
+                    }
+                    replyEditor
+                    if answer.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count > 4000 {
+                        Text("Use up to 4,000 characters.").font(.caption).foregroundStyle(.red)
+                    }
+                    if let problem {
+                        Label(problem, systemImage: "exclamationmark.triangle")
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("If the task finishes first, your reply may start a follow-up.")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.primary.opacity(0.76))
+                            .fixedSize(horizontal: false, vertical: true)
+                        if !needsRefresh {
+                            skipButton
+                        }
+                    }
+                }
+                .frame(maxWidth: 580, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.vertical, compactEditing ? 6 : 16)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle(compactEditing ? Text(verbatim: question.text) : Text("Question"))
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close", systemImage: "xmark") { presented = false }
+                        #if os(iOS)
+                        .labelStyle(.iconOnly)
+                        #else
+                        .labelStyle(.titleOnly)
+                        #endif
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(sending)
+                        .accessibilityIdentifier("code.question.close")
+                        .accessibilityHint("Keeps this question and your draft open in the session.")
+                }
+                #if os(iOS)
+                if compactEditing {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Hide keyboard", systemImage: "keyboard.chevron.compact.down") { editing = false }
+                            .labelStyle(.iconOnly)
+                            .accessibilityIdentifier("code.question.hideKeyboard")
+                    }
+                }
+                #endif
+                ToolbarItem(placement: .confirmationAction) {
+                    if sending {
+                        ProgressView().controlSize(.small).accessibilityLabel("Updating question")
+                    } else if needsRefresh {
+                        Button("Refresh question", systemImage: "arrow.clockwise") {
+                            Task { await checkStatus() }
+                        }
+                        .accessibilityIdentifier("code.question.refresh")
+                    } else {
+                        Button("Send reply", systemImage: "arrow.up") {
+                            let reply = answer
+                            Task { await submit(.answer(reply)) }
+                        }
+                        #if os(iOS)
+                        .labelStyle(.iconOnly)
+                        #else
+                        .labelStyle(.titleOnly)
+                        #endif
+                        .buttonStyle(.borderedProminent)
+                        .help("Send reply")
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .disabled(!CodeSession.Question.accepts(answer))
+                        .accessibilityIdentifier("code.question.send")
+                    }
+                }
+            }
+        }
+    }
+
+    private var skipButton: some View {
+        Button {
+            if hasReply { confirmingSkip = true }
+            else { Task { await submit(.skip) } }
+        } label: {
+            Text("Skip question")
+                .frame(minHeight: activityHitHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.tint)
+        .disabled(sending)
+        .accessibilityIdentifier("code.question.skip")
+        .accessibilityHint("Dismisses this question without sending a reply.")
+        .confirmationDialog("Skip this question?", isPresented: $confirmingSkip, titleVisibility: .visible) {
+            Button("Skip question", role: .destructive) { Task { await submit(.skip) } }
+                .accessibilityIdentifier("code.question.discard")
+            Button("Keep editing", role: .cancel) {}
+        } message: {
+            Text("Your reply will be discarded. Close the sheet instead to keep it for later.")
+        }
+    }
+
+    private var suggestions: some View {
+        VStack(spacing: 8) {
+            ForEach(question.options.indices, id: \.self) { index in
+                let option = question.options[index]
+                let selected = suggestion == option
+                Button {
+                    editing = false
+                    suggestion = option
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(selected ? Color.accentColor : .secondary)
+                            .accessibilityHidden(true)
+                        Text(verbatim: option)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, minHeight: max(44, activityHitHeight), alignment: .leading)
+                    .background(selected ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.09),
+                                in: RoundedRectangle(cornerRadius: 14))
+                    .overlay {
+                        if selected {
+                            RoundedRectangle(cornerRadius: 14).strokeBorder(.tint, lineWidth: 1)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .disabled(sending || needsRefresh)
+    }
+
+    @ViewBuilder
+    private var replyEditor: some View {
+        if suggestion != nil {
+            Button {
+                suggestion = nil
+                editing = true
+            } label: {
+                Label(draft.isEmpty ? "Write your own reply" : "Continue your draft", systemImage: "pencil")
+                    .foregroundStyle(.tint)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 14))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("code.question.custom")
+            .disabled(sending || needsRefresh)
+        } else {
+            TextField(question.options.isEmpty ? "Your reply" : "Or write your own reply", text: $draft, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(.body)
+                .lineLimit(compactEditing ? 1...2 : 2...6)
+                .focused($editing)
+                .padding(.horizontal, 14)
+                .padding(.vertical, compactEditing ? 8 : 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.background, in: RoundedRectangle(cornerRadius: 16))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16)
+                        .strokeBorder(editing ? Color.accentColor : Color.secondary.opacity(0.35),
+                                      lineWidth: editing ? 1.5 : 1)
+                        .allowsHitTesting(false)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { editing = true }
+                .accessibilityLabel("Your reply")
+                .accessibilityIdentifier("code.question.answer")
+                .disabled(sending || needsRefresh)
+        }
+    }
+}
+
+#if os(iOS)
+private struct QuestionSheetSize: ViewModifier {
+    let optionCount: Int
+    let regularWidth: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .body) private var baseHeight: CGFloat = 300
+
+    func body(content: Content) -> some View {
+        if regularWidth {
+            // Center a form on iPad. Reserve a stable row for each short option
+            // so selecting an answer doesn't move the toolbar or the next row.
+            content
+                .frame(idealHeight: min(640, baseHeight + 52 * CGFloat(optionCount)))
+                .presentationSizing(.form.fitted(horizontal: false, vertical: true))
+        } else {
+            let short: PresentationDetent = optionCount == 0 ? .height(baseHeight) : .medium
+            content.presentationDetents(typeSize.isAccessibilitySize ? [.large] : [short, .large])
+        }
+    }
+}
+#endif

@@ -462,6 +462,15 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
         return version == previous.version || attempt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     }
 
+    /// A direct stop receipt must identify the run the user confirmed.
+    /// A later poll may instead report natural completion or a replacement run.
+    public func acknowledgesStop(of request: CodeSession) -> Bool {
+        request.canStop && version > request.version && (state == "stopping" || state == "stopped")
+            && id.utf8.elementsEqual(request.id.utf8)
+            && targetId.map({ Data($0.utf8) }) == request.targetId.map({ Data($0.utf8) })
+            && attempt.map({ Data($0.utf8) }) == request.attempt.map({ Data($0.utf8) })
+    }
+
     /// Apply only to a detail fetched for the same session and authority.
     public func supersedes(_ previous: CodeSession) -> Bool {
         id == previous.id && version > previous.version

@@ -47,6 +47,21 @@ public struct CodeTurnView: View {
         }
     }
 
+    /// Only a standalone notice can repeat an outcome. Keep any explanatory text.
+    public static func isStopNotice(_ text: String?) -> Bool {
+        guard let text, text.utf8.count <= 64 else { return false }
+        switch text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "stopped", "stopped.", "task stopped", "task stopped.": return true
+        default: return false
+        }
+    }
+
+    private var visibleSummary: String? {
+        guard let summary = turn.summary, !summary.isEmpty,
+              !(turn.activity?.status == "stopped" && Self.isStopNotice(summary)) else { return nil }
+        return summary
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let prompt = turn.prompt, !prompt.isEmpty {
@@ -58,7 +73,7 @@ public struct CodeTurnView: View {
                 work(activity)
             }
             CodeClarifications(turn: turn)
-            if let summary = turn.summary, !summary.isEmpty {
+            if let summary = visibleSummary {
                 VStack(alignment: .leading, spacing: 6) {
                     CodeMessage(summary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -117,7 +132,7 @@ public struct CodeTurnView: View {
                     workLabel(activity)
                 }
                 Spacer(minLength: 0)
-                if turn.summary?.isEmpty != false { runMenu }
+                if visibleSummary == nil { runMenu }
             }
             .font(.callout.weight(.medium))
             .buttonStyle(.plain)
@@ -187,16 +202,17 @@ public struct CodeTurnView: View {
             let duration = elapsed(activity, now: Date())
             switch activity.status {
             case "failed":
-                Label(duration.map { "Failed after \($0)" } ?? "Failed", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
+                Label {
+                    if let duration { Text("Failed after \(duration)") } else { Text("Failed") }
+                } icon: { Image(systemName: "exclamationmark.triangle") }
+                .foregroundStyle(.orange)
             case "stopped":
-                Label(duration.map { "Stopped after \($0)" } ?? "Stopped", systemImage: "stop.circle")
+                Label {
+                    if let duration { Text("Stopped after \(duration)") } else { Text("Stopped") }
+                } icon: { Image(systemName: "stop.circle") }
             default:
-                if let duration {
-                    Text("Worked for \(duration)")
-                } else if activity.status == "completed" {
-                    Text("Completed")
-                }
+                if let duration { Text("Worked for \(duration)") }
+                else if activity.status == "completed" { Text("Completed") }
             }
         }
     }

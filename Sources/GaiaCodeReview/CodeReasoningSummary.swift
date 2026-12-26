@@ -16,6 +16,11 @@ struct CodeReasoningSummary: View {
         return "\(position) of \(count)"
     }
 
+    private var summaryLabel: Text {
+        if let ordinal { return Text("Reasoning summary \(ordinal)") }
+        return Text("Reasoning summary")
+    }
+
     private var title: some View {
         Text("Reasoning summary")
             .font(.callout.weight(.medium))
@@ -63,8 +68,8 @@ struct CodeReasoningSummary: View {
         .accessibilityIdentifier("code.run.reasoning")
         .accessibilityLabel(expanded ? "Hide reasoning" : "Show reasoning")
         .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-        .accessibilityHint(ordinal.map { "Reasoning summary \($0) for this run." }
-            ?? "Toggles the model’s summary for this update.")
+        .accessibilityInputLabels([summaryLabel, Text("Reasoning summary")])
+        .accessibilityHint("Toggles the model’s summary for this update.")
     }
 
     var body: some View {
@@ -84,15 +89,16 @@ struct CodeReasoningSummary: View {
         .font(.callout)
         .background(Color.accentColor.opacity(expanded ? 0.09 : 0.055))
         .overlay(alignment: .leading) {
-            Color.accentColor.opacity(expanded ? 0.85 : 0.5).frame(width: 3)
+            Color.accentColor.opacity(expanded ? 0.85 : 0.5).frame(width: 3).allowsHitTesting(false)
         }
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay {
             if contrast == .increased {
-                RoundedRectangle(cornerRadius: 8).stroke(.secondary)
+                RoundedRectangle(cornerRadius: 8).stroke(.secondary).allowsHitTesting(false)
             }
         }
         .accessibilityElement(children: .contain)
+        .accessibilityLabel(summaryLabel)
         .accessibilityIdentifier("code.run.reasoning.group")
         #if os(macOS)
         .padding(.vertical, 4)

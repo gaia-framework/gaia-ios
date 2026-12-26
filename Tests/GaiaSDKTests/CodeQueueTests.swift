@@ -104,6 +104,22 @@ final class CodeQueueTests: XCTestCase {
         } catch NetworkError.httpError(409, _) {}
     }
 
+    func testStopReceiptMustMatchTheConfirmedRun() throws {
+        let original = try running()
+        let receipt: [String: Any] = ["state": "stopped", "version": 8]
+        XCTAssertTrue(try running(receipt).acknowledgesStop(of: original))
+        for change: [String: Any] in [
+            ["version": 7], ["version": 6], ["state": "running"], ["state": "review"],
+            ["id": "other"], ["targetId": "other"], ["attempt": "Attempt-B"], ["attempt": NSNull()]
+        ] {
+            let changed = try running(receipt.merging(change) { _, new in new })
+            XCTAssertFalse(changed.acknowledgesStop(of: original))
+        }
+        let legacy = try running(["attempt": NSNull()])
+        XCTAssertTrue(try running(["attempt": NSNull(), "version": 8, "state": "stopping"])
+            .acknowledgesStop(of: legacy))
+    }
+
     func testStopBindsTheRunningAttemptWithoutRequiringItOnOlderHosts() async throws {
         for legacy in [false, true] {
             let item = try running(legacy ? ["attempt": NSNull()] : [:])

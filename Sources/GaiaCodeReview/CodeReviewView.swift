@@ -600,11 +600,7 @@ public struct CodeReviewView: View {
         defer { stopping = false }
         do {
             let result = try await api.stop(item, requestId: stopRequest)
-            guard result.version > item.version,
-                  result.id.utf8.elementsEqual(item.id.utf8),
-                  result.targetId.map({ Data($0.utf8) }) == item.targetId.map({ Data($0.utf8) }),
-                  result.attempt.map({ Data($0.utf8) }) == item.attempt.map({ Data($0.utf8) }),
-                  result.state == "stopping" || result.state == "stopped" else {
+            guard result.acknowledgesStop(of: item) else {
                 throw NetworkError.invalidResponse
             }
             accept(result)

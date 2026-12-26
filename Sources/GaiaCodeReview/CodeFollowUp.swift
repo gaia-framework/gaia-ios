@@ -23,7 +23,7 @@ struct CodeFollowUp: View {
     let isCurrent: () -> Bool
     let refresh: (CodeSession?) -> Void
     @Bindable var model: CodeFollowUpDraft
-    @State private var stopVersion: Int?
+    @State private var confirmingStop: CodeSession?
     @FocusState private var composing: Bool
 
     private var queueing: Bool { session.state == "running" }
@@ -69,7 +69,9 @@ struct CodeFollowUp: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if model.unconfirmed {
-                Text("Couldn’t confirm that request. Refresh to check the latest activity before retrying.")
+                Text(model.sentPrompt == nil
+                     ? "Couldn’t confirm the stop request. Refresh to check the task."
+                     : "Couldn’t confirm that request. Refresh to check the latest activity before retrying.")
                     .foregroundStyle(.secondary).font(.callout)
             }
             if model.text.utf16.count > 4000 {
@@ -133,7 +135,7 @@ struct CodeFollowUp: View {
                     if session.canStop {
                         Button("Stop task", systemImage: "stop.fill") {
                             composing = false
-                            stopVersion = session.version
+                            confirmingStop = session
                         }
                         .buttonStyle(.bordered)
                         .tint(.red)
@@ -151,23 +153,24 @@ struct CodeFollowUp: View {
         .padding(.horizontal)
         .padding(.vertical, 10)
         .alert("Stop the current task?", isPresented: Binding(
-            get: { stopVersion != nil }, set: { if !$0 { stopVersion = nil } }
-        ), presenting: stopVersion) { version in
-            Button(session.queuedPrompt?.isEmpty == false ? "Stop both" : "Stop task", role: .destructive) {
-                guard version == session.version else { return }
+            get: { confirmingStop != nil }, set: { if !$0 { confirmingStop = nil } }
+        ), presenting: confirmingStop) { requested in
+            Button(requested.queuedPrompt?.isEmpty == false ? "Stop both" : "Stop task", role: .destructive) {
+                guard session.permitsStopConfirmed(for: requested) else { return }
                 Task { await submit(stop: true) }
             }
             Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            if session.queuedPrompt?.isEmpty == false {
+        } message: { requested in
+            if requested.queuedPrompt?.isEmpty == false {
                 Text("Stopping also cancels the queued follow-up.")
             }
         }
-        .onChange(of: session.version) { stopVersion = nil }
-        .onChange(of: session.attempt) {
-            stopVersion = nil
-            allowDebug = false
+        .onChange(of: session.version) {
+            if let confirmingStop, !session.permitsStopConfirmed(for: confirmingStop) {
+                self.confirmingStop = nil
+            }
         }
+        .onChange(of: session.attempt) { allowDebug = false }
         .onChange(of: chosenModel) { allowDebug = false }
         .onChange(of: model.reasoning.parameter(for: chosenModel, in: catalog, previous: session)) {
             allowDebug = false
@@ -179,6 +182,10 @@ struct CodeFollowUp: View {
         CodeContextIndicator(session: session) { composing = false }
     }
 
+    private func sameTask(_ result: CodeSession) -> Bool {
+        result.id.utf8.elementsEqual(session.id.utf8)
+            && result.targetId.map({ Data($0.utf8) }) == session.targetId.map({ Data($0.utf8) })
+    }
 
     private func submit(stop: Bool = false) async {
         guard isCurrent(), !model.submitting, !model.unconfirmed, stop ? session.canStop : canSend else { return }
@@ -196,6 +203,9 @@ struct CodeFollowUp: View {
             let result: CodeSession
             if stop {
                 result = try await api.stop(session, requestId: UUID())
+                guard result.acknowledgesStop(of: session) else {
+                    throw NetworkError.invalidResponse
+                }
             } else if queueing {
                 result = try await api.queue(session, prompt: prompt, model: preferred, reasoningEffort: effort,
                                              capabilities: catalog, requestId: UUID())
@@ -224,7 +234,7 @@ struct CodeFollowUp: View {
         defer { model.submitting = false }
         do {
             let current = try await api.detail(id: session.id)
-            guard isCurrent() else { return }
+            guard isCurrent(), sameTask(current), current.version >= session.version else { return }
             if let prompt = model.sentPrompt, current.queuedPrompt == prompt
                 || current.turnCount > model.previousTurns && current.history?.last?.prompt == prompt {
                 model.text = ""

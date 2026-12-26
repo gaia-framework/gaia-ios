@@ -30,9 +30,7 @@ struct ContextDetails: View {
                 ProgressView(value: Double(context.inputTokens), total: Double(context.usableTokens))
                     .accessibilityHidden(true)
                 ContextTokenRows(context: context)
-                    #if os(macOS)
                     .labeledContentStyle(ContextRowStyle())
-                    #endif
                 Divider()
                 Text(context.explanation)
                     .font(.callout)
@@ -77,21 +75,25 @@ struct ContextDetails: View {
     }
 }
 
-#if os(macOS)
 private struct ContextRowStyle: LabeledContentStyle {
     func makeBody(configuration: Configuration) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            configuration.label.foregroundStyle(.secondary)
-            Spacer(minLength: 12)
-            configuration.content
-                .multilineTextAlignment(.trailing)
-                .lineLimit(nil)
-                .fixedSize(horizontal: false, vertical: true)
-                .layoutPriority(1)
+        // A localized timestamp or a large token budget can outgrow a narrow popover.
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline) {
+                configuration.label.foregroundStyle(.secondary)
+                Spacer(minLength: 12)
+                configuration.content
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                configuration.label.foregroundStyle(.secondary)
+                configuration.content
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
     }
 }
-#endif
 
 struct ContextTokenRows: View {
     let context: CodeSession.Activity.Context
@@ -157,7 +159,7 @@ public struct CodeContextIndicator: View {
             .accessibilityValue(context.accuracy == "estimated" ? "Estimated \(percent)" : percent)
             .accessibilityIdentifier("code.run.context")
             .onChange(of: turn.activity?.id) { showingContext = false }
-            .help("Show context window")
+            .help("Show context window · \(percent) used")
             .popover(isPresented: $showingContext) {
                 ContextDetails(context: context, percent: percent, model: turn.model)
             }

@@ -26,6 +26,7 @@ public struct CodeCapabilities: Decodable, Sendable {
     public let projects: Bool?
     public let renameSessions: Bool?
     public let questions: Bool?
+    public let toolApprovals: Bool?
     public let linkedChecks: Bool?
     public let checkBatches: Bool?
     public let ranges: Bool?
@@ -36,6 +37,7 @@ public struct CodeCapabilities: Decodable, Sendable {
     public let sideChat: Bool?
     public let model: String?
     public let models: [String]?
+    public let reasoningEfforts: [String: [String]]?
     public let turnModels: Bool?
     public let worktreeStatus: Bool?
     public let ci: Bool?
@@ -165,6 +167,7 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
     public let branch: String
     public let host: String
     public let model: String
+    public let reasoningEffort: String?
     public let state: String
     public let version: Int
     public let updatedAt: String
@@ -191,9 +194,38 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
     public let attempt: String?
     public let queuedPrompt: String?
     public let queuedModel: String?
+    public let queuedReasoningEffort: String?
     public let debugEvidence: [CodeDebugEvidence]?
     public let question: Question?
+    public let approval: ToolApproval?
     public let compaction: Compaction?
+
+    public struct ToolApproval: Decodable, Sendable, Hashable, Identifiable {
+        public struct Tool: Decodable, Sendable, Hashable {
+            public let name: String
+            public let summary: String
+            public let detail: String?
+        }
+
+        public enum Decision: String, Encodable, Sendable {
+            case approve, reject
+        }
+
+        public let id: String
+        public let summary: String
+        public let createdAt: String
+        public let tools: [Tool]
+
+        public var requestedAt: Date? { CodePairing.date(createdAt) }
+
+        public var reviewable: Bool {
+            func present(_ value: String) -> Bool {
+                !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            return present(id) && present(summary) && !tools.isEmpty
+                && tools.allSatisfy { present($0.name) && present($0.summary) }
+        }
+    }
 
     public struct Question: Decodable, Identifiable, Equatable, Sendable {
         public let id: String
@@ -226,7 +258,97 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
         public let prompt: String?
         public let summary: String?
         public let model: String?
+        public let reasoningEffort: String?
         public let clarifications: [Clarification]?
+        public let activity: Activity?
+    }
+
+    /// Only public, server-supplied updates. Never infer reasoning or token totals from message text.
+    public struct Activity: Decodable, Identifiable, Sendable {
+        public struct Entry: Decodable, Sendable {
+            public let kind: String
+            public let text: String
+            public let at: String
+            public let id: String?
+            public let operation: String?
+            public let state: String?
+            public let path: String?
+            public let command: String?
+            public let additions: Int?
+            public let deletions: Int?
+            public let hasDetail: Bool?
+
+            public var detailID: UUID? {
+                guard kind == "tool", hasDetail == true, let id else { return nil }
+                return UUID(uuidString: id)
+            }
+        }
+
+        public struct Detail: Decodable, Sendable {
+            public let patch: String?
+            public let output: String?
+            public let truncated: Bool
+
+            /// Read-only evidence from this individual operation, independent of the review revision.
+            public var files: [CodePatch.File] {
+                guard let patch, !patch.isEmpty else { return [] }
+                return CodePatch(Review(revision: "", diff: patch, truncated: truncated, checks: [],
+                                        base: nil, files: nil)).files
+            }
+        }
+
+        /// The most recent model request in this turn. Run totals can cover many requests.
+        public struct Context: Decodable, Sendable {
+            public let inputTokens: Int
+            public let windowTokens: Int
+            public let reservedOutputTokens: Int
+            public let usableTokens: Int
+            public let accuracy: String
+            public let at: String
+
+            public var timestamp: Date? { Activity.date(at) }
+            public var percentage: String? {
+                guard inputTokens >= 0, inputTokens <= usableTokens, usableTokens > 0,
+                      windowTokens >= usableTokens, reservedOutputTokens == windowTokens - usableTokens,
+                      accuracy == "measured" || accuracy == "estimated"
+                else { return nil }
+                let percent = 100 * Double(inputTokens) / Double(usableTokens)
+                if inputTokens > 0, percent < 1 { return "<1%" }
+                let rounded = inputTokens < usableTokens ? min(99, percent.rounded()) : 100
+                return (accuracy == "estimated" ? "≈" : "") + rounded.formatted() + "%"
+            }
+        }
+
+        public let id: String
+        public let startedAt: String
+        public let finishedAt: String?
+        public let status: String
+        public let entries: [Entry]
+        public let omitted: Int?
+        public let inputTokens: Int?
+        public let outputTokens: Int?
+        public let context: Context?
+
+        public var updates: [Entry] { entries.filter { $0.kind == "progress" || $0.kind == "tool" } }
+        public var reasoning: [Entry] {
+            entries.filter {
+                $0.kind == "reasoning" && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+        }
+        public var compactions: [Entry] { entries.filter { $0.kind == "compaction" } }
+
+        public var start: Date? { Self.date(startedAt) }
+        public var finish: Date? { finishedAt.flatMap(Self.date) }
+
+        private static func date(_ source: String) -> Date? {
+            (try? Date(source, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
+                ?? (try? Date(source, strategy: .iso8601))
+        }
+
+        public func duration(now: Date) -> TimeInterval? {
+            guard let start, let end = status == "running" ? now : finish else { return nil }
+            return max(0, end.timeIntervalSince(start))
+        }
     }
 
     public struct Clarification: Decodable, Sendable {
@@ -264,7 +386,7 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
 
     public var canQueue: Bool {
         version > 0 && state == "running" && attempt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-            && queuedPrompt?.isEmpty != false
+            && queuedPrompt?.isEmpty != false && routine == nil
     }
 
     public var canStop: Bool { version > 0 && (state == "running" || state == "queued") }

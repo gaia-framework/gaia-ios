@@ -9,21 +9,26 @@ public struct CodeSessionActivity: View {
     private let catalog: CodeCapabilities
     private let isCurrent: () -> Bool
     private let refresh: (CodeSession?) -> Void
+    private let historyVisible: Bool
+    private let followUp: CodeFollowUpDraft?
 
     public init(
         api: CodeSessionsClient, session: CodeSession, catalog: CodeCapabilities,
+        followUp: CodeFollowUpDraft? = nil, historyVisible: Bool = false,
         isCurrent: @escaping () -> Bool = { true }, refresh: @escaping (CodeSession?) -> Void
     ) {
         self.api = api
         self.session = session
         self.catalog = catalog
+        self.followUp = followUp
+        self.historyVisible = historyVisible
         self.isCurrent = isCurrent
         self.refresh = refresh
     }
 
     public var body: some View {
         VStack(spacing: 0) {
-            if let event = session.compaction {
+            if let event = session.compaction, !shownInHistory(event) {
                 compaction(event)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -31,6 +36,12 @@ public struct CodeSessionActivity: View {
                     .padding(.horizontal)
                     .padding(.vertical, 6)
                     .id(event.at)
+            }
+            if let approval = session.approval, catalog.toolApprovals == true {
+                Divider()
+                CodeToolApproval(api: api, session: session, approval: approval, catalog: catalog,
+                                 isCurrent: isCurrent, refresh: refresh)
+                    .id(approval)
             }
             if let question = session.question, catalog.questions == true {
                 Divider()
@@ -41,8 +52,23 @@ public struct CodeSessionActivity: View {
                 // Preserve an answer draft as work continues, but never reuse it for a new question.
                 .id([session.id, question.id])
             }
+            if let followUp, catalog.canCreate, session.canStop || session.canContinue {
+                Divider()
+                CodeFollowUp(api: api, session: session, catalog: catalog, isCurrent: isCurrent,
+                             refresh: refresh, model: followUp)
+                    .id(session.id)
+            }
         }
+        .frame(maxWidth: 820)
+        .frame(maxWidth: .infinity)
         .background(.bar)
+    }
+
+    private func shownInHistory(_ event: CodeSession.Compaction) -> Bool {
+        guard historyVisible || followUp != nil, event.state == "compacted" else { return false }
+        return session.history?.contains(where: { turn in
+            turn.activity?.entries.contains(where: { $0.kind == "compaction" && $0.at == event.at }) == true
+        }) == true
     }
 
     @ViewBuilder
@@ -111,12 +137,14 @@ private struct SessionQuestion: View {
             HStack(spacing: 12) {
                 Image(systemName: "questionmark.bubble").foregroundStyle(.tint)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Question").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(answer.isEmpty ? "Reply requested" : "Continue your reply")
+                        .font(.caption.weight(.semibold)).foregroundStyle(.tint)
                     Text(verbatim: question.text).lineLimit(2).multilineTextAlignment(.leading)
                 }
                 Spacer(minLength: 0)
-                Label("Reply", systemImage: "arrowshape.turn.up.left")
-                    .labelStyle(.iconOnly).foregroundStyle(.tint)
+                Image(systemName: "arrowshape.turn.up.left")
+                    .foregroundStyle(.tint)
+                    .accessibilityLabel("Reply")
             }
             .padding(.horizontal)
             .padding(.vertical, 10)
@@ -130,20 +158,26 @@ private struct SessionQuestion: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         Text(verbatim: question.text).font(.headline).textSelection(.enabled)
-                        Text("Work can continue. A reply may start a follow-up once this turn ends. Skipping never does.")
+                        Text(question.options.isEmpty
+                             ? "You can reply or skip. A late reply may start a follow-up."
+                             : "Choose an answer or write your own. A late reply may start a follow-up.")
                             .font(.callout).foregroundStyle(.secondary)
                         ForEach(question.options.indices, id: \.self) { index in
                             let option = question.options[index]
                             Button { answer = option } label: {
                                 HStack {
                                     Image(systemName: answer == option ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(answer == option ? Color.accentColor : .secondary)
                                     Text(verbatim: option).multilineTextAlignment(.leading)
                                     Spacer(minLength: 0)
                                 }
                                 .padding(.vertical, 6)
+                                .frame(minHeight: 38)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.bordered)
+                            .tint(answer == option ? Color.accentColor : .secondary)
+                            .accessibilityAddTraits(answer == option ? .isSelected : [])
                             .disabled(sending || needsRefresh)
                         }
                         TextField("Your reply", text: $answer, axis: .vertical)
@@ -165,16 +199,16 @@ private struct SessionQuestion: View {
                 .navigationTitle("Question")
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
-                #endif
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Close") { presented = false }.disabled(sending)
                     }
                 }
+                #endif
             }
             .interactiveDismissDisabled(sending)
             #if os(macOS)
-            .frame(minWidth: 430, idealWidth: 480, minHeight: 380, idealHeight: 470)
+            .frame(minWidth: 430, idealWidth: 480, minHeight: 330, idealHeight: 400)
             #else
             .presentationDetents([.fraction(0.72), .large])
             #endif
@@ -183,6 +217,11 @@ private struct SessionQuestion: View {
 
     private var actions: some View {
         HStack {
+            #if os(macOS)
+            Button("Close") { presented = false }
+                .keyboardShortcut(.cancelAction)
+                .disabled(sending)
+            #endif
             if sending { ProgressView().controlSize(.small) }
             Spacer()
             if needsRefresh {
@@ -192,7 +231,12 @@ private struct SessionQuestion: View {
                 Button("Skip") { Task { await submit(.skip) } }
                     .disabled(sending)
                     .accessibilityIdentifier("code.question.skip")
-                Button("Send") { Task { await submit(.answer(answer)) } }
+                Button("Send reply") { Task { await submit(.answer(answer)) } }
+                    .help("Send reply")
+                    #if os(iOS)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.large)
+                    #endif
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(sending || !CodeSession.Question.accepts(answer))

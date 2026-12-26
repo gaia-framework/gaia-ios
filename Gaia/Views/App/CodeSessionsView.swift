@@ -114,7 +114,7 @@ struct CodeSessionsView: View {
         .sheet(isPresented: $creating) {
             if let catalog {
                 CodePrompt(api: api, targets: catalog.targets, item: nil, model: catalog.model,
-                           models: catalog.selectableModels,
+                           models: catalog.selectableModels, catalog: catalog,
                            isCurrent: { authority == OAuthCredentialState.shared.currentAuthority }) { result in
                     creating = false
                     if let result {

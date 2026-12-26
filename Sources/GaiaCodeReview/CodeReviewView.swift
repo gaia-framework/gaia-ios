@@ -27,6 +27,7 @@ public struct CodeState: View {
     public init(item: CodeSession) { self.item = item }
 
     private var presentation: (String, String) {
+        if item.approval != nil { return ("Approval requested", "shield.lefthalf.filled") }
         if item.question != nil { return ("Question", "questionmark.bubble") }
         if item.compaction?.state == "compacting" { return ("Compacting context", "text.alignleft") }
         return switch item.state {
@@ -68,6 +69,7 @@ public struct CodeReviewView: View {
     @State private var confirmingStop: UUID?
     @State private var stopping = false
     @State private var stopRequest = UUID()
+    @State private var followUp = CodeFollowUpDraft()
     @State private var reload = UUID()
     @State private var decision: CodeAction?
     private enum Verification: Equatable {
@@ -145,12 +147,10 @@ public struct CodeReviewView: View {
                 if workspace == nil, catalog.canReview, let turns = item.history, !turns.isEmpty {
                     DisclosureGroup("Session history (\(turns.count))") {
                         ForEach(rows(turns, group: "turn")) { row in
-                            VStack(alignment: .leading, spacing: 6) {
-                                if let name = row.value.model { Text(name).font(.caption).foregroundStyle(.secondary) }
-                                if let prompt = row.value.prompt { Text(prompt).font(.headline) }
-                                CodeClarifications(turn: row.value)
-                                if let summary = row.value.summary { CodeMessage(summary) }
-                            }.textSelection(.enabled)
+                            CodeTurnView(turn: row.value, api: api, sessionID: item.id,
+                                         latest: row.value.activity?.id == turns.last?.activity?.id,
+                                         isCurrent: isCurrent)
+                                .id(row.value.activity?.id ?? row.id)
                         }
                     }
                 }
@@ -184,7 +184,7 @@ public struct CodeReviewView: View {
                     }
                 }
                 if showsTaskControls && catalog.canCreate && failure == nil {
-                    if item.canStop {
+                    if item.canStop && workspace != nil {
                         Button(role: .destructive) {
                             confirmingStop = stopRequest
                         } label: {
@@ -217,7 +217,8 @@ public struct CodeReviewView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if workspace == nil, let item, failure == nil {
                 CodeSessionActivity(
-                    api: api, session: item, catalog: catalog, isCurrent: isCurrent
+                    api: api, session: item, catalog: catalog,
+                    followUp: verification == .current ? followUp : nil, isCurrent: isCurrent
                 ) { result in
                     if let result { accept(result) }
                     reload = UUID()
@@ -563,6 +564,13 @@ public struct CodePrompt: View {
     }
 
     @State private var selectedModel: String
+    @State private var reasoning = CodeReasoningPreferences()
+    private var effortModel: String {
+        selectedModel.isEmpty ? (model ?? catalog?.model ?? "") : selectedModel
+    }
+    private var effort: CodeReasoning? {
+        reasoning.parameter(for: effortModel, in: catalog, previous: item)
+    }
     @State private var text = ""
     @State private var requestID = UUID()
     @State private var submitting = false
@@ -581,13 +589,30 @@ public struct CodePrompt: View {
                     }
                 } else {
                     Section("Destination") {
-                        Picker("Repository", selection: $selected) {
-                            ForEach(targets) { target in
-                                Text(verbatim: "\(target.name) · \(target.branch) · \(target.host)").tag(target.id)
-                            }
-                        }
                         if let target = targets.first(where: { $0.id == selected }) {
-                            LabeledContent("Branch", value: target.branch)
+                            if targets.count > 1 {
+                                Menu {
+                                    Picker("Repository", selection: $selected) {
+                                        ForEach(targets) { choice in
+                                            Text(verbatim: "\(choice.name) · \(choice.branch) · \(choice.host)")
+                                                .tag(choice.id)
+                                        }
+                                    }
+                                    .pickerStyle(.inline)
+                                } label: {
+                                    LabeledContent("Repository") {
+                                        HStack {
+                                            Text(verbatim: target.name)
+                                                .lineLimit(2).truncationMode(.middle)
+                                            Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                                        }
+                                    }
+                                }
+                                .accessibilityIdentifier("code.repository")
+                            } else {
+                                LabeledContent("Repository", value: target.name)
+                            }
+                            LabeledContent("Base branch", value: target.branch)
                             LabeledContent("Host", value: target.host)
                             if target.local == true {
                                 checkoutDetails
@@ -596,27 +621,19 @@ public struct CodePrompt: View {
                     }
                 }
                 Section("Task") {
-                    if models.count > 1 {
-                        Picker("Model", selection: $selectedModel) {
-                            if let model, item != nil, !models.contains(model) {
-                                Text("Keep current · \(model)").tag("")
-                            }
-                            ForEach(models, id: \.self) { value in Text(verbatim: value).tag(value) }
-                        }
-                        .accessibilityIdentifier(item == nil ? "code.model" : "code.turnModel")
-                    } else if let model {
-                        LabeledContent("Model", value: model)
+                    CodeModelPicker(
+                        model: Binding(
+                            get: { effortModel },
+                            set: { selectedModel = models.contains($0) ? $0 : "" }
+                        ),
+                        models: models, choices: $reasoning, catalog: catalog, previous: item,
+                        identifier: item == nil ? "code.model" : "code.turnModel",
+                        onPresent: { focused = false })
+                    if canDebug {
+                        CodeDebugPermissions(allowed: $allowDebug, onPresent: { focused = false })
                     }
                     TextField("Describe the change or checks to run", text: $text, axis: .vertical)
                         .lineLimit(4...12).focused($focused)
-                }
-                if canDebug {
-                    Section {
-                        Toggle("Allow agent debugging this turn", isOn: $allowDebug)
-                            .accessibilityIdentifier("code.allowDebug")
-                    } footer: {
-                        Text("The agent can run an isolated copy and share variables, output and page text with the selected model.")
-                    }
                 }
                 if let failure { Text(failure).foregroundStyle(.secondary) }
             }
@@ -652,6 +669,7 @@ public struct CodePrompt: View {
             .onAppear { focused = true }
             .task(id: selected + ":" + retryInspection.uuidString) { await inspect() }
             .onChange(of: selectedModel) { resetConsent() }
+            .onChange(of: effort) { resetConsent() }
             .onChange(of: selected) { resetConsent() }
             .onChange(of: canDebug) { resetConsent() }
             .onChange(of: allowDebug) { requestID = UUID() }
@@ -722,11 +740,12 @@ public struct CodePrompt: View {
             if let item {
                 result = try await api.turn(
                     item, prompt: prompt, model: selectedModel.isEmpty ? nil : selectedModel,
-                    capabilities: catalog, allowDebug: canDebug && allowDebug, requestId: requestID)
+                    reasoningEffort: effort, capabilities: catalog, allowDebug: canDebug && allowDebug,
+                    requestId: requestID)
             } else {
                 result = try await api.create(
                     targetId: selected, prompt: prompt,
-                    model: models.count > 1 ? selectedModel : nil,
+                    model: models.count > 1 ? selectedModel : nil, reasoningEffort: effort,
                     expectedBase: checkout?.base, capabilities: catalog,
                     allowDebug: canDebug && allowDebug, requestId: requestID)
             }
@@ -737,7 +756,7 @@ public struct CodePrompt: View {
                 failure = "The checkout changed. Review the latest commit before sending."
                 inspection = nil
                 retryInspection = UUID()
-                requestID = UUID()
+                resetConsent()
             } else {
                 refreshRequired = true
                 failure = "This session changed. Refresh it before sending another request."

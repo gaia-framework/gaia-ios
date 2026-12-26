@@ -9,9 +9,16 @@ import Foundation
 public struct CodeWorkspaceClient: Sendable {
     let api: GaiaClient
     public var apiRoot: String { api.apiRoot }
-    public var sessions: CodeSessionsClient { CodeSessionsClient(api: api, isPaired: true) }
-    public let expiresAt: String?
-    public let expiration: Date?
+    public var sessions: CodeSessionsClient {
+        CodeSessionsClient(api: api, isPaired: true) {
+            try await renewIfDue()
+        }
+    }
+    private let lease: CodeAccessLease
+    private let renewal = CodeRenewalGate()
+    public var expiresAt: String? { lease.current.expiresAt }
+    public var expiration: Date? { lease.current.expiration }
+    public var renewalDate: Date? { lease.current.renewal }
 
     public static func checkedEndpoint(_ url: URL) throws -> URL {
         guard let host = url.host?.lowercased(), !host.isEmpty,
@@ -27,12 +34,14 @@ public struct CodeWorkspaceClient: Sendable {
         struct Exchange: Decodable {
             let token: String
             let expiresAt: String
+            let renewable: Bool?
         }
         let anonymous = GaiaClient(endpoint: try checkedEndpoint(endpoint), bearerToken: nil)
         let reply: Exchange = try await anonymous.requestJSON(
             "/code/exchange", method: .POST,
             payload: ["code": code], requiresAuth: false)
-        return try Self(endpoint: endpoint, codeToken: reply.token, expiresAt: reply.expiresAt)
+        return try Self(endpoint: endpoint, codeToken: reply.token, expiresAt: reply.expiresAt,
+                        session: nil, renewable: reply.renewable == true)
     }
 
     /// For deployments that provision a Code-only credential directly.
@@ -40,21 +49,55 @@ public struct CodeWorkspaceClient: Sendable {
         try self.init(endpoint: endpoint, codeToken: codeToken, expiresAt: expiresAt, session: nil)
     }
 
-    init(endpoint: URL, codeToken: String, expiresAt: String?, session: URLSession?) throws {
+    init(endpoint: URL, codeToken: String, expiresAt: String?, session: URLSession?,
+         renewable: Bool = false, issuedAt: Date = Date()) throws {
         guard !codeToken.isEmpty, codeToken.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
             throw NetworkError.missingBearerToken
         }
-        let expiry = expiresAt.flatMap(CodePairing.date)
-        guard expiresAt == nil || expiry != nil else { throw NetworkError.invalidResponse }
+        let lease = try CodeAccessLease(expiresAt: expiresAt, renewable: renewable, now: issuedAt)
+        self.lease = lease
         api = GaiaClient(
             endpoint: try Self.checkedEndpoint(endpoint), session: session,
             allowsRequest: { $0.path.hasPrefix("/api/v1/code/") },
-            bearerToken: { _ in expiry.map { $0 <= Date() } == true ? nil : codeToken })
-        self.expiresAt = expiresAt
-        expiration = expiry
+            captureSession: {
+                {
+                    if let expiry = lease.current.expiration, expiry <= Date() {
+                        throw NetworkError.missingBearerToken
+                    }
+                }
+            },
+            bearerToken: { _ in lease.current.expiration.map { $0 <= Date() } == true ? nil : codeToken })
+    }
+
+    /// Call only for active foreground use. A lost reply never extends local access or replays the request.
+    public func renewIfDue() async throws {
+        try Task.checkCancellation()
+        try await renewal.perform { try await renewAccess() }
+        try Task.checkCancellation()
+    }
+
+    private func renewAccess() async throws {
+        struct Reply: Decodable {
+            let expiresAt: String
+            let renewable: Bool
+        }
+        try Task.checkCancellation()
+        guard let previous = lease.beginRenewal() else { return }
+        do {
+            let reply: Reply = try await api.requestJSON("/code/renew", method: .POST, payload: [String: String]())
+            try lease.accept(reply.expiresAt, renewable: reply.renewable, replacing: previous)
+        } catch NetworkError.httpError(401, _), NetworkError.apiError(401, _, _),
+                NetworkError.httpError(403, _), NetworkError.apiError(403, _, _) {
+            lease.invalidate()
+            throw NetworkError.missingBearerToken
+        } catch {
+            lease.retry(previous: previous)
+            throw error
+        }
     }
 
     public func logout() async throws {
+        defer { lease.invalidate() }
         try await api.requestVoid("/code/logout", method: .POST, payload: [String: String]())
     }
 

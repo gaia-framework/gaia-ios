@@ -3,6 +3,41 @@ import XCTest
 @testable import GaiaSDK
 
 final class CodeWorkspaceTests: XCTestCase {
+    func testTransientRenewalRetriesWithinCurrentGrantAndNeverAfterLogout() throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let expiry = start.addingTimeInterval(3600)
+        let lease = try CodeAccessLease(expiresAt: expiry.ISO8601Format(), renewable: true, now: start)
+        let near = expiry.addingTimeInterval(-200)
+        let prior = try XCTUnwrap(lease.beginRenewal(now: near))
+        lease.retry(previous: prior, now: near)
+        XCTAssertEqual(lease.current.expiration, expiry)
+        XCTAssertNil(lease.beginRenewal(now: near))
+        XCTAssertEqual(lease.beginRenewal(now: near.addingTimeInterval(15)), expiry)
+        lease.invalidate()
+        lease.retry(previous: prior, now: near)
+        XCTAssertNil(lease.current.renewal)
+    }
+
+    func testRenewalOnlyOnceWithinActiveDeadlineAndCannotUndoLogout() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let expiry = now.addingTimeInterval(3600)
+        let fixed = try CodeAccessLease(expiresAt: expiry.ISO8601Format(), renewable: false, now: now)
+        XCTAssertNil(fixed.current.renewal)
+        XCTAssertNil(fixed.beginRenewal(now: expiry.addingTimeInterval(-1)))
+        let lease = try CodeAccessLease(expiresAt: expiry.ISO8601Format(), renewable: true, now: now)
+        XCTAssertNil(lease.beginRenewal(now: now))
+        XCTAssertEqual(lease.current.renewal, expiry.addingTimeInterval(-300))
+        XCTAssertEqual(lease.beginRenewal(now: expiry.addingTimeInterval(-300)), expiry)
+        XCTAssertNil(lease.beginRenewal(now: expiry.addingTimeInterval(-30)))
+        lease.invalidate()
+        XCTAssertThrowsError(try lease.accept(expiry.addingTimeInterval(300).ISO8601Format(),
+                                               renewable: true, replacing: expiry, now: now))
+        let short = try CodeAccessLease(expiresAt: now.addingTimeInterval(100).ISO8601Format(),
+                                        renewable: true, now: now)
+        XCTAssertEqual(short.current.renewal, now.addingTimeInterval(50))
+        XCTAssertNil(short.beginRenewal(now: now.addingTimeInterval(100)))
+    }
+
     func testExpiredPairingNeverSendsBearerToken() throws {
         let target = URL(string: "https://example.invalid/api/v1")!
         XCTAssertThrowsError(try CodeWorkspaceClient(endpoint: target, codeToken: "sample", expiresAt: "not a date"))

@@ -6,6 +6,217 @@ import XCTest
 @testable import GaiaSDK
 
 final class CodeSessionsTests: XCTestCase {
+    func testDecisionsRequireCurrentApprovalAndCapabilities() async throws {
+        let decoder = JSONDecoder()
+        func session(_ id: String) throws -> CodeSession {
+            try decoder.decode(CodeSession.self, from: Data("""
+            {"id":"calendar","title":"Review","repository":"Calendar","host":"QA","branch":"main",
+             "model":"standard","version":4,"updatedAt":"2026-12-26T00:00:00Z","state":"running",
+             "approval":{"id":"\(id)","summary":"Verify changes","createdAt":"2026-12-26T00:00:00Z",
+             "tools":[{"name":"check","summary":"Test calendar","detail":"swift test"}]}}
+            """.utf8))
+        }
+        func capabilities(_ enabled: Bool) throws -> CodeCapabilities {
+            try decoder.decode(CodeCapabilities.self, from: Data("""
+            {"enabled":true,"version":1,"canCreate":true,"canReview":true,"targets":[{"id":"calendar","host":"QA","name":"Calendar","branch":"develop"}],"toolApprovals":\(enabled)}
+            """.utf8))
+        }
+        let task = try session("approval-1")
+        let approval = try XCTUnwrap(task.approval)
+        let allowed = try capabilities(true)
+        for paired in [true, false] {
+            let api = CodeSessionsClient(api: client("decision"), isPaired: paired)
+            for decision in [CodeSession.ToolApproval.Decision.approve, .reject] {
+                let updated = try await api.decide(task, approval: approval, decision: decision, capabilities: allowed)
+                XCTAssertNil(updated.approval)
+                XCTAssertEqual(updated.state, decision == .approve ? "running" : "stopped")
+            }
+            do {
+                _ = try await api.decide(session("approval-2"), approval: approval, decision: .approve, capabilities: allowed)
+                XCTFail("An older proposal cannot approve the new one")
+            } catch NetworkError.invalidResponse {}
+            do {
+                _ = try await api.decide(task, approval: approval, decision: .approve, capabilities: capabilities(false))
+                XCTFail("Decisions require enabled capabilities")
+            } catch NetworkError.invalidResponse {}
+        }
+    }
+
+    func testReasoningLevelValidationAndExplicitAutomatic() async throws {
+        let catalog = try JSONDecoder().decode(CodeCapabilities.self, from: Data("""
+        {"enabled":true,"version":1,"canCreate":true,"canReview":true,"targets":[{"id":"calendar","host":"QA","name":"Calendar","branch":"develop"}],"turnModels":true,
+         "model":"synthetic","models":["synthetic","alternate","fixed"],
+         "reasoningEfforts":{"synthetic":["none","low","low","high",""],"alternate":["xhigh","max"]}}
+        """.utf8))
+        XCTAssertEqual(catalog.reasoningLevels(for: "synthetic"), ["none", "low", "high"])
+        XCTAssertEqual(catalog.reasoningLevels(for: "fixed"), [])
+        XCTAssertFalse(catalog.supports(.level("xhigh"), for: "synthetic"))
+        for paired in [false, true] {
+            let api = CodeSessionsClient(api: client("effort"), isPaired: paired)
+            let created = try await api.create(targetId: "calendar", prompt: "Fix test", reasoningEffort: .level("high"),
+                                               capabilities: catalog, requestId: UUID())
+            XCTAssertEqual(created.reasoningEffort, "high")
+            XCTAssertEqual(created.history?.first?.reasoningEffort, "high")
+            let automatic = try await api.turn(created, prompt: "Reset", reasoningEffort: .automatic,
+                                               capabilities: catalog, requestId: UUID())
+            XCTAssertNil(automatic.reasoningEffort)
+            let queued = try await api.queue(automatic, prompt: "Queue", model: "alternate",
+                                             reasoningEffort: .level("xhigh"), capabilities: catalog, requestId: UUID())
+            XCTAssertEqual(queued.queuedModel, "alternate")
+            XCTAssertEqual(queued.queuedReasoningEffort, "xhigh")
+            do {
+                _ = try await api.turn(created, prompt: "Refuse", model: "fixed", reasoningEffort: .level("high"),
+                                       capabilities: catalog, requestId: UUID())
+                XCTFail("Sent an unavailable reasoning level")
+            } catch NetworkError.invalidResponse {}
+            do {
+                _ = try await api.queue(automatic, prompt: "Refuse", reasoningEffort: .level("xhigh"),
+                                        capabilities: catalog, requestId: UUID())
+                XCTFail("Sent an unsupported queued effort")
+            } catch NetworkError.invalidResponse {}
+        }
+    }
+
+    func testContextDisplaysPartialPercentAndRejectsInconsistentBudgets() throws {
+        func percent(_ input: Int, _ reserve: Int = 128000) throws -> String? {
+            try JSONDecoder().decode(CodeSession.Activity.Context.self, from: Data("""
+            {"inputTokens":\(input),"usableTokens":922000,"windowTokens":1050000,
+             "reservedOutputTokens":\(reserve),"accuracy":"measured","at":"2026-12-23T08:10:00Z"}
+            """.utf8)).percentage
+        }
+        XCTAssertEqual(try percent(2739), "<1%")
+        XCTAssertEqual(try percent(0), "0%")
+        XCTAssertEqual(try percent(921999), "99%")
+        XCTAssertEqual(try percent(922000), "100%")
+        XCTAssertNil(try percent(922001))
+        XCTAssertNil(try percent(1000, 129000))
+    }
+
+    func testInteractionRenewsBeforeSending() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CodeProtocol.self]
+        let workspace = try CodeWorkspaceClient(
+            endpoint: URL(string: "https://resume.invalid/api/v1")!, codeToken: "synthetic",
+            expiresAt: Date().addingTimeInterval(120).ISO8601Format(), session: URLSession(configuration: config),
+            renewable: true, issuedAt: Date().addingTimeInterval(-3480))
+        let reply = try await workspace.sessions.create(targetId: "calendar", prompt: "Fix test",
+            requestId: UUID(uuidString: "12345678-1234-1234-1234-123456789012")!)
+        XCTAssertEqual(reply.id, "calendar")
+        XCTAssertEqual(workspace.expiresAt, "2099-01-01T00:00:00Z")
+    }
+
+    func testActivityContextAndScopedDetail() async throws {
+        let turn = try JSONDecoder().decode(CodeSession.Turn.self, from: Data("""
+        {"activity":{"id":"run","status":"completed","startedAt":"2026-12-25T12:20:00Z","inputTokens":84000,
+        "context":{"inputTokens":1499,"windowTokens":5000,"usableTokens":4000,"reservedOutputTokens":1000,
+        "accuracy":"estimated","at":"2026-12-25T12:20:00Z"},
+        "entries":[{"kind":"tool","text":"Edited","at":"now","operation":"edit","path":"Example.swift",
+        "id":"00000000-0000-4000-8000-000000000001","hasDetail":true,"additions":1,"deletions":1},
+        {"kind":"tool","text":"Ran","at":"now","id":"00000000-0000-4000-8000-000000000002"},
+        {"kind":"tool","text":"Ran","at":"now","id":"../bad","hasDetail":true}]}}
+        """.utf8))
+        let activity = try XCTUnwrap(turn.activity)
+        XCTAssertEqual(activity.context?.percentage, "≈37%")
+        XCTAssertEqual(activity.context?.timestamp, activity.start)
+        XCTAssertEqual(activity.entries[0].additions, 1)
+        for paired in [true, false] {
+            let api = CodeSessionsClient(api: client("evidence"), isPaired: paired)
+            let detail = try await api.activityDetail(sessionID: "calendar", entry: activity.entries[0])
+            XCTAssertEqual(detail.files.first?.lines.last?.after, 3)
+            XCTAssertEqual(detail.output, "12 tests passed")
+            XCTAssertTrue(detail.truncated)
+            for invalid in activity.entries.dropFirst() {
+                do {
+                    _ = try await api.activityDetail(sessionID: "calendar", entry: invalid)
+                    XCTFail("An entry without a valid detail reference must not trigger a request")
+                } catch NetworkError.invalidResponse {}
+            }
+        }
+    }
+
+    func testRenewalUsesPairedCredentialAndUpdatesSharedDeadline() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CodeProtocol.self]
+        let workspace = try CodeWorkspaceClient(
+            endpoint: URL(string: "https://renew.invalid/api/v1")!, codeToken: "synthetic",
+            expiresAt: Date().addingTimeInterval(120).ISO8601Format(), session: URLSession(configuration: config),
+            renewable: true, issuedAt: Date().addingTimeInterval(-3480))
+        let copy = workspace
+        let sessions = workspace.sessions
+        XCTAssertLessThan(try XCTUnwrap(workspace.renewalDate), Date())
+        try await workspace.renewIfDue()
+        XCTAssertEqual(copy.expiresAt, "2099-01-01T00:00:00Z")
+        XCTAssertNil(copy.renewalDate)
+        try await copy.renewIfDue()
+        let session = try await sessions.detail(id: "calendar")
+        XCTAssertEqual(session.id, "calendar")
+    }
+
+    func testRenewalDenialInvalidatesPreviouslyCreatedHandles() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CodeProtocol.self]
+        let workspace = try CodeWorkspaceClient(
+            endpoint: URL(string: "https://revoked.invalid/api/v1")!, codeToken: "synthetic",
+            expiresAt: Date().addingTimeInterval(120).ISO8601Format(), session: URLSession(configuration: config),
+            renewable: true, issuedAt: Date().addingTimeInterval(-3480))
+        let sessions = workspace.sessions
+        do {
+            try await workspace.renewIfDue()
+            XCTFail("Access was revoked")
+        } catch NetworkError.missingBearerToken {}
+        XCTAssertNil(workspace.renewalDate)
+        XCTAssertLessThan(try XCTUnwrap(workspace.expiration), Date())
+        do {
+            _ = try await sessions.detail(id: "calendar")
+            XCTFail("An old handle must not send another request")
+        } catch NetworkError.missingBearerToken {}
+    }
+
+    func testConversationActivityGroupsPublicEventsAndPreservesCompaction() throws {
+        let turn = try JSONDecoder().decode(CodeSession.Turn.self, from: Data("""
+        {"activity":{"id":"run","status":"completed",
+          "startedAt":"2026-12-23T08:10:00.000Z","finishedAt":"2026-12-23T08:11:01Z",
+          "inputTokens":413,"outputTokens":0,"omitted":4,
+          "entries":[
+            {"kind":"progress","text":"Checking","at":"2026-12-23T08:10:01Z"},
+            {"kind":"reasoning","text":"Public summary","at":"2026-12-23T08:10:10Z"},
+            {"kind":"tool","text":"Tests passed","at":"2026-12-23T08:10:59Z"},
+            {"kind":"compaction","text":"Context automatically compacted","at":"2026-12-23T08:11:00Z"},
+            {"kind":"unknown","text":"Ignore","at":"2026-12-23T08:11:01Z"}]}}
+        """.utf8))
+        let run = try XCTUnwrap(turn.activity)
+        XCTAssertEqual(run.duration(now: .distantFuture), 61)
+        XCTAssertEqual(run.updates.map(\.text), ["Checking", "Tests passed"])
+        XCTAssertEqual(run.reasoning.map(\.text), ["Public summary"])
+        XCTAssertEqual(run.compactions.map(\.text), ["Context automatically compacted"])
+        XCTAssertEqual(run.omitted, 4)
+        XCTAssertEqual(run.inputTokens, 413)
+        XCTAssertEqual(run.outputTokens, 0)
+        let legacy = try JSONDecoder().decode(CodeSession.Turn.self, from: Data(#"{"prompt":"Update"}"#.utf8))
+        XCTAssertNil(legacy.activity)
+    }
+
+    func testQueueIsAttemptScopedAndOnlyOneCanBePending() async throws {
+        let api = CodeSessionsClient(api: client("queue"), isPaired: true)
+        let session = try await api.detail(id: "calendar")
+        let activity = try XCTUnwrap(session.history?.first?.activity)
+        XCTAssertEqual(activity.duration(now: .distantPast), 0)
+        XCTAssertNil(activity.finish)
+        XCTAssertNil(activity.inputTokens)
+        XCTAssertTrue(session.canQueue)
+        let requestId = UUID(uuidString: "12345678-1234-1234-1234-123456789012")!
+        let catalog = try JSONDecoder().decode(CodeCapabilities.self, from: Data("""
+        {"enabled":true,"version":1,"canCreate":true,"canReview":true,"targets":[{"id":"calendar","host":"QA","name":"Calendar","branch":"develop"}]}
+        """.utf8))
+        let queued = try await api.queue(session, prompt: " Check DST ", capabilities: catalog, requestId: requestId)
+        XCTAssertEqual(queued.queuedPrompt, "Check DST")
+        XCTAssertFalse(queued.canQueue)
+        do {
+            _ = try await api.queue(queued, prompt: "Replace", capabilities: catalog, requestId: UUID())
+            XCTFail("Unexpected second queued follow-up")
+        } catch NetworkError.invalidResponse {}
+    }
+
     func testPairedAndAssistantCanAnswerSkipAndRenameDuringWork() async throws {
         for paired in [true, false] {
             let api = CodeSessionsClient(api: client("question"), isPaired: paired)
@@ -347,6 +558,35 @@ private final class CodeProtocol: URLProtocol {
                 if length > 0 { data = Data(bytes.prefix(length)) }
             }
             let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            if url.host == "decision.invalid" {
+                XCTAssertEqual(url.path, "/api/v1/code/sessions/calendar/approval")
+                XCTAssertEqual(body?.count, 2)
+                XCTAssertEqual(body?["approvalId"] as? String, "approval-1")
+                return snapshot(body?["decision"] as? String == "approve" ? "running" : "stopped", 5)
+            }
+            if url.host == "effort.invalid" {
+                switch url.lastPathComponent {
+                case "sessions":
+                    XCTAssertEqual(body?["reasoningEffort"] as? String, "high")
+                    return snapshot("review", 2).replacingOccurrences(of: #""future":1"#,
+                        with: #""reasoningEffort":"high","history":[{"reasoningEffort":"high"}]"#)
+                case "turns":
+                    XCTAssertTrue(body?["reasoningEffort"] is NSNull)
+                    return snapshot("running", 3).replacingOccurrences(of: #""future":1"#, with: #""attempt":"lease""#)
+                case "queue":
+                    XCTAssertEqual(body?["model"] as? String, "alternate")
+                    XCTAssertEqual(body?["reasoningEffort"] as? String, "xhigh")
+                    return snapshot("running", 4).replacingOccurrences(of: #""future":1"#,
+                        with: #""queuedModel":"alternate","queuedReasoningEffort":"xhigh","queuedPrompt":"Queue""#)
+                default: XCTFail("Unexpected reasoning request")
+                }
+            }
+            XCTAssertNil(body?["reasoningEffort"])
+            if url.host == "renew.invalid" || (url.host == "resume.invalid" && url.lastPathComponent == "renew") {
+                XCTAssertEqual(url.path, "/api/v1/code/renew")
+                XCTAssertEqual(body?.count, 0)
+                return #"{"expiresAt":"2099-01-01T00:00:00Z","renewable":false}"#
+            }
             if url.host == "question.invalid" {
                 XCTAssertEqual(body?.count, 2)
                 if url.path == "/api/v1/code/sessions/calendar/rename" {
@@ -378,6 +618,13 @@ private final class CodeProtocol: URLProtocol {
             let recovery = body?["action"] as? String == "recover"
             XCTAssertEqual(body?["requestId"] as? String, recovery ? "12345678-1234-1234-1234-123456789013" : "12345678-1234-1234-1234-123456789012")
             switch url.path {
+            case "/api/v1/code/sessions/calendar/queue":
+                XCTAssertEqual(body?["version"] as? Int, 4)
+                XCTAssertEqual(body?["attempt"] as? String, "lease")
+                XCTAssertEqual(body?["prompt"] as? String, "Check DST")
+                return snapshot("running", 5).replacingOccurrences(
+                    of: #""future":1"#, with: #""attempt":"lease","queuedPrompt":"Check DST""#
+                )
             case "/api/v1/code/sessions/calendar/actions":
                 if url.host == "publication.invalid" {
                     XCTAssertEqual(body?["action"] as? String, "draft")
@@ -416,6 +663,9 @@ private final class CodeProtocol: URLProtocol {
             }
         }
         switch url.path {
+        case "/api/v1/code/sessions/calendar/activity/00000000-0000-4000-8000-000000000001":
+            XCTAssertEqual(request.httpMethod, "GET")
+            return #"{"patch":"--- a/example\n+++ b/example\n@@ -3 +3 @@\n-old\n+new","output":"12 tests passed","truncated":true}"#
         case "/api/v1/code/sessions/calendar/freshness":
             return #"{"current":\#(url.host != "changed.invalid"),"version":\#(url.host == "newer.invalid" ? 5 : 4)}"#
         case "/api/v1/code/repositories/status":
@@ -450,6 +700,15 @@ private final class CodeProtocol: URLProtocol {
             return #"{"sessions":[\#(snapshot("review", 4))]}"#
         case "/api/v1/code/sessions/calendar":
             if url.host == "question.invalid" { return question() }
+            if url.host == "queue.invalid" {
+                return snapshot("running", 4).replacingOccurrences(
+                    of: #""future":1"#, with: """
+                    "attempt":"lease","history":[{"activity":{
+                      "id":"sample","startedAt":"2026-12-23T08:11:40.100Z","status":"running","entries":[]
+                    }}]
+                    """
+                )
+            }
             if url.host == "publication.invalid" {
                 return snapshot("review", 4).replacingOccurrences(
                     of: #""future":1"#, with: #""github":true,"destination":"example/calendar","commitSha":"a","pushed":"a","commitRevision":"rev-1""#)

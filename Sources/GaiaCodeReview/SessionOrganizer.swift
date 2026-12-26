@@ -349,7 +349,7 @@ public struct SessionOrganizer: View {
                 if row.item.id == selectedID {
                     RoundedRectangle(cornerRadius: 8)
                         .fill(Color.accentColor.opacity(0.16))
-                        .padding(.horizontal, -7)
+                        .padding(.horizontal, -5)
                 }
             }
             .padding(.leading, group.hasPrefix("folder-") || group == "archived" ? 16 : 0)
@@ -357,6 +357,8 @@ public struct SessionOrganizer: View {
             .listRowBackground(
                 row.item.id == selectedID
                     ? RoundedRectangle(cornerRadius: 12).fill(Color.accentColor.opacity(0.14))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
                     : nil
             )
             #endif

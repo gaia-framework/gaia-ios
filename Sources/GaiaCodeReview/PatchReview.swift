@@ -112,7 +112,6 @@ struct PatchReview: View {
     @State private var wrapsLines = true
     @State private var options = CodePatch.DisplayOptions()
     @State private var wide = false
-    @ScaledMetric(relativeTo: .caption) private var gutterWidth: CGFloat = 30
 
     private var display: CodePatch.DisplayOptions {
         var display = options
@@ -121,8 +120,8 @@ struct PatchReview: View {
     }
 
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.horizontalSizeClass) private var width
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.horizontalSizeClass) private var width
     private var scoped: Bool { session.state == "review" && catalog.reviewScopes == true }
 
     private var revisions: [String] {
@@ -388,29 +387,14 @@ struct PatchReview: View {
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(cell.map { color($0.line.kind) } ?? .secondary.opacity(0.08))
+        .background(cell.map { $0.line.kind.background(contrast) } ?? .secondary.opacity(0.08))
     }
 
     private func patchCell(
         _ cell: CodePatch.Cell, file: CodePatch.File, gutters: CodePatch.Gutters, count: Int
     ) -> some View {
-        let line = cell.line
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
-            : AnyLayout(HStackLayout(alignment: .top, spacing: 5))
-        return layout {
-            if line.kind != .header {
-                if typeSize.isAccessibilitySize {
-                    lineLabel(line).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                } else {
-                    if gutters != .new { gutter(line.before, old: true) }
-                    if gutters != .old { gutter(line.after, old: false) }
-                    Text(mark(line.kind)).foregroundStyle(.secondary)
-                }
-            }
-            sourceText(cell)
-                .fixedSize(horizontal: !wraps(file), vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+        CodePatchCell(cell: cell, gutters: gutters, wraps: wraps(file), split: display.split && file.gutters == .both) {
+            let line = cell.line
             if !options.filtersActive, workspace != nil, let hunk = model.hunks[line.id], hunk.lastLineIndex < count {
                 let label = hunk.scope == .staged ? "Unstage hunk" : "Stage hunk"
                 Button {
@@ -438,56 +422,10 @@ struct PatchReview: View {
                 .frame(minWidth: typeSize.isAccessibilitySize ? 44 : 24, minHeight: typeSize.isAccessibilitySize ? 44 : 14)
             }
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.horizontal, 5).padding(.vertical, 4)
-        .background(display.split && file.gutters == .both && line.kind != .header ? .clear : color(line.kind))
     }
 
     private func wraps(_ file: CodePatch.File) -> Bool {
         wrapsLines || (display.split && file.gutters == .both)
-    }
-
-    private func sourceText(_ cell: CodePatch.Cell) -> Text {
-        let text = cell.line.text
-        guard let range = cell.highlight else { return Text(verbatim: text.isEmpty ? " " : text) }
-        var emphasized = AttributedString(text[range])
-        let tint = cell.line.kind == .addition ? Color.green : Color.red
-        emphasized.backgroundColor = tint.opacity(contrast == .increased ? 0.4 : 0.26)
-        return Text(AttributedString(text[..<range.lowerBound]) + emphasized + AttributedString(text[range.upperBound...]))
-    }
-
-    private func lineLabel(_ line: CodePatch.Line) -> Text {
-        switch (line.before, line.after) {
-        case (let old?, let new?): Text("Old \(old) · New \(new)")
-        case (let old?, nil): Text("− Removed line \(old)")
-        case (nil, let new?): Text("+ Added line \(new)")
-        case (nil, nil): Text("")
-        }
-    }
-
-    private func gutter(_ number: Int?, old: Bool) -> some View {
-        Text(number.map(String.init) ?? "")
-            .frame(minWidth: gutterWidth, alignment: .trailing)
-            .foregroundStyle(.secondary)
-            .accessibilityLabel(old ? "Old line \(number ?? 0)" : "New line \(number ?? 0)")
-            .accessibilityHidden(number == nil)
-    }
-
-    private func mark(_ kind: CodePatch.Line.Kind) -> String {
-        switch kind {
-        case .addition: "+"
-        case .deletion: "−"
-        default: " "
-        }
-    }
-
-    private func color(_ kind: CodePatch.Line.Kind) -> Color {
-        switch kind {
-        case .header: .accentColor.opacity(0.1)
-        case .deletion: .red.opacity(contrast == .increased ? 0.22 : 0.13)
-        case .addition: .green.opacity(contrast == .increased ? 0.22 : 0.13)
-        case .context: .secondary.opacity(0.04)
-        }
     }
 
     private func stage(_ intent: StageIntent) async {

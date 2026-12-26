@@ -10,6 +10,7 @@ func codeSessionSegment(_ value: String) throws -> String {
 public struct CodeSessionsClient: Sendable {
     let api: GaiaClient
     let verify: @Sendable () throws -> Void
+    private let prepareWrite: @Sendable () async throws -> Void
     /// Only an Assistant credential can create or cancel schedules.
     public let isPaired: Bool
 
@@ -17,9 +18,10 @@ public struct CodeSessionsClient: Sendable {
         self.init(api: api, isPaired: false)
     }
 
-    init(api: GaiaClient, isPaired: Bool) {
+    init(api: GaiaClient, isPaired: Bool, prepareWrite: @escaping @Sendable () async throws -> Void = {}) {
         self.api = api
         self.isPaired = isPaired
+        self.prepareWrite = prepareWrite
         verify = api.captureSession() ?? {}
     }
 
@@ -80,6 +82,16 @@ public struct CodeSessionsClient: Sendable {
         return try checked(session, id: id)
     }
 
+    public func activityDetail(sessionID: String, entry: CodeSession.Activity.Entry) async throws -> CodeSession.Activity.Detail {
+        try verify()
+        guard let id = entry.detailID else { throw NetworkError.invalidResponse }
+        let result: CodeSession.Activity.Detail = try await api.requestJSON(
+            "/code/sessions/\(codeSessionSegment(sessionID))/activity/\(id.uuidString.lowercased())")
+        try Task.checkCancellation()
+        try verify()
+        return result
+    }
+
     public struct Checkout: Decodable, Sendable {
         public let base: String
         public let changed: Int
@@ -115,20 +127,23 @@ public struct CodeSessionsClient: Sendable {
 
     /// Debug consent applies only to this exact task submission.
     public func create(
-        targetId: String, prompt: String, model: String? = nil, expectedBase: String? = nil,
+        targetId: String, prompt: String, model: String? = nil, reasoningEffort: CodeReasoning? = nil,
+        expectedBase: String? = nil,
         capabilities: CodeCapabilities? = nil, allowDebug: Bool = false, requestId: UUID
     ) async throws -> CodeSession {
         if allowDebug, !isPaired || capabilities?.allowsAgentDebug(targetId: targetId) != true {
             throw NetworkError.invalidResponse
         }
+        try check(reasoningEffort, model: model ?? capabilities?.model, capabilities: capabilities)
         let body = Command(
             requestId: requestId, targetId: targetId, prompt: prompt, version: nil, model: model,
-            expectedBase: expectedBase, allowDebug: allowDebug ? true : nil)
+            reasoningEffort: reasoningEffort, expectedBase: expectedBase, allowDebug: allowDebug ? true : nil)
         return try await send("/code/sessions", body: body)
     }
 
     public func turn(
         _ session: CodeSession, prompt: String, model: String? = nil,
+        reasoningEffort: CodeReasoning? = nil,
         capabilities: CodeCapabilities? = nil, allowDebug: Bool = false, requestId: UUID
     ) async throws -> CodeSession {
         guard session.canContinue else { throw NetworkError.invalidResponse }
@@ -138,9 +153,10 @@ public struct CodeSessionsClient: Sendable {
         if allowDebug, !isPaired || capabilities?.allowsAgentDebug(targetId: session.targetId, task: session) != true {
             throw NetworkError.invalidResponse
         }
+        try check(reasoningEffort, model: model ?? session.model, capabilities: capabilities)
         let body = Command(
             requestId: requestId, targetId: nil, prompt: prompt, version: session.version, model: model,
-            allowDebug: allowDebug ? true : nil)
+            reasoningEffort: reasoningEffort, allowDebug: allowDebug ? true : nil)
         return try await send("/code/sessions/\(codeSessionSegment(session.id))/turns", body: body, session: session)
     }
 
@@ -169,6 +185,22 @@ public struct CodeSessionsClient: Sendable {
         return try await send(path, body: body, session: session)
     }
 
+    /// One explicit decision for this exact pending list. Re-read on conflict or a lost response.
+    public func decide(
+        _ session: CodeSession, approval: CodeSession.ToolApproval, decision: CodeSession.ToolApproval.Decision,
+        capabilities: CodeCapabilities
+    ) async throws -> CodeSession {
+        struct Payload: Encodable {
+            let approvalId: String
+            let decision: CodeSession.ToolApproval.Decision
+        }
+        guard capabilities.available, capabilities.toolApprovals == true, session.state == "running",
+              !approval.id.isEmpty, session.approval == approval, decision == .reject || approval.reviewable
+        else { throw NetworkError.invalidResponse }
+        let path = "/code/sessions/\(try codeSessionSegment(session.id))/approval"
+        return try await send(path, body: Payload(approvalId: approval.id, decision: decision), session: session)
+    }
+
     /// Compare the displayed title, independently of ongoing agent work.
     public func rename(
         _ session: CodeSession, to title: String, capabilities: CodeCapabilities
@@ -192,7 +224,7 @@ public struct CodeSessionsClient: Sendable {
     /// snapshot and request ID even if a later refresh shows a finished turn.
     public func queue(
         _ session: CodeSession, prompt: String, model: String? = nil,
-        capabilities: CodeCapabilities, requestId: UUID
+        reasoningEffort: CodeReasoning? = nil, capabilities: CodeCapabilities, requestId: UUID
     ) async throws -> CodeSession {
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard capabilities.allowsQueue(session), let attempt = session.attempt,
@@ -202,8 +234,9 @@ public struct CodeSessionsClient: Sendable {
                   capabilities.selectableTurnModels.contains(where: { $0.utf8.elementsEqual(model.utf8) })
             else { throw NetworkError.invalidResponse }
         }
+        try check(reasoningEffort, model: model ?? session.model, capabilities: capabilities)
         let body = Command(requestId: requestId, targetId: nil, prompt: text, version: session.version,
-                           model: model, attempt: attempt)
+                           model: model, reasoningEffort: reasoningEffort, attempt: attempt)
         let result = try await send("/code/sessions/\(codeSessionSegment(session.id))/queue", body: body, session: session)
         guard result.supersedes(session),
               result.targetId.map({ Data($0.utf8) }) == session.targetId.map({ Data($0.utf8) })
@@ -306,18 +339,29 @@ public struct CodeSessionsClient: Sendable {
         }
     }
 
+    private func check(_ effort: CodeReasoning?, model: String?, capabilities: CodeCapabilities?) throws {
+        guard let effort else { return }
+        guard let model, capabilities?.supports(effort, for: model) == true else {
+            throw NetworkError.invalidResponse
+        }
+    }
+
     private struct Command: Encodable {
         let requestId: UUID
         let targetId: String?
         let prompt: String?
         let version: Int?
         var model: String? = nil
+        var reasoningEffort: CodeReasoning? = nil
         var expectedBase: String? = nil
         var allowDebug: Bool? = nil
         var attempt: String? = nil
     }
 
     private func send(_ path: String, body: some Encodable, session: CodeSession? = nil) async throws -> CodeSession {
+        try verify()
+        try await prepareWrite()
+        try Task.checkCancellation()
         try verify()
         // The Code host fingerprints the JSON object in wire order.
         // Keep retries deterministic without changing the shared client encoder.

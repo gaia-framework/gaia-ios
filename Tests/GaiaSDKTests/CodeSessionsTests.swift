@@ -6,6 +6,61 @@ import XCTest
 @testable import GaiaSDK
 
 final class CodeSessionsTests: XCTestCase {
+    func testPairedAndAssistantCanAnswerSkipAndRenameDuringWork() async throws {
+        for paired in [true, false] {
+            let api = CodeSessionsClient(api: client("question"), isPaired: paired)
+            let catalog = try await api.capabilities()
+            let summary = try await api.page(after: nil).sessions.first
+            let session = try await api.detail(id: "calendar")
+            let question = try XCTUnwrap(session.question)
+            XCTAssertEqual(summary?.question, question)
+            XCTAssertEqual(question.options, ["UTC", "Local"])
+            XCTAssertEqual(session.compaction?.state, "compacting")
+            let renamed = try await api.rename(session, to: "  Calendar cleanup  ", capabilities: catalog)
+            XCTAssertEqual(renamed.title, "Calendar cleanup")
+            XCTAssertEqual(renamed.question, question)
+            let result = try await api.answer(renamed, question: question, reply: .answer(" UTC "), capabilities: catalog)
+            XCTAssertNil(result.question)
+            XCTAssertEqual(result.compaction?.state, "compacted")
+            XCTAssertEqual(result.compaction?.at, "2026-12-23T12:01:00Z")
+            XCTAssertEqual(result.history?.first?.clarifications?.first?.answer, "UTC")
+            let skippedEntry = try XCTUnwrap(result.history?.first?.clarifications?.last)
+            XCTAssertEqual(skippedEntry.question, "Announce changes?")
+            XCTAssertNil(skippedEntry.answer)
+            let skipped = try await api.answer(session, question: question, reply: .skip, capabilities: catalog)
+            XCTAssertNil(skipped.question)
+            XCTAssertEqual(skipped.state, "review")
+        }
+    }
+
+    func testSessionQuestionsRejectStaleAndUnsupportedOperations() async throws {
+        let api = client("question").codeSessions
+        let catalog = try await api.capabilities()
+        let legacy = try await client().codeSessions.capabilities()
+        let session = try await api.detail(id: "calendar")
+        let question = try XCTUnwrap(session.question)
+        let old = try await client().codeSessions.detail(id: "calendar")
+        XCTAssertNil(old.question)
+        XCTAssertNil(old.compaction)
+        do {
+            _ = try await api.answer(old, question: question, reply: .skip, capabilities: catalog)
+            XCTFail("Unexpected answer without a matching active question")
+        } catch NetworkError.invalidResponse {}
+        do {
+            _ = try await api.answer(session, question: question, reply: .skip, capabilities: legacy)
+            XCTFail("Unexpected answer on a legacy server")
+        } catch NetworkError.invalidResponse {}
+        do {
+            _ = try await api.rename(session, to: "Title", capabilities: legacy)
+            XCTFail("Unexpected rename on a legacy server")
+        } catch NetworkError.invalidResponse {}
+        XCTAssertFalse(CodeSession.acceptsTitle("Two\nlines"))
+        XCTAssertFalse(CodeSession.acceptsTitle(String(repeating: "a", count: 121)))
+        XCTAssertFalse(CodeSession.Question.accepts(" \n "))
+        XCTAssertTrue(CodeSession.Question.accepts(String(repeating: "🧩", count: 2000)))
+        XCTAssertFalse(CodeSession.Question.accepts(String(repeating: "🧩", count: 2001)))
+    }
+
     func testInterruptedCheckoutNeedsTwoSeparateDecisions() async throws {
         let api = CodeSessionsClient(api: client("recovery"), isPaired: true)
         let initial = try await api.detail(id: "calendar")
@@ -273,6 +328,15 @@ private final class CodeProtocol: URLProtocol {
             "checks":[{"name":"Timezone","status":"passed","output":"1 passing"}]}}
             """
         }
+        func question(_ version: Int = 4) -> String {
+            snapshot("running", version).replacingOccurrences(
+                of: #""future":1"#,
+                with: """
+                "question":{"id":"zone","text":"Which time zone?","options":["UTC","Local"]},
+                "compaction":{"state":"compacting","at":"2026-12-23T12:00:00Z"}
+                """
+            )
+        }
         if request.httpMethod == "POST" {
             var data = request.httpBody ?? Data()
             if data.isEmpty, let stream = request.httpBodyStream {
@@ -283,6 +347,29 @@ private final class CodeProtocol: URLProtocol {
                 if length > 0 { data = Data(bytes.prefix(length)) }
             }
             let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            if url.host == "question.invalid" {
+                XCTAssertEqual(body?.count, 2)
+                if url.path == "/api/v1/code/sessions/calendar/rename" {
+                    XCTAssertEqual(body?["previousTitle"] as? String, "Fix test")
+                    XCTAssertEqual(body?["title"] as? String, "Calendar cleanup")
+                    return question(5).replacingOccurrences(of: "Fix test", with: "Calendar cleanup")
+                }
+                XCTAssertEqual(url.path, "/api/v1/code/sessions/calendar/answer")
+                XCTAssertEqual(body?["questionId"] as? String, "zone")
+                if body?["skip"] as? Bool == true {
+                    XCTAssertNil(body?["answer"])
+                    return snapshot("review", 6)
+                }
+                XCTAssertEqual(body?["answer"] as? String, "UTC")
+                XCTAssertNil(body?["skip"])
+                return snapshot("running", 6).replacingOccurrences(
+                    of: #""future":1"#,
+                    with: """
+                    "compaction":{"state":"compacted","at":"2026-12-23T12:01:00Z"},
+                    "history":[{"clarifications":[{"question":"Which time zone?","answer":"UTC"},{"question":"Announce changes?"}]}]
+                    """
+                )
+            }
             if url.host == "debug.invalid", !url.path.hasSuffix("/stop") {
                 XCTAssertEqual(body?["allowDebug"] as? Bool, true)
             } else {
@@ -335,6 +422,12 @@ private final class CodeProtocol: URLProtocol {
             XCTAssertEqual(url.query, "target=calendar")
             return #"{"base":"\#(String(repeating: "a", count: 40))","changed":2,"paths":["docs/testing.md"],"check":true}"#
         case "/api/v1/code/capabilities":
+            if url.host == "question.invalid" {
+                return """
+                {"enabled":true,"version":1,"canCreate":true,"canReview":true,"interactive":true,
+                "targets":[],"questions":true,"renameSessions":true}
+                """
+            }
             if url.host == "recovery.invalid" {
                 return #"{"enabled":true,"version":1,"canCreate":true,"canReview":true,"interactive":true,"targets":[],"actions":["snapshot","recover","rerun","commit"]}"#
             }
@@ -344,6 +437,7 @@ private final class CodeProtocol: URLProtocol {
             "targets":[{"id":"calendar","name":"Calendar","branch":"develop","host":"Local Docker","local":\(url.host == "local.invalid")}]}
             """
         case "/api/v1/code/sessions":
+            if url.host == "question.invalid" { return #"{"sessions":[\#(question())]}"# }
             if url.host == "pages.invalid" {
                 if url.query == nil {
                     return #"{"sessions":[\#(snapshot("review",4))],"next":"old & 2"}"#
@@ -355,6 +449,7 @@ private final class CodeProtocol: URLProtocol {
             }
             return #"{"sessions":[\#(snapshot("review", 4))]}"#
         case "/api/v1/code/sessions/calendar":
+            if url.host == "question.invalid" { return question() }
             if url.host == "publication.invalid" {
                 return snapshot("review", 4).replacingOccurrences(
                     of: #""future":1"#, with: #""github":true,"destination":"example/calendar","commitSha":"a","pushed":"a","commitRevision":"rev-1""#)

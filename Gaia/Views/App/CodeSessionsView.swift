@@ -63,9 +63,16 @@ struct CodeSessionsView: View {
             let matches = visible
             if let catalog {
                 if !matches.isEmpty || (catalog.projects == true && search.isEmpty) {
-                    SessionOrganizer(api: api, items: matches, projects: catalog.projects == true,
-                                     archive: catalog.archive == true, refreshID: generation,
-                                     showProjectSection: search.isEmpty) { selected = $0.id }
+                    SessionOrganizer(
+                        api: api, items: matches, projects: catalog.projects == true,
+                        archive: catalog.archive == true, refreshID: generation,
+                        showProjectSection: search.isEmpty, catalog: catalog, renamed: { update in
+                            guard authority == OAuthCredentialState.shared.currentAuthority,
+                                  let index = sessions.firstIndex(where: { $0.id == update.id }),
+                                  update.supersedes(sessions[index]) else { return }
+                            sessions[index] = update
+                        }
+                    ) { selected = $0.id }
                 }
                 if matches.isEmpty {
                     Section {

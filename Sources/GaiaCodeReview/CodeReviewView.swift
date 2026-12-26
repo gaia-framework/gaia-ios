@@ -27,7 +27,9 @@ public struct CodeState: View {
     public init(item: CodeSession) { self.item = item }
 
     private var presentation: (String, String) {
-        switch item.state {
+        if item.question != nil { return ("Question", "questionmark.bubble") }
+        if item.compaction?.state == "compacting" { return ("Compacting context", "text.alignleft") }
+        return switch item.state {
         case "queued": ("Queued", "clock")
         case "running": ("Running", "play.circle")
         case "stopping": ("Stopping", "hourglass")
@@ -139,6 +141,7 @@ public struct CodeReviewView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 if let name = row.value.model { Text(name).font(.caption).foregroundStyle(.secondary) }
                                 if let prompt = row.value.prompt { Text(prompt).font(.headline) }
+                                CodeClarifications(turn: row.value)
                                 if let summary = row.value.summary { CodeMessage(summary) }
                             }.textSelection(.enabled)
                         }
@@ -204,6 +207,16 @@ public struct CodeReviewView: View {
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
         #endif
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if workspace == nil, let item, failure == nil {
+                CodeSessionActivity(
+                    api: api, session: item, catalog: catalog, isCurrent: isCurrent
+                ) { result in
+                    if let result { accept(result) }
+                    reload = UUID()
+                }
+            }
+        }
         .refreshable { reload = UUID() }
         .onChange(of: failure == nil && verification == .current ? item?.version : nil, initial: true) {
             sessionChanged(failure == nil && verification == .current ? item : nil)

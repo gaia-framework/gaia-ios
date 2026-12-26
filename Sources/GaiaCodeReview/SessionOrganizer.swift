@@ -8,6 +8,7 @@ final class CodeOrganizationViewModel: ObservableObject {
     @Published private(set) var state: CodeProjects?
     @Published private(set) var busy = false
     @Published var failure: String?
+    @Published var renameFailure: String?
     private var latest = UUID()
 
     func load(api: CodeSessionsClient) async {
@@ -23,6 +24,29 @@ final class CodeOrganizationViewModel: ObservableObject {
             failure = "Couldn’t load Code projects."
             if codeDenied(error) { state = nil }
         }
+    }
+
+    func rename(
+        _ session: CodeSession, title: String, api: CodeSessionsClient, catalog: CodeCapabilities
+    ) async -> CodeSession? {
+        guard !busy else { return nil }
+        busy = true
+        defer { busy = false }
+        let result: CodeSession?
+        do {
+            result = try await api.rename(session, to: title, capabilities: catalog)
+        } catch {
+            // A lost response or another editor's rename must not trigger a second write.
+            result = try? await api.detail(id: session.id)
+            if result?.title != title {
+                renameFailure = "Rename unconfirmed. Check the current title before trying again."
+            }
+        }
+        // Renaming an archived session advances its archive marker in the same transaction.
+        if state?.items.contains(where: { $0.sessionId == session.id && $0.archivedVersion != nil }) == true {
+            await load(api: api)
+        }
+        return result
     }
 
     func apply(_ change: CodeProjects.Change, api: CodeSessionsClient, version: Int) async {
@@ -48,11 +72,15 @@ public struct SessionOrganizer: View {
     let archive: Bool
     let selectedID: String?
     let showProjectSection: Bool
+    let catalog: CodeCapabilities?
+    let renamed: (CodeSession) -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
     let refreshID: UUID
     let select: (CodeSession) -> Void
     @StateObject private var model = CodeOrganizationViewModel()
     @State private var expanded = Set<String>()
+    @State private var namingSession: CodeSession?
+    @State private var sessionTitle = ""
     @State private var projectName = ""
     @State private var renaming: CodeProjects.Project?
     @State private var naming = false
@@ -63,6 +91,7 @@ public struct SessionOrganizer: View {
 
     public init(api: CodeSessionsClient, items: [CodeSession], projects: Bool, archive: Bool, refreshID: UUID,
                 selectedID: String? = nil, showProjectSection: Bool = true,
+                catalog: CodeCapabilities? = nil, renamed: @escaping (CodeSession) -> Void = { _ in },
                 select: @escaping (CodeSession) -> Void) {
         self.api = api
         self.items = items
@@ -71,6 +100,8 @@ public struct SessionOrganizer: View {
         self.selectedID = selectedID
         self.showProjectSection = showProjectSection
         self.refreshID = refreshID
+        self.catalog = catalog
+        self.renamed = renamed
         self.select = select
     }
 
@@ -78,6 +109,9 @@ public struct SessionOrganizer: View {
         Group {
             let archived = archivedIDs
             let visible = items.filter { !archived.contains($0.id) }
+            if let problem = model.renameFailure {
+                Label(problem, systemImage: "exclamationmark.triangle").font(.caption)
+            }
             if let problem = model.failure {
                 Text(problem).font(.caption)
                 Button("Reload projects") { Task { await model.load(api: api) } }
@@ -155,12 +189,37 @@ public struct SessionOrganizer: View {
             Button("Save") {
                 let name = projectName.trimmingCharacters(in: .whitespacesAndNewlines)
                 apply(renaming.map { .rename(id: $0.id, name: name) } ?? .create(name), version: editingVersion)
-            }.disabled(projectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .disabled(!validProjectName)
+        }
+        .alert("Rename session", isPresented: Binding(
+            get: { namingSession != nil }, set: { if !$0 { namingSession = nil } }
+        ), presenting: namingSession) { item in
+            TextField("Title", text: $sessionTitle)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") {
+                guard let catalog else { return }
+                let title = sessionTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                Task {
+                    if let result = await model.rename(item, title: title, api: api, catalog: catalog) {
+                        renamed(result)
+                    }
+                }
+            }
+            .disabled(!CodeSession.acceptsTitle(sessionTitle)
+                || sessionTitle.trimmingCharacters(in: .whitespacesAndNewlines) == item.title)
+        } message: { _ in
+            Text("Use up to 120 characters.")
         }
         .confirmationDialog("Remove this project?", isPresented: Binding(
             get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible, presenting: removing) { project in
             Button("Remove project", role: .destructive) { apply(.remove(id: project.id), version: editingVersion) }
         } message: { project in Text("Remove \(project.name) from Code projects? The sessions are kept.") }
+    }
+
+    private var validProjectName: Bool {
+        let name = projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !name.isEmpty && name.utf16.count <= 80 && name != renaming?.name
     }
 
     private func heading(_ title: LocalizedStringKey, inset: Bool = true) -> some View {
@@ -197,16 +256,7 @@ public struct SessionOrganizer: View {
                     Text("\(children.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         .accessibilityLabel("\(children.count) matching sessions")
                     Menu {
-                        Button(project.pinned ? "Unpin project" : "Pin project") {
-                            apply(.pinProject(id: project.id, value: !project.pinned), version: state.version)
-                        }
-                        Button("Rename") {
-                            editingVersion = state.version
-                            renaming = project
-                            projectName = project.name
-                            naming = true
-                        }
-                        Button("Remove", role: .destructive) { editingVersion = state.version; removing = project }
+                        projectActions(project, state: state)
                     } label: { Image(systemName: "ellipsis") }
                     .menuStyle(.borderlessButton)
                     #if os(macOS)
@@ -214,7 +264,27 @@ public struct SessionOrganizer: View {
                     #endif
                     .fixedSize().disabled(model.busy).accessibilityLabel("Manage \(project.name)")
                 }
+                .contextMenu {
+                    if !model.busy { projectActions(project, state: state) }
+                }
             }
+    }
+
+    @ViewBuilder
+    private func projectActions(_ project: CodeProjects.Project, state: CodeProjects) -> some View {
+        Button(project.pinned ? "Unpin project" : "Pin project") {
+            apply(.pinProject(id: project.id, value: !project.pinned), version: state.version)
+        }
+        Button("Rename", systemImage: "pencil") {
+            editingVersion = state.version
+            renaming = project
+            projectName = project.name
+            naming = true
+        }
+        Button("Remove", role: .destructive) {
+            editingVersion = state.version
+            removing = project
+        }
     }
 
     private struct Row: Identifiable {
@@ -259,30 +329,9 @@ public struct SessionOrganizer: View {
                     .padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.plain)
                     .accessibilityAddTraits(row.item.id == selectedID ? .isSelected : [])
-                if let state {
-                    let assignment = state.items.first { $0.sessionId == row.item.id }
+                if state != nil || catalog?.renameSessions == true {
                     Menu {
-                        if archive && !row.item.isActive {
-                            let archived = assignment?.archivedVersion == row.item.version
-                            Button(archived ? "Restore to Recent" : "Archive", systemImage: archived ? "tray.and.arrow.up" : "archivebox") {
-                                apply(.archive(session: row.item.id, sessionVersion: row.item.version, archived: !archived), version: state.version)
-                            }
-                        }
-                        Button(assignment?.pinned == true ? "Unpin" : "Pin", systemImage: "pin") {
-                            apply(.pin(session: row.item.id, value: assignment?.pinned != true), version: state.version)
-                        }
-                        if !state.projects.isEmpty {
-                            Menu("Move to project") {
-                                ForEach(state.projects) { folder in
-                                    Button(folder.name) {
-                                        apply(.assign(session: row.item.id, to: folder.id), version: state.version)
-                                    }.disabled(folder.id == assignment?.projectId)
-                                }
-                                if assignment?.projectId != nil {
-                                    Button("Remove from project") { apply(.assign(session: row.item.id, to: nil), version: state.version) }
-                                }
-                            }
-                        }
+                        sessionActions(row.item, state: state)
                     } label: { Image(systemName: "ellipsis.circle") }
                     .menuStyle(.borderlessButton)
                     #if os(macOS)
@@ -291,6 +340,9 @@ public struct SessionOrganizer: View {
                     .fixedSize().disabled(model.busy)
                     .accessibilityLabel("Manage \(row.item.title)")
                 }
+            }
+            .contextMenu {
+                if !model.busy { sessionActions(row.item, state: state) }
             }
             #if os(macOS)
             .background {
@@ -308,6 +360,41 @@ public struct SessionOrganizer: View {
                     : nil
             )
             #endif
+        }
+    }
+
+    @ViewBuilder
+    private func sessionActions(_ item: CodeSession, state: CodeProjects?) -> some View {
+        if catalog?.renameSessions == true {
+            Button("Rename", systemImage: "pencil") {
+                model.renameFailure = nil
+                sessionTitle = item.title
+                namingSession = item
+            }
+        }
+        if let state {
+            let assignment = state.items.first { $0.sessionId == item.id }
+            if archive && !item.isActive {
+                let archived = assignment?.archivedVersion == item.version
+                Button(archived ? "Restore to Recent" : "Archive", systemImage: archived ? "tray.and.arrow.up" : "archivebox") {
+                    apply(.archive(session: item.id, sessionVersion: item.version, archived: !archived), version: state.version)
+                }
+            }
+            Button(assignment?.pinned == true ? "Unpin" : "Pin", systemImage: "pin") {
+                apply(.pin(session: item.id, value: assignment?.pinned != true), version: state.version)
+            }
+            if !state.projects.isEmpty {
+                Menu("Move to project", systemImage: "folder") {
+                    ForEach(state.projects) { folder in
+                        Button(folder.name) {
+                            apply(.assign(session: item.id, to: folder.id), version: state.version)
+                        }.disabled(folder.id == assignment?.projectId)
+                    }
+                    if assignment?.projectId != nil {
+                        Button("Remove from project") { apply(.assign(session: item.id, to: nil), version: state.version) }
+                    }
+                }
+            }
         }
     }
 

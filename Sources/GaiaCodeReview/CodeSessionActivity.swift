@@ -1,0 +1,259 @@
+import GaiaSDK
+import SwiftUI
+
+/// One surface for the paired workbench and the Assistant's review screen.
+/// The workbench keeps the review alive while other panes are visible.
+public struct CodeSessionActivity: View {
+    private let api: CodeSessionsClient
+    private let session: CodeSession
+    private let catalog: CodeCapabilities
+    private let isCurrent: () -> Bool
+    private let refresh: (CodeSession?) -> Void
+
+    public init(
+        api: CodeSessionsClient, session: CodeSession, catalog: CodeCapabilities,
+        isCurrent: @escaping () -> Bool = { true }, refresh: @escaping (CodeSession?) -> Void
+    ) {
+        self.api = api
+        self.session = session
+        self.catalog = catalog
+        self.isCurrent = isCurrent
+        self.refresh = refresh
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            if let event = session.compaction {
+                compaction(event)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+                    .padding(.vertical, 6)
+                    .id(event.at)
+            }
+            if let question = session.question, catalog.questions == true {
+                Divider()
+                SessionQuestion(
+                    api: api, session: session, question: question, catalog: catalog,
+                    isCurrent: isCurrent, refresh: refresh
+                )
+                // Preserve an answer draft as work continues, but never reuse it for a new question.
+                .id([session.id, question.id])
+            }
+        }
+        .background(.bar)
+    }
+
+    @ViewBuilder
+    private func compaction(_ event: CodeSession.Compaction) -> some View {
+        switch event.state {
+        case "compacting":
+            HStack {
+                ProgressView().controlSize(.small)
+                Text("Compacting context…")
+            }
+        case "compacted":
+            Label("Context automatically compacted", systemImage: "checkmark.circle")
+        case "failed":
+            Label("Couldn’t compact context", systemImage: "exclamationmark.triangle")
+        default:
+            EmptyView()
+        }
+    }
+}
+
+public struct CodeClarifications: View {
+    private let entries: [CodeSession.Clarification]
+
+    public init(turn: CodeSession.Turn) {
+        entries = turn.clarifications ?? []
+    }
+
+    public var body: some View {
+        ForEach(entries.indices, id: \.self) { index in
+            let item = entries[index]
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Question", systemImage: "questionmark.bubble")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(verbatim: item.question)
+                if let answer = item.answer {
+                    Text(verbatim: answer)
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .accessibilityLabel(Text("You: \(answer)"))
+                } else {
+                    Text("Skipped").font(.callout).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
+private struct SessionQuestion: View {
+    let api: CodeSessionsClient
+    let session: CodeSession
+    let question: CodeSession.Question
+    let catalog: CodeCapabilities
+    let isCurrent: () -> Bool
+    let refresh: (CodeSession?) -> Void
+
+    @State private var presented = false
+    @State private var answer = ""
+    @State private var sending = false
+    @State private var needsRefresh = false
+    @State private var problem: String?
+
+    var body: some View {
+        Button { presented = true } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "questionmark.bubble").foregroundStyle(.tint)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Question").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(verbatim: question.text).lineLimit(2).multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 0)
+                Label("Reply", systemImage: "arrowshape.turn.up.left")
+                    .labelStyle(.iconOnly).foregroundStyle(.tint)
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 10)
+            .frame(minHeight: 48)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("code.question")
+        .sheet(isPresented: $presented) {
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        Text(verbatim: question.text).font(.headline).textSelection(.enabled)
+                        Text("Work can continue. A reply may start a follow-up once this turn ends. Skipping never does.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        ForEach(question.options.indices, id: \.self) { index in
+                            let option = question.options[index]
+                            Button { answer = option } label: {
+                                HStack {
+                                    Image(systemName: answer == option ? "checkmark.circle.fill" : "circle")
+                                    Text(verbatim: option).multilineTextAlignment(.leading)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.vertical, 6)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(sending || needsRefresh)
+                        }
+                        TextField("Your reply", text: $answer, axis: .vertical)
+                            .textFieldStyle(.roundedBorder)
+                            .lineLimit(3...8)
+                            .disabled(sending || needsRefresh)
+                            .accessibilityIdentifier("code.question.answer")
+                        if answer.utf16.count > 4000 {
+                            Text("Use up to 4,000 characters.").font(.caption).foregroundStyle(.red)
+                        }
+                        if let problem {
+                            Label(problem, systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding()
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) { actions }
+                .navigationTitle("Question")
+                #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close") { presented = false }.disabled(sending)
+                    }
+                }
+            }
+            .interactiveDismissDisabled(sending)
+            #if os(macOS)
+            .frame(minWidth: 430, idealWidth: 480, minHeight: 380, idealHeight: 470)
+            #else
+            .presentationDetents([.fraction(0.72), .large])
+            #endif
+        }
+    }
+
+    private var actions: some View {
+        HStack {
+            if sending { ProgressView().controlSize(.small) }
+            Spacer()
+            if needsRefresh {
+                Button("Refresh question") { Task { await checkStatus() } }
+                    .disabled(sending)
+            } else {
+                Button("Skip") { Task { await submit(.skip) } }
+                    .disabled(sending)
+                    .accessibilityIdentifier("code.question.skip")
+                Button("Send") { Task { await submit(.answer(answer)) } }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(sending || !CodeSession.Question.accepts(answer))
+                    .accessibilityIdentifier("code.question.send")
+            }
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 10)
+        .background(.bar)
+    }
+
+    private func submit(_ reply: CodeSession.Question.Reply) async {
+        guard !sending, !needsRefresh, isCurrent() else { return }
+        sending = true
+        problem = nil
+        defer { sending = false }
+        do {
+            let updated = try await api.answer(session, question: question, reply: reply, capabilities: catalog)
+            guard isCurrent() else { return }
+            if updated.question?.id == question.id {
+                await reconcile()
+            } else {
+                finish(updated)
+            }
+        } catch {
+            if codeDenied(error) { finish(nil) }
+            else { await reconcile() }
+        }
+    }
+
+    private func checkStatus() async {
+        guard !sending, isCurrent() else { return }
+        sending = true
+        defer { sending = false }
+        await reconcile()
+    }
+
+    /// A refresh is safe to repeat. An answer might already have triggered new work.
+    private func reconcile() async {
+        guard isCurrent() else { return }
+        do {
+            let current = try await api.detail(id: session.id)
+            guard isCurrent() else { return }
+            if current.question?.id == question.id {
+                needsRefresh = false
+                problem = "The question is still open. Check your reply before trying again."
+            } else {
+                finish(current)
+            }
+        } catch {
+            if codeDenied(error) { finish(nil) }
+            else {
+                needsRefresh = true
+                problem = "Couldn’t confirm the reply. Refresh to check the latest question."
+            }
+        }
+    }
+
+    private func finish(_ result: CodeSession?) {
+        guard isCurrent() else { return }
+        presented = false
+        refresh(result)
+    }
+}

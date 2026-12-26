@@ -144,6 +144,50 @@ public struct CodeSessionsClient: Sendable {
         return try await send("/code/sessions/\(codeSessionSegment(session.id))/turns", body: body, session: session)
     }
 
+    /// A question is bound to its ID. The session may advance while the user is typing.
+    /// If the response is lost, refresh the session before deciding whether to reply again.
+    public func answer(
+        _ session: CodeSession, question: CodeSession.Question, reply: CodeSession.Question.Reply,
+        capabilities: CodeCapabilities
+    ) async throws -> CodeSession {
+        struct Reply: Encodable {
+            let questionId: String
+            let answer: String?
+            let skip: Bool?
+        }
+        guard capabilities.available, capabilities.questions == true,
+              !question.id.isEmpty, session.question == question else { throw NetworkError.invalidResponse }
+        let body: Reply
+        switch reply {
+        case .answer(let text):
+            guard CodeSession.Question.accepts(text) else { throw NetworkError.invalidResponse }
+            body = Reply(questionId: question.id, answer: text.trimmingCharacters(in: .whitespacesAndNewlines), skip: nil)
+        case .skip:
+            body = Reply(questionId: question.id, answer: nil, skip: true)
+        }
+        let path = "/code/sessions/\(try codeSessionSegment(session.id))/answer"
+        return try await send(path, body: body, session: session)
+    }
+
+    /// Compare the displayed title, independently of ongoing agent work.
+    public func rename(
+        _ session: CodeSession, to title: String, capabilities: CodeCapabilities
+    ) async throws -> CodeSession {
+        struct Rename: Encodable {
+            let previousTitle: String
+            let title: String
+        }
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard capabilities.available, capabilities.renameSessions == true, CodeSession.acceptsTitle(name),
+              !name.utf8.elementsEqual(session.title.utf8) else { throw NetworkError.invalidResponse }
+        let path = "/code/sessions/\(try codeSessionSegment(session.id))/rename"
+        let updated = try await send(path, body: Rename(previousTitle: session.title, title: name), session: session)
+        guard updated.supersedes(session), updated.title.utf8.elementsEqual(name.utf8) else {
+            throw NetworkError.invalidResponse
+        }
+        return updated
+    }
+
     public func stop(_ session: CodeSession, requestId: UUID) async throws -> CodeSession {
         guard session.canStop else { throw NetworkError.invalidResponse }
         return try await send("/code/sessions/\(codeSessionSegment(session.id))/stop",

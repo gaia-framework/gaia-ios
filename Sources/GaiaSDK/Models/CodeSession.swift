@@ -24,6 +24,8 @@ public struct CodeCapabilities: Decodable, Sendable {
     public let actions: [String]?
     public let reviewScopes: Bool?
     public let projects: Bool?
+    public let renameSessions: Bool?
+    public let questions: Bool?
     public let linkedChecks: Bool?
     public let checkBatches: Bool?
     public let ranges: Bool?
@@ -181,11 +183,46 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
     public let interruptedBase: String?
     public let queuedPrompt: String?
     public let debugEvidence: [CodeDebugEvidence]?
+    public let question: Question?
+    public let compaction: Compaction?
+
+    public struct Question: Decodable, Identifiable, Equatable, Sendable {
+        public let id: String
+        public let text: String
+        public let options: [String]
+
+        public enum Reply: Sendable {
+            case answer(String)
+            case skip
+        }
+
+        public static func accepts(_ answer: String) -> Bool {
+            let trimmed = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !trimmed.isEmpty && trimmed.utf16.count <= 4000
+        }
+    }
+
+    public struct Compaction: Decodable, Equatable, Sendable {
+        public let state: String
+        public let at: String
+    }
+
+    public static func acceptsTitle(_ title: String) -> Bool {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && trimmed.utf16.count <= 120
+            && trimmed.rangeOfCharacter(from: .newlines.union(.controlCharacters)) == nil
+    }
 
     public struct Turn: Decodable, Sendable {
         public let prompt: String?
         public let summary: String?
         public let model: String?
+        public let clarifications: [Clarification]?
+    }
+
+    public struct Clarification: Decodable, Sendable {
+        public let question: String
+        public let answer: String?
     }
 
     public struct Review: Decodable, Sendable {

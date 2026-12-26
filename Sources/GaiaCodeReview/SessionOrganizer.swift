@@ -65,6 +65,42 @@ final class CodeOrganizationViewModel: ObservableObject {
     }
 }
 
+/// Build from the filtered session page, in page order. A project is another
+/// way to reach a pinned or recent session. Only archived rows are exclusive.
+struct SessionGroups {
+    let state: CodeProjects?
+    let assignments: [String: CodeProjects.Assignment]
+    let folders: [String: CodeProjects.Project]
+    private(set) var pinned = [CodeSession]()
+    private(set) var recent = [CodeSession]()
+    private(set) var archived = [CodeSession]()
+    private(set) var children = [String: [CodeSession]]()
+
+    init(items: [CodeSession], state: CodeProjects?, archive: Bool, showProjects: Bool) {
+        self.state = state
+        guard let state else {
+            assignments = [:]
+            folders = [:]
+            recent = items
+            return
+        }
+        // The SDK validates unique assignment and project IDs when loading.
+        assignments = Dictionary(uniqueKeysWithValues: state.items.map { ($0.sessionId, $0) })
+        folders = Dictionary(uniqueKeysWithValues: state.projects.map { ($0.id, $0) })
+        for item in items {
+            let assignment = assignments[item.id]
+            if archive && !item.isActive && assignment?.archivedVersion == item.version {
+                archived.append(item)
+                continue
+            }
+            if assignment?.pinned == true { pinned.append(item) } else { recent.append(item) }
+            if showProjects, let id = assignment?.projectId, folders[id] != nil {
+                children[id, default: []].append(item)
+            }
+        }
+    }
+}
+
 public struct SessionOrganizer: View {
     let api: CodeSessionsClient
     let items: [CodeSession]
@@ -107,8 +143,8 @@ public struct SessionOrganizer: View {
 
     public var body: some View {
         Group {
-            let archived = archivedIDs
-            let visible = items.filter { !archived.contains($0.id) }
+            let groups = SessionGroups(items: items, state: projects ? model.state : nil,
+                                       archive: archive, showProjects: showProjectSection)
             if let problem = model.renameFailure {
                 Label(problem, systemImage: "exclamationmark.triangle").font(.caption)
             }
@@ -116,16 +152,14 @@ public struct SessionOrganizer: View {
                 Text(problem).font(.caption)
                 Button("Reload projects") { Task { await model.load(api: api) } }
             }
-            if let state = model.state, projects {
-                let pins = Set(state.items.filter(\.pinned).map(\.sessionId))
-                let pinned = visible.filter { pins.contains($0.id) }
-                if !pinned.isEmpty {
-                    Section { sessionRows(pinned, state: state, group: "pin") } header: { heading("Pinned") }
+            if let state = groups.state {
+                if !groups.pinned.isEmpty {
+                    Section { sessionRows(groups.pinned, groups: groups, group: "pin") } header: { heading("Pinned") }
                 }
                 if showProjectSection {
                     Section {
                         ForEach(state.projects.filter(\.pinned) + state.projects.filter { !$0.pinned }) { project in
-                            projectGroup(project, state: state)
+                            projectGroup(project, state: state, groups: groups)
                         }
                         if state.projects.isEmpty {
                             Text("No projects yet").font(.callout).foregroundStyle(.secondary)
@@ -160,22 +194,20 @@ public struct SessionOrganizer: View {
                     }
                 }
             }
-            let pinned = projects ? Set(model.state?.items.filter(\.pinned).map(\.sessionId) ?? []) : []
-            let recent = visible.filter { !pinned.contains($0.id) }
             // Wait for the initial organization before placing sessions. Otherwise
             // archived and pinned items briefly appear in Recent and AppKit
             // remeasures rows while moving them into their final sections.
             if projects && model.state == nil && model.failure == nil && !items.isEmpty {
                 ProgressView("Loading projects…")
-            } else if !recent.isEmpty {
+            } else if !groups.recent.isEmpty {
                 Section {
-                    sessionRows(recent, state: projects ? model.state : nil, group: "recent")
+                    sessionRows(groups.recent, groups: groups, group: "recent")
                 } header: { heading("Recent") }
             }
-            if !archived.isEmpty, let state = model.state {
+            if !groups.archived.isEmpty {
                 Section {
-                    DisclosureGroup("Archived (\(archived.count))", isExpanded: $showArchived) {
-                        sessionRows(items.filter { archived.contains($0.id) }, state: state, group: "archived")
+                    DisclosureGroup("Archived (\(groups.archived.count))", isExpanded: $showArchived) {
+                        sessionRows(groups.archived, groups: groups, group: "archived")
                     }
                 }
             }
@@ -232,22 +264,14 @@ public struct SessionOrganizer: View {
             #endif
     }
 
-    private var archivedIDs: Set<String> {
-        guard archive && projects, let state = model.state else { return [] }
-        let versions = Dictionary(uniqueKeysWithValues: state.items.map { ($0.sessionId, $0.archivedVersion) }).compactMapValues { $0 }
-        return Set(items.filter { !$0.isActive && versions[$0.id] == $0.version }.map(\.id))
-    }
-
-    private func projectGroup(_ project: CodeProjects.Project, state: CodeProjects) -> some View {
-        let ids = Set(state.items.filter { $0.projectId == project.id }.map(\.sessionId))
-        let archived = archivedIDs
-        let children = items.filter { ids.contains($0.id) && !archived.contains($0.id) }
+    private func projectGroup(_ project: CodeProjects.Project, state: CodeProjects, groups: SessionGroups) -> some View {
+        let children = groups.children[project.id] ?? []
         return DisclosureGroup(isExpanded: Binding(
             get: { expanded.contains(project.id) }, set: { value in
                 if value { expanded.insert(project.id) } else { expanded.remove(project.id) }
             })) {
                 if children.isEmpty { Text("No matching sessions").foregroundStyle(.secondary) }
-                sessionRows(children, state: state, group: "folder-" + project.id)
+                sessionRows(children, groups: groups, group: "folder-" + project.id)
             } label: {
                 HStack {
                     Label(project.name, systemImage: project.pinned ? "pin.fill" : "folder")
@@ -292,8 +316,9 @@ public struct SessionOrganizer: View {
         let id: String
     }
 
-    private func sessionRows(_ items: [CodeSession], state: CodeProjects?, group: String) -> some View {
+    private func sessionRows(_ items: [CodeSession], groups: SessionGroups, group: String) -> some View {
         ForEach(items.map { Row(item: $0, id: group + ":" + $0.id) }) { row in
+            let assignment = groups.assignments[row.item.id]
             HStack {
                 Button { select(row.item) } label: {
                     VStack(alignment: .leading, spacing: 4) {
@@ -302,9 +327,7 @@ public struct SessionOrganizer: View {
                         Text("\(row.item.repository) · \(row.item.branch)")
                             .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                             .font(.subheadline).foregroundStyle(.secondary)
-                        if let assignment = state?.items.first(where: { $0.sessionId == row.item.id }),
-                           let folder = state?.projects.first(where: { $0.id == assignment.projectId }),
-                           !group.hasPrefix("folder-") {
+                        if !group.hasPrefix("folder-"), let id = assignment?.projectId, let folder = groups.folders[id] {
                             ViewThatFits(in: .horizontal) {
                                 HStack(spacing: 6) {
                                     CodeState(item: row.item)
@@ -329,9 +352,9 @@ public struct SessionOrganizer: View {
                     .padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.plain)
                     .accessibilityAddTraits(row.item.id == selectedID ? .isSelected : [])
-                if state != nil || catalog?.renameSessions == true {
+                if groups.state != nil || catalog?.renameSessions == true {
                     Menu {
-                        sessionActions(row.item, state: state)
+                        sessionActions(row.item, state: groups.state, assignment: assignment)
                     } label: { Image(systemName: "ellipsis.circle") }
                     .menuStyle(.borderlessButton)
                     #if os(macOS)
@@ -342,7 +365,7 @@ public struct SessionOrganizer: View {
                 }
             }
             .contextMenu {
-                if !model.busy { sessionActions(row.item, state: state) }
+                if !model.busy { sessionActions(row.item, state: groups.state, assignment: assignment) }
             }
             #if os(macOS)
             .background {
@@ -366,7 +389,7 @@ public struct SessionOrganizer: View {
     }
 
     @ViewBuilder
-    private func sessionActions(_ item: CodeSession, state: CodeProjects?) -> some View {
+    private func sessionActions(_ item: CodeSession, state: CodeProjects?, assignment: CodeProjects.Assignment?) -> some View {
         if catalog?.renameSessions == true {
             Button("Rename", systemImage: "pencil") {
                 model.renameFailure = nil
@@ -375,7 +398,6 @@ public struct SessionOrganizer: View {
             }
         }
         if let state {
-            let assignment = state.items.first { $0.sessionId == item.id }
             if archive && !item.isActive {
                 let archived = assignment?.archivedVersion == item.version
                 Button(archived ? "Restore to Recent" : "Archive", systemImage: archived ? "tray.and.arrow.up" : "archivebox") {

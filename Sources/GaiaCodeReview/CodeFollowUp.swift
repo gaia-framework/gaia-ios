@@ -23,7 +23,7 @@ struct CodeFollowUp: View {
     let isCurrent: () -> Bool
     let refresh: (CodeSession?) -> Void
     @Bindable var model: CodeFollowUpDraft
-    @State private var confirmingStop = false
+    @State private var stopVersion: Int?
     @FocusState private var composing: Bool
 
     private var queueing: Bool { session.state == "running" }
@@ -54,7 +54,7 @@ struct CodeFollowUp: View {
                     model: Binding(get: { chosenModel }, set: { model.selectedModel = $0 }),
                     models: catalog.selectableTurnModels, choices: $model.reasoning, catalog: catalog,
                     previous: session, identifier: "code.followup.model", compact: true,
-                    onPresent: { composing = false })
+                    allowsKeepingCurrent: true, onPresent: { composing = false })
             }
             if canDebug {
                 CodeDebugPermissions(allowed: $allowDebug, compact: true, onPresent: { composing = false })
@@ -126,14 +126,14 @@ struct CodeFollowUp: View {
                         .font(.body.weight(.bold))
                         .symbolRenderingMode(.monochrome)
                         .help(queueing ? "Queue after this turn" : "Send follow-up")
-                        .keyboardShortcut(.return, modifiers: .command)
+                        .keyboardShortcut(composing ? KeyboardShortcut(.return, modifiers: .command) : nil)
                         .accessibilityIdentifier("code.followup.send")
                         .disabled(!canSend)
                     }
                     if session.canStop {
                         Button("Stop task", systemImage: "stop.fill") {
                             composing = false
-                            confirmingStop = true
+                            stopVersion = session.version
                         }
                         .buttonStyle(.bordered)
                         .tint(.red)
@@ -150,12 +150,22 @@ struct CodeFollowUp: View {
         }
         .padding(.horizontal)
         .padding(.vertical, 10)
-        .alert("Stop the current task?", isPresented: $confirmingStop) {
-            Button("Stop", role: .destructive) { Task { await submit(stop: true) } }
+        .alert("Stop the current task?", isPresented: Binding(
+            get: { stopVersion != nil }, set: { if !$0 { stopVersion = nil } }
+        ), presenting: stopVersion) { version in
+            Button(session.queuedPrompt?.isEmpty == false ? "Stop both" : "Stop task", role: .destructive) {
+                guard version == session.version else { return }
+                Task { await submit(stop: true) }
+            }
             Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            if session.queuedPrompt?.isEmpty == false {
+                Text("Stopping also cancels the queued follow-up.")
+            }
         }
+        .onChange(of: session.version) { stopVersion = nil }
         .onChange(of: session.attempt) {
-            confirmingStop = false
+            stopVersion = nil
             allowDebug = false
         }
         .onChange(of: chosenModel) { allowDebug = false }

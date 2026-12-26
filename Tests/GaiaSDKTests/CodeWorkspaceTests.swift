@@ -9,7 +9,12 @@ final class CodeWorkspaceTests: XCTestCase {
         let lease = try CodeAccessLease(expiresAt: expiry.ISO8601Format(), renewable: true, now: start)
         let near = expiry.addingTimeInterval(-200)
         let prior = try XCTUnwrap(lease.beginRenewal(now: near))
+        // A foreground timer starting during a write's renewal must still
+        // see it as due, without claiming a second network request.
+        XCTAssertEqual(lease.current.renewal, expiry.addingTimeInterval(-300))
+        XCTAssertNil(lease.beginRenewal(now: near))
         lease.retry(previous: prior, now: near)
+        XCTAssertEqual(lease.current.renewal, near.addingTimeInterval(15))
         XCTAssertEqual(lease.current.expiration, expiry)
         XCTAssertNil(lease.beginRenewal(now: near))
         XCTAssertEqual(lease.beginRenewal(now: near.addingTimeInterval(15)), expiry)

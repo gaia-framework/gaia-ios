@@ -49,6 +49,38 @@ public struct CodeState: View {
     }
 }
 
+#if os(macOS)
+/// Match the patch's full-row control. A grouped Mac form otherwise only
+/// makes the small disclosure indicator reliably clickable.
+private struct ReviewDetailsStyle: DisclosureGroupStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                configuration.isExpanded.toggle()
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.forward")
+                        .font(.caption.weight(.semibold))
+                        .frame(width: 10)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    configuration.label
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
+            if configuration.isExpanded {
+                VStack(alignment: .leading, spacing: 10) { configuration.content }
+                    .padding(.leading, 16)
+            }
+        }
+    }
+}
+#endif
+
 public struct CodeReviewView: View {
     let api: CodeSessionsClient
     let id: String
@@ -58,6 +90,8 @@ public struct CodeReviewView: View {
     let workspace: CodeWorkspaceClient?
     let refreshID: UUID?
     let isInspector: Bool
+    let reviewPresented: Bool
+    @State private var presentedVersion: Int?
     let showsTaskControls: Bool
     let submittedTurn: CodeSession?
     let requestChanges: (() -> Void)?
@@ -92,7 +126,8 @@ public struct CodeReviewView: View {
 
     public init(
         api: CodeSessionsClient, id: String, catalog: CodeCapabilities, workspace: CodeWorkspaceClient? = nil,
-        refreshID: UUID? = nil, isInspector: Bool = false, isCurrent: @escaping () -> Bool = { true },
+        refreshID: UUID? = nil, isInspector: Bool = false, reviewPresented: Bool = true,
+        isCurrent: @escaping () -> Bool = { true },
         submittedTurn: CodeSession? = nil, requestChanges: (() -> Void)? = nil, showsTaskControls: Bool = true,
         sessionChanged: @escaping (CodeSession?) -> Void = { _ in }
     ) {
@@ -100,6 +135,7 @@ public struct CodeReviewView: View {
         self.workspace = workspace
         self.refreshID = refreshID
         self.isInspector = isInspector
+        self.reviewPresented = reviewPresented
         self.showsTaskControls = showsTaskControls
         self.submittedTurn = submittedTurn
         self.requestChanges = requestChanges
@@ -111,12 +147,22 @@ public struct CodeReviewView: View {
 
     // A macOS List can retain the height of the loading row after an
     // asynchronous patch arrives. A grouped form measures the live content.
-    private func reviewContainer<Content: View>(@ViewBuilder rows: () -> Content) -> some View {
+    @ViewBuilder private func reviewContainer<Content: View>(@ViewBuilder rows: () -> Content) -> some View {
         #if os(macOS)
             Form(content: rows).formStyle(.grouped)
-                .scrollContentBackground(isInspector ? .hidden : .automatic)
+                .scrollContentBackground(workspace != nil || isInspector ? .hidden : .automatic)
         #else
-            List(content: rows)
+            if workspace != nil {
+                // Use the same canvas as Activity and Discuss. Grouped cells
+                // need a secondary surface to stay distinct in light mode.
+                List {
+                    rows().listRowBackground(Color(uiColor: .secondarySystemBackground))
+                }
+                .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
+            } else {
+                List(content: rows)
+            }
         #endif
     }
 
@@ -126,7 +172,11 @@ public struct CodeReviewView: View {
                 Text(failure)
                 Button("Refresh session") { reload = UUID() }
             }
-            if let item {
+            // Keep detail loading and verification active on every pane. Defer the
+            // diff and hosted checks until requested, then retain their state
+            // through tab switches for the lifetime of this revision.
+            if let item, reviewPresented || presentedVersion == item.version || failure != nil
+                || verification == .changed || verification == .offline {
                 let diffFirst = isInspector && catalog.canReview && item.state == "review"
                     && item.review?.hasVerifiedChanges == true && verification == .current && failure == nil
                 if !diffFirst { sessionInformation(item) }
@@ -183,8 +233,8 @@ public struct CodeReviewView: View {
                         }
                     }
                 }
-                if showsTaskControls && catalog.canCreate && failure == nil {
-                    if item.canStop && workspace != nil {
+                if workspace != nil && showsTaskControls && catalog.canCreate && failure == nil {
+                    if item.canStop {
                         Button(role: .destructive) {
                             confirmingStop = stopRequest
                         } label: {
@@ -208,7 +258,12 @@ public struct CodeReviewView: View {
         .overlay {
             if item == nil, failure == nil {
                 ProgressView("Opening session…").padding()
+            } else if !reviewPresented, presentedVersion != item?.version, verification == .checking, failure == nil {
+                verificationMessage
             }
+        }
+        .onChange(of: reviewPresented ? item?.version : nil, initial: true) {
+            if reviewPresented { presentedVersion = item?.version }
         }
         .navigationTitle("Session")
         #if os(iOS)
@@ -366,8 +421,17 @@ public struct CodeReviewView: View {
                 LabeledContent("Branch", value: item.branch)
                 LabeledContent("Host", value: item.host)
                 if let routine = item.routine { LabeledContent("Routine", value: routine.name) }
-                LabeledContent(
-                    "Model", value: item.routine?.kind == "checks" ? "No model · checks only" : item.model)
+                if item.routine?.kind == "checks" {
+                    LabeledContent("Model", value: "No model · checks only")
+                } else if workspace != nil {
+                    LabeledContent("Session model") {
+                        Text(verbatim: CodeModelName.menuTitle(item.model, choices: catalog.selectableModels))
+                            .help(item.model)
+                            .accessibilityValue(Text(verbatim: item.model))
+                    }
+                } else {
+                    LabeledContent("Model", value: item.model)
+                }
                 if let commit = item.commitSha {
                     LabeledContent("Commit", value: commit).textSelection(.enabled)
                 }
@@ -379,6 +443,9 @@ public struct CodeReviewView: View {
                     Text(verbatim: item.host).font(.subheadline).foregroundStyle(.secondary)
                 }
             }
+            #if os(macOS)
+            .disclosureGroupStyle(ReviewDetailsStyle())
+            #endif
             if let message = item.message {
                 if isInspector {
                     DisclosureGroup("Session summary") { CodeMessage(message) }
@@ -525,12 +592,14 @@ public struct CodePrompt: View {
     let models: [String]
     let catalog: CodeCapabilities?
     let isCurrent: () -> Bool
+    let onInteraction: () -> Void
     let done: (CodeSession?) -> Void
 
     public init(
         api: CodeSessionsClient, targets: [CodeCapabilities.Target], item: CodeSession?, model: String? = nil,
         models: [String] = [], catalog: CodeCapabilities? = nil,
-        isCurrent: @escaping () -> Bool = { true }, done: @escaping (CodeSession?) -> Void
+        isCurrent: @escaping () -> Bool = { true }, onInteraction: @escaping () -> Void = {},
+        done: @escaping (CodeSession?) -> Void
     ) {
         self.api = api
         self.targets = targets
@@ -545,15 +614,22 @@ public struct CodePrompt: View {
         self.item = item
         _permissions = State(initialValue: item?.permissions ?? .init())
         self.isCurrent = isCurrent
+        self.onInteraction = onInteraction
         self.done = done
     }
     @State private var selected: String
     @State private var inspection: (id: String, checkout: CodeSessionsClient.Checkout)?
     @State private var inspectionFailed = false
     @State private var retryInspection = UUID()
+    private var destination: CodeCapabilities.Target? {
+        guard item == nil, !selected.isEmpty else { return nil }
+        return targets.first { $0.id.utf8.elementsEqual(selected.utf8) }
+    }
     private var localTarget: CodeCapabilities.Target? {
-        guard item == nil else { return nil }
-        return targets.first { $0.id == selected && $0.local == true }
+        destination.flatMap { $0.local == true ? $0 : nil }
+    }
+    private var validSelection: Bool {
+        (item != nil || destination != nil) && (selectedModel.isEmpty || models.contains(selectedModel))
     }
     private var checkout: CodeSessionsClient.Checkout? {
         localTarget?.id == inspection?.id ? inspection?.checkout : nil
@@ -600,29 +676,31 @@ public struct CodePrompt: View {
                     }
                 } else {
                     Section("Destination") {
-                        if let target = targets.first(where: { $0.id == selected }) {
-                            if targets.count > 1 {
-                                Menu {
-                                    Picker("Repository", selection: $selected) {
-                                        ForEach(targets) { choice in
-                                            Text(verbatim: "\(choice.name) · \(choice.branch) · \(choice.host)")
-                                                .tag(choice.id)
-                                        }
-                                    }
-                                    .pickerStyle(.inline)
-                                } label: {
-                                    LabeledContent("Repository") {
-                                        HStack {
-                                            Text(verbatim: target.name)
-                                                .lineLimit(2).truncationMode(.middle)
-                                            Image(systemName: "chevron.up.chevron.down").font(.caption2)
-                                        }
+                        if targets.count > 1 || destination == nil {
+                            Menu {
+                                Picker("Repository", selection: $selected) {
+                                    if destination == nil { Text("Choose a repository").tag("").disabled(true) }
+                                    ForEach(targets) { choice in
+                                        Text(verbatim: "\(choice.name) · \(choice.branch) · \(choice.host)")
+                                            .tag(choice.id)
                                     }
                                 }
-                                .accessibilityIdentifier("code.repository")
-                            } else {
-                                LabeledContent("Repository", value: target.name)
+                                .pickerStyle(.inline)
+                            } label: {
+                                LabeledContent("Repository") {
+                                    HStack {
+                                        Text(verbatim: destination?.name ?? "Choose a repository")
+                                            .lineLimit(2).truncationMode(.middle)
+                                        Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                                    }
+                                }
                             }
+                            .disabled(targets.isEmpty)
+                            .accessibilityIdentifier("code.repository")
+                        } else if let target = destination {
+                            LabeledContent("Repository", value: target.name)
+                        }
+                        if let target = destination {
                             LabeledContent("Base branch", value: target.branch)
                             LabeledContent("Host", value: target.host)
                             if target.local == true {
@@ -639,14 +717,19 @@ public struct CodePrompt: View {
                         ),
                         models: models, choices: $reasoning, catalog: catalog, previous: item,
                         identifier: item == nil ? "code.model" : "code.turnModel",
+                        allowsKeepingCurrent: item != nil,
                         onPresent: { focused = false })
                     if canDebug || !tools.isEmpty {
                         CodeDebugPermissions(allowed: $allowDebug, permissions: $permissions,
                                              sessionSupported: sessionSupported, canDebug: canDebug, tools: tools,
                                              onPresent: { focused = false })
                     }
-                    TextField("Describe the change or checks to run", text: $text, axis: .vertical)
-                        .lineLimit(4...12).focused($focused)
+                    if item == nil {
+                        newTaskField
+                    } else {
+                        TextField("Describe the change or checks to run", text: $text, axis: .vertical)
+                            .lineLimit(4...12).focused($focused)
+                    }
                 }
                 if let failure { Text(failure).foregroundStyle(.secondary) }
             }
@@ -658,6 +741,14 @@ public struct CodePrompt: View {
                 .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
+                #if os(iOS)
+                if item == nil {
+                    ToolbarItemGroup(placement: .keyboard) {
+                        Spacer()
+                        Button("Done") { focused = false }
+                    }
+                }
+                #endif
                 ToolbarItem(placement: .cancellationAction) {
                     Button(refreshRequired ? "Refresh" : "Cancel") { done(nil) }.disabled(submitting)
                 }
@@ -669,26 +760,67 @@ public struct CodePrompt: View {
                     }
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(
-                        submitting || refreshRequired || (item == nil && selected.isEmpty)
+                        submitting || refreshRequired || !validSelection
                             || (localTarget != nil && checkout == nil)
                             || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             .interactiveDismissDisabled(submitting || refreshRequired || !text.isEmpty)
             #if os(macOS)
-                .formStyle(.grouped)
-                .frame(minWidth: 460, minHeight: 380)
+                .frame(minWidth: 460, idealWidth: item == nil ? 560 : nil,
+                       minHeight: 380, idealHeight: item == nil ? 520 : nil)
             #endif
             .onAppear { focused = true }
             .task(id: selected + ":" + retryInspection.uuidString) { await inspect() }
             .onChange(of: selectedModel) { resetConsent() }
             .onChange(of: effort) { resetConsent() }
-            .onChange(of: selected) { permissions = .init(); resetConsent() }
+            .onChange(of: destination?.id) {
+                if destination == nil { selected = "" }
+                permissions = .init()
+                resetConsent()
+            }
+            .onChange(of: models) {
+                guard !models.contains(selectedModel) else { return }
+                selectedModel = item == nil ? models.first ?? "" : ""
+                resetConsent()
+            }
             .onChange(of: canDebug) { resetConsent() }
             .onChange(of: permissions) { requestID = UUID() }
             .onChange(of: allowDebug) { requestID = UUID() }
-            .onChange(of: text) { requestID = UUID() }
+            .onChange(of: text) {
+                requestID = UUID()
+                onInteraction()
+            }
         }
+    }
+
+    @ViewBuilder private var newTaskField: some View {
+        let hint = Text("Describe the change or checks to run")
+        #if os(macOS)
+        // A labeled TextField in a grouped Mac form shares a row with its label.
+        // Use the entire row for a multiline editor that accepts Return normally.
+        TextEditor(text: $text)
+            .font(.body)
+            .scrollContentBackground(.hidden)
+            .frame(maxWidth: .infinity, minHeight: 108, alignment: .topLeading)
+            .overlay(alignment: .topLeading) {
+                if text.isEmpty {
+                    hint.foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .focused($focused)
+            .accessibilityLabel(hint)
+            .accessibilityIdentifier("code.prompt")
+        #else
+        TextField("Describe the change or checks to run", text: $text, prompt: hint, axis: .vertical)
+            .labelsHidden()
+            .lineLimit(3...8)
+            .focused($focused)
+            .accessibilityIdentifier("code.prompt")
+        #endif
     }
 
     private func resetConsent() {
@@ -744,7 +876,7 @@ public struct CodePrompt: View {
     }
 
     private func submit() async {
-        guard !submitting, !refreshRequired, isCurrent(), localTarget == nil || checkout != nil,
+        guard !submitting, !refreshRequired, validSelection, isCurrent(), localTarget == nil || checkout != nil,
             !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         submitting = true
         defer { submitting = false }

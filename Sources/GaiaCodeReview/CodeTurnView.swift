@@ -35,12 +35,9 @@ public struct CodeTurnView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let prompt = turn.prompt, !prompt.isEmpty {
-                Text(verbatim: prompt)
+                CodeUserMessage(question: prompt, sentModel: turn.model)
                     .textSelection(.enabled)
-                    .padding(.horizontal, 14).padding(.vertical, 10)
-                    .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 16))
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .accessibilityLabel(Text("You: \(prompt)"))
+                    .accessibilityIdentifier("activity.prompt")
             }
             if let activity = turn.activity {
                 work(activity)
@@ -83,7 +80,7 @@ public struct CodeTurnView: View {
                     Button("Inspect run details", systemImage: "info.circle") { showingDetails = true }
                 } label: {
                     Image(systemName: "ellipsis")
-                        .frame(minWidth: activityHitHeight, minHeight: activityHitHeight)
+                        .frame(minWidth: max(34, activityHitHeight), minHeight: activityHitHeight)
                         .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton)

@@ -7,6 +7,7 @@ final class CodeAccessLease: @unchecked Sendable {
         let expiresAt: String?
         let expiration: Date?
         var renewal: Date?
+        var renewing = false
 
         init(expiresAt: String?, renewable: Bool, now: Date) throws {
             self.expiresAt = expiresAt
@@ -33,9 +34,11 @@ final class CodeAccessLease: @unchecked Sendable {
 
     func beginRenewal(now: Date = Date()) -> Date? {
         lock.withLock {
-            guard let due = deadline.renewal, due <= now,
+            guard !deadline.renewing, let due = deadline.renewal, due <= now,
                   let expiration = deadline.expiration, now < expiration else { return nil }
-            deadline.renewal = nil
+            // Keep the due date visible so a foreground watcher joins the
+            // in-flight gate and observes denial or a revised retry deadline.
+            deadline.renewing = true
             return expiration
         }
     }
@@ -57,7 +60,8 @@ final class CodeAccessLease: @unchecked Sendable {
     /// A lost reply leaves the current deadline intact. Back off before asking again.
     func retry(previous: Date, now: Date = Date()) {
         lock.withLock {
-            guard deadline.expiration == previous, previous > now else { return }
+            guard deadline.expiration == previous else { return }
+            deadline.renewing = false
             let delay = min(15, max(1, previous.timeIntervalSince(now) / 2))
             let next = now.addingTimeInterval(delay)
             deadline.renewal = next < previous ? next : nil

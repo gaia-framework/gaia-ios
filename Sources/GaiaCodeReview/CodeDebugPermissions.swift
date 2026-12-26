@@ -75,7 +75,7 @@ public struct CodeDebugPermissions: View {
                 }
             }
             .foregroundStyle(active ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
-            .frame(minWidth: compact ? activityHitHeight : 0, minHeight: compact ? activityHitHeight : 28)
+            .frame(minWidth: compact ? activityHitHeight : 0, minHeight: activityHitHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
@@ -84,7 +84,7 @@ public struct CodeDebugPermissions: View {
         .accessibilityValue(summary)
         .help("Permissions · \(summary)")
         .popover(isPresented: $presented) {
-            NavigationStack {
+            CodeSettingsPopover(title: "Permissions", identifier: "code.permissions.done", presented: $presented) {
                 Form {
                     if canDebug {
                         Section {
@@ -138,16 +138,6 @@ public struct CodeDebugPermissions: View {
                     }
                 }
                 .formStyle(.grouped)
-                .navigationTitle("Permissions")
-                #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-                #endif
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") { presented = false }
-                            .accessibilityIdentifier("code.permissions.done")
-                    }
-                }
             }
             #if os(macOS)
             .frame(width: 410, height: tools.isEmpty ? 305 : 565)

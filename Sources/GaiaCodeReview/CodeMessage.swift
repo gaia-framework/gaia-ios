@@ -108,7 +108,12 @@ private struct CodeSnippet: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var wrapOverride: Bool?
 
-    private var wraps: Bool { wrapOverride ?? (width == .compact || typeSize.isAccessibilitySize) }
+    // A side-by-side iPad workspace can have a phone-width conversation
+    // without a compact size class. Respect a manual choice across resizes.
+    @State private var narrow = false
+    @ScaledMetric(relativeTo: .callout) private var wrapThreshold: CGFloat = 460
+
+    private var wraps: Bool { wrapOverride ?? (narrow || width == .compact || typeSize.isAccessibilitySize) }
 
     private func header(iconsOnly: Bool) -> some View {
         HStack(spacing: 8) {
@@ -161,7 +166,7 @@ private struct CodeSnippet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            header(iconsOnly: width == .compact || typeSize.isAccessibilitySize)
+            header(iconsOnly: narrow || width == .compact || typeSize.isAccessibilitySize)
             Divider()
             Group {
                 if wraps {
@@ -176,9 +181,13 @@ private struct CodeSnippet: View {
             .font(.callout.monospaced())
             .padding(.bottom, 6)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
+        .onGeometryChange(for: Bool.self) { [wrapThreshold] proxy in
+            proxy.size.width < wrapThreshold
+        } action: { narrow = $0 }
         .task(id: copied) {
             guard copied else { return }
             try? await Task.sleep(for: .seconds(2))

@@ -48,18 +48,30 @@ public struct CodeModelPicker: View {
     private let previous: CodeSession?
     private let compact: Bool
     private let identifier: String
-    private let nameForModel: (String) -> String
+    @State private var modelTitles = CodeModelTitles()
+    private let nameForModel: ((String) -> String)?
     private let onPresent: () -> Void
     @State private var presented = false
     @State private var query = ""
     @FocusState private var searching: Bool
+    #if os(iOS)
+    @Environment(\.verticalSizeClass) private var height
+    @Environment(\.dynamicTypeSize) private var typeSize
+    #endif
 
     public init(model: Binding<String>, models: [String], choices: Binding<CodeReasoningPreferences>,
                 catalog: CodeCapabilities?, previous: CodeSession?, identifier: String, compact: Bool = false,
-                nameForModel: @escaping (String) -> String = { $0 }, onPresent: @escaping () -> Void = {}) {
+                allowsKeepingCurrent: Bool = false, nameForModel: ((String) -> String)? = nil,
+                onPresent: @escaping () -> Void = {}) {
         _model = model
         _choices = choices
-        self.models = models
+        // A follow-up can omit its model override. A handoff must select an
+        // allowed destination model even when its previous one is unavailable.
+        if allowsKeepingCurrent, let current = previous?.model, !current.isEmpty, !models.contains(current) {
+            self.models = [current] + models
+        } else {
+            self.models = models
+        }
         self.catalog = catalog
         self.previous = previous
         self.identifier = identifier
@@ -80,141 +92,111 @@ public struct CodeModelPicker: View {
         return levels.isEmpty ? name : "\(name) · \(selected.title)"
     }
 
+    private func title(_ id: String) -> String {
+        guard !id.isEmpty else { return "Choose a model" }
+        return nameForModel?(id) ?? modelTitles.titles(for: models)[id] ?? CodeModelName.menuTitle(id, choices: models)
+    }
+
+    private var displaySummary: String {
+        levels.isEmpty ? title(model) : "\(title(model)) · \(selected.title)"
+    }
+
     public var body: some View {
-        if models.count > 1 || !levels.isEmpty || (model.isEmpty && !models.isEmpty) {
+        // Keep a way back to the remaining model if a catalog refresh removed
+        // the draft's override. Keep the popover mounted until Done.
+        if presented || models.count > 1 || !levels.isEmpty || (!models.isEmpty && !models.contains(model)) {
             Button {
                 onPresent()
                 query = ""
                 presented = true
             } label: {
-                if compact {
-                    ViewThatFits(in: .horizontal) {
-                        pickerLabel(showEffort: true).fixedSize()
-                        pickerLabel(showEffort: false)
-                    }
-                    .font(.subheadline.weight(.medium))
-                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
-                    .frame(minHeight: activityHitHeight)
-                    .contentShape(Rectangle())
-                } else {
-                    HStack {
-                        Text("Model").foregroundStyle(.primary)
-                        Spacer(minLength: 8)
-                        pickerLabel(showEffort: true)
-                    }
-                    .frame(minHeight: 28)
-                    .contentShape(Rectangle())
+                HStack(spacing: 4) {
+                    selectionLabel
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2.weight(.semibold))
                 }
+                .frame(minWidth: activityHitHeight, minHeight: activityHitHeight)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .accessibilityLabel("Model and reasoning")
-            .accessibilityValue(summary)
+            .accessibilityValue(Text(verbatim: summary))
             .accessibilityIdentifier(identifier)
             .help(summary)
             .popover(isPresented: $presented) { picker }
         } else if !model.isEmpty {
-            if compact {
-                Text(verbatim: nameForModel(model)).lineLimit(1).truncationMode(.middle)
-                    .font(.callout).foregroundStyle(.secondary).help(model)
-            } else {
-                LabeledContent("Model", value: model)
+            Group {
+                if compact {
+                    Text(verbatim: title(model))
+                        .lineLimit(1).truncationMode(.middle)
+                        .font(.callout).foregroundStyle(.secondary)
+                } else {
+                    LabeledContent("Model", value: title(model))
+                }
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Model")
+            .accessibilityValue(Text(verbatim: model))
+            .help(model)
         }
     }
 
-    private func pickerLabel(showEffort: Bool) -> some View {
-        HStack(spacing: 5) {
-            Text(verbatim: model.isEmpty ? "Choose a model" : nameForModel(model))
-                .lineLimit(1).truncationMode(.middle)
-            if showEffort && !levels.isEmpty {
-                Text("·").foregroundStyle(.secondary)
-                Text(verbatim: selected.title).lineLimit(1).layoutPriority(1)
+    @ViewBuilder private var selectionLabel: some View {
+        if compact {
+            ViewThatFits(in: .horizontal) {
+                Text(verbatim: displaySummary).lineLimit(1)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(verbatim: title(model)).truncationMode(.middle)
+                    if !levels.isEmpty {
+                        Text(verbatim: selected.title).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .lineLimit(1)
             }
-            Image(systemName: "chevron.up.chevron.down")
-                .font(.caption2.weight(.semibold))
+            .font(.subheadline.weight(.medium))
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Text("Model").foregroundStyle(.primary)
+                    Spacer(minLength: 0)
+                    Text(verbatim: displaySummary)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Model").foregroundStyle(.primary)
+                    Text(verbatim: displaySummary).multilineTextAlignment(.leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
 
     private var filteredModels: [String] {
-        var names = models
-        if let previous, !models.contains(previous.model), model == previous.model {
-            names.insert(previous.model, at: 0)
-        }
         let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
-        guard !terms.isEmpty else { return names }
-        return names.filter { name in
-            let title = nameForModel(name)
+        guard models.count > 1, !terms.isEmpty else { return models }
+        return models.filter { name in
+            let display = title(name)
             return terms.allSatisfy { term in
-                name.localizedStandardContains(term) || (title != name && title.localizedStandardContains(term))
+                name.localizedStandardContains(term) || (display != name && display.localizedStandardContains(term))
             }
         }
     }
 
     private var picker: some View {
-        NavigationStack {
-            List {
-                let matches = filteredModels
-                let searchingModels = query.contains { !$0.isWhitespace }
-                if models.count > 6 && !searchingModels { effortSection }
-                Section("Model") {
-                    if models.isEmpty {
-                        Text(verbatim: model)
-                    } else if matches.isEmpty {
-                        Text("No matching models").foregroundStyle(.secondary)
-                        Button("Clear search") { query = "" }
-                    } else {
-                        ForEach(matches, id: \.self) { name in
-                            row(nameForModel(name), selected: model == name) {
-                                model = name
-                                searching = false
-                                query = ""
-                            }
-                        }
-                    }
-                }
-                if models.count <= 6 && !searchingModels { effortSection }
-            }
-            .scrollDismissesKeyboard(.interactively)
+        CodeSettingsPopover(title: "Model settings", identifier: "code.model.done", presented: $presented) {
             #if os(iOS)
-            .listStyle(.insetGrouped)
-            .navigationBarTitleDisplayMode(.inline)
+            // Use the width of a landscape phone so the reasoning choices
+            // don't disappear below the search field and model list.
+            if height == .compact && !typeSize.isAccessibilitySize && !levels.isEmpty {
+                HStack(spacing: 0) {
+                    modelList(split: true)
+                    List { effortSection }.listStyle(.insetGrouped)
+                }
+            } else {
+                modelList(split: false)
+            }
+            #else
+            modelList(split: false)
             #endif
-            .navigationTitle("Model settings")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { presented = false }
-                        .accessibilityIdentifier("code.model.done")
-                }
-            }
-            .safeAreaInset(edge: .top) {
-                if models.count > 1 {
-                    HStack {
-                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                        TextField("Search models", text: $query)
-                            .accessibilityIdentifier("code.model.search")
-                            .focused($searching)
-                            .autocorrectionDisabled()
-                            #if os(iOS)
-                            .textInputAutocapitalization(.never)
-                            #endif
-                        if !query.isEmpty {
-                            Button { query = "" } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .frame(width: activityHitHeight, height: activityHitHeight)
-                                    .contentShape(Rectangle())
-                            }
-                            .accessibilityLabel("Clear search")
-                            .buttonStyle(.plain).foregroundStyle(.secondary)
-                        }
-                    }
-                    .textFieldStyle(.plain)
-                    .padding(.leading, 12)
-                    .frame(minHeight: activityHitHeight)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 11))
-                    .padding(.horizontal)
-                    .padding(.vertical, 5)
-                }
-            }
         }
         #if os(macOS)
         .frame(width: 374, height: 456)
@@ -222,6 +204,67 @@ public struct CodeModelPicker: View {
         .frame(idealWidth: 380, idealHeight: 610)
         .presentationDetents([.fraction(0.86), .large])
         #endif
+    }
+
+    private func modelList(split: Bool) -> some View {
+        List {
+            let matches = filteredModels
+            let searchingModels = models.count > 1 && query.contains { !$0.isWhitespace }
+            if !split && models.count > 6 && !searchingModels { effortSection }
+            Section("Model") {
+                if models.isEmpty {
+                    Text(verbatim: title(model))
+                } else if matches.isEmpty {
+                    Text("No matching models").foregroundStyle(.secondary)
+                    Button("Clear search") { query = "" }
+                } else {
+                    ForEach(matches, id: \.self) { name in
+                        row(title(name), selected: model == name) {
+                            if model != name { model = name }
+                            searching = false
+                            query = ""
+                        }
+                        .help(name)
+                    }
+                }
+            }
+            if !split && models.count <= 6 && !searchingModels { effortSection }
+        }
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        .scrollDismissesKeyboard(.interactively)
+        #else
+        .listStyle(.inset)
+        #endif
+        .safeAreaInset(edge: .top) {
+            if models.count > 1 {
+                HStack {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Search models", text: $query)
+                        .accessibilityIdentifier("code.model.search")
+                        .focused($searching)
+                        .autocorrectionDisabled()
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                    if !query.isEmpty {
+                        Button { query = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .frame(width: activityHitHeight, height: activityHitHeight)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Clear search")
+                        .buttonStyle(.plain).foregroundStyle(.secondary)
+                    }
+                }
+                .textFieldStyle(.plain)
+                .padding(.leading, 12)
+                .frame(minHeight: activityHitHeight)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 11))
+                .padding(.horizontal)
+                .padding(.vertical, 5)
+            }
+        }
     }
 
     @ViewBuilder
@@ -258,6 +301,48 @@ public struct CodeModelPicker: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        #if os(iOS)
+        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+        #endif
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// AppKit popovers can drop navigation toolbar items. Keep the completion
+/// action above the scrolling list even when the user filters a long catalog.
+struct CodeSettingsPopover<Content: View>: View {
+    let title: LocalizedStringKey
+    let identifier: String
+    @Binding var presented: Bool
+    @ViewBuilder let content: Content
+
+    private var done: some View {
+        Button("Done") { presented = false }
+            .accessibilityIdentifier(identifier)
+    }
+
+    var body: some View {
+        #if os(macOS)
+        VStack(spacing: 0) {
+            HStack {
+                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                done.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            Divider()
+            content
+        }
+        .controlSize(.regular)
+        #else
+        NavigationStack {
+            content
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) { done }
+                }
+        }
+        #endif
     }
 }

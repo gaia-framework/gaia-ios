@@ -128,12 +128,16 @@ struct CodeSessionsView: View {
         }
         .navigationDestination(item: $selected) { id in
             if let catalog {
-                CodeReviewView(api: api, id: id, catalog: catalog, isCurrent: { authority == OAuthCredentialState.shared.currentAuthority }) { update in
-                    guard let update, authority == OAuthCredentialState.shared.currentAuthority else { return }
-                    if let index = sessions.firstIndex(where: { $0.id == update.id }) {
-                        if update.supersedes(sessions[index]) { sessions[index] = update }
-                    } else { sessions.insert(update, at: 0) }
-                }
+                CodeReviewView(
+                    api: api, id: id, catalog: catalog,
+                    isCurrent: { authority == OAuthCredentialState.shared.currentAuthority },
+                    sessionChanged: { update in
+                        guard let update, authority == OAuthCredentialState.shared.currentAuthority else { return }
+                        if let index = sessions.firstIndex(where: { $0.id == update.id }) {
+                            if update.supersedes(sessions[index]) { sessions[index] = update }
+                        } else { sessions.insert(update, at: 0) }
+                    }
+                )
                 .id(id)
             }
         }

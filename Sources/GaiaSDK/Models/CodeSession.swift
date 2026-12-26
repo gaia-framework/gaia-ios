@@ -447,6 +447,21 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
     public var isActive: Bool { canStop || state == "stopping" }
     public var canContinue: Bool { version > 0 && ["review", "failed", "stopped"].contains(state) }
 
+    /// A new activity event can advance the version while the confirmation
+    /// is open. Keep the decision only for the same run and queued work.
+    /// Older hosts without attempt identifiers require the exact version.
+    public func permitsStopConfirmed(for previous: CodeSession) -> Bool {
+        guard canStop, previous.canStop, version >= previous.version,
+              id.utf8.elementsEqual(previous.id.utf8),
+              targetId.map({ Data($0.utf8) }) == previous.targetId.map({ Data($0.utf8) }),
+              attempt.map({ Data($0.utf8) }) == previous.attempt.map({ Data($0.utf8) }),
+              queuedPrompt.map({ Data($0.utf8) }) == previous.queuedPrompt.map({ Data($0.utf8) }),
+              queuedModel.map({ Data($0.utf8) }) == previous.queuedModel.map({ Data($0.utf8) }),
+              queuedReasoningEffort == previous.queuedReasoningEffort else { return false }
+
+        return version == previous.version || attempt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    }
+
     /// Apply only to a detail fetched for the same session and authority.
     public func supersedes(_ previous: CodeSession) -> Bool {
         id == previous.id && version > previous.version

@@ -123,7 +123,7 @@ public struct CodeTurnView: View {
             .buttonStyle(.plain)
             .foregroundStyle(.primary.opacity(0.78))
             if expanded {
-                VStack(alignment: .leading, spacing: 9) {
+                VStack(alignment: .leading, spacing: 10) {
                     if let omitted = activity.omitted, omitted > 0 {
                         Text("\(omitted) earlier updates omitted").font(.caption)
                     }
@@ -137,7 +137,7 @@ public struct CodeTurnView: View {
                                 }))
                         } else if let entry = block.entries.first {
                             switch entry.kind {
-                            case "reasoning": reasoning(entry, id: block.id)
+                            case "reasoning": reasoning(entry, block: block)
                             case "compaction": compaction(entry)
                             default: update(entry)
                             }
@@ -184,18 +184,19 @@ public struct CodeTurnView: View {
                 }
             }
         } else {
+            let duration = elapsed(activity, now: Date())
             switch activity.status {
             case "failed":
-                Label("Failed", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                Label(duration.map { "Failed after \($0)" } ?? "Failed", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
             case "stopped":
-                Label("Stopped", systemImage: "stop.circle")
+                Label(duration.map { "Stopped after \($0)" } ?? "Stopped", systemImage: "stop.circle")
             default:
-                EmptyView()
-            }
-            if let duration = elapsed(activity, now: Date()) {
-                Text("Worked for \(duration)")
-            } else if activity.status == "completed" {
-                Text("Completed")
+                if let duration {
+                    Text("Worked for \(duration)")
+                } else if activity.status == "completed" {
+                    Text("Completed")
+                }
             }
         }
     }
@@ -216,38 +217,19 @@ public struct CodeTurnView: View {
         .accessibilityIdentifier("code.run.compaction")
     }
 
-    private func reasoning(_ entry: CodeSession.Activity.Entry, id: String) -> some View {
-        let expanded = expandedSummaries.contains(id)
-        let title = expanded ? "Hide reasoning" : "Show reasoning"
-        return VStack(alignment: .leading, spacing: 4) {
-            Button {
-                if expanded { expandedSummaries.remove(id) } else { expandedSummaries.insert(id) }
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: "lightbulb")
-                        .frame(width: 16)
-                        .accessibilityHidden(true)
-                    Text(verbatim: title)
-                    Spacer(minLength: 4)
-                    ActivityChevron(expanded: expanded)
-                }
-                .frame(maxWidth: .infinity, minHeight: activityHitHeight, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .textSelection(.disabled)
-            .accessibilityIdentifier("code.run.reasoning")
-            .accessibilityLabel(title)
-            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-            .accessibilityHint("Toggles the model’s summary for this update.")
-            if expanded {
-                Text(verbatim: entry.text)
-                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                    .padding(.leading, 23)
+    private func reasoning(_ entry: CodeSession.Activity.Entry, block: CodeActivityBlock) -> some View {
+        CodeReasoningSummary(
+            text: entry.text,
+            position: block.reasoningPosition,
+            count: block.reasoningCount,
+            expanded: expandedSummaries.contains(block.id)
+        ) {
+            if expandedSummaries.contains(block.id) {
+                expandedSummaries.remove(block.id)
+            } else {
+                expandedSummaries.insert(block.id)
             }
         }
-        .font(.callout)
-        .foregroundStyle(.primary.opacity(0.78))
     }
 }
 

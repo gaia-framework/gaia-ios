@@ -4,6 +4,24 @@ import XCTest
 import GaiaSDK
 
 final class CodeActivityBlockTests: XCTestCase {
+    func testOnlyVisibleSummariesAreNumberedAndEachRunStartsAtOne() throws {
+        let events = [
+            ["kind": "reasoning", "at": "1", "text": "First"],
+            ["kind": "progress", "at": "2", "text": "Working"],
+            ["kind": "reasoning", "at": "3", "text": "  "],
+            ["kind": "tool", "at": "4", "text": "Read", "operation": "read"],
+            ["kind": "reasoning", "at": "5", "text": "Second"]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: events)
+        let entries = try JSONDecoder().decode([CodeSession.Activity.Entry].self, from: data)
+        let blocks = CodeActivityBlock.blocks(entries)
+        XCTAssertEqual(blocks.map(\.reasoningPosition), [1, nil, nil, 2])
+        XCTAssertEqual(blocks.map(\.reasoningCount), [2, 0, 0, 2])
+        let next = CodeActivityBlock.blocks([entries[4]])
+        XCTAssertEqual(next.first?.reasoningPosition, 1)
+        XCTAssertEqual(next.first?.reasoningCount, 1)
+    }
+
     func testLargeTimelinePreservesFilesAndPublicSummaryOrder() throws {
         let edits = (0..<4000).map { index in
             ["kind": "tool", "id": String(index), "operation": "edit",

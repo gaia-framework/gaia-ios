@@ -27,14 +27,14 @@ public struct CodeState: View {
     public init(item: CodeSession) { self.item = item }
 
     private var presentation: (String, String) {
+        if item.state == "stopping" { return ("Stopping", "hourglass") }
+        if item.state == "stopped" { return ("Stopped", "stop.circle") }
         if item.approval != nil { return ("Approval requested", "shield.lefthalf.filled") }
         if item.question != nil { return ("Question", "questionmark.bubble") }
         if item.compaction?.state == "compacting" { return ("Compacting context", "text.alignleft") }
         return switch item.state {
         case "queued": ("Queued", "clock")
         case "running": ("Running", "play.circle")
-        case "stopping": ("Stopping", "hourglass")
-        case "stopped": ("Stopped", "stop.circle")
         case "failed": ("Task failed", "exclamationmark.triangle")
         case "blocked": ("Needs attention", "exclamationmark.circle")
         case "review": ("Ready for review", "doc.text.magnifyingglass")
@@ -101,7 +101,7 @@ public struct CodeReviewView: View {
     @State private var item: CodeSession?
     @State private var failure: String?
     @State private var editing = false
-    @State private var confirmingStop: UUID?
+    @State private var confirmingStop: CodeSession?
     @State private var stopping = false
     @State private var stopRequest = UUID()
     @State private var followUp = CodeFollowUpDraft()
@@ -238,7 +238,7 @@ public struct CodeReviewView: View {
                 if workspace != nil && showsTaskControls && catalog.canCreate && failure == nil {
                     if item.canStop {
                         Button(role: .destructive) {
-                            confirmingStop = stopRequest
+                            confirmingStop = item
                         } label: {
                             Label(stopping ? "Stopping…" : "Stop task", systemImage: "stop.circle")
                         }
@@ -341,7 +341,12 @@ public struct CodeReviewView: View {
                 }
             }
         }
-        .onChange(of: failure == nil && catalog.canCreate ? item?.version : nil) { confirmingStop = nil }
+        .onChange(of: failure == nil && catalog.canCreate ? item?.version : nil) {
+            guard let confirmingStop else { return }
+            if failure != nil || !catalog.canCreate || item?.permitsStopConfirmed(for: confirmingStop) != true {
+                self.confirmingStop = nil
+            }
+        }
         .confirmationDialog("Stop the current task?", isPresented: Binding(
             get: { confirmingStop != nil }, set: { if !$0 { confirmingStop = nil } }
         ), titleVisibility: .visible, presenting: confirmingStop) { request in
@@ -588,15 +593,21 @@ public struct CodeReviewView: View {
         }
     }
 
-    private func stop(_ request: UUID) async {
-        // accept(_:) rotates the request for each new version. A confirmation
-        // must never carry over to a follow-up that started while it was open.
-        guard let item, request == stopRequest, item.canStop, !stopping,
+    private func stop(_ requested: CodeSession) async {
+        guard let item, item.permitsStopConfirmed(for: requested), !stopping,
               failure == nil, catalog.canCreate, isCurrent() else { return }
         stopping = true
         defer { stopping = false }
         do {
-            accept(try await api.stop(item, requestId: request))
+            let result = try await api.stop(item, requestId: stopRequest)
+            guard result.version > item.version,
+                  result.id.utf8.elementsEqual(item.id.utf8),
+                  result.targetId.map({ Data($0.utf8) }) == item.targetId.map({ Data($0.utf8) }),
+                  result.attempt.map({ Data($0.utf8) }) == item.attempt.map({ Data($0.utf8) }),
+                  result.state == "stopping" || result.state == "stopped" else {
+                throw NetworkError.invalidResponse
+            }
+            accept(result)
         } catch {
             if codeDenied(error) {
                 self.item = nil

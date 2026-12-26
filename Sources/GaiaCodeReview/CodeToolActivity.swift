@@ -11,6 +11,8 @@ struct CodeActivityBlock: Identifiable {
     typealias Entry = CodeSession.Activity.Entry
     let id: String
     private(set) var entries: [Entry]
+    private(set) var reasoningPosition: Int?
+    private(set) var reasoningCount = 0
     var isTool: Bool { entries.first?.kind == "tool" }
 
     static func visible(_ entry: Entry) -> Bool {
@@ -24,15 +26,23 @@ struct CodeActivityBlock: Identifiable {
     static func blocks(_ events: [Entry]) -> [Self] {
         var blocks = [Self]()
         var adjacent = false
+        var summaries = [Int]()
         for (offset, event) in events.enumerated() {
             let tool = event.kind == "tool" && event.operation != nil
             if tool && adjacent {
                 blocks[blocks.count - 1].entries.append(event)
             } else if visible(event) {
                 let key = event.id ?? "\(offset)-\(event.at)"
+                if event.kind == "reasoning" { summaries.append(blocks.count) }
                 blocks.append(Self(id: key, entries: [event]))
             }
             adjacent = tool
+        }
+        // Count only visible summaries within this run. Numbering never
+        // changes a block's identity or moves it past another activity.
+        for (index, block) in summaries.enumerated() {
+            blocks[block].reasoningPosition = index + 1
+            blocks[block].reasoningCount = summaries.count
         }
         return blocks
     }

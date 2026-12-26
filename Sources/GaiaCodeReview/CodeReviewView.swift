@@ -742,7 +742,8 @@ public struct CodePrompt: View {
             #endif
             .toolbar {
                 #if os(iOS)
-                if item == nil {
+                // iPad supplies its own dismissal control on the system keyboard.
+                if item == nil && UIDevice.current.userInterfaceIdiom == .phone {
                     ToolbarItemGroup(placement: .keyboard) {
                         Spacer()
                         Button("Done") { focused = false }
@@ -770,7 +771,14 @@ public struct CodePrompt: View {
                 .frame(minWidth: 460, idealWidth: item == nil ? 560 : nil,
                        minHeight: 380, idealHeight: item == nil ? 520 : nil)
             #endif
-            .onAppear { focused = true }
+            .onAppear {
+                #if os(iOS)
+                // Keep the destination visible when an iPad sheet opens. A docked
+                // keyboard can consume most of the sheet in landscape.
+                if item == nil && UIDevice.current.userInterfaceIdiom == .pad { return }
+                #endif
+                focused = true
+            }
             .task(id: selected + ":" + retryInspection.uuidString) { await inspect() }
             .onChange(of: selectedModel) { resetConsent() }
             .onChange(of: effort) { resetConsent() }

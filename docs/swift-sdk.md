@@ -43,7 +43,9 @@ activity and progress in sequence. Load a command result or patch only
 after opening it. `Activity.latestContext` reports the most recent usable
 sample, excluding samples from before compaction. Its percentage is
 relative to the input budget after reserving output. Keep estimates
-labelled and cumulative run totals separate.
+labelled and cumulative run totals separate. The Code composer shows only
+the ring. Its accessibility value and the details popover include the
+percentage. With no usable sample the control stays hidden.
 
 ### Session permissions
 
@@ -328,9 +330,16 @@ select separate `CodeSpeech.Model` entries for read-aloud and calls.
 Use `choice(voice:)` to resolve an advertised voice. Empty lists or a
 missing speech route leave ordinary Code sessions available.
 
-For saved answers, `readAnswer` takes a zero-based history turn and part.
+A session can carry only the most recent turns. Use `firstTurnIndex`
+and `turnCount` for absolute positions. Page toward the beginning with
+`history(id:before:)` and toward the end with `history(id:start:)`. The
+former boundary is exclusive and the latter is inclusive.
+
+For saved answers, `readAnswer` takes an absolute zero-based history turn and part.
 Play each returned part in order. To replay a saved assistant clip, use
-`callHistory` and `replayVoice` with its exact session and message IDs.
+`callHistoryPage` and `replayVoice` with its exact session and message IDs.
+Pass either returned cursor to request a neighboring page. Reserve
+`callHistory` for exports that need all messages.
 The optional `callId` groups saved lines by conversation. The optional
 `kind` distinguishes a coding receipt (`status`) from speech (`speech`).
 Older messages may omit both fields. Preserve arrival order for lines with

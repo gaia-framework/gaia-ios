@@ -91,6 +91,7 @@ public struct CodeReviewView: View {
     let refreshID: UUID?
     let isInspector: Bool
     let reviewPresented: Bool
+    let checksOnly: Bool
     @State private var presentedVersion: Int?
     let showsTaskControls: Bool
     let submittedTurn: CodeSession?
@@ -126,7 +127,7 @@ public struct CodeReviewView: View {
 
     public init(
         api: CodeSessionsClient, id: String, catalog: CodeCapabilities, workspace: CodeWorkspaceClient? = nil,
-        refreshID: UUID? = nil, isInspector: Bool = false, reviewPresented: Bool = true,
+        refreshID: UUID? = nil, isInspector: Bool = false, reviewPresented: Bool = true, checksOnly: Bool = false,
         isCurrent: @escaping () -> Bool = { true },
         submittedTurn: CodeSession? = nil, requestChanges: (() -> Void)? = nil, showsTaskControls: Bool = true,
         sessionChanged: @escaping (CodeSession?) -> Void = { _ in }
@@ -136,6 +137,7 @@ public struct CodeReviewView: View {
         self.refreshID = refreshID
         self.isInspector = isInspector
         self.reviewPresented = reviewPresented
+        self.checksOnly = checksOnly
         self.showsTaskControls = showsTaskControls
         self.submittedTurn = submittedTurn
         self.requestChanges = requestChanges
@@ -187,7 +189,7 @@ public struct CodeReviewView: View {
                         }
                     }
                 }
-                if catalog.supportsHostedChecks(item), let sha = item.pushed {
+                if !checksOnly, catalog.supportsHostedChecks(item), let sha = item.pushed {
                     HostedChecksSection(api: api, item: item, sha: sha).id([item.id, sha])
                 }
                 if catalog.canReview, let review = item.review {
@@ -250,6 +252,28 @@ public struct CodeReviewView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut("r", modifiers: [.command, .shift])
+                    }
+                }
+            }
+        }
+        .opacity(checksOnly ? 0 : 1)
+        .allowsHitTesting(!checksOnly)
+        .accessibilityHidden(checksOnly)
+        .overlay {
+            // Reuse the existing verified snapshot and decision sheet. Keep
+            // the diff mounted so returning to Changes preserves its state.
+            if checksOnly, let item, catalog.canReview {
+                reviewContainer {
+                    if let review = item.review {
+                        Section("Workspace checks") {
+                            workspaceChecks(review, canRun: failure == nil && availableActions?.contains(.rerun) == true)
+                        }
+                    } else {
+                        Label("Waiting for check results", systemImage: "clock")
+                            .foregroundStyle(.secondary)
+                    }
+                    if catalog.supportsHostedChecks(item), let sha = item.pushed {
+                        HostedChecksSection(api: api, item: item, sha: sha).id([item.id, sha])
                     }
                 }
             }

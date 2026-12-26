@@ -191,7 +191,7 @@ struct CodeFollowUp: View {
         let debugThisTurn = canDebug && allowDebug
         allowDebug = false
         model.sentPrompt = stop ? nil : prompt
-        model.previousTurns = session.history?.count ?? 0
+        model.previousTurns = session.turnCount
         do {
             let result: CodeSession
             if stop {
@@ -226,7 +226,7 @@ struct CodeFollowUp: View {
             let current = try await api.detail(id: session.id)
             guard isCurrent() else { return }
             if let prompt = model.sentPrompt, current.queuedPrompt == prompt
-                || (current.history?.count ?? 0) > model.previousTurns && current.history?.last?.prompt == prompt {
+                || current.turnCount > model.previousTurns && current.history?.last?.prompt == prompt {
                 model.text = ""
                 model.selectedModel = nil
                 model.reasoning = CodeReasoningPreferences()

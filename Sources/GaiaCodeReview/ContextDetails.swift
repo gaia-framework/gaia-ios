@@ -7,43 +7,91 @@ struct ContextDetails: View {
     let percent: String
     let model: String?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    @ViewBuilder private var usage: some View {
+        Text("\(percent) used")
+            .font(.title2.bold())
+            .monospacedDigit()
+            .accessibilityIdentifier("code.context.usage")
+        Text(context.accuracy == "estimated" ? "Estimated" : "Measured")
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.secondary)
+    }
+
+    private var details: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if let model { Text(verbatim: model).foregroundStyle(.secondary) }
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline) { usage }
+                    VStack(alignment: .leading, spacing: 4) { usage }
+                }
+                ProgressView(value: Double(context.inputTokens), total: Double(context.usableTokens))
+                    .accessibilityHidden(true)
+                ContextTokenRows(context: context)
+                    #if os(macOS)
+                    .labeledContentStyle(ContextRowStyle())
+                    #endif
+                Divider()
+                Text(context.explanation)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding()
+            .textSelection(.enabled)
+        }
+    }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if let model { Text(verbatim: model).foregroundStyle(.secondary) }
-                    HStack(alignment: .firstTextBaseline) {
-                        Text("\(percent) used").font(.title2.bold()).monospacedDigit()
-                        Text(context.accuracy == "estimated" ? "Estimated" : "Measured")
-                            .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
-                    }
-                    ProgressView(value: Double(context.inputTokens), total: Double(context.usableTokens))
-                        .accessibilityHidden(true)
-                    ContextTokenRows(context: context)
-                    Divider()
-                    Text(context.explanation)
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                .padding()
-                .textSelection(.enabled)
-            }
-            .navigationTitle("Context window")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-            }
-        }
         #if os(macOS)
-        .frame(width: 370, height: 390)
+        VStack(spacing: 0) {
+            HStack {
+                Text("Context window").font(.headline)
+                Spacer()
+                Button("Close", systemImage: "xmark") { dismiss() }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .keyboardShortcut(.cancelAction)
+                    .help("Close")
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 10)
+            Divider()
+            details
+        }
+        .frame(width: 380, height: 352)
         #else
+        NavigationStack {
+            details
+                .navigationTitle("Context window")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                }
+        }
         .frame(idealWidth: 370, idealHeight: 480)
-        .presentationDetents([.medium, .large])
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         #endif
     }
 }
+
+#if os(macOS)
+private struct ContextRowStyle: LabeledContentStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            configuration.label.foregroundStyle(.secondary)
+            Spacer(minLength: 12)
+            configuration.content
+                .multilineTextAlignment(.trailing)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
+        }
+    }
+}
+#endif
 
 struct ContextTokenRows: View {
     let context: CodeSession.Activity.Context
@@ -79,6 +127,7 @@ public struct CodeContextIndicator: View {
     private let session: CodeSession
     private let onPresent: () -> Void
     @State private var showingContext = false
+    @Environment(\.colorSchemeContrast) private var contrast
 
     public init(session: CodeSession, onPresent: @escaping () -> Void = {}) {
         self.session = session
@@ -92,25 +141,23 @@ public struct CodeContextIndicator: View {
                 onPresent()
                 showingContext = true
             } label: {
-                HStack(spacing: 6) {
-                    ZStack {
-                        Circle().stroke(.quaternary, lineWidth: 2)
-                        Circle()
-                            .trim(from: 0, to: Double(context.inputTokens) / Double(context.usableTokens))
-                            .stroke(.tint, style: .init(lineWidth: 2, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                    }
-                    .frame(width: 16, height: 16)
-                    Text(verbatim: percent).font(.caption.monospacedDigit().weight(.medium))
+                ZStack {
+                    Circle().stroke(.secondary.opacity(contrast == .increased ? 0.8 : 0.4), lineWidth: 2)
+                    Circle()
+                        .trim(from: 0, to: Double(context.inputTokens) / Double(context.usableTokens))
+                        .stroke(.tint, style: .init(lineWidth: 2, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
                 }
-                .fixedSize().frame(minWidth: 44, minHeight: activityHitHeight).contentShape(Rectangle())
+                .frame(width: 16, height: 16)
+                .frame(width: activityHitHeight, height: activityHitHeight)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Inspect last request context")
             .accessibilityValue(context.accuracy == "estimated" ? "Estimated \(percent)" : percent)
             .accessibilityIdentifier("code.run.context")
             .onChange(of: turn.activity?.id) { showingContext = false }
-            .help("Last request used \(percent) of available context")
+            .help("Show context window")
             .popover(isPresented: $showingContext) {
                 ContextDetails(context: context, percent: percent, model: turn.model)
             }

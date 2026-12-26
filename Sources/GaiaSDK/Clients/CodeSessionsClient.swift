@@ -82,6 +82,28 @@ public struct CodeSessionsClient: Sendable {
         return try checked(session, id: id)
     }
 
+    /// Supply one boundary. The result is always ordered from oldest to newest.
+    public func history(
+        id: String, before: Int? = nil, start: Int? = nil
+    ) async throws -> CodeSession.HistoryPage {
+        try verify()
+        let query: URLQueryItem
+        switch (before, start) {
+        case let (value?, nil) where value > 0:
+            query = .init(name: "before", value: String(value))
+        case let (nil, value?) where value >= 0:
+            query = .init(name: "start", value: String(value))
+        default:
+            throw NetworkError.invalidResponse
+        }
+        let page: CodeSession.HistoryPage = try await api.requestJSON(
+            "/code/sessions/\(codeSessionSegment(id))/history", queryItems: [query])
+        try Task.checkCancellation()
+        try verify()
+        try page.validate(before: before, start: start)
+        return page
+    }
+
     public func activityDetail(sessionID: String, entry: CodeSession.Activity.Entry) async throws -> CodeSession.Activity.Detail {
         try verify()
         guard let id = entry.detailID else { throw NetworkError.invalidResponse }
@@ -415,6 +437,11 @@ public struct CodeSessionsClient: Sendable {
     func checked(_ session: CodeSession, id: String? = nil) throws -> CodeSession {
         try verify()
         guard session.version > 0, id == nil || session.id == id else { throw NetworkError.invalidResponse }
+        let offset = session.firstTurnIndex
+        guard offset >= 0, (session.history?.count ?? 0) <= Int.max - offset,
+              session.turnCount >= offset + (session.history?.count ?? 0) else {
+            throw NetworkError.invalidResponse
+        }
         _ = try codeSessionSegment(session.id)
         return session
     }

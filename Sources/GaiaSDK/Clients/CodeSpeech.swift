@@ -34,6 +34,12 @@ public enum CodeSpeech {
         }
     }
 
+    public struct HistoryPage: Decodable, Sendable {
+        public let messages: [Message]
+        public let before: String?
+        public let after: String?
+    }
+
     public struct Choice: Codable, Sendable, Equatable {
         public let provider: String
         public let model: String
@@ -232,14 +238,35 @@ extension CodeWorkspaceClient {
         }
     }
 
-    public func callHistory(sessionID: String) async throws -> [CodeSpeech.Message] {
-        struct History: Decodable { let messages: [CodeSpeech.Message] }
-        let result: History = try await speechRequest(
-            "/code/voice/history", query: [.init(name: "sessionId", value: sessionID)])
-        guard Set(result.messages.map(\.id)).count == result.messages.count else {
+    public func callHistoryPage(
+        sessionID: String, before: String? = nil, after: String? = nil
+    ) async throws -> CodeSpeech.HistoryPage {
+        guard before == nil || after == nil else { throw NetworkError.invalidResponse }
+        var query: [URLQueryItem] = [.init(name: "sessionId", value: sessionID), .init(name: "limit", value: "80")]
+        if let before { query.append(.init(name: "before", value: before)) }
+        if let after { query.append(.init(name: "after", value: after)) }
+        let result: CodeSpeech.HistoryPage = try await speechRequest("/code/voice/history", query: query)
+        guard Set(result.messages.map(\.id)).count == result.messages.count,
+              result.before == nil || (result.before != before && result.before == result.messages.first?.id),
+              result.after == nil || (result.after != after && result.after == result.messages.last?.id) else {
             throw NetworkError.invalidResponse
         }
-        return result.messages
+        return result
+    }
+
+    /// Compatibility API for callers that explicitly request a complete export.
+    public func callHistory(sessionID: String) async throws -> [CodeSpeech.Message] {
+        var cursor: String?
+        var pages: [[CodeSpeech.Message]] = []
+        var seen = Set<String>()
+        repeat {
+            try Task.checkCancellation()
+            let page = try await callHistoryPage(sessionID: sessionID, before: cursor)
+            pages.append(page.messages)
+            cursor = page.before
+            if let cursor, !seen.insert(cursor).inserted { throw NetworkError.invalidResponse }
+        } while cursor != nil
+        return pages.reversed().flatMap { $0 }
     }
 
     public func replayVoice(sessionID: String, messageID: String) async throws -> CodeSpeech.Recording {

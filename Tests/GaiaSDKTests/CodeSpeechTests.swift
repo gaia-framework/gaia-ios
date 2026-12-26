@@ -39,6 +39,39 @@ final class CodeSpeechTests: XCTestCase {
         XCTAssertEqual(clip.audio, Data([1, 2, 3]))
     }
 
+    func testPageBoundariesRemainExclusiveForActivityAndVoice() async throws {
+        let client = try paired()
+        let previous = try await client.sessions.history(id: "calendar", before: 99_960)
+        XCTAssertEqual(previous.historyStart, 99_920)
+        XCTAssertEqual(previous.historyTotal, 100_000)
+        let first = try await client.sessions.history(id: "calendar", start: 0)
+        XCTAssertEqual(first.history.first?.prompt, "Task 0")
+        let voice = try await client.callHistoryPage(sessionID: "paged")
+        XCTAssertEqual(voice.before, "saved")
+        let earlier = try await client.callHistoryPage(sessionID: "paged", before: voice.before)
+        XCTAssertEqual(earlier.messages.first?.id, "first")
+        let newer = try await client.callHistoryPage(sessionID: "paged", after: earlier.after)
+        XCTAssertEqual(newer.messages.first?.id, "saved")
+        let export = try await client.callHistory(sessionID: "paged")
+        XCTAssertEqual(export.map(\.id), ["first", "saved"])
+    }
+
+    func testInvalidBoundariesAreRejected() async throws {
+        let client = try paired()
+        do {
+            _ = try await client.sessions.history(id: "calendar", before: 20, start: 30)
+            XCTFail("Conflicting directions")
+        } catch NetworkError.invalidResponse {}
+        do {
+            _ = try await client.sessions.history(id: "calendar", before: 50)
+            XCTFail("Unexpected offset")
+        } catch NetworkError.invalidResponse {}
+        do {
+            _ = try await client.callHistoryPage(sessionID: "paged", before: "a", after: "b")
+            XCTFail("Conflicting voice cursors")
+        } catch NetworkError.invalidResponse {}
+    }
+
     func testVoiceTaskDelegatesOnlySelectedOptionsAndReceivesSession() async throws {
         let client = try paired()
         let catalog = try await client.speechCatalog()
@@ -94,10 +127,26 @@ private final class SpeechTransport: URLProtocol {
                         "defaultVoice": "sample", "voices": [["id": "sample", "label": "Sample"]]
                     ]
                     result = ["tts": [model], "calls": [model]]
+                case "/api/v1/code/sessions/calendar/history":
+                    let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+                    let start = query?.first?.name == "before" ? 99_920 : 0
+                    let page = (start..<(start + 40)).map { ["prompt": "Task \($0)"] }
+                    result = ["historyStart": start, "historyTotal": 100_000, "history": page]
                 case "/api/v1/code/voice/history":
-                    XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
-                                   [URLQueryItem(name: "sessionId", value: "calendar & team")])
-                    result = ["messages": [transcript]]
+                    let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                    XCTAssertTrue(query.contains(URLQueryItem(name: "limit", value: "80")))
+                    if query.contains(URLQueryItem(name: "sessionId", value: "paged")) {
+                        if query.contains(URLQueryItem(name: "before", value: "saved")) {
+                            var message = transcript
+                            message["id"] = "first"
+                            result = ["messages": [message], "after": "first"]
+                        } else {
+                            result = ["messages": [transcript], "before": "saved"]
+                        }
+                    } else {
+                        XCTAssertTrue(query.contains(URLQueryItem(name: "sessionId", value: "calendar & team")))
+                        result = ["messages": [transcript]]
+                    }
                 default: throw URLError(.unsupportedURL)
                 }
             } else {

@@ -212,6 +212,28 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
         public let revision: String
     }
     public let history: [Turn]?
+    public let historyStart: Int?
+    public let historyTotal: Int?
+
+    /// Absolute offsets keep playback and follow-up reconciliation stable across pages.
+    public var firstTurnIndex: Int { historyStart ?? 0 }
+    public var turnCount: Int { historyTotal ?? (firstTurnIndex + (history?.count ?? 0)) }
+
+    public struct HistoryPage: Decodable, Sendable {
+        public let history: [Turn]
+        public let historyStart: Int
+        public let historyTotal: Int
+
+        func validate(before: Int?, start: Int?) throws {
+            guard historyStart >= 0, historyTotal >= historyStart,
+                  history.count <= historyTotal - historyStart, history.count <= 40,
+                  start == nil || start == historyStart,
+                  before == nil || before == historyStart + history.count else {
+                throw NetworkError.invalidResponse
+            }
+        }
+    }
+
     public let checkpoints: [String]?
     public let interruptedBase: String?
     public let attempt: String?

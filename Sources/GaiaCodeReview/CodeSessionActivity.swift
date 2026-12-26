@@ -177,13 +177,21 @@ private struct SessionQuestion: View {
     /// Short questions size the row naturally. A long prompt can be read in
     /// place without pushing the composer or a simultaneous approval offscreen.
     private var pendingPrompt: some View {
-        ViewThatFits(in: .vertical) {
+        #if os(macOS)
+        // Eight lines of the standard macOS body font.
+        let limit: CGFloat = 128
+        #else
+        let limit: CGFloat = compact ? 64 : (typeSize.isAccessibilitySize ? 130 : 108)
+        #endif
+        return ViewThatFits(in: .vertical) {
             prompt
             ScrollView { prompt }
                 .scrollBounceBehavior(.basedOnSize)
                 .scrollIndicatorsFlash(onAppear: true)
+                .frame(height: limit)
         }
-        .frame(maxHeight: compact ? 64 : (typeSize.isAccessibilitySize ? 130 : 108))
+        .frame(maxHeight: limit)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     var body: some View {
@@ -346,6 +354,17 @@ private struct QuestionForm: View {
                 .onChange(of: editing) {
                     if editing { reader.scrollTo(Target.editor, anchor: .center) }
                 }
+                #if os(iOS)
+                // Rotation can shrink the editor's viewport without changing focus.
+                // Move only for a shrinking viewport, never during an ordinary swipe.
+                .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                    geometry.containerSize.height - geometry.contentInsets.top - geometry.contentInsets.bottom
+                } action: { before, after in
+                    if editing && after > 0 && after < before {
+                        reader.scrollTo(Target.editor, anchor: .center)
+                    }
+                }
+                #endif
                 .onChange(of: problem) {
                     if problem != nil { reader.scrollTo(Target.problem, anchor: .bottom) }
                 }

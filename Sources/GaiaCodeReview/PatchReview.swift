@@ -262,7 +262,10 @@ struct PatchReview: View {
                     Button("Show more files (\(model.visibleCount) of \(matches.count))") { model.visibleCount += 30 }
                 }
             } else if model.error == nil {
-                ProgressView("Loading changes…")
+                // The patch can be prefetched in a recycled, offscreen List
+                // cell long before it is visible. Keep this placeholder static.
+                Label("Loading changes…", systemImage: "clock")
+                    .foregroundStyle(.secondary)
             }
         }
         .buttonStyle(.borderless)

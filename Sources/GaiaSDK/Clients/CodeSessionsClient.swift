@@ -188,10 +188,41 @@ public struct CodeSessionsClient: Sendable {
         return updated
     }
 
+    /// A queued follow-up belongs to one running attempt. Retry the original
+    /// snapshot and request ID even if a later refresh shows a finished turn.
+    public func queue(
+        _ session: CodeSession, prompt: String, model: String? = nil,
+        capabilities: CodeCapabilities, requestId: UUID
+    ) async throws -> CodeSession {
+        let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard capabilities.allowsQueue(session), let attempt = session.attempt,
+              !text.isEmpty, text.utf16.count <= 4000 else { throw NetworkError.invalidResponse }
+        if let model {
+            guard model.utf16.count <= 160,
+                  capabilities.selectableTurnModels.contains(where: { $0.utf8.elementsEqual(model.utf8) })
+            else { throw NetworkError.invalidResponse }
+        }
+        let body = Command(requestId: requestId, targetId: nil, prompt: text, version: session.version,
+                           model: model, attempt: attempt)
+        let result = try await send("/code/sessions/\(codeSessionSegment(session.id))/queue", body: body, session: session)
+        guard result.supersedes(session),
+              result.targetId.map({ Data($0.utf8) }) == session.targetId.map({ Data($0.utf8) })
+        else { throw NetworkError.invalidResponse }
+        // An idempotent replay returns the latest task, which may have
+        // consumed this queue slot and advanced to a different attempt.
+        if result.state == "running", result.attempt == attempt {
+            guard result.queuedPrompt?.utf8.elementsEqual(text.utf8) == true,
+                  (result.queuedModel ?? result.model).utf8.elementsEqual((model ?? session.model).utf8)
+            else { throw NetworkError.invalidResponse }
+        }
+        return result
+    }
+
     public func stop(_ session: CodeSession, requestId: UUID) async throws -> CodeSession {
         guard session.canStop else { throw NetworkError.invalidResponse }
         return try await send("/code/sessions/\(codeSessionSegment(session.id))/stop",
-                              body: Command(requestId: requestId, targetId: nil, prompt: nil, version: session.version),
+                              body: Command(requestId: requestId, targetId: nil, prompt: nil,
+                                            version: session.version, attempt: session.attempt),
                               session: session)
     }
 
@@ -283,11 +314,16 @@ public struct CodeSessionsClient: Sendable {
         var model: String? = nil
         var expectedBase: String? = nil
         var allowDebug: Bool? = nil
+        var attempt: String? = nil
     }
 
     private func send(_ path: String, body: some Encodable, session: CodeSession? = nil) async throws -> CodeSession {
         try verify()
-        let result: CodeSession = try await api.requestJSON(path, method: .POST, payload: body)
+        // The Code host fingerprints the JSON object in wire order.
+        // Keep retries deterministic without changing the shared client encoder.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let result: CodeSession = try await api.requestJSON(path, method: .POST, body: encoder.encode(body))
         guard result.version >= (session?.version ?? 1) else { throw NetworkError.invalidResponse }
         return try checked(result, id: session?.id)
     }

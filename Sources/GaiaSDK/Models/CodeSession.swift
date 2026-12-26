@@ -99,6 +99,13 @@ public struct CodeCapabilities: Decodable, Sendable {
         }
     }
 
+    /// A follow-up uses the task grant, independently of interactive shell access.
+    public func allowsQueue(_ session: CodeSession) -> Bool {
+        guard available, canCreate, session.canQueue else { return false }
+        guard let target = session.targetId else { return targets.isEmpty }
+        return !target.isEmpty && targets.contains { $0.id.utf8.elementsEqual(target.utf8) }
+    }
+
     public func allowsEditing(_ session: CodeSession) -> Bool {
         guard available, interactive == true, session.version > 0, session.state == "review" else { return false }
         // Legacy single-workspace catalogs did not return target IDs.
@@ -181,7 +188,9 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
     public let history: [Turn]?
     public let checkpoints: [String]?
     public let interruptedBase: String?
+    public let attempt: String?
     public let queuedPrompt: String?
+    public let queuedModel: String?
     public let debugEvidence: [CodeDebugEvidence]?
     public let question: Question?
     public let compaction: Compaction?
@@ -251,6 +260,11 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
         public let name: String
         public let status: String
         public let output: String?
+    }
+
+    public var canQueue: Bool {
+        version > 0 && state == "running" && attempt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            && queuedPrompt?.isEmpty != false
     }
 
     public var canStop: Bool { version > 0 && (state == "running" || state == "queued") }

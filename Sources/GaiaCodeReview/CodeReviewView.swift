@@ -57,12 +57,15 @@ public struct CodeReviewView: View {
     let workspace: CodeWorkspaceClient?
     let refreshID: UUID?
     let isInspector: Bool
+    let showsTaskControls: Bool
+    let submittedTurn: CodeSession?
+    let requestChanges: (() -> Void)?
     @State private var anchor: CommentAnchor?
     @Environment(\.scenePhase) private var phase
     @State private var item: CodeSession?
     @State private var failure: String?
     @State private var editing = false
-    @State private var confirming = false
+    @State private var confirmingStop: UUID?
     @State private var stopping = false
     @State private var stopRequest = UUID()
     @State private var reload = UUID()
@@ -88,12 +91,16 @@ public struct CodeReviewView: View {
     public init(
         api: CodeSessionsClient, id: String, catalog: CodeCapabilities, workspace: CodeWorkspaceClient? = nil,
         refreshID: UUID? = nil, isInspector: Bool = false, isCurrent: @escaping () -> Bool = { true },
+        submittedTurn: CodeSession? = nil, requestChanges: (() -> Void)? = nil, showsTaskControls: Bool = true,
         sessionChanged: @escaping (CodeSession?) -> Void = { _ in }
     ) {
         self.api = api
         self.workspace = workspace
         self.refreshID = refreshID
         self.isInspector = isInspector
+        self.showsTaskControls = showsTaskControls
+        self.submittedTurn = submittedTurn
+        self.requestChanges = requestChanges
         self.id = id
         self.catalog = catalog
         self.isCurrent = isCurrent
@@ -176,10 +183,10 @@ public struct CodeReviewView: View {
                         }
                     }
                 }
-                if catalog.canCreate && failure == nil {
+                if showsTaskControls && catalog.canCreate && failure == nil {
                     if item.canStop {
                         Button(role: .destructive) {
-                            confirming = true
+                            confirmingStop = stopRequest
                         } label: {
                             Label(stopping ? "Stopping…" : "Stop task", systemImage: "stop.circle")
                         }
@@ -187,7 +194,7 @@ public struct CodeReviewView: View {
                         .disabled(stopping)
                     } else if item.canContinue && verification == .current {
                         Button {
-                            editing = true
+                            if let requestChanges { requestChanges() } else { editing = true }
                         } label: {
                             Label("Request changes", systemImage: "arrow.turn.up.right")
                         }
@@ -225,6 +232,15 @@ public struct CodeReviewView: View {
             if verificationKey != nil, let item { await checkWorktree(item) }
         }
         .onChange(of: refreshID) { reload = UUID() }
+        .onChange(of: failure == nil && item != nil ? submittedTurn?.version : nil, initial: true) {
+            // Wait for the authorized detail before applying a retained receipt.
+            guard let receipt = submittedTurn, let item, isCurrent(), failure == nil,
+                  receipt.id.utf8.elementsEqual(id.utf8), receipt.id.utf8.elementsEqual(item.id.utf8),
+                  receipt.targetId.map({ Data($0.utf8) }) == item.targetId.map({ Data($0.utf8) }),
+                  receipt.supersedes(item) else { return }
+            accept(receipt)
+            reload = UUID()
+        }
         .task(id: phase == .active && !editing && !stopping && decision == nil ? reload : nil) {
             guard phase == .active && !editing && !stopping && decision == nil else { return }
             await observe()
@@ -245,8 +261,17 @@ public struct CodeReviewView: View {
                 }
             }
         }
-        .confirmationDialog("Stop the current task?", isPresented: $confirming, titleVisibility: .visible) {
-            Button("Stop task", role: .destructive) { Task { await stop() } }
+        .onChange(of: failure == nil && catalog.canCreate ? item?.version : nil) { confirmingStop = nil }
+        .confirmationDialog("Stop the current task?", isPresented: Binding(
+            get: { confirmingStop != nil }, set: { if !$0 { confirmingStop = nil } }
+        ), titleVisibility: .visible, presenting: confirmingStop) { request in
+            Button(item?.queuedPrompt?.isEmpty == false ? "Stop both" : "Stop task", role: .destructive) {
+                Task { await stop(request) }
+            }
+        } message: { _ in
+            if item?.queuedPrompt?.isEmpty == false {
+                Text("Stopping also cancels the queued follow-up.")
+            }
         }
         .sheet(isPresented: $editing) {
             if let item {
@@ -296,6 +321,7 @@ public struct CodeReviewView: View {
                     let latest = try await api.detail(id: id)
                     guard !Task.isCancelled, latest.supersedes(snapshot) else { throw NetworkError.invalidResponse }
                     accept(latest)
+                    if latest.isActive { reload = UUID() }
                     return
                 }
                 verifiedVersion = snapshot.version
@@ -470,12 +496,15 @@ public struct CodeReviewView: View {
         }
     }
 
-    private func stop() async {
-        guard let item, !stopping, isCurrent() else { return }
+    private func stop(_ request: UUID) async {
+        // accept(_:) rotates the request for each new version. A confirmation
+        // must never carry over to a follow-up that started while it was open.
+        guard let item, request == stopRequest, item.canStop, !stopping,
+              failure == nil, catalog.canCreate, isCurrent() else { return }
         stopping = true
         defer { stopping = false }
         do {
-            accept(try await api.stop(item, requestId: stopRequest))
+            accept(try await api.stop(item, requestId: request))
         } catch {
             if codeDenied(error) {
                 self.item = nil

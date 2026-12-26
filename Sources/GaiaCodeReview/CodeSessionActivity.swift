@@ -106,8 +106,14 @@ public struct CodeClarifications: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Text(verbatim: item.question)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
                 if let answer = item.answer {
                     Text(verbatim: answer)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
                         .padding(.horizontal, 12).padding(.vertical, 8)
                         .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
                         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -139,8 +145,46 @@ private struct SessionQuestion: View {
     @State private var needsRefresh = false
     @State private var problem: String?
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+    #if os(iOS)
+    @Environment(\.verticalSizeClass) private var heightClass
+    #endif
+
     private var answer: String { suggestion ?? draft }
     private var hasReply: Bool { !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    private var compact: Bool {
+        #if os(iOS)
+        heightClass == .compact
+        #else
+        false
+        #endif
+    }
+
+    private var needsRoom: Bool {
+        typeSize >= .xxLarge || question.options.count > 2
+            || question.text.contains(where: \.isNewline) || question.text.count > 90
+    }
+
+    private var prompt: some View {
+        Text(verbatim: question.text)
+            .lineLimit(nil)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Short questions size the row naturally. A long prompt can be read in
+    /// place without pushing the composer or a simultaneous approval offscreen.
+    private var pendingPrompt: some View {
+        ViewThatFits(in: .vertical) {
+            prompt
+            ScrollView { prompt }
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollIndicatorsFlash(onAppear: true)
+        }
+        .frame(maxHeight: compact ? 64 : (typeSize.isAccessibilitySize ? 130 : 108))
+    }
 
     var body: some View {
         Button { presented = true } label: {
@@ -149,9 +193,8 @@ private struct SessionQuestion: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(hasReply ? "Continue your reply" : "Reply requested")
                         .font(.caption.weight(.semibold)).foregroundStyle(.tint)
-                    Text(verbatim: question.text).lineLimit(2).multilineTextAlignment(.leading)
+                    pendingPrompt
                 }
-                Spacer(minLength: 0)
                 Image(systemName: "arrowshape.turn.up.left")
                     .foregroundStyle(.tint)
                     .accessibilityLabel("Reply")
@@ -163,6 +206,8 @@ private struct SessionQuestion: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("code.question")
+        .accessibilityLabel(Text(verbatim: question.text))
+        .accessibilityHint(hasReply ? "Continue your reply" : "Open question and reply")
         .sheet(isPresented: $presented) {
             QuestionForm(question: question, presented: $presented, suggestion: $suggestion, draft: $draft,
                          sending: sending, needsRefresh: needsRefresh, problem: problem,
@@ -170,9 +215,10 @@ private struct SessionQuestion: View {
                 .interactiveDismissDisabled(sending)
                 #if os(macOS)
                 .frame(minWidth: 430, idealWidth: 480, minHeight: 240,
-                       idealHeight: min(500, 240 + 52 * CGFloat(question.options.count)))
+                       idealHeight: needsRoom ? 540 : min(500, 240 + 52 * CGFloat(question.options.count)))
                 #else
-                .modifier(QuestionSheetSize(optionCount: question.options.count, regularWidth: windowWidth == .regular))
+                .modifier(QuestionSheetSize(optionCount: question.options.count, regularWidth: windowWidth == .regular,
+                                            needsRoom: needsRoom))
                 #endif
         }
     }
@@ -242,6 +288,11 @@ private struct QuestionForm: View {
     let submit: (CodeSession.Question.Reply) async -> Void
     let checkStatus: () async -> Void
 
+    private enum Target {
+        case editor
+        case problem
+    }
+
     @State private var confirmingSkip = false
     @FocusState private var editing: Bool
     #if os(iOS)
@@ -256,42 +307,50 @@ private struct QuestionForm: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if !compactEditing {
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
                         Text(verbatim: question.text)
                             .font(.title3.weight(.semibold))
                             .accessibilityAddTraits(.isHeader)
+                            .accessibilityIdentifier("code.question.prompt")
+                            .lineLimit(nil)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
-                        if !question.options.isEmpty {
-                            suggestions
+                        if !question.options.isEmpty { suggestions }
+                        replyEditor.id(Target.editor)
+                        if answer.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count > 4000 {
+                            Text("Use up to 4,000 characters.").font(.caption).foregroundStyle(.red)
+                        }
+                        if let problem {
+                            Label(problem, systemImage: "exclamationmark.triangle")
+                                .fixedSize(horizontal: false, vertical: true)
+                                .id(Target.problem)
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("If the task finishes first, your reply may start a follow-up.")
+                                .font(.subheadline)
+                                .foregroundStyle(Color.primary.opacity(0.76))
+                                .fixedSize(horizontal: false, vertical: true)
+                            if !needsRefresh {
+                                skipButton
+                            }
                         }
                     }
-                    replyEditor
-                    if answer.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count > 4000 {
-                        Text("Use up to 4,000 characters.").font(.caption).foregroundStyle(.red)
-                    }
-                    if let problem {
-                        Label(problem, systemImage: "exclamationmark.triangle")
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("If the task finishes first, your reply may start a follow-up.")
-                            .font(.subheadline)
-                            .foregroundStyle(Color.primary.opacity(0.76))
-                            .fixedSize(horizontal: false, vertical: true)
-                        if !needsRefresh {
-                            skipButton
-                        }
-                    }
+                    .frame(maxWidth: 580, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, compactEditing ? 6 : 16)
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: 580, alignment: .leading)
-                .padding(.horizontal, 20)
-                .padding(.vertical, compactEditing ? 6 : 16)
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: editing) {
+                    if editing { reader.scrollTo(Target.editor, anchor: .center) }
+                }
+                .onChange(of: problem) {
+                    if problem != nil { reader.scrollTo(Target.problem, anchor: .bottom) }
+                }
             }
-            .scrollDismissesKeyboard(.interactively)
-            .navigationTitle(compactEditing ? Text(verbatim: question.text) : Text("Question"))
+            .navigationTitle("Question")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -453,7 +512,7 @@ private struct QuestionForm: View {
 private struct QuestionSheetSize: ViewModifier {
     let optionCount: Int
     let regularWidth: Bool
-    @Environment(\.dynamicTypeSize) private var typeSize
+    let needsRoom: Bool
     @ScaledMetric(relativeTo: .body) private var baseHeight: CGFloat = 300
 
     func body(content: Content) -> some View {
@@ -461,11 +520,11 @@ private struct QuestionSheetSize: ViewModifier {
             // Center a form on iPad. Reserve a stable row for each short option
             // so selecting an answer doesn't move the toolbar or the next row.
             content
-                .frame(idealHeight: min(640, baseHeight + 52 * CGFloat(optionCount)))
+                .frame(idealHeight: needsRoom ? 640 : min(640, baseHeight + 52 * CGFloat(optionCount)))
                 .presentationSizing(.form.fitted(horizontal: false, vertical: true))
         } else {
             let short: PresentationDetent = optionCount == 0 ? .height(baseHeight) : .medium
-            content.presentationDetents(typeSize.isAccessibilitySize ? [.large] : [short, .large])
+            content.presentationDetents(needsRoom ? [.large] : [short, .large])
         }
     }
 }

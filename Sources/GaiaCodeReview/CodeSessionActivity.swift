@@ -233,6 +233,14 @@ private struct SessionQuestion: View {
         return hasReply ? "Continue your reply" : "Reply requested"
     }
 
+    private var questionHint: String {
+        if let items = question.items {
+            if preview.reviewing { return "Review and submit your answers." }
+            return group.completed(in: items) > 0 ? "Continue your answers." : "Open the first question."
+        }
+        return hasReply ? "Continue your reply" : "Open question and reply"
+    }
+
     private var prompt: some View {
         Text(verbatim: selection?.text ?? question.text)
             .lineLimit(nil)
@@ -288,7 +296,7 @@ private struct SessionQuestion: View {
         .accessibilityIdentifier("code.question")
         .accessibilityLabel(Text(verbatim: selection?.text ?? question.text))
         .accessibilityValue(Text(verbatim: caption))
-        .accessibilityHint(hasReply ? "Continue your reply" : "Open question and reply")
+        .accessibilityHint(questionHint)
         .task { await restore() }
         .onChange(of: group) { save() }
         .onChange(of: phase) {
@@ -317,7 +325,13 @@ private struct SessionQuestion: View {
             if let data = try await storage.read() {
                 let restoredDraft = try JSONDecoder().decode(QuestionGroupDraft.self, from: data)
                 guard !Task.isCancelled else { return }
-                if restoredDraft.matches(items) { group = restoredDraft }
+                if restoredDraft.matches(items) {
+                    group = restoredDraft
+
+                    // A tap can present the progress indicator while storage
+                    // resolves. Reconcile once, then preserve that editor.
+                    if presented { group.open(in: items) }
+                }
             }
         } catch {
             recoveryWarning = true

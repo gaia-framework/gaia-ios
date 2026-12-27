@@ -22,6 +22,9 @@ struct QuestionGroupDraft: Codable, Equatable {
     private var edits: [String: Entry] = [:]
     var reviewing = false
 
+    /// Optional for drafts written before we tracked the editor’s position.
+    private var openedEditor: Bool?
+
     func matches(_ items: [Item]) -> Bool {
         items.indices.contains(position) && edits.keys.allSatisfy { id in items.contains { $0.id == id } }
     }
@@ -32,9 +35,6 @@ struct QuestionGroupDraft: Codable, Equatable {
 
     /// Follow spoken answers until a person opens the sheet. Then respect
     /// their place in the form, even when the selected item has a voice draft.
-    /// Optional so drafts from previous releases remain decodable.
-    private var openedEditor: Bool?
-
     func preview(in items: [Item]) -> Self {
         guard openedEditor != true, edits.isEmpty, position == 0, !reviewing,
               let selected = current(in: items), self[selected].reply != nil else { return self }
@@ -80,7 +80,23 @@ struct QuestionGroupDraft: Codable, Equatable {
         }
     }
 
-    mutating func useVoice(_ item: Item) { edits.removeValue(forKey: item.id) }
+    /// Show short alternatives inline. A long spoken reply is still available
+    /// in the editor, without overshadowing the text being submitted.
+    func voiceDifference(_ item: Item) -> String? {
+        guard differsFromVoice(item) else { return nil }
+        if item.skipped == true { return "Skipped by voice" }
+
+        guard let draft = item.draft?.trimmingCharacters(in: .whitespacesAndNewlines),
+              draft.count <= 80, !draft.contains(where: \.isNewline) else {
+            return "Voice draft differs"
+        }
+
+        return "Voice draft differs · “\(draft)”"
+    }
+
+    mutating func useVoice(_ item: Item) {
+        edits.removeValue(forKey: item.id)
+    }
 
     func completed(in items: [Item]) -> Int {
         items.filter { self[$0].reply != nil }.count

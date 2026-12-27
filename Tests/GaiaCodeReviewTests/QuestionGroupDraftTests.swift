@@ -91,6 +91,27 @@ final class QuestionGroupDraftTests: XCTestCase {
         XCTAssertFalse(group.differsFromVoice(spoken[1]))
     }
 
+    func testReviewShowsSpokenAlternativeWithoutReplacingTheLocalAnswer() throws {
+        let spoken = try items(voice: true)
+        var draft = QuestionGroupDraft()
+        XCTAssertNil(draft.voiceDifference(spoken[0]))
+
+        draft[spoken[1]].draft = "Team calendar"
+        XCTAssertEqual(draft.voiceDifference(spoken[1]), "Voice draft differs · “Team”")
+        XCTAssertEqual(draft[spoken[1]].text, "Team calendar")
+
+        draft[spoken[2]].skipped = false
+        draft[spoken[2]].draft = "Yes"
+        XCTAssertEqual(draft.voiceDifference(spoken[2]), "Skipped by voice")
+
+        let long = Data(#"{"id":"name","text":"Name?","options":[],"draft":"First\nSecond"}"#.utf8)
+        let alternate = try JSONDecoder().decode(CodeSession.Question.Item.self, from: long)
+        XCTAssertEqual(draft.voiceDifference(alternate), "Voice draft differs")
+        draft.useVoice(alternate)
+        XCTAssertNil(draft.voiceDifference(alternate))
+        XCTAssertEqual(draft[alternate].text, "First\nSecond")
+    }
+
     func testSkipCanBeUndoneAndReviewCanBeEdited() throws {
         let items = try items(voice: false)
         var group = QuestionGroupDraft()

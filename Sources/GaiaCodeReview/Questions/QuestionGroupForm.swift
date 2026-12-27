@@ -259,8 +259,8 @@ struct QuestionGroupForm: View {
             .accessibilityIdentifier("code.questions.voice")
         } else {
             Label(item.skipped == true ? "Skipped by voice" : "Draft from voice", systemImage: "waveform")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.primary)
         }
     }
 
@@ -273,7 +273,7 @@ struct QuestionGroupForm: View {
             }
             ForEach(items.indices, id: \.self) { index in
                 let item = items[index]
-                let alternate = group.differsFromVoice(item)
+                let alternate = group.voiceDifference(item)
                 Button { move(to: index) } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary)
@@ -287,9 +287,13 @@ struct QuestionGroupForm: View {
                             case nil:
                                 Label("Needs an answer", systemImage: "circle").foregroundStyle(.tint)
                             }
-                            if alternate {
-                                Label("Voice draft differs", systemImage: "waveform")
-                                    .font(.caption.weight(.medium))
+                            if let alternate {
+                                Label {
+                                    Text(verbatim: alternate)
+                                } icon: {
+                                    Image(systemName: "waveform")
+                                }
+                                .font(.caption.weight(.medium))
                             }
                         }
                         .foregroundStyle(.primary)
@@ -304,7 +308,7 @@ struct QuestionGroupForm: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityHint(alternate ? "Edit this answer or restore the voice draft." : "Edit this answer")
+                .accessibilityHint(alternate != nil ? "Edit this answer or restore the voice draft." : "Edit this answer")
                 .accessibilityIdentifier("code.questions.edit.\(index)")
             }
         }

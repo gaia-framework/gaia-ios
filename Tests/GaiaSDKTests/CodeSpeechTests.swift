@@ -13,6 +13,30 @@ final class CodeSpeechTests: XCTestCase {
                                        codeToken: "voice-test-only", expiresAt: nil, session: URLSession(configuration: config))
     }
 
+    func testRevokedCaptureBlocksExchangeBeforeItReachesTransport() async throws {
+        let client = try paired()
+        do {
+            _ = try await client.exchangeVoice(id: "stale", sequence: 1, pcm: Data(count: 4800)) {
+                throw CancellationError()
+            }
+            XCTFail("A muted frame must never reach transport")
+        } catch is CancellationError {}
+    }
+
+    func testLiveExchangeRespectsCaptureDeadlineAndRejectsExpiredAudio() async throws {
+        let client = try paired()
+        let pcm = Data(count: 4800)
+        let reply = try await client.exchangeVoice(id: "call", sequence: 3, pcm: pcm,
+                                                    deadline: .now + .milliseconds(1500)) {}
+        XCTAssertTrue(reply.ready)
+        do {
+            _ = try await client.exchangeVoice(id: "expired", sequence: 4, pcm: pcm, deadline: .now - .seconds(1)) {}
+            XCTFail("Expired samples must never reach transport")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .timedOut)
+        }
+    }
+
     func testOnlyPairedAPIAndSelectedVoiceEndpointsAreUsed() async throws {
         let client = try paired()
         let catalog = try await client.speechCatalog()
@@ -185,6 +209,12 @@ private final class SpeechTransport: URLProtocol {
                     }
                     result = ["id": "call"]
                 case "/api/v1/code/voice/exchange":
+                    if body["sequence"] as? Int == 3 {
+                        XCTAssertGreaterThan(request.timeoutInterval, 0)
+                        XCTAssertLessThanOrEqual(request.timeoutInterval, 1.5)
+                    } else {
+                        XCTAssertEqual(request.timeoutInterval, 7.5)
+                    }
                     XCTAssertEqual(body["id"] as? String, "call")
                     let events: [[String: Any]]
                     switch body["sequence"] as? Int {
@@ -197,6 +227,9 @@ private final class SpeechTransport: URLProtocol {
                     case 2:
                         XCTAssertEqual(body["text"] as? String, "Explain.")
                         events = [["type": "interrupted"], transcript]
+                    case 3:
+                        XCTAssertEqual(body["pcm"] as? String, Data(count: 4800).base64EncodedString())
+                        events = []
                     default: throw URLError(.badServerResponse)
                     }
                     result = ["sessionId": "calendar", "ready": true, "closed": false, "events": events]

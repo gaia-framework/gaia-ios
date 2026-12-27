@@ -211,6 +211,16 @@ extension CodeWorkspaceClient {
     public func exchangeVoice(
         id: String, sequence: Int, pcm: Data? = nil, text: String? = nil
     ) async throws -> CodeSpeech.Exchange {
+        try await exchangeVoice(id: id, sequence: sequence, pcm: pcm, text: text, beforeSending: {})
+    }
+
+    /// Recheck local capture consent and the caller's remaining upload window
+    /// after any asynchronous credential renewal.
+    public func exchangeVoice(
+        id: String, sequence: Int, pcm: Data? = nil, text: String? = nil,
+        deadline: ContinuousClock.Instant? = nil,
+        beforeSending: @Sendable () throws -> Void
+    ) async throws -> CodeSpeech.Exchange {
         struct Request: Encodable {
             let id: String
             let sequence: Int
@@ -224,8 +234,31 @@ extension CodeWorkspaceClient {
         if let pcm, pcm.isEmpty || pcm.count > 24_000 || !pcm.count.isMultiple(of: 2) {
             throw NetworkError.invalidResponse
         }
-        let request = Request(id: id, sequence: sequence, pcm: pcm, text: text)
-        return try await speechRequest("/code/voice/exchange", payload: request)
+        try await renewIfDue()
+        let verify = api.captureSession()
+        try verify?()
+
+        let frame = Request(id: id, sequence: sequence, pcm: pcm, text: text)
+        var request = try api.buildRequest(
+            "/code/voice/exchange", method: .POST, queryItems: [], body: api.encode(frame),
+            headers: [:], requiresAuth: true)
+        // A hung exchange must not consume the server's entire 30-second idle
+        // interval. Scope this timeout to individual Code voice packets.
+        try Task.checkCancellation()
+        try beforeSending()
+        request.timeoutInterval = 7.5
+        if let deadline {
+            let remaining = ContinuousClock.now.duration(to: deadline).components
+            let seconds = Double(remaining.seconds) + Double(remaining.attoseconds) / 1e18
+            guard seconds > 0 else { throw URLError(.timedOut) }
+            request.timeoutInterval = min(request.timeoutInterval, seconds)
+        }
+
+        let (data, response) = try await api.loadData(request, verify: verify)
+        _ = try api.validate(response: response, data: data)
+        let reply = try api.decode(CodeSpeech.Exchange.self, from: data)
+        try verify?()
+        return reply
     }
 
     public func stopCall(id: String) async throws {

@@ -30,6 +30,28 @@ struct QuestionGroupDraft: Codable, Equatable {
         items.indices.contains(position) ? items[position] : items.first
     }
 
+    /// Follow spoken answers until a person opens the sheet. Then respect
+    /// their place in the form, even when the selected item has a voice draft.
+    /// Optional so drafts from previous releases remain decodable.
+    private var openedEditor: Bool?
+
+    func preview(in items: [Item]) -> Self {
+        guard openedEditor != true, edits.isEmpty, position == 0, !reviewing,
+              let selected = current(in: items), self[selected].reply != nil else { return self }
+        var result = self
+        if let next = items.firstIndex(where: { self[$0].reply == nil }) {
+            result.select(next, in: items)
+        } else {
+            result.reviewing = true
+        }
+        return result
+    }
+
+    mutating func open(in items: [Item]) {
+        self = preview(in: items)
+        openedEditor = true
+    }
+
     mutating func select(_ index: Int, in items: [Item]) {
         guard items.indices.contains(index) else { return }
         reviewing = false
@@ -42,6 +64,21 @@ struct QuestionGroupDraft: Codable, Equatable {
     }
 
     func hasLocalEdit(_ item: Item) -> Bool { edits[item.id] != nil }
+
+    /// Compare the two effective replies. Picking a suggestion identical to
+    /// the spoken answer, or skipping twice, is not a conflict.
+    func differsFromVoice(_ item: Item) -> Bool {
+        guard let edit = edits[item.id], let reply = edit.reply else { return false }
+        if item.skipped == true { return !edit.skipped }
+        guard let voice = item.draft, CodeSession.Question.accepts(voice) else { return false }
+        switch reply {
+        case .skip:
+            return true
+        case .answer(let text):
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+                != voice.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
 
     mutating func useVoice(_ item: Item) { edits.removeValue(forKey: item.id) }
 

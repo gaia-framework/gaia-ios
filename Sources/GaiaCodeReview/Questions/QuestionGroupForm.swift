@@ -273,17 +273,26 @@ struct QuestionGroupForm: View {
             }
             ForEach(items.indices, id: \.self) { index in
                 let item = items[index]
+                let alternate = group.differsFromVoice(item)
                 Button { move(to: index) } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary)
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(verbatim: item.text).fontWeight(.medium)
+                            Text(verbatim: item.text).font(.subheadline)
                             switch group[item].reply {
-                            case .answer(let text): Text(verbatim: text).foregroundStyle(.secondary)
-                            case .skip: Label("Skipped", systemImage: "forward.end").foregroundStyle(.secondary)
-                            case nil: Label("Needs an answer", systemImage: "circle").foregroundStyle(.tint)
+                            case .answer(let text):
+                                Text(verbatim: text).font(.body.weight(.semibold))
+                            case .skip:
+                                Label("Skipped", systemImage: "forward.end").fontWeight(.medium)
+                            case nil:
+                                Label("Needs an answer", systemImage: "circle").foregroundStyle(.tint)
+                            }
+                            if alternate {
+                                Label("Voice draft differs", systemImage: "waveform")
+                                    .font(.caption.weight(.medium))
                             }
                         }
+                        .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
                         .multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
@@ -295,7 +304,7 @@ struct QuestionGroupForm: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityHint("Edit this answer")
+                .accessibilityHint(alternate ? "Edit this answer or restore the voice draft." : "Edit this answer")
                 .accessibilityIdentifier("code.questions.edit.\(index)")
             }
         }

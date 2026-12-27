@@ -197,7 +197,6 @@ private struct SessionQuestion: View {
     }
 
     private var needsRoom: Bool {
-        if openedInCall { return true }
         if let items = question.items {
             return typeSize >= .xLarge || items.count > 3 || items.contains {
                 $0.text.count > 85 || $0.text.contains(where: \.isNewline)
@@ -208,13 +207,28 @@ private struct SessionQuestion: View {
             || question.text.contains(where: \.isNewline) || question.text.count > 90
     }
 
+    #if os(macOS)
+    private var formHeight: CGFloat {
+        if needsRoom { return 540 }
+        if question.items != nil { return openedInCall ? 475 : 410 }
+        return min(540, (openedInCall ? 310 : 240) + 52 * CGFloat(question.options.count))
+    }
+    #endif
+
+    private var preview: QuestionGroupDraft {
+        guard !presented, let items = question.items else { return group }
+        return group.preview(in: items)
+    }
+
     private var selection: CodeSession.Question.Item? {
-        question.items.flatMap { group.current(in: $0) }
+        question.items.flatMap { preview.current(in: $0) }
     }
 
     private var caption: String {
         if let items = question.items {
-            return "Question \(group.position + 1) of \(items.count) · \(group.completed(in: items)) ready"
+            let count = group.completed(in: items)
+            if preview.reviewing { return "Review answers · \(count) of \(items.count) ready" }
+            return "Question \(preview.position + 1) of \(items.count) · \(count) ready"
         }
         return hasReply ? "Continue your reply" : "Reply requested"
     }
@@ -251,6 +265,7 @@ private struct SessionQuestion: View {
         Button {
             // Keep the enlarged sheet steady if the user hangs up while editing.
             openedInCall = callBar != nil
+            if let items = question.items { group.open(in: items) }
             presented = true
         } label: {
             HStack(spacing: 12) {
@@ -288,10 +303,10 @@ private struct SessionQuestion: View {
                 .interactiveDismissDisabled(sending)
                 #if os(macOS)
                 .frame(minWidth: 430, idealWidth: 480, minHeight: question.items == nil ? 240 : 355,
-                       idealHeight: needsRoom ? 540 : (question.items != nil ? 410 : min(500, 240 + 52 * CGFloat(question.options.count))))
+                       idealHeight: formHeight)
                 #else
                 .modifier(QuestionSheetSize(optionCount: question.options.count, regularWidth: windowWidth == .regular,
-                                            needsRoom: needsRoom, grouped: question.items != nil))
+                                            needsRoom: needsRoom, grouped: question.items != nil, openedInCall: openedInCall))
                 #endif
         }
     }
@@ -586,18 +601,25 @@ private struct QuestionSheetSize: ViewModifier {
     let regularWidth: Bool
     let needsRoom: Bool
     let grouped: Bool
+    let openedInCall: Bool
     @ScaledMetric(relativeTo: .body) private var baseHeight: CGFloat = 300
+
+    private var formHeight: CGFloat {
+        if needsRoom { return 640 }
+        if grouped { return openedInCall ? 555 : 506 }
+        return min(640, baseHeight + (openedInCall ? 70 : 0) + 52 * CGFloat(optionCount))
+    }
 
     func body(content: Content) -> some View {
         if regularWidth {
             // Center a form on iPad. Reserve a stable row for each short option
             // so selecting an answer doesn't move the toolbar or the next row.
             content
-                .frame(idealHeight: needsRoom ? 640 : (grouped ? 506 : min(640, baseHeight + 52 * CGFloat(optionCount))))
+                .frame(idealHeight: formHeight)
                 .presentationSizing(.form.fitted(horizontal: false, vertical: true))
         } else {
             let short: PresentationDetent = grouped ? .height(492) : (optionCount == 0 ? .height(baseHeight) : .medium)
-            content.presentationDetents(needsRoom ? [.large] : [short, .large])
+            content.presentationDetents(needsRoom || openedInCall ? [.large] : [short, .large])
         }
     }
 }

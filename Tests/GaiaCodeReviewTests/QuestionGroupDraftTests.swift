@@ -35,6 +35,62 @@ final class QuestionGroupDraftTests: XCTestCase {
         XCTAssertNil(draft.submission(for: incoming))
     }
 
+    func testClosedPreviewFollowsSpokenDraftsWithoutMovingAnEditor() throws {
+        let pending = try items(voice: false)
+        let voiced = try items(voice: true)
+        let partial = [voiced[0], pending[1], voiced[2]]
+        var draft = QuestionGroupDraft()
+        XCTAssertEqual(draft.preview(in: partial).position, 1)
+        XCTAssertTrue(draft.preview(in: voiced).reviewing)
+        XCTAssertEqual(draft.position, 0)
+        XCTAssertFalse(draft.reviewing)
+
+        var opened = draft
+        opened.open(in: partial)
+        XCTAssertEqual(opened.position, 1)
+        opened.select(0, in: partial)
+        let data = try JSONEncoder().encode(opened)
+        var restored = try JSONDecoder().decode(QuestionGroupDraft.self, from: data)
+        restored.open(in: voiced)
+        XCTAssertEqual(restored.position, 0)
+        XCTAssertFalse(restored.reviewing)
+
+        draft[pending[0]].draft = "Home"
+        XCTAssertEqual(draft.preview(in: partial), draft)
+        XCTAssertEqual(draft.preview(in: voiced), draft)
+        draft.reviewing = true
+        XCTAssertEqual(draft.preview(in: partial), draft)
+    }
+
+    func testReviewIndicatesOnlyDifferingSpokenRepliesWithoutChangingSubmission() throws {
+        let spoken = try items(voice: true)
+        let unspoken = try items(voice: false)
+        var group = QuestionGroupDraft()
+        XCTAssertFalse(group.differsFromVoice(spoken[0]))
+        group[spoken[0]].suggestion = "UTC"
+        XCTAssertFalse(group.differsFromVoice(spoken[0]))
+        group[spoken[0]].suggestion = "Local"
+        XCTAssertTrue(group.differsFromVoice(spoken[0]))
+        XCTAssertFalse(group.differsFromVoice(unspoken[0]))
+        group[spoken[1]].draft = " Team\n"
+        XCTAssertFalse(group.differsFromVoice(spoken[1]))
+        group[spoken[1]].skipped = true
+        XCTAssertTrue(group.differsFromVoice(spoken[1]))
+        group[spoken[2]].skipped = true
+        XCTAssertFalse(group.differsFromVoice(spoken[2]))
+        group[spoken[2]].skipped = false
+        XCTAssertFalse(group.differsFromVoice(spoken[2]))
+        group[spoken[2]].draft = "Yes"
+        XCTAssertTrue(group.differsFromVoice(spoken[2]))
+        let replies = try XCTUnwrap(group.submission(for: spoken))
+        guard case .answer("Local") = replies["zone"], case .skip = replies["name"],
+              case .answer("Yes") = replies["reminder"] else {
+            return XCTFail("The displayed local choices must be submitted.")
+        }
+        group.useVoice(spoken[1])
+        XCTAssertFalse(group.differsFromVoice(spoken[1]))
+    }
+
     func testSkipCanBeUndoneAndReviewCanBeEdited() throws {
         let items = try items(voice: false)
         var group = QuestionGroupDraft()

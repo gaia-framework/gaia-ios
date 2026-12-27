@@ -59,6 +59,18 @@ final class CodePatchPresentationTests: XCTestCase {
         XCTAssertEqual(partial.files.map(\.verifiedPath), [true, false])
     }
 
+    func testCopyPathUsesExactMetadataEvenWhenTheBodyIsOmitted() {
+        let path = "Source files/\(decomposed)"
+        let partial = unicodePatch(block(composed), paths: [composed, path], truncated: true)
+        let bytes = partial.files.compactMap(\.repositoryPath).map { Data($0.utf8) }
+
+        XCTAssertEqual(bytes, [Data(composed.utf8), Data(path.utf8)])
+        XCTAssertFalse(partial.files[1].verifiedPath)
+
+        let headerOnly = unicodePatch("diff --git a/test b/test", paths: [])
+        XCTAssertNil(headerOnly.files.first?.repositoryPath)
+    }
+
     func testHunksCannotCrossCanonicallyEquivalentPaths() throws {
         let task = try JSONDecoder().decode(CodeSession.self, from: Data("""
         {"id":"task","version":4,"title":"Demo","state":"review","repository":"Repo",

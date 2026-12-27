@@ -8,6 +8,10 @@ public struct CodePatch: Sendable {
     public struct File: Identifiable, Sendable {
         public let id: Int
         public let path: String
+
+        /// The repository path for copying, never a display fallback or untrusted diff header.
+        /// A truncated review can supply a path without enough data to stage or comment.
+        public let repositoryPath: String?
         public let previous: String?
         public let status: String
         public let lines: [Line]
@@ -74,6 +78,7 @@ public struct CodePatch: Sendable {
             else if deletion && !addition && lines.allSatisfy({ $0.after == nil }) { gutters = .old }
             else { gutters = .both }
             files.append(File(id: files.count, path: path.isEmpty ? "Changes" : path,
+                repositoryPath: supplied?.path,
                 previous: supplied?.previous, status: supplied?.status ?? "", lines: lines,
                 additions: lines.filter { $0.kind == .addition }.count,
                 removals: lines.filter { $0.kind == .deletion }.count, verifiedPath: supplied != nil, gutters: gutters))
@@ -107,7 +112,8 @@ public struct CodePatch: Sendable {
         if files.isEmpty || review.truncated {
             var listed = Set(files.map { Data($0.path.utf8) })
             for entry in review.files ?? [] where !entry.path.isEmpty && listed.insert(Data(entry.path.utf8)).inserted {
-                files.append(File(id: files.count, path: entry.path, previous: entry.previous,
+                files.append(File(id: files.count, path: entry.path, repositoryPath: entry.path,
+                    previous: entry.previous,
                     status: entry.status, lines: [], additions: 0, removals: 0,
                     verifiedPath: false, gutters: .both))
             }

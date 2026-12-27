@@ -313,6 +313,14 @@ struct PatchReview: View {
             .buttonStyle(.plain)
             .help(file.path)
             .accessibilityValue(model.collapsed.contains(file.id) ? "Collapsed" : "Expanded")
+
+            if let path = file.repositoryPath, !path.isEmpty {
+                CodeCopyButton(text: path, title: "Copy path")
+                    .id(Data(path.utf8))
+                    .buttonStyle(.plain)
+                    .accessibilityHint(Text(verbatim: path))
+                    .accessibilityIdentifier("review.copyPath.\(file.id)")
+            }
             if !options.filtersActive, let scope = model.scope,
                 workspace != nil && catalog.allowsEditing(session) && file.verifiedPath
                     && (model.scope == .staged || model.scope == .unstaged)

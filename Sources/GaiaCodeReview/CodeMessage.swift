@@ -16,17 +16,18 @@ struct MessageBlock: Identifiable, Sendable {
 
     static func parse(_ message: String) -> [MessageBlock] {
         var result: [MessageBlock] = []
-        var lines: [String] = []
-        var fence: String?
-        var language: String?
+        var start = message.startIndex
+        var cursor = start
+        var fence: (marker: Substring, language: String, body: String.Index)?
 
-        func append() {
-            let raw = lines.joined(separator: "\n")
-            let text = language == nil ? raw.trimmingCharacters(in: .newlines) : raw
-            lines.removeAll(keepingCapacity: true)
+        func append(_ source: Substring, language: String? = nil, literal: Bool = false) {
+            let text = language == nil && !literal
+                ? source.trimmingCharacters(in: .newlines)
+                : String(source)
             guard !text.isEmpty else { return }
+
             var content = AttributedString(text)
-            if language == nil, text.utf8.count <= 32_768 {
+            if language == nil, !literal, text.utf8.count <= 32_768 {
                 let options = AttributedString.MarkdownParsingOptions(
                     interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
                 if var formatted = try? AttributedString(markdown: text, options: options) {
@@ -38,29 +39,37 @@ struct MessageBlock: Identifiable, Sendable {
             result.append(MessageBlock(id: result.count, content: content, source: text, language: language))
         }
 
-        for line in message.components(separatedBy: "\n") {
+        // Slice the source directly. CRLF is a single Swift Character, so removing the
+        // delimiter line break never normalizes mixed line endings or strips blank lines.
+        while cursor < message.endIndex {
             if Task.isCancelled { return [] }
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let marker = fence {
-                if trimmed.count >= marker.count, trimmed.allSatisfy({ $0 == marker.first }) {
-                    append()
-                    fence = nil
-                    language = nil
-                } else {
-                    lines.append(line)
-                }
-            } else if let initial = trimmed.first, initial == "\u{60}" || initial == "~",
-                trimmed.prefix(while: { $0 == initial }).count >= 3
-            {
-                append()
-                let marker = trimmed.prefix(while: { $0 == initial })
-                fence = String(marker)
-                language = String(trimmed.dropFirst(marker.count).trimmingCharacters(in: .whitespaces).prefix(40))
+            let begin = cursor
+            let end = message[cursor...].firstIndex(where: \.isNewline) ?? message.endIndex
+            cursor = end < message.endIndex ? message.index(after: end) : end
+            let line = message[begin..<end].drop(while: { $0 == " " || $0 == "\t" })
+            guard let initial = line.first, initial == "\u{60}" || initial == "~" else { continue }
+
+            let marker = line.prefix(while: { $0 == initial })
+            guard marker.count >= 3 else { continue }
+            let info = line[marker.endIndex...]
+            if let open = fence {
+                guard marker.starts(with: open.marker), info.allSatisfy(\.isWhitespace) else { continue }
+
+                let body = message[open.body..<begin]
+                append(body.dropLast(body.last?.isNewline == true ? 1 : 0), language: open.language)
+                start = cursor
+                fence = nil
             } else {
-                lines.append(line)
+                guard initial != "\u{60}" || !info.contains(initial) else { continue }
+                append(message[start..<begin])
+                start = begin
+                let language = String(info.trimmingCharacters(in: .whitespaces).prefix(40))
+                fence = (marker, language, cursor)
             }
         }
-        append()
+
+        // Keep a streaming or malformed fence intact until its closing line arrives.
+        append(message[start...], literal: fence != nil)
         return result
     }
 }

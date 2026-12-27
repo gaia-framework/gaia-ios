@@ -14,11 +14,17 @@ public struct CodeAnswerReader {
 
 /// Shared by the paired Activity pane and Assistant's session history.
 public struct CodeTurnView: View {
+    public enum DraftAction: Equatable {
+        case reusePrompt(String), quoteReply(String)
+    }
+
     private let turn: CodeSession.Turn
     private let load: CodeDetailLoader?
     private let openFile: ((String) -> Void)?
     private let latest: Bool
     private let reader: CodeAnswerReader?
+    private var onDraft: ((DraftAction) -> Void)?
+    private var allowQuote = true
     @State private var showingDetails = false
     @State private var showingWork: Bool?
     @State private var expandedTools = Set<String>()
@@ -47,6 +53,29 @@ public struct CodeTurnView: View {
         }
     }
 
+    /// Opt in only when this workspace can accept follow-up drafts.
+    /// Keep the original message text separate from rendered Markdown and activity.
+    public func draftActions(allowQuote: Bool = true, _ action: ((DraftAction) -> Void)?) -> Self {
+        var copy = self
+        copy.onDraft = action
+        copy.allowQuote = allowQuote
+        return copy
+    }
+
+    var promptAction: DraftAction? {
+        guard onDraft != nil, let prompt = turn.prompt,
+              !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return .reusePrompt(prompt)
+    }
+
+    var replyAction: DraftAction? {
+        guard onDraft != nil, allowQuote,
+              turn.activity == nil || turn.activity?.status == "completed",
+              let summary = visibleSummary, !Self.isStopNotice(summary),
+              !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return .quoteReply(summary)
+    }
+
     /// Only a standalone notice can repeat an outcome. Keep any explanatory text.
     public static func isStopNotice(_ text: String?) -> Bool {
         guard let text, text.utf8.count <= 64 else { return false }
@@ -65,9 +94,15 @@ public struct CodeTurnView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let prompt = turn.prompt, !prompt.isEmpty {
-                CodeUserMessage(question: prompt, sentModel: turn.model)
-                    .textSelection(.enabled)
-                    .accessibilityIdentifier("activity.prompt")
+                VStack(alignment: .trailing, spacing: 2) {
+                    CodeUserMessage(question: prompt, sentModel: turn.model)
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("activity.prompt")
+                    if let promptAction {
+                        draftButton(promptAction, title: "Reuse prompt", icon: "arrow.uturn.backward",
+                                    id: "code.prompt.reuse")
+                    }
+                }
             }
             if let activity = turn.activity {
                 work(activity)
@@ -81,6 +116,10 @@ public struct CodeTurnView: View {
                         .accessibilityLabel("GAIA")
                     HStack(spacing: 4) {
                         CodeResponseActions(answer: summary, reader: reader)
+                        if let replyAction {
+                            draftButton(replyAction, title: "Quote reply", icon: "quote.bubble",
+                                        id: "code.answer.quote")
+                        }
                         if turn.activity != nil { runMenu }
                     }
                     .font(.callout)
@@ -91,6 +130,26 @@ public struct CodeTurnView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func draftButton(_ action: DraftAction, title: String, icon: String, id: String) -> some View {
+        Button { onDraft?(action) } label: {
+            ViewThatFits(in: .horizontal) {
+                Label(title, systemImage: icon).fixedSize()
+                Image(systemName: icon)
+            }
+            .padding(.horizontal, 5)
+            .frame(minWidth: activityHitHeight, minHeight: activityHitHeight)
+            .contentShape(Rectangle())
+        }
+        .font(.subheadline)
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .textSelection(.disabled)
+        .accessibilityLabel(Text(title))
+        .accessibilityHint("Adds this message to your follow-up draft for editing.")
+        .accessibilityIdentifier(id)
+        .help(Text(title))
     }
 
     private var runMenu: some View {

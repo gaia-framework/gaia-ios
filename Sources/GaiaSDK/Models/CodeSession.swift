@@ -42,6 +42,7 @@ public struct CodeCapabilities: Decodable, Sendable {
     public let models: [String]?
     public let reasoningEfforts: [String: [String]]?
     public let turnModels: Bool?
+    public let steering: Bool?
     public let worktreeStatus: Bool?
     public let ci: Bool?
     public let routines: Bool?
@@ -106,7 +107,15 @@ public struct CodeCapabilities: Decodable, Sendable {
 
     /// A follow-up uses the task grant, independently of interactive shell access.
     public func allowsQueue(_ session: CodeSession) -> Bool {
-        guard available, canCreate, session.canQueue else { return false }
+        session.canQueue && allowsTaskWrite(session)
+    }
+
+    public func allowsSteer(_ session: CodeSession) -> Bool {
+        steering == true && session.canSteer && allowsTaskWrite(session)
+    }
+
+    private func allowsTaskWrite(_ session: CodeSession) -> Bool {
+        guard available, canCreate else { return false }
         guard let target = session.targetId else { return targets.isEmpty }
         return !target.isEmpty && targets.contains { $0.id.utf8.elementsEqual(target.utf8) }
     }
@@ -239,6 +248,8 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
     public let interruptedBase: String?
     public let attempt: String?
     public let queuedPrompt: String?
+    public let steerable: Bool?
+    public let steering: [Guidance]?
     public let queuedModel: String?
     public let queuedReasoningEffort: String?
     public let debugEvidence: [CodeDebugEvidence]?
@@ -319,8 +330,25 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
             && trimmed.rangeOfCharacter(from: .newlines.union(.controlCharacters)) == nil
     }
 
+    public struct Guidance: Decodable, Identifiable, Sendable {
+        public let id: String
+        public let prompt: String
+        public let status: String
+        public let at: String
+    }
+
+    /// A receipt can move to history if the next attempt starts before a retry.
+    public func guidance(for requestId: UUID) -> Guidance? {
+        if let match = steering?.first(where: { UUID(uuidString: $0.id) == requestId }) { return match }
+        for turn in (history ?? []).reversed() {
+            if let match = turn.steering?.first(where: { UUID(uuidString: $0.id) == requestId }) { return match }
+        }
+        return nil
+    }
+
     public struct Turn: Decodable, Sendable {
         public let prompt: String?
+        public let steering: [Guidance]?
         public let summary: String?
         public let model: String?
         public let reasoningEffort: String?
@@ -459,8 +487,14 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
     }
 
     public var canQueue: Bool {
-        version > 0 && state == "running" && attempt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-            && queuedPrompt?.isEmpty != false && routine == nil
+        acceptsGuidance && queuedPrompt?.isEmpty != false
+    }
+
+    public var canSteer: Bool { steerable == true && acceptsGuidance && approval == nil }
+
+    private var acceptsGuidance: Bool {
+        version > 0 && state == "running" && routine == nil
+            && attempt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     }
 
     public var canStop: Bool { version > 0 && (state == "running" || state == "queued") }

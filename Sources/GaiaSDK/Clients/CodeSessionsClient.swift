@@ -315,6 +315,22 @@ public struct CodeSessionsClient: Sendable {
         return updated
     }
 
+    /// Steer one active attempt without changing its model or queued follow-up.
+    public func steer(
+        _ session: CodeSession, prompt: String, capabilities: CodeCapabilities, requestId: UUID
+    ) async throws -> CodeSession {
+        let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard capabilities.allowsSteer(session), let attempt = session.attempt,
+              !text.isEmpty, text.utf16.count <= 4000 else { throw NetworkError.invalidResponse }
+        let body = Command(requestId: requestId, targetId: nil, prompt: text, version: nil, attempt: attempt)
+        let result = try await send("/code/sessions/\(codeSessionSegment(session.id))/steer", body: body, session: session)
+        guard result.supersedes(session), result.id.utf8.elementsEqual(session.id.utf8),
+              result.targetId.map({ Data($0.utf8) }) == session.targetId.map({ Data($0.utf8) }),
+              result.guidance(for: requestId)?.prompt.utf8.elementsEqual(text.utf8) == true
+        else { throw NetworkError.invalidResponse }
+        return result
+    }
+
     /// A queued follow-up belongs to one running attempt. Retry the original
     /// snapshot and request ID even if a later refresh shows a finished turn.
     public func queue(

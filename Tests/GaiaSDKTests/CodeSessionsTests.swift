@@ -264,6 +264,32 @@ final class CodeSessionsTests: XCTestCase {
         } catch NetworkError.invalidResponse {}
     }
 
+    func testSteerIsIndependentOfQueuedWorkAndChecksItsOwnReceipt() async throws {
+        let client = CodeSessionsClient(api: client("steer"), isPaired: true)
+        let session = try await client.detail(id: "calendar")
+        let catalog = try JSONDecoder().decode(CodeCapabilities.self, from: Data("""
+        {"enabled":true,"version":1,"canCreate":true,"canReview":true,"steering":true,
+         "targets":[{"id":"calendar","host":"QA","name":"Calendar","branch":"develop"}]}
+        """.utf8))
+        XCTAssertFalse(catalog.allowsQueue(session))
+        XCTAssertTrue(catalog.allowsSteer(session))
+        let requestId = UUID(uuidString: "12345678-1234-1234-1234-123456789012")!
+        for invalid in [" \n ", String(repeating: "🙂", count: 2001)] {
+            do {
+                _ = try await client.steer(session, prompt: invalid, capabilities: catalog, requestId: requestId)
+                XCTFail("Unexpected guidance")
+            } catch NetworkError.invalidResponse {}
+        }
+        let receipt = try await client.steer(session, prompt: " Check DST ", capabilities: catalog, requestId: requestId)
+        XCTAssertEqual(receipt.steering?.first?.status, "pending")
+        XCTAssertEqual(receipt.queuedPrompt, "Other work")
+        XCTAssertEqual(receipt.history?.first?.steering?.first?.status, "undelivered")
+        do {
+            _ = try await client.steer(session, prompt: "Different guidance", capabilities: catalog, requestId: requestId)
+            XCTFail("Unrelated receipt accepted")
+        } catch NetworkError.invalidResponse {}
+    }
+
     func testPairedAndAssistantCanAnswerSkipAndRenameDuringWork() async throws {
         for paired in [true, false] {
             let api = CodeSessionsClient(api: client("question"), isPaired: paired)
@@ -732,6 +758,17 @@ private final class CodeProtocol: URLProtocol {
             let recovery = body?["action"] as? String == "recover"
             XCTAssertEqual(body?["requestId"] as? String, recovery ? "12345678-1234-1234-1234-123456789013" : "12345678-1234-1234-1234-123456789012")
             switch url.path {
+            case "/api/v1/code/sessions/calendar/steer":
+                XCTAssertEqual(body?.count, 3)
+                XCTAssertEqual(body?["attempt"] as? String, "lease")
+                XCTAssertTrue(["Check DST", "Different guidance"].contains(body?["prompt"] as? String ?? ""))
+                return snapshot("running", 5).replacingOccurrences(of: #""future":1"#, with: """
+                    "attempt":"lease","queuedPrompt":"Other work","steerable":true,
+                    "steering":[{"id":"12345678-1234-1234-1234-123456789012","prompt":"Check DST",
+                                 "status":"pending","at":"2026-12-23T12:01:00Z"}],
+                    "history":[{"steering":[{"id":"older","prompt":"Previous guidance",
+                                             "status":"undelivered","at":"2026-12-23T11:23:00Z"}]}]
+                    """)
             case "/api/v1/code/sessions/calendar/queue":
                 XCTAssertEqual(body?["version"] as? Int, 4)
                 XCTAssertEqual(body?["attempt"] as? String, "lease")
@@ -829,6 +866,10 @@ private final class CodeProtocol: URLProtocol {
                 """)
             }
             if url.host == "question.invalid" { return question() }
+            if url.host == "steer.invalid" {
+                return snapshot("running", 4).replacingOccurrences(
+                    of: #""future":1"#, with: #""attempt":"lease","queuedPrompt":"Other work","steerable":true"#)
+            }
             if url.host == "queue.invalid" {
                 return snapshot("running", 4).replacingOccurrences(
                     of: #""future":1"#, with: """

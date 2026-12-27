@@ -96,6 +96,37 @@ final class CodeSpeechTests: XCTestCase {
         } catch NetworkError.invalidResponse {}
     }
 
+    func testLegacyArchiveWithoutCursorsBrowsesBothWaysAndExportsAllRows() async throws {
+        let client = try paired()
+        let latest = try await client.callHistoryPage(sessionID: "legacy")
+        XCTAssertEqual(latest.messages.map(\.id), (81...160).map(String.init))
+        XCTAssertNil(latest.after)
+        let earlier = try await client.callHistoryPage(sessionID: "legacy", before: latest.before)
+        XCTAssertEqual(earlier.messages.map(\.id), (1...80).map(String.init))
+        let first = try await client.callHistoryPage(sessionID: "legacy", before: earlier.before)
+        XCTAssertEqual(first.messages.map(\.id), ["0"])
+        XCTAssertNil(first.before)
+        let next = try await client.callHistoryPage(sessionID: "legacy", after: earlier.after)
+        XCTAssertEqual(next.messages.map(\.id), latest.messages.map(\.id))
+        let export = try await client.callHistory(sessionID: "legacy")
+        XCTAssertEqual(export.map(\.id), (0...160).map(String.init))
+    }
+
+    func testVoiceArchiveRejectsOversizedInitialPageAndInclusiveCursors() async throws {
+        let client = try paired()
+        do {
+            _ = try await client.callHistoryPage(sessionID: "oversized")
+            XCTFail("The first page must respect the requested memory bound")
+        } catch NetworkError.invalidResponse {}
+        for earlier in [true, false] {
+            do {
+                _ = try await client.callHistoryPage(sessionID: "overlap", before: earlier ? "saved" : nil,
+                                                     after: earlier ? nil : "saved")
+                XCTFail("The boundary message is already on the neighboring page")
+            } catch NetworkError.invalidResponse {}
+        }
+    }
+
     func testVoiceTaskDelegatesOnlySelectedOptionsAndReceivesSession() async throws {
         let client = try paired()
         let catalog = try await client.speechCatalog()
@@ -159,7 +190,18 @@ private final class SpeechTransport: URLProtocol {
                 case "/api/v1/code/voice/history":
                     let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
                     XCTAssertTrue(query.contains(URLQueryItem(name: "limit", value: "80")))
-                    if query.contains(URLQueryItem(name: "sessionId", value: "paged")) {
+                    let legacy = query.contains(URLQueryItem(name: "sessionId", value: "legacy"))
+                    if legacy || query.contains(URLQueryItem(name: "sessionId", value: "oversized")) {
+                        let messages = (0...160).map { index in
+                            var message = transcript
+                            message["id"] = String(index)
+                            return message
+                        }
+                        result = legacy ? ["messages": messages] : ["messages": messages, "before": "0"]
+                    } else if query.contains(URLQueryItem(name: "sessionId", value: "overlap")) {
+                        let direction = query.contains { $0.name == "before" } ? "after" : "before"
+                        result = ["messages": [transcript], direction: "saved"]
+                    } else if query.contains(URLQueryItem(name: "sessionId", value: "paged")) {
                         if query.contains(URLQueryItem(name: "before", value: "saved")) {
                             var message = transcript
                             message["id"] = "first"

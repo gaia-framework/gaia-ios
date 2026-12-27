@@ -338,8 +338,10 @@ former boundary is exclusive and the latter is inclusive.
 For saved answers, `readAnswer` takes an absolute zero-based history turn and part.
 Play each returned part in order. To replay a saved assistant clip, use
 `callHistoryPage` and `replayVoice` with its exact session and message IDs.
-Pass either returned cursor to request a neighboring page. Reserve
-`callHistory` for exports that need all messages.
+Each page contains up to 80 messages in chronological order. Pass either
+returned cursor to load a neighboring page. Older hosts transfer the entire
+archive on each request, so the SDK selects the requested page locally.
+Use `callHistory` for exports that need all messages.
 The optional `callId` groups saved lines by conversation. The optional
 `kind` distinguishes a coding receipt (`status`) from speech (`speech`).
 Older messages may omit both fields. Preserve arrival order for lines with

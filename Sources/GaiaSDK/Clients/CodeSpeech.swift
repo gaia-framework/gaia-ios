@@ -35,9 +35,34 @@ public enum CodeSpeech {
     }
 
     public struct HistoryPage: Decodable, Sendable {
+        public static let limit = 80
         public let messages: [Message]
         public let before: String?
         public let after: String?
+
+        /// Older hosts ignore paging and return the entire archive in order.
+        /// Slice only the requested view, so a long archive doesn't become the
+        /// app's live transcript. A full export can use the original response.
+        fileprivate func window(before earlier: String?, after later: String?) throws -> Self {
+            guard before == nil, after == nil, !messages.isEmpty,
+                  messages.count > Self.limit || earlier != nil || later != nil else { return self }
+
+            let marker = try (earlier ?? later).map { id in
+                guard let index = messages.firstIndex(where: { $0.id == id }) else { throw NetworkError.invalidResponse }
+                return index
+            }
+            let bounds: Range<Int>
+            if later != nil, let marker {
+                let start = marker + 1
+                bounds = start..<min(messages.count, start + Self.limit)
+            } else {
+                let end = marker ?? messages.count
+                bounds = max(0, end - Self.limit)..<end
+            }
+            let rows = messages[bounds]
+            return Self(messages: Array(rows), before: bounds.lowerBound > 0 ? rows.first?.id : nil,
+                        after: bounds.upperBound < messages.count ? rows.last?.id : nil)
+        }
     }
 
     public struct Choice: Codable, Sendable, Equatable {
@@ -274,12 +299,25 @@ extension CodeWorkspaceClient {
     public func callHistoryPage(
         sessionID: String, before: String? = nil, after: String? = nil
     ) async throws -> CodeSpeech.HistoryPage {
+        let result = try await requestHistory(sessionID: sessionID, before: before, after: after)
+        return try result.window(before: before, after: after)
+    }
+
+    private func requestHistory(
+        sessionID: String, before: String?, after: String?
+    ) async throws -> CodeSpeech.HistoryPage {
         guard before == nil || after == nil else { throw NetworkError.invalidResponse }
-        var query: [URLQueryItem] = [.init(name: "sessionId", value: sessionID), .init(name: "limit", value: "80")]
+        let limit = CodeSpeech.HistoryPage.limit
+        var query: [URLQueryItem] = [.init(name: "sessionId", value: sessionID), .init(name: "limit", value: String(limit))]
         if let before { query.append(.init(name: "before", value: before)) }
         if let after { query.append(.init(name: "after", value: after)) }
         let result: CodeSpeech.HistoryPage = try await speechRequest("/code/voice/history", query: query)
-        guard Set(result.messages.map(\.id)).count == result.messages.count,
+        // The app indexes the initial page as well as subsequent pages. A
+        // repeated cursor would duplicate a row when stitching the pages.
+        let paged = result.before != nil || result.after != nil
+        guard !paged || result.messages.count <= limit,
+              result.messages.allSatisfy({ !$0.id.isEmpty && (!paged || ($0.id != before && $0.id != after)) }),
+              Set(result.messages.map(\.id)).count == result.messages.count,
               result.before == nil || (result.before != before && result.before == result.messages.first?.id),
               result.after == nil || (result.after != after && result.after == result.messages.last?.id) else {
             throw NetworkError.invalidResponse
@@ -294,7 +332,7 @@ extension CodeWorkspaceClient {
         var seen = Set<String>()
         repeat {
             try Task.checkCancellation()
-            let page = try await callHistoryPage(sessionID: sessionID, before: cursor)
+            let page = try await requestHistory(sessionID: sessionID, before: cursor, after: nil)
             pages.append(page.messages)
             cursor = page.before
             if let cursor, !seen.insert(cursor).inserted { throw NetworkError.invalidResponse }

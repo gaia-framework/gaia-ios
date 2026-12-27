@@ -21,18 +21,24 @@ public struct CodeAttachmentTray: View {
         if draft.occupied || draft.error != nil {
             VStack(alignment: .leading, spacing: 6) {
                 if !draft.files.isEmpty {
-                    ScrollView(.horizontal) {
-                        LazyHStack(spacing: 8) {
-                            ForEach(draft.files) { file in
-                                CodeAttachmentTile(item: file.metadata, local: file, remove: {
-                                    draft.remove(file)
-                                })
+                    ScrollViewReader { proxy in
+                        ScrollView(.horizontal) {
+                            LazyHStack(spacing: 8) {
+                                ForEach(draft.files) { file in
+                                    CodeAttachmentTile(item: file.metadata, local: file, remove: {
+                                        draft.remove(file)
+                                    })
+                                }
+                            }
+                        }
+                        .onChange(of: draft.ids) { previous, current in
+                            if let newest = current.last, current.count > previous.count {
+                                proxy.scrollTo(newest, anchor: .trailing)
                             }
                         }
                     }
                     .frame(height: CodeAttachmentTile.height)
                     .disabled(draft.importing || locked)
-                    .defaultScrollAnchor(.trailing)
                     .privacySensitive()
                 }
                 if draft.importing {
@@ -77,13 +83,15 @@ public struct SavedCodeAttachments: View {
     private let items: [CodeAttachment]
     private let api: CodeSessionsClient
     private let sessionID: String
+    private let alignment: UnitPoint
     private let isCurrent: () -> Bool
 
     public init(_ items: [CodeAttachment], api: CodeSessionsClient, sessionID: String,
-                isCurrent: @escaping () -> Bool = { true }) {
+                alignment: UnitPoint = .trailing, isCurrent: @escaping () -> Bool = { true }) {
         self.items = items
         self.api = api
         self.sessionID = sessionID
+        self.alignment = alignment
         self.isCurrent = isCurrent
     }
 
@@ -103,7 +111,7 @@ public struct SavedCodeAttachments: View {
                     }
                 }
             }
-            .defaultScrollAnchor(.trailing)
+            .defaultScrollAnchor(alignment)
             .frame(height: CodeAttachmentTile.height)
             .privacySensitive()
             .accessibilityIdentifier("code.attachments.saved")

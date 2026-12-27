@@ -78,6 +78,83 @@ final class CodeAttachmentTests: XCTestCase {
         }
     }
 
+    func testIsolatedEditsAreExplicitAndBoundToTargetCapabilities() async throws {
+        let api = client("edits")
+        let catalog = try await api.capabilities()
+        XCTAssertTrue(catalog.allowsAgentEdits(targetID: "calendar", delegation: .team))
+        XCTAssertFalse(catalog.allowsAgentEdits(targetID: "calendar", delegation: nil))
+        XCTAssertFalse(catalog.allowsAgentEdits(targetID: "unknown", delegation: .team))
+        XCTAssertFalse(catalog.allowsAgentEdits(targetID: "local", delegation: .team))
+        for (host, enabled) in [("local-edits", true), ("local-only", false)] {
+            let local = try await client(host).capabilities()
+            XCTAssertEqual(local.allowsAgentEdits(targetID: "local", delegation: .team), enabled)
+        }
+
+        let created = try await api.create(
+            targetId: "calendar", prompt: "Edit dates", capabilities: catalog, requestId: UUID(),
+            delegation: .team, agentWorkspace: .isolated)
+        XCTAssertEqual(created.agentEdits, true)
+        XCTAssertNil(catalog.defaultAgentWorkspace(targetID: "calendar", delegation: .team))
+        let shared = try await client("shared").capabilities()
+        XCTAssertEqual(shared.defaultAgentWorkspace(targetID: "calendar", delegation: .team), .shared)
+        XCTAssertEqual(shared.agentWorkspaces(targetID: "calendar", delegation: .team), [.shared, .isolated])
+        XCTAssertNil(shared.defaultAgentWorkspace(targetID: "local", delegation: .team))
+        let common = try await client("shared").create(
+            targetId: "calendar", prompt: "Edit dates", capabilities: shared, requestId: UUID(),
+            delegation: .team, agentWorkspace: .shared)
+        XCTAssertEqual(common.agentWorkspace, "shared")
+        let agent = try XCTUnwrap(created.history?.last?.activity?.agents?.last)
+        XCTAssertEqual(agent.workspace, "isolated")
+        XCTAssertEqual(agent.integration, "pending")
+        XCTAssertEqual(agent.changes?.first?.path, "Calendar.swift")
+        XCTAssertEqual(agent.changes?.first?.additions, 3)
+        XCTAssertEqual(agent.changes?.first?.deletions, 2)
+
+        let legacy = try await client().capabilities()
+        for (target, mode, capabilities) in [
+            ("local", CodeDelegation.team, catalog), ("calendar", nil, catalog), ("calendar", .team, legacy)
+        ] as [(String, CodeDelegation?, CodeCapabilities)] {
+            do {
+                _ = try await client("no-upload").create(
+                    targetId: target, prompt: "Edit dates", capabilities: capabilities, requestId: UUID(),
+                    delegation: mode, agentWorkspace: .isolated)
+                XCTFail("Missing permission to edit in parallel.")
+            } catch NetworkError.invalidResponse {}
+        }
+
+        for mode in [CodeDelegation.team, nil] {
+            let voice = CodeSpeech.NewTask(targetId: "calendar", model: "camera", delegation: mode, agentWorkspace: .shared)
+            let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(voice)) as? [String: Any]
+            XCTAssertEqual(json?["agentEdits"] as? Bool, mode == nil ? nil : true)
+            XCTAssertEqual(json?["agentWorkspace"] as? String, mode == nil ? nil : "shared")
+        }
+    }
+
+    func testTranscriptKeepsItsScopeAndOpaqueCursorForBothCredentials() async throws {
+        for paired in [false, true] {
+            let api = client("agents", paired: paired)
+            let latest = try await api.agentTranscript(sessionID: "calendar", activityID: "turn+4", agentID: "a-1")
+            XCTAssertEqual(latest.messages.map(\.role), [.tool, .assistant])
+            XCTAssertEqual(latest.messages.map(\.id), ["3", "4"])
+            XCTAssertNotNil(latest.messages.first?.timestamp)
+            let earlier = try await api.agentTranscript(
+                sessionID: "calendar", activityID: "turn+4", agentID: "a-1", before: latest.before)
+            XCTAssertEqual(earlier.messages.map(\.role), [.lead, .status])
+            XCTAssertNil(earlier.before)
+        }
+        for host in ["loop", "duplicate"] {
+            do {
+                _ = try await client(host).agentTranscript(
+                    sessionID: "calendar", activityID: "turn+4", agentID: "a-1", before: "page+/one")
+                XCTFail("The server returned an invalid transcript page.")
+            } catch NetworkError.invalidResponse {}
+        }
+        do {
+            _ = try await client("no-upload").agentTranscript(sessionID: "calendar", activityID: "run", agentID: "../a")
+            XCTFail("Invalid agent ID.")
+        } catch NetworkError.invalidURL {}
+    }
+
     func testMissingAcknowledgementAndOffsetMismatchFailClosed() async throws {
         let file = try AttachmentProtocol.newFile()
         for scenario in ["offset", "receipt"] {
@@ -176,12 +253,39 @@ private final class AttachmentProtocol: URLProtocol {
         let bytes = Self.content
         if url.lastPathComponent == "capabilities" {
             return [
-                "enabled": true, "version": 1, "canCreate": true, "canReview": true, "targets": [],
+                "enabled": true, "version": 1, "canCreate": true, "canReview": true,
+                "targets": [
+                    ["id": "calendar", "name": "Calendar", "branch": "main", "host": "Managed"],
+                    ["id": "local", "name": "Checkout", "branch": "main", "host": "Local", "local": true]
+                ] as [[String: Any]],
+                "agentEdits": ["edits.invalid", "local-edits.invalid", "shared.invalid"].contains(url.host ?? ""),
+                "sharedAgentEdits": url.host == "shared.invalid",
+                "localAgentEdits": url.host == "local-edits.invalid" || url.host == "local-only.invalid",
                 "model": "camera", "models": ["camera", "legacy"], "delegationModes": ["team", "future", "team"],
                 "mediaInputs": ["camera": ["image", "audio", "video", "unknown"], "legacy": []]
             ]
         }
         XCTAssertNotEqual(url.host, "no-upload.invalid")
+        if url.path == "/api/v1/code/sessions/calendar/agents/a-1" {
+            XCTAssertEqual(request.httpMethod, "GET")
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            XCTAssertEqual(query?.first?.value, "turn+4")
+            XCTAssertEqual(query?.first?.name, "activity")
+            XCTAssertTrue(url.absoluteString.contains("turn%2B4"))
+            let earlier = query?.count == 2
+            if earlier {
+                XCTAssertEqual(query?.last?.name, "before")
+                XCTAssertEqual(query?.last?.value, "page+/one")
+                XCTAssertTrue(url.absoluteString.contains("page%2B"))
+            }
+            let date = "2026-12-26T00:00:00Z"
+            let ids = earlier ? ["1", url.host == "duplicate.invalid" ? "1" : "2"] : ["3", "4"]
+            let roles = earlier ? ["lead", "status"] : ["tool", "assistant"]
+            let messages = zip(ids, roles).map { ["id": $0, "role": $1, "text": "Calendar", "at": date] }
+            var page: [String: Any] = ["messages": messages]
+            if !earlier || url.host == "loop.invalid" { page["before"] = "page+/one" }
+            return page
+        }
         if request.httpMethod == "GET" {
             XCTAssertTrue(url.path.hasPrefix("/api/v1/code/sessions/calendar/attachments/"))
             let item = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first
@@ -195,8 +299,12 @@ private final class AttachmentProtocol: URLProtocol {
         }
 
         let body = try body()
-        if url.host == "agents.invalid" {
+        if ["agents.invalid", "edits.invalid", "shared.invalid"].contains(url.host ?? "") {
             XCTAssertEqual(body["delegation"] as? String, "team")
+            let edits = url.host != "agents.invalid"
+            let workspace = url.host == "shared.invalid" ? "shared" : "isolated"
+            XCTAssertEqual(body["agentEdits"] as? Bool, edits ? true : nil)
+            XCTAssertEqual(body["agentWorkspace"] as? String, edits ? workspace : nil)
             XCTAssertNil(body["attachmentIds"])
             let date = "2026-12-26T00:00:00Z"
             let activity: [String: Any] = [
@@ -206,13 +314,15 @@ private final class AttachmentProtocol: URLProtocol {
                      "updatedAt": date, "context": ["windowTokens": 1200, "inputTokens": 250,
                         "usableTokens": 1000, "reservedOutputTokens": 200, "accuracy": "measured", "at": date]],
                     ["id": "b", "name": "Tests", "task": "Check coverage", "model": "camera",
+                     "workspace": "isolated", "integration": "pending",
+                     "changes": [["path": "Calendar.swift", "additions": 3, "deletions": 2]],
                      "status": "completed", "updatedAt": date, "summary": "Dates match"]
                 ] as [[String: Any]]
             ]
             return [
                 "id": "calendar", "title": "Review", "repository": "Calendar", "host": "QA", "branch": "main",
                 "model": "camera", "updatedAt": date, "state": "running", "attempt": "active", "version": 1,
-                "delegation": "team", "history": [["activity": activity]]
+                "delegation": "team", "agentEdits": edits, "agentWorkspace": workspace, "history": [["activity": activity]]
             ]
         }
         if url.lastPathComponent == "attachments" {
@@ -231,6 +341,8 @@ private final class AttachmentProtocol: URLProtocol {
 
         XCTAssertEqual(url.host, "accept.invalid")
         XCTAssertNil(body["delegation"])
+        XCTAssertNil(body["agentEdits"])
+        XCTAssertNil(body["agentWorkspace"])
         let ids = try XCTUnwrap(body["attachmentIds"] as? [String])
         XCTAssertEqual(ids.count, 1)
         XCTAssertNil(body["data"])
@@ -238,7 +350,8 @@ private final class AttachmentProtocol: URLProtocol {
             "id": try XCTUnwrap(ids.first), "name": "Photo.png", "mimeType": "image/png", "size": bytes.count
         ]
         var result: [String: Any] = [
-            "id": "calendar", "title": "Review", "repository": "Calendar", "host": "QA", "branch": "main",
+            "id": "calendar", "targetId": "calendar", "title": "Review",
+            "repository": "Calendar", "host": "QA", "branch": "main",
             "model": "camera", "updatedAt": "2026-12-26T00:00:00Z", "state": "running", "attempt": "active",
             "version": (body["version"] as? Int ?? 0) + 1
         ]

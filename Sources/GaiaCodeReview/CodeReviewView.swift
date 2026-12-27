@@ -688,9 +688,37 @@ public struct CodePrompt: View {
     @State private var reasoning = CodeReasoningPreferences()
     @State private var media = CodeAttachmentDraft()
     @State private var delegation: CodeDelegation?
+    @State private var agentWorkspace: CodeAgentWorkspace?
 
     private var supportedDelegation: [CodeDelegation] {
         item == nil ? catalog?.supportedDelegation ?? [] : []
+    }
+
+    private var workspaces: [CodeAgentWorkspace] {
+        item == nil ? catalog?.agentWorkspaces(targetID: selected, delegation: delegation) ?? [] : []
+    }
+
+    private var confirmedWorkspace: CodeAgentWorkspace? {
+        agentWorkspace.flatMap { workspaces.contains($0) ? $0 : nil }
+    }
+
+    private var agentOptions: some View {
+        let mode = Binding<CodeDelegation?>(
+            get: { delegation },
+            set: { current in
+                if delegation == nil || current == nil {
+                    agentWorkspace = catalog?.defaultAgentWorkspace(targetID: selected, delegation: current)
+                }
+                delegation = current
+                resetConsent()
+            })
+        return CodeDelegationPicker(
+            selection: mode, workspace: $agentWorkspace, modes: supportedDelegation,
+            workspaces: workspaces, local: localTarget != nil)
+            .onChange(of: workspaces) {
+                if let agentWorkspace, !workspaces.contains(agentWorkspace) { self.agentWorkspace = nil }
+            }
+            .onChange(of: agentWorkspace) { requestID = UUID() }
     }
 
     private var mediaKinds: Set<CodeAttachment.Kind> {
@@ -719,7 +747,7 @@ public struct CodePrompt: View {
         return CodeSpeech.NewTask(
             targetId: selected, model: effortModel, reasoningEffort: level,
             permissions: sessionSupported ? permissions : nil, expectedBase: checkout?.base,
-            delegation: delegation
+            delegation: delegation, agentWorkspace: confirmedWorkspace
         )
     }
     @State private var text = ""
@@ -787,7 +815,7 @@ public struct CodePrompt: View {
                         allowsKeepingCurrent: item != nil,
                         onPresent: { focused = false })
                     if !supportedDelegation.isEmpty {
-                        CodeDelegationPicker(selection: $delegation, modes: supportedDelegation)
+                        agentOptions
                     }
                     if canDebug || !tools.isEmpty {
                         CodeDebugPermissions(allowed: $allowDebug, permissions: $permissions,
@@ -889,7 +917,6 @@ public struct CodePrompt: View {
             .onChange(of: supportedDelegation) {
                 if let delegation, !supportedDelegation.contains(delegation) { self.delegation = nil }
             }
-            .onChange(of: delegation) { resetConsent() }
             .onChange(of: media.ids) {
                 requestID = UUID()
                 failure = nil
@@ -898,6 +925,7 @@ public struct CodePrompt: View {
             .onChange(of: effort) { resetConsent() }
             .onChange(of: destination?.id) {
                 if destination == nil { selected = "" }
+                agentWorkspace = nil
                 permissions = .init()
                 resetConsent()
             }
@@ -1018,7 +1046,8 @@ public struct CodePrompt: View {
                     model: models.count > 1 || media.occupied ? effortModel : nil, reasoningEffort: effort,
                     expectedBase: checkout?.base, capabilities: catalog,
                     allowDebug: canDebug && allowDebug, permissions: sessionSupported ? permissions : nil,
-                    requestId: requestID, attachments: media.files, delegation: delegation)
+                    requestId: requestID, attachments: media.files, delegation: delegation,
+                    agentWorkspace: confirmedWorkspace)
             }
             guard isCurrent(), !Task.isCancelled else { return }
             done(result)

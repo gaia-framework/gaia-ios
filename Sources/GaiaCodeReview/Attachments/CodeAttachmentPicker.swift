@@ -43,7 +43,7 @@ public struct CodeAttachmentPicker: View {
         if compact {
             Image(systemName: "plus")
                 .font(.body.weight(.medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(kinds.isEmpty ? Color.secondary : Color.accentColor)
                 .frame(width: activityHitHeight, height: activityHitHeight)
                 .contentShape(Rectangle())
         } else {
@@ -85,6 +85,7 @@ public struct CodeAttachmentPicker: View {
         .menuIndicator(.hidden)
         .disabled(draft.importing)
         .accessibilityLabel("Attach media")
+        .accessibilityHint(kinds.isEmpty ? "Choose a model that supports media." : "Browse files or photos.")
         .accessibilityIdentifier("code.attachments.add")
         .help("Attach a photo, video or audio file")
         .photosPicker(isPresented: $pickingPhotos, selection: $selection,

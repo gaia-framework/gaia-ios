@@ -104,7 +104,8 @@ struct CodeFollowUp: View {
                             .font(.caption.weight(.medium)).foregroundStyle(.secondary)
                         Text(verbatim: queued).lineLimit(3).textSelection(.enabled)
                         if let items = session.queuedAttachments {
-                            SavedCodeAttachments(items, api: api, sessionID: session.id, isCurrent: isCurrent)
+                            SavedCodeAttachments(items, api: api, sessionID: session.id,
+                                                 alignment: .leading, isCurrent: isCurrent)
                         }
                         if let name = session.queuedModel {
                             let effort = session.queuedReasoningEffort.map { CodeReasoning.level($0).title }

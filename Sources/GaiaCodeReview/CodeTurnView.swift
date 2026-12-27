@@ -20,6 +20,7 @@ public struct CodeTurnView: View {
 
     private let turn: CodeSession.Turn
     private let load: CodeDetailLoader?
+    private var transcript: AgentTranscriptLoader?
     private let openFile: ((String) -> Void)?
     private let latest: Bool
     private let reader: CodeAnswerReader?
@@ -46,6 +47,16 @@ public struct CodeTurnView: View {
         self.latest = latest
         self.reader = reader
         self.openFile = openFile
+        if let activity = turn.activity, activity.agents?.isEmpty == false {
+            let activityID = activity.id
+            transcript = { id, before in
+                guard isCurrent() else { throw CancellationError() }
+                let page = try await api.agentTranscript(
+                    sessionID: sessionID, activityID: activityID, agentID: id, before: before)
+                guard isCurrent() else { throw CancellationError() }
+                return page
+            }
+        }
         if let items = turn.attachments, !items.isEmpty {
             attachments = SavedCodeAttachments(items, api: api, sessionID: sessionID, isCurrent: isCurrent)
         }
@@ -202,7 +213,8 @@ public struct CodeTurnView: View {
             .buttonStyle(.plain)
             .foregroundStyle(.primary.opacity(0.78))
             if let agents = activity.agents, !agents.isEmpty {
-                CodeAgentsView(agents: agents)
+                CodeAgentsView(agents: agents, load: transcript)
+                    .id(activity.id)
             }
             if expanded {
                 VStack(alignment: .leading, spacing: 10) {

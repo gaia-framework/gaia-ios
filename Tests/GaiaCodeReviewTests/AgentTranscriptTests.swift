@@ -1,0 +1,95 @@
+import Foundation
+import GaiaSDK
+import XCTest
+@testable import GaiaCodeReview
+
+@MainActor
+final class AgentTranscriptTests: XCTestCase {
+    private func page(_ ids: [Int], before: String? = nil) throws -> CodeAgentTranscript {
+        let messages = ids.map {
+            ["id": String($0), "role": "assistant", "text": "Message \($0)", "at": "2026-12-26T00:00:00Z"]
+        }
+        var data: [String: Any] = ["messages": messages]
+        data["before"] = before
+        return try JSONDecoder().decode(CodeAgentTranscript.self, from: JSONSerialization.data(withJSONObject: data))
+    }
+
+    func testPagesAndRefreshKeepEarlierMessagesAndBridgeAnInterruptedUpdate() async throws {
+        let model = AgentTranscriptModel()
+        await model.fetch(.latest, agentID: "one") { agent, cursor in
+            XCTAssertEqual(agent, "one")
+            XCTAssertNil(cursor)
+            return try self.page([3, 4], before: "third")
+        }
+        await model.fetch(.earlier, agentID: "one") { _, cursor in
+            XCTAssertEqual(cursor, "third")
+            return try self.page([1, 2, 3])
+        }
+        XCTAssertEqual(model.messages.map(\.id), ["1", "2", "3", "4"])
+
+        let reload: AgentTranscriptLoader = { _, cursor in
+            if cursor == "sixth" { return try self.page([4, 5], before: "fourth") }
+            XCTAssertNil(cursor)
+            return try self.page([6, 7], before: "sixth")
+        }
+        await model.fetch(.latest, agentID: "one", load: reload)
+        await model.fetch(.latest, agentID: "one", load: reload)
+        XCTAssertEqual(model.messages.map(\.id), (1...7).map(String.init))
+        XCTAssertNil(model.failed)
+        XCTAssertNil(model.before)
+    }
+
+    func testFailurePreservesCursorAndRetryReplacesNothing() async throws {
+        let model = AgentTranscriptModel()
+        await model.fetch(.latest, agentID: "one") { _, _ in try self.page([3, 4], before: "third") }
+        await model.fetch(.earlier, agentID: "one") { _, _ in throw URLError(.timedOut) }
+        XCTAssertEqual(model.failed, .earlier)
+        XCTAssertEqual(model.before, "third")
+        XCTAssertEqual(model.messages.map(\.id), ["3", "4"])
+
+        await model.fetch(.earlier, agentID: "one") { _, _ in try self.page([1, 2], before: "third") }
+        XCTAssertEqual(model.failed, .earlier)
+        XCTAssertEqual(model.before, "third")
+        await model.fetch(.earlier, agentID: "one") { _, _ in try self.page([1, 2]) }
+        XCTAssertEqual(model.messages.map(\.id), ["1", "2", "3", "4"])
+        XCTAssertNil(model.failed)
+        XCTAssertNil(model.before)
+    }
+
+    func testFilteredPagesAndPersistingALiveMessagePreserveHistory() async throws {
+        let model = AgentTranscriptModel()
+        await model.fetch(.latest, agentID: "one", active: true) { _, _ in
+            throw NetworkError.httpError(statusCode: 404, message: nil)
+        }
+        XCTAssertFalse(model.unavailable)
+        await model.fetch(.latest, agentID: "one") { _, _ in try self.page([3, 999], before: "third") }
+        await model.fetch(.earlier, agentID: "one") { _, cursor in
+            if cursor == "third" { return try self.page([], before: "filtered") }
+            XCTAssertEqual(cursor, "filtered")
+            return try self.page([1, 2])
+        }
+        await model.fetch(.latest, agentID: "one") { _, cursor in
+            XCTAssertNil(cursor)
+            return try self.page([3, 4], before: "third")
+        }
+        XCTAssertEqual(model.messages.map(\.id), ["1", "2", "3", "4"])
+        XCTAssertNil(model.before)
+    }
+
+    func testOldSessionAndCancellationDoNotLoopOrReportAFakeFailure() async throws {
+        let model = AgentTranscriptModel()
+        await model.fetch(.latest, agentID: "one") { _, _ in throw CancellationError() }
+        XCTAssertNil(model.failed)
+        XCTAssertFalse(model.unavailable)
+        await model.fetch(.latest, agentID: "one") { _, _ in
+            throw NetworkError.httpError(statusCode: 404, message: nil)
+        }
+        XCTAssertTrue(model.unavailable)
+        await model.fetch(.latest, agentID: "one") { _, _ in
+            XCTFail("An archived conversation should not be repeatedly requested.")
+            throw CancellationError()
+        }
+        XCTAssertNil(model.failed)
+        XCTAssertNil(model.loading)
+    }
+}

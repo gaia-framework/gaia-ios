@@ -156,6 +156,13 @@ ask the user to review again. Do not automatically reapply the command.
 Only compare snapshots for the same session and account. Discard all
 session state and handles when changing accounts or deployments.
 
+Use `agentTranscript(sessionID:activityID:agentID:before:)` on
+`CodeSessionsClient` to read an individual worker's public messages.
+Omit `before` for the latest page. If the response supplies a `before`
+cursor, pass it unchanged to fetch the preceding page and prepend those
+messages in the order returned. Keep each cursor and context reading
+with the same session, activity and worker.
+
 For revision actions, check `code.allowsReview(action, on: current, capabilities: catalog)`
 on the same client that will submit the request. Ask for a new decision
 for each commit, push and draft pull request. A push requires the reviewed

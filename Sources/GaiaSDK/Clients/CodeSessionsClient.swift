@@ -186,9 +186,13 @@ public struct CodeSessionsClient: Sendable {
         expectedBase: String? = nil,
         capabilities: CodeCapabilities? = nil, allowDebug: Bool = false,
         permissions: CodeSession.Permissions? = nil, requestId: UUID, attachments: [CodeAttachmentFile] = [],
-        delegation: CodeDelegation? = nil
+        delegation: CodeDelegation? = nil, agentWorkspace: CodeAgentWorkspace? = nil
     ) async throws -> CodeSession {
         if let delegation, capabilities?.supportedDelegation.contains(delegation) != true {
+            throw NetworkError.invalidResponse
+        }
+        if let agentWorkspace,
+           capabilities?.agentWorkspaces(targetID: targetId, delegation: delegation).contains(agentWorkspace) != true {
             throw NetworkError.invalidResponse
         }
         if allowDebug, !isPaired || capabilities?.allowsAgentDebug(targetId: targetId) != true {
@@ -201,7 +205,8 @@ public struct CodeSessionsClient: Sendable {
         let body = Command(
             requestId: requestId, targetId: targetId, prompt: prompt, version: nil, model: model,
             reasoningEffort: reasoningEffort, expectedBase: expectedBase, allowDebug: allowDebug ? true : nil,
-            permissions: scope, attachmentIds: ids, delegation: delegation)
+            permissions: scope, attachmentIds: ids, delegation: delegation,
+            agentEdits: agentWorkspace == nil ? nil : true, agentWorkspace: agentWorkspace)
         return try await send("/code/sessions", body: body)
     }
 
@@ -483,6 +488,8 @@ public struct CodeSessionsClient: Sendable {
         var attempt: String? = nil
         var attachmentIds: [String]? = nil
         var delegation: CodeDelegation? = nil
+        var agentEdits: Bool? = nil
+        var agentWorkspace: CodeAgentWorkspace? = nil
     }
 
     private func send(_ path: String, body: some Encodable, session: CodeSession? = nil) async throws -> CodeSession {

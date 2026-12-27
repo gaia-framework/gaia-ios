@@ -30,7 +30,7 @@ struct CodeAttachmentTile: View {
     }
 
     private var description: String {
-        if failed { return "Tap to retry" }
+        if failed { return "Retry preview" }
         return ByteCountFormatter.string(fromByteCount: Int64(item.size), countStyle: .file)
     }
 
@@ -64,7 +64,8 @@ struct CodeAttachmentTile: View {
                 .contentShape(Rectangle())
             }
             .accessibilityLabel(failed ? "Retry \(item.name)" : "Preview \(item.name)")
-            .accessibilityValue(description)
+            .accessibilityValue(loading ? "Preparing preview" : description)
+            .accessibilityHint(failed ? "Try loading this attachment again." : "Open the attachment preview.")
             .accessibilityIdentifier("code.attachments.preview")
             .help(item.name)
 
@@ -76,6 +77,7 @@ struct CodeAttachmentTile: View {
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Remove \(item.name)")
+                .accessibilityHint("Removes this file from your draft.")
                 .accessibilityIdentifier("code.attachments.remove")
                 .help("Remove attachment")
             }

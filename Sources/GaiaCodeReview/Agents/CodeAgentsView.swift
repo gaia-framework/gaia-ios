@@ -1,15 +1,20 @@
 import GaiaSDK
 import SwiftUI
 
-private typealias Specialist = CodeSession.Activity.Agent
+typealias Specialist = CodeSession.Activity.Agent
 
-/// One summary belongs to one coding turn. It stays reachable even when the
-/// command timeline is collapsed or the lead agent has already finished.
+/// One compact summary per turn. No transcript is fetched until an agent is opened.
 struct CodeAgentsView: View {
-    let agents: [CodeSession.Activity.Agent]
+    let agents: [Specialist]
+    let load: AgentTranscriptLoader?
 
     @State private var expanded = false
-    @State private var inspect = false
+    @State private var destination: Destination?
+
+    private struct Destination: Identifiable {
+        let id = UUID()
+        let agentID: String?
+    }
 
     private var status: String {
         let active = agents.filter(\.active).count
@@ -36,7 +41,7 @@ struct CodeAgentsView: View {
                 .accessibilityValue(expanded ? "Expanded" : "Collapsed")
                 .help("Show agents for this turn")
                 Spacer(minLength: 0)
-                Button { inspect = true } label: {
+                Button { destination = Destination(agentID: nil) } label: {
                     Text("Details")
                         .foregroundStyle(.tint)
                         .frame(minWidth: 44, minHeight: activityHitHeight)
@@ -49,22 +54,33 @@ struct CodeAgentsView: View {
             .font(.callout)
             .buttonStyle(.plain)
             if expanded {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) {
                     ForEach(agents) { agent in
-                        AgentHeading(agent: agent)
+                        Button { destination = Destination(agentID: agent.id) } label: {
+                            AgentHeading(agent: agent, disclosure: true)
+                                .frame(minHeight: activityHitHeight)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("code.agent.open.\(agent.id)")
+                        .accessibilityHint("View assignment, workspace and transcript.")
+                        .help("View agent transcript")
                     }
                 }
                 .padding(.leading, 12)
-                .padding(.vertical, 4)
                 .overlay(alignment: .leading) { Capsule().fill(.tertiary).frame(width: 2) }
             }
         }
-        .sheet(isPresented: $inspect) { AgentDetails(agents: agents) }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .sheet(item: $destination) { route in
+            AgentBrowser(agents: agents, selected: route.agentID, load: load)
+        }
     }
 }
 
-private struct AgentHeading: View {
+struct AgentHeading: View {
     let agent: Specialist
+    var disclosure = false
 
     private var symbol: String {
         switch agent.status {
@@ -77,48 +93,59 @@ private struct AgentHeading: View {
         }
     }
 
-    private var label: some View {
-        Label(agent.status.capitalized, systemImage: symbol)
-            .font(.caption.weight(.medium))
-            .foregroundStyle(agent.status == "failed" ? Color.red : agent.active ? Color.accentColor : Color.secondary)
+    private var status: some View {
+        HStack(spacing: 4) {
+            Image(systemName: symbol)
+            Text(verbatim: agent.status.capitalized)
+        }
+        .font(.caption.weight(.medium))
+        .foregroundStyle(agent.status == "failed" ? Color.red : agent.active ? Color.accentColor : Color.secondary)
     }
 
     var body: some View {
         let name = Text(verbatim: agent.name).font(.callout.weight(.semibold))
-        ViewThatFits(in: .horizontal) {
-            HStack {
-                name
-                Spacer(minLength: 4)
-                label
+        HStack(spacing: 10) {
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    name.fixedSize()
+                    Spacer(minLength: 4)
+                    status.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    name
+                    status
+                }
             }
-            VStack(alignment: .leading, spacing: 4) {
-                name
-                label
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if disclosure {
+                Image(systemName: "chevron.forward")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .multilineTextAlignment(.leading)
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
     }
 }
 
-private struct AgentDetails: View {
+private struct AgentBrowser: View {
     let agents: [Specialist]
+    let selected: String?
+    let load: AgentTranscriptLoader?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    group("Active", agents.filter(\.active))
-                    group("Finished", agents.filter { !$0.active })
+            Group {
+                if let selected {
+                    detail(selected)
+                } else {
+                    overview
                 }
-                .padding()
             }
-            .navigationTitle("Agents")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
+            .navigationDestination(for: String.self) { detail($0) }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
@@ -128,10 +155,32 @@ private struct AgentDetails: View {
             }
         }
         #if os(macOS)
-        .frame(minWidth: 420, idealWidth: 540, minHeight: 360, idealHeight: 580)
+        .frame(minWidth: 440, idealWidth: 560, minHeight: 380, idealHeight: 620)
         .background(Color(nsColor: .windowBackgroundColor))
         #else
         .presentationDetents([.large])
+        #endif
+    }
+
+    @ViewBuilder private func detail(_ id: String) -> some View {
+        if let agent = agents.first(where: { $0.id == id }) {
+            AgentDetailPage(agent: agent, load: load).id(id)
+        } else {
+            ContentUnavailableView("Agent unavailable", systemImage: "person.crop.circle.badge.questionmark")
+        }
+    }
+
+    private var overview: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                group("Active", agents.filter(\.active))
+                group("Finished", agents.filter { !$0.active })
+            }
+            .padding()
+        }
+        .navigationTitle("Agents")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
         #endif
     }
 
@@ -140,57 +189,40 @@ private struct AgentDetails: View {
             Text(title)
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
-            ForEach(items) { agent in AgentCard(agent: agent) }
+            ForEach(items) { agent in
+                NavigationLink(value: agent.id) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        AgentHeading(agent: agent, disclosure: true)
+                        Text(verbatim: agent.task).font(.callout)
+                        AgentMetadata(agent: agent)
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 14))
+                    .multilineTextAlignment(.leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("code.agent.details.\(agent.id)")
+                .accessibilityHint("View assignment, workspace and transcript.")
+                .privacySensitive()
+            }
         }
     }
 }
 
-private struct AgentCard: View {
+struct AgentMetadata: View {
     let agent: Specialist
-    @State private var showContext = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            AgentHeading(agent: agent)
-            if let team = agent.team, !team.isEmpty {
-                Text(verbatim: team).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-            }
-            Text(verbatim: agent.task)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-
-            if let summary = agent.summary, !summary.isEmpty {
-                Divider()
-                Text("Result").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                CodeMessage(summary).textSelection(.enabled)
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: agent.model).textSelection(.enabled)
-                if let date = agent.timestamp {
-                    Text(date.formatted(date: .abbreviated, time: .standard))
-                }
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            if let context = agent.context, let percent = context.percentage {
-                Button { showContext = true } label: {
-                    Label("Context window", systemImage: "circle.dashed")
-                        .font(.callout)
-                        .frame(minHeight: activityHitHeight)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .accessibilityHint("Show the context used by this agent.")
-                .accessibilityIdentifier("code.agent.context")
-                .popover(isPresented: $showContext) {
-                    ContextDetails(context: context, percent: percent, model: agent.model)
-                }
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: [agent.team, agent.model].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+            if let date = agent.timestamp {
+                Text(date.formatted(date: .abbreviated, time: .standard))
             }
         }
-        .padding(14)
+        .font(.caption)
+        .foregroundStyle(.secondary)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 16))
-        .privacySensitive()
     }
 }

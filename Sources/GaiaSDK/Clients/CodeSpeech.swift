@@ -81,11 +81,12 @@ public enum CodeSpeech {
         public let permissions: CodeSession.Permissions?
         public let projectId: String?
         public let expectedBase: String?
+        public let delegation: CodeDelegation?
 
         public init(
             targetId: String, model: String, reasoningEffort: String? = nil,
             permissions: CodeSession.Permissions? = nil, projectId: String? = nil,
-            expectedBase: String? = nil
+            expectedBase: String? = nil, delegation: CodeDelegation? = nil
         ) {
             self.targetId = targetId
             self.model = model
@@ -93,6 +94,7 @@ public enum CodeSpeech {
             self.permissions = permissions?.active == true ? permissions : nil
             self.projectId = projectId
             self.expectedBase = expectedBase
+            self.delegation = delegation
         }
     }
 

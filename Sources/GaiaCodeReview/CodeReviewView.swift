@@ -686,6 +686,22 @@ public struct CodePrompt: View {
 
     @State private var selectedModel: String
     @State private var reasoning = CodeReasoningPreferences()
+    @State private var media = CodeAttachmentDraft()
+    @State private var delegation: CodeDelegation?
+
+    private var supportedDelegation: [CodeDelegation] {
+        item == nil ? catalog?.supportedDelegation ?? [] : []
+    }
+
+    private var mediaKinds: Set<CodeAttachment.Kind> {
+        catalog?.attachmentKinds(for: effortModel) ?? []
+    }
+
+    private var validDraft: Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && text.utf16.count <= 4000 && media.ready(for: mediaKinds)
+    }
+
     private var effortModel: String {
         selectedModel.isEmpty ? (model ?? catalog?.model ?? "") : selectedModel
     }
@@ -694,7 +710,7 @@ public struct CodePrompt: View {
     }
 
     private var voiceOptions: CodeSpeech.NewTask? {
-        guard api.isPaired, item == nil, !submitting, !refreshRequired,
+        guard api.isPaired, item == nil, !submitting, !refreshRequired, !media.occupied,
               !allowDebug, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               validSelection, !effortModel.isEmpty,
               localTarget == nil || checkout != nil else { return nil }
@@ -702,7 +718,8 @@ public struct CodePrompt: View {
         if case .level(let selected)? = effort { level = selected } else { level = nil }
         return CodeSpeech.NewTask(
             targetId: selected, model: effortModel, reasoningEffort: level,
-            permissions: sessionSupported ? permissions : nil, expectedBase: checkout?.base
+            permissions: sessionSupported ? permissions : nil, expectedBase: checkout?.base,
+            delegation: delegation
         )
     }
     @State private var text = ""
@@ -769,6 +786,9 @@ public struct CodePrompt: View {
                         identifier: item == nil ? "code.model" : "code.turnModel",
                         allowsKeepingCurrent: item != nil,
                         onPresent: { focused = false })
+                    if !supportedDelegation.isEmpty {
+                        CodeDelegationPicker(selection: $delegation, modes: supportedDelegation)
+                    }
                     if canDebug || !tools.isEmpty {
                         CodeDebugPermissions(allowed: $allowDebug, permissions: $permissions,
                                              sessionSupported: sessionSupported, canDebug: canDebug, tools: tools,
@@ -776,9 +796,20 @@ public struct CodePrompt: View {
                     }
                     if item == nil {
                         newTaskField
+                            .codeImagePaste(media, kinds: mediaKinds, enabled: focused && !submitting)
                     } else {
                         TextField("Describe the change or checks to run", text: $text, axis: .vertical)
                             .lineLimit(4...12).focused($focused)
+                            .codeImagePaste(media, kinds: mediaKinds, enabled: focused && !submitting)
+                    }
+                    if text.utf16.count > 4000 {
+                        Text("Shorten this request to 4,000 characters.").font(.callout)
+                    }
+                    CodeAttachmentTray(draft: media, kinds: mediaKinds)
+                    if catalog?.offersMedia == true {
+                        CodeAttachmentPicker(draft: media, kinds: mediaKinds, compact: false) {
+                            focused = false
+                        }
                     }
                     if item == nil, api.isPaired, let voiceTask {
                         Button("Start with voice", systemImage: "headphones") {
@@ -792,7 +823,7 @@ public struct CodePrompt: View {
                         if allowDebug {
                             Text("One-turn debugging applies only to written requests.")
                                 .font(.callout).foregroundStyle(.secondary)
-                        } else if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        } else if media.occupied || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Text("Send or clear this draft before starting a voice call.")
                                 .font(.callout).foregroundStyle(.secondary)
                         }
@@ -833,10 +864,10 @@ public struct CodePrompt: View {
                     .disabled(
                         submitting || refreshRequired || !validSelection
                             || (localTarget != nil && checkout == nil)
-                            || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            || !validDraft)
                 }
             }
-            .interactiveDismissDisabled(submitting || refreshRequired || !text.isEmpty)
+            .interactiveDismissDisabled(submitting || refreshRequired || !text.isEmpty || media.occupied)
             #if os(macOS)
                 .frame(minWidth: 460, idealWidth: item == nil ? 560 : nil,
                        minHeight: 380, idealHeight: item == nil ? 520 : nil)
@@ -855,6 +886,15 @@ public struct CodePrompt: View {
             }
             .task(id: selected + ":" + retryInspection.uuidString) { await inspect() }
             .onChange(of: selectedModel) { resetConsent() }
+            .onChange(of: supportedDelegation) {
+                if let delegation, !supportedDelegation.contains(delegation) { self.delegation = nil }
+            }
+            .onChange(of: delegation) { resetConsent() }
+            .onChange(of: media.ids) {
+                requestID = UUID()
+                failure = nil
+                onInteraction()
+            }
             .onChange(of: effort) { resetConsent() }
             .onChange(of: destination?.id) {
                 if destination == nil { selected = "" }
@@ -959,8 +999,9 @@ public struct CodePrompt: View {
 
     private func submit() async {
         guard !submitting, !refreshRequired, validSelection, isCurrent(), localTarget == nil || checkout != nil,
-            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+              validDraft else { return }
         submitting = true
+        failure = nil
         defer { submitting = false }
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
@@ -969,17 +1010,20 @@ public struct CodePrompt: View {
                 result = try await api.turn(
                     item, prompt: prompt, model: selectedModel.isEmpty ? nil : selectedModel,
                     reasoningEffort: effort, capabilities: catalog, allowDebug: canDebug && allowDebug,
-                    permissions: sessionSupported ? permissions : nil, requestId: requestID)
+                    permissions: sessionSupported ? permissions : nil, requestId: requestID,
+                    attachments: media.files)
             } else {
                 result = try await api.create(
                     targetId: selected, prompt: prompt,
-                    model: models.count > 1 ? selectedModel : nil, reasoningEffort: effort,
+                    model: models.count > 1 || media.occupied ? effortModel : nil, reasoningEffort: effort,
                     expectedBase: checkout?.base, capabilities: catalog,
                     allowDebug: canDebug && allowDebug, permissions: sessionSupported ? permissions : nil,
-                    requestId: requestID)
+                    requestId: requestID, attachments: media.files, delegation: delegation)
             }
             guard isCurrent(), !Task.isCancelled else { return }
             done(result)
+        } catch let problem as CodeAttachmentError {
+            failure = problem.localizedDescription
         } catch NetworkError.httpError(409, _), NetworkError.apiError(409, _, _) {
             if localTarget != nil {
                 failure = "The checkout changed. Review the latest commit before sending."

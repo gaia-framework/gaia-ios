@@ -40,6 +40,8 @@ public struct CodeCapabilities: Decodable, Sendable {
     public let sideChat: Bool?
     public let model: String?
     public let models: [String]?
+    public let mediaInputs: [String: [String]]?
+    public let delegationModes: [String]?
     public let reasoningEfforts: [String: [String]]?
     public let turnModels: Bool?
     public let steering: Bool?
@@ -189,6 +191,7 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
     public let model: String
     public let reasoningEffort: String?
     public let permissions: Permissions?
+    public let delegation: String?
 
     public struct Permissions: Codable, Sendable, Equatable {
         public var debug: Bool
@@ -248,6 +251,7 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
     public let interruptedBase: String?
     public let attempt: String?
     public let queuedPrompt: String?
+    public let queuedAttachments: [CodeAttachment]?
     public let steerable: Bool?
     public let steering: [Guidance]?
     public let queuedModel: String?
@@ -348,6 +352,7 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
 
     public struct Turn: Decodable, Sendable {
         public let prompt: String?
+        public let attachments: [CodeAttachment]?
         public let steering: [Guidance]?
         public let summary: String?
         public let model: String?
@@ -417,6 +422,7 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
         public let finishedAt: String?
         public let status: String
         public let entries: [Entry]
+        public let agents: [Agent]?
         public let omitted: Int?
         public let inputTokens: Int?
         public let outputTokens: Int?
@@ -442,7 +448,7 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
         public var start: Date? { Self.date(startedAt) }
         public var finish: Date? { finishedAt.flatMap(Self.date) }
 
-        private static func date(_ source: String) -> Date? {
+        static func date(_ source: String) -> Date? {
             (try? Date(source, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
                 ?? (try? Date(source, strategy: .iso8601))
         }
@@ -510,6 +516,7 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
               targetId.map({ Data($0.utf8) }) == previous.targetId.map({ Data($0.utf8) }),
               attempt.map({ Data($0.utf8) }) == previous.attempt.map({ Data($0.utf8) }),
               queuedPrompt.map({ Data($0.utf8) }) == previous.queuedPrompt.map({ Data($0.utf8) }),
+              queuedAttachments == previous.queuedAttachments,
               queuedModel.map({ Data($0.utf8) }) == previous.queuedModel.map({ Data($0.utf8) }),
               queuedReasoningEffort == previous.queuedReasoningEffort else { return false }
 

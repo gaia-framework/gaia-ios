@@ -185,10 +185,21 @@ public struct CodeModelPicker: View {
         guard models.count > 1, !terms.isEmpty else { return models }
         return models.filter { name in
             let display = title(name)
+            let formats = supportedMedia(name)
             return terms.allSatisfy { term in
                 name.localizedStandardContains(term) || (display != name && display.localizedStandardContains(term))
+                    || formats?.localizedStandardContains(term) == true
             }
         }
+    }
+
+    private func supportedMedia(_ name: String) -> String? {
+        guard let catalog, catalog.offersMedia else { return nil }
+        let kinds = catalog.attachmentKinds(for: name)
+        if kinds.isEmpty { return "Text only" }
+        return CodeAttachment.Kind.allCases.filter(kinds.contains)
+            .map { $0 == .image ? "Images" : $0.rawValue.capitalized }
+            .joined(separator: " · ")
     }
 
     private var picker: some View {
@@ -229,7 +240,7 @@ public struct CodeModelPicker: View {
                     Button("Clear search") { query = "" }
                 } else {
                     ForEach(matches, id: \.self) { name in
-                        row(title(name), selected: model == name) {
+                        row(title(name), selected: model == name, subtitle: supportedMedia(name)) {
                             if model != name { model = name }
                             query = ""
                             #if os(iOS)
@@ -298,12 +309,17 @@ public struct CodeModelPicker: View {
         }
     }
 
-    private func row(_ text: String, selected: Bool, action: @escaping () -> Void) -> some View {
+    private func row(_ text: String, selected: Bool, subtitle: String? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                Text(verbatim: text)
-                    .multilineTextAlignment(.leading)
-                    .foregroundStyle(.primary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: text).foregroundStyle(.primary)
+                    if let subtitle {
+                        Text(verbatim: subtitle).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .padding(.vertical, subtitle == nil ? 0 : 5)
                 Spacer(minLength: 0)
                 if selected {
                     Image(systemName: "checkmark")

@@ -10,7 +10,7 @@ func codeSessionSegment(_ value: String) throws -> String {
 public struct CodeSessionsClient: Sendable {
     let api: GaiaClient
     let verify: @Sendable () throws -> Void
-    private let prepareWrite: @Sendable () async throws -> Void
+    let prepareWrite: @Sendable () async throws -> Void
     /// Only an Assistant credential can create or cancel schedules.
     public let isPaired: Bool
 
@@ -185,17 +185,23 @@ public struct CodeSessionsClient: Sendable {
         targetId: String, prompt: String, model: String? = nil, reasoningEffort: CodeReasoning? = nil,
         expectedBase: String? = nil,
         capabilities: CodeCapabilities? = nil, allowDebug: Bool = false,
-        permissions: CodeSession.Permissions? = nil, requestId: UUID
+        permissions: CodeSession.Permissions? = nil, requestId: UUID, attachments: [CodeAttachmentFile] = [],
+        delegation: CodeDelegation? = nil
     ) async throws -> CodeSession {
+        if let delegation, capabilities?.supportedDelegation.contains(delegation) != true {
+            throw NetworkError.invalidResponse
+        }
         if allowDebug, !isPaired || capabilities?.allowsAgentDebug(targetId: targetId) != true {
             throw NetworkError.invalidResponse
         }
         try check(reasoningEffort, model: model ?? capabilities?.model, capabilities: capabilities)
         let scope = try allowedPermissions(permissions, for: targetId, capabilities: capabilities, allowDebug: allowDebug)
+        let ids = try await uploadAttachments(attachments, prompt: prompt, model: model ?? capabilities?.model,
+                                              catalog: capabilities)
         let body = Command(
             requestId: requestId, targetId: targetId, prompt: prompt, version: nil, model: model,
             reasoningEffort: reasoningEffort, expectedBase: expectedBase, allowDebug: allowDebug ? true : nil,
-            permissions: scope)
+            permissions: scope, attachmentIds: ids, delegation: delegation)
         return try await send("/code/sessions", body: body)
     }
 
@@ -203,7 +209,7 @@ public struct CodeSessionsClient: Sendable {
         _ session: CodeSession, prompt: String, model: String? = nil,
         reasoningEffort: CodeReasoning? = nil,
         capabilities: CodeCapabilities? = nil, allowDebug: Bool = false,
-        permissions: CodeSession.Permissions? = nil, requestId: UUID
+        permissions: CodeSession.Permissions? = nil, requestId: UUID, attachments: [CodeAttachmentFile] = []
     ) async throws -> CodeSession {
         guard session.canContinue else { throw NetworkError.invalidResponse }
         if let model, capabilities?.selectableTurnModels.contains(model) != true {
@@ -215,9 +221,12 @@ public struct CodeSessionsClient: Sendable {
         try check(reasoningEffort, model: model ?? session.model, capabilities: capabilities)
         let scope = try allowedPermissions(permissions, for: session.targetId, task: session,
                                            capabilities: capabilities, allowDebug: allowDebug)
+        let ids = try await uploadAttachments(attachments, prompt: prompt, model: model ?? session.model,
+                                              catalog: capabilities)
         let body = Command(
             requestId: requestId, targetId: nil, prompt: prompt, version: session.version, model: model,
-            reasoningEffort: reasoningEffort, allowDebug: allowDebug ? true : nil, permissions: scope)
+            reasoningEffort: reasoningEffort, allowDebug: allowDebug ? true : nil, permissions: scope,
+            attachmentIds: ids)
         return try await send("/code/sessions/\(codeSessionSegment(session.id))/turns", body: body, session: session)
     }
 
@@ -335,7 +344,8 @@ public struct CodeSessionsClient: Sendable {
     /// snapshot and request ID even if a later refresh shows a finished turn.
     public func queue(
         _ session: CodeSession, prompt: String, model: String? = nil,
-        reasoningEffort: CodeReasoning? = nil, capabilities: CodeCapabilities, requestId: UUID
+        reasoningEffort: CodeReasoning? = nil, capabilities: CodeCapabilities, requestId: UUID,
+        attachments: [CodeAttachmentFile] = []
     ) async throws -> CodeSession {
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard capabilities.allowsQueue(session), let attempt = session.attempt,
@@ -346,8 +356,10 @@ public struct CodeSessionsClient: Sendable {
             else { throw NetworkError.invalidResponse }
         }
         try check(reasoningEffort, model: model ?? session.model, capabilities: capabilities)
+        let ids = try await uploadAttachments(attachments, prompt: text, model: model ?? session.model,
+                                              catalog: capabilities)
         let body = Command(requestId: requestId, targetId: nil, prompt: text, version: session.version,
-                           model: model, reasoningEffort: reasoningEffort, attempt: attempt)
+                           model: model, reasoningEffort: reasoningEffort, attempt: attempt, attachmentIds: ids)
         let result = try await send("/code/sessions/\(codeSessionSegment(session.id))/queue", body: body, session: session)
         guard result.supersedes(session),
               result.targetId.map({ Data($0.utf8) }) == session.targetId.map({ Data($0.utf8) })
@@ -356,6 +368,7 @@ public struct CodeSessionsClient: Sendable {
         // consumed this queue slot and advanced to a different attempt.
         if result.state == "running", result.attempt == attempt {
             guard result.queuedPrompt?.utf8.elementsEqual(text.utf8) == true,
+                  result.queuedAttachments?.map(\.id) ?? [] == (ids ?? []),
                   (result.queuedModel ?? result.model).utf8.elementsEqual((model ?? session.model).utf8)
             else { throw NetworkError.invalidResponse }
         }
@@ -468,6 +481,8 @@ public struct CodeSessionsClient: Sendable {
         var allowDebug: Bool? = nil
         var permissions: CodeSession.Permissions? = nil
         var attempt: String? = nil
+        var attachmentIds: [String]? = nil
+        var delegation: CodeDelegation? = nil
     }
 
     private func send(_ path: String, body: some Encodable, session: CodeSession? = nil) async throws -> CodeSession {
@@ -479,7 +494,20 @@ public struct CodeSessionsClient: Sendable {
         // Keep retries deterministic without changing the shared client encoder.
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        let result: CodeSession = try await api.requestJSON(path, method: .POST, body: encoder.encode(body))
+        let result: CodeSession
+        do {
+            result = try await api.requestJSON(path, method: .POST, body: encoder.encode(body))
+        } catch let problem as NetworkError {
+            if let command = body as? Command, command.attachmentIds != nil {
+                switch problem {
+                case .httpError(413, _), .httpError(415, _), .httpError(422, _),
+                     .apiError(413, _, _), .apiError(415, _, _), .apiError(422, _, _):
+                    throw CodeAttachmentError.refused
+                default: break
+                }
+            }
+            throw problem
+        }
         guard result.version >= (session?.version ?? 1) else { throw NetworkError.invalidResponse }
         return try checked(result, id: session?.id)
     }

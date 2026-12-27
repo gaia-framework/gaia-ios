@@ -23,6 +23,7 @@ public struct CodeTurnView: View {
     private let openFile: ((String) -> Void)?
     private let latest: Bool
     private let reader: CodeAnswerReader?
+    private var attachments: SavedCodeAttachments?
     private var onDraft: ((DraftAction) -> Void)?
     private var allowQuote = true
     @State private var showingDetails = false
@@ -45,6 +46,9 @@ public struct CodeTurnView: View {
         self.latest = latest
         self.reader = reader
         self.openFile = openFile
+        if let items = turn.attachments, !items.isEmpty {
+            attachments = SavedCodeAttachments(items, api: api, sessionID: sessionID, isCurrent: isCurrent)
+        }
         load = { entry in
             guard isCurrent() else { throw CancellationError() }
             let result = try await api.activityDetail(sessionID: sessionID, entry: entry)
@@ -93,6 +97,7 @@ public struct CodeTurnView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            attachments
             if let prompt = turn.prompt, !prompt.isEmpty {
                 VStack(alignment: .trailing, spacing: 2) {
                     CodeUserMessage(question: prompt, sentModel: turn.model)
@@ -196,6 +201,9 @@ public struct CodeTurnView: View {
             .font(.callout.weight(.medium))
             .buttonStyle(.plain)
             .foregroundStyle(.primary.opacity(0.78))
+            if let agents = activity.agents, !agents.isEmpty {
+                CodeAgentsView(agents: agents)
+            }
             if expanded {
                 VStack(alignment: .leading, spacing: 10) {
                     if let omitted = activity.omitted, omitted > 0 {

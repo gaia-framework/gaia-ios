@@ -7,6 +7,7 @@ public final class CodeFollowUpDraft {
     public var text = ""
     fileprivate var selectedModel: String?
     fileprivate var reasoning = CodeReasoningPreferences()
+    fileprivate let media = CodeAttachmentDraft()
     fileprivate var submitting = false
     fileprivate var unconfirmed = false
     fileprivate var sentPrompt: String?
@@ -39,7 +40,10 @@ struct CodeFollowUp: View {
     }
     private var canSend: Bool {
         acceptsInput && !model.submitting && !model.unconfirmed && CodeSession.Question.accepts(model.text)
+            && model.media.ready(for: mediaKinds)
     }
+
+    private var mediaKinds: Set<CodeAttachment.Kind> { catalog.attachmentKinds(for: chosenModel) }
 
     @State private var allowDebug = false
 
@@ -49,6 +53,9 @@ struct CodeFollowUp: View {
 
     private var settings: some View {
         HStack(spacing: 8) {
+            if acceptsInput && catalog.offersMedia {
+                CodeAttachmentPicker(draft: model.media, kinds: mediaKinds) { composing = false }
+            }
             if hasSettings {
                 CodeModelPicker(
                     model: Binding(get: { chosenModel }, set: { model.selectedModel = $0 }),
@@ -77,7 +84,11 @@ struct CodeFollowUp: View {
             if model.text.utf16.count > 4000 {
                 Text("Use up to 4,000 characters.").font(.caption).foregroundStyle(.red)
             }
-            if hasSettings || canDebug {
+            if acceptsInput {
+                CodeAttachmentTray(draft: model.media, kinds: mediaKinds, queued: queueing,
+                                   locked: model.submitting || model.unconfirmed)
+            }
+            if hasSettings || canDebug || acceptsInput && catalog.offersMedia {
                 HStack(spacing: 6) {
                     settings
                     contextButton
@@ -85,13 +96,16 @@ struct CodeFollowUp: View {
                 .frame(minHeight: 34)
             }
             HStack(alignment: .center, spacing: 8) {
-                if !hasSettings && !canDebug { contextButton }
+                if !hasSettings && !canDebug && !(acceptsInput && catalog.offersMedia) { contextButton }
                 if let queued = session.queuedPrompt, !queued.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         Label("Queued for the next turn", systemImage: "clock")
                             .labelStyle(.titleAndIcon)
                             .font(.caption.weight(.medium)).foregroundStyle(.secondary)
                         Text(verbatim: queued).lineLimit(3).textSelection(.enabled)
+                        if let items = session.queuedAttachments {
+                            SavedCodeAttachments(items, api: api, sessionID: session.id, isCurrent: isCurrent)
+                        }
                         if let name = session.queuedModel {
                             let effort = session.queuedReasoningEffort.map { CodeReasoning.level($0).title }
                             Text(verbatim: [name, effort].compactMap { $0 }.joined(separator: " · "))
@@ -104,6 +118,8 @@ struct CodeFollowUp: View {
                     TextField(queueing ? "Queue a follow-up" : "Ask for a follow-up", text: $model.text, axis: .vertical)
                         .textFieldStyle(.plain)
                         .focused($composing)
+                        .codeImagePaste(model.media, kinds: mediaKinds,
+                                        enabled: composing && !model.submitting && !model.unconfirmed)
                         .lineLimit(1...5)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
@@ -194,6 +210,7 @@ struct CodeFollowUp: View {
         defer { model.submitting = false }
         let prompt = model.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let preferred = chosenModel == session.model ? nil : chosenModel
+        let files = model.media.files
         let effort = model.reasoning.parameter(for: chosenModel, in: catalog, previous: session)
         let debugThisTurn = canDebug && allowDebug
         allowDebug = false
@@ -208,19 +225,25 @@ struct CodeFollowUp: View {
                 }
             } else if queueing {
                 result = try await api.queue(session, prompt: prompt, model: preferred, reasoningEffort: effort,
-                                             capabilities: catalog, requestId: UUID())
+                                             capabilities: catalog, requestId: UUID(), attachments: files)
             } else {
                 result = try await api.turn(session, prompt: prompt, model: preferred, reasoningEffort: effort,
-                                            capabilities: catalog, allowDebug: debugThisTurn, requestId: UUID())
+                                            capabilities: catalog, allowDebug: debugThisTurn, requestId: UUID(),
+                                            attachments: files)
             }
             guard isCurrent() else { return }
             if !stop {
+                model.media.clearIfSubmitted(files)
                 model.text = ""
                 model.selectedModel = nil
                 model.reasoning = CodeReasoningPreferences()
             }
             model.sentPrompt = nil
             refresh(result)
+        } catch let problem as CodeAttachmentError {
+            guard isCurrent() else { return }
+            model.sentPrompt = nil
+            model.media.report(problem)
         } catch {
             guard isCurrent() else { return }
             model.unconfirmed = true
@@ -235,8 +258,11 @@ struct CodeFollowUp: View {
         do {
             let current = try await api.detail(id: session.id)
             guard isCurrent(), sameTask(current), current.version >= session.version else { return }
-            if let prompt = model.sentPrompt, current.queuedPrompt == prompt
-                || current.turnCount > model.previousTurns && current.history?.last?.prompt == prompt {
+            let queued = (current.queuedAttachments ?? []).map(\.id) == model.media.ids
+            let submitted = (current.history?.last?.attachments ?? []).map(\.id) == model.media.ids
+            if let prompt = model.sentPrompt, current.queuedPrompt == prompt && queued
+                || current.turnCount > model.previousTurns && current.history?.last?.prompt == prompt && submitted {
+                model.media.clear()
                 model.text = ""
                 model.selectedModel = nil
                 model.reasoning = CodeReasoningPreferences()

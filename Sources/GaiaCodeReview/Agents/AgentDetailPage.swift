@@ -17,8 +17,8 @@ struct AgentDetailPage: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
                 assignment
-                if agent.workspace == "isolated" || agent.workspace == "shared" {
-                    AgentWorkspace(agent: agent)
+                if let edits = AgentEditState(agent) {
+                    AgentWorkspace(agent: agent, edits: edits)
                 }
                 if let summary = agent.summary, !summary.isEmpty,
                    !isRepeated(summary, in: transcript.messages.last(where: { $0.role == .assistant })) {
@@ -85,7 +85,7 @@ struct AgentDetailPage: View {
                 .accessibilityHint("Show the context used by this agent.")
                 .accessibilityIdentifier("code.agent.context")
                 .popover(isPresented: $showContext) {
-                    ContextDetails(context: context, percent: percent, model: agent.model)
+                    ContextDetails(context: context, percent: percent, model: agent.model, agentName: agent.name)
                 }
             }
         }
@@ -185,16 +185,12 @@ private struct AgentEvent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: symbol).accessibilityHidden(true)
-                Text(verbatim: title).fontWeight(.semibold)
-                if let date = message.timestamp {
-                    Text(date.formatted(date: .omitted, time: .standard))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { heading }
+                VStack(alignment: .leading, spacing: 4) { heading }
             }
             .font(.caption)
+            .fixedSize(horizontal: false, vertical: true)
             .accessibilityElement(children: .combine)
 
             Group {
@@ -216,24 +212,22 @@ private struct AgentEvent: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+
+    @ViewBuilder private var heading: some View {
+        Label(title, systemImage: symbol).fontWeight(.semibold)
+        if let date = message.timestamp {
+            let style: Date.FormatStyle.DateStyle = Calendar.current.isDateInToday(date) ? .omitted : .abbreviated
+            Text(date.formatted(date: style, time: .standard))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+        }
+    }
 }
 
 private struct AgentWorkspace: View {
     let agent: Specialist
+    let edits: AgentEditState
     @Environment(\.colorScheme) private var scheme
-
-    private var integration: LocalizedStringKey {
-        if agent.workspace == "shared" {
-            return "This agent works in the task files with revision and approval checks."
-        }
-        return switch agent.integration {
-        case "applied": "The lead agent imported these edits."
-        case "conflict": "Import blocked by conflicting changes."
-        case "discarded": "These edits were discarded."
-        case "pending": "Waiting for the lead agent to import these edits."
-        default: "Edits stay separate until the lead agent imports them."
-        }
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -241,9 +235,10 @@ private struct AgentWorkspace: View {
                   systemImage: agent.workspace == "shared" ? "person.2" : "square.on.square")
                 .font(.subheadline.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
-            Text(integration)
+            Text(edits.detail)
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(edits == .conflict ? Color.primary : Color.secondary)
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("code.agent.integration")
 
             if let changes = agent.changes, !changes.isEmpty {

@@ -19,12 +19,18 @@ struct CodeImagePreview: View {
             Group {
                 if let image {
                     GeometryReader { size in
+                        let extent = Self.displaySize(
+                            image: CGSize(width: image.width, height: image.height),
+                            viewport: size.size, zoom: scale)
                         ScrollView([.horizontal, .vertical]) {
                             Image(decorative: image, scale: 1)
                                 .resizable()
-                                .scaledToFit()
-                                .frame(width: size.size.width * scale, height: size.size.height * scale)
+                                .frame(width: extent.width, height: extent.height)
+                                .frame(minWidth: size.size.width, minHeight: size.size.height)
+                                .accessibilityElement(children: .ignore)
                                 .accessibilityLabel(Text(verbatim: file.metadata.name))
+                                .accessibilityValue(Double(scale).formatted(.percent))
+                                .accessibilityIdentifier("code.attachments.image")
                         }
                         .defaultScrollAnchor(.center)
                         .simultaneousGesture(MagnifyGesture()
@@ -66,5 +72,13 @@ struct CodeImagePreview: View {
         #if os(macOS)
         .frame(minWidth: 460, idealWidth: 720, minHeight: 320, idealHeight: 560)
         #endif
+    }
+
+    /// Scale only the fitted image. A wide screenshot
+    /// should not acquire a full screen of blank vertical scrolling at 2×.
+    static func displaySize(image: CGSize, viewport: CGSize, zoom: CGFloat) -> CGSize {
+        guard image.width > 0, image.height > 0, viewport.width > 0, viewport.height > 0 else { return .zero }
+        let fit = min(viewport.width / image.width, viewport.height / image.height)
+        return CGSize(width: image.width * fit * zoom, height: image.height * fit * zoom)
     }
 }

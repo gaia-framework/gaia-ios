@@ -76,10 +76,10 @@ final class AgentTranscriptModel {
         var newestFirst = [page]
         var seen = Set<String>()
         if !messages.isEmpty {
-            // Temporary streaming IDs are replaced when a reply is saved.
-            // Any shared event anchors the page, even if the last ID changed.
+            // A saved reply can replace a temporary event at the start of
+            // the page. A later matching ID cannot anchor that replacement.
             let existing = Set(messages.map(\.id))
-            while let oldest = newestFirst.last, !oldest.messages.contains(where: { existing.contains($0.id) }),
+            while let oldest = newestFirst.last, oldest.messages.first.map({ existing.contains($0.id) }) != true,
                   let cursor = oldest.before {
                 guard seen.insert(cursor).inserted else { throw NetworkError.invalidResponse }
                 newestFirst.append(try await load(agentID, cursor))

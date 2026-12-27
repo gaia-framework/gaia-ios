@@ -3,6 +3,7 @@ import SwiftUI
 
 /// One shelf for a new session, a follow-up and the expanded editor.
 public struct CodeAttachmentTray: View {
+    @ScaledMetric(relativeTo: .caption) private var labelHeight: CGFloat = 44
     private let draft: CodeAttachmentDraft
     private let kinds: Set<CodeAttachment.Kind>
     private let queued: Bool
@@ -37,7 +38,7 @@ public struct CodeAttachmentTray: View {
                             }
                         }
                     }
-                    .frame(height: CodeAttachmentTile.height)
+                    .frame(height: max(68, labelHeight))
                     .disabled(draft.importing || locked)
                     .privacySensitive()
                 }
@@ -80,6 +81,7 @@ public struct CodeAttachmentTray: View {
 }
 
 public struct SavedCodeAttachments: View {
+    @ScaledMetric(relativeTo: .caption) private var labelHeight: CGFloat = 44
     private let items: [CodeAttachment]
     private let api: CodeSessionsClient
     private let sessionID: String
@@ -112,7 +114,7 @@ public struct SavedCodeAttachments: View {
                 }
             }
             .defaultScrollAnchor(alignment)
-            .frame(height: CodeAttachmentTile.height)
+            .frame(height: max(68, labelHeight))
             .privacySensitive()
             .accessibilityIdentifier("code.attachments.saved")
         }

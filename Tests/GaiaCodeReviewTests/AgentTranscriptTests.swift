@@ -92,4 +92,37 @@ final class AgentTranscriptTests: XCTestCase {
         XCTAssertNil(model.failed)
         XCTAssertNil(model.loading)
     }
+
+    func testReplacingTheFirstEventOfANewPageKeepsTheLoadedBacklog() async throws {
+        let model = AgentTranscriptModel()
+        await model.fetch(.latest, agentID: "one") { _, _ in try self.page([2, 999, 4], before: "second") }
+        await model.fetch(.earlier, agentID: "one") { _, _ in try self.page([1]) }
+
+        await model.fetch(.latest, agentID: "one") { _, before in
+            if before == "third" { return try self.page([2], before: "second") }
+            return try self.page([3, 4, 5], before: "third")
+        }
+
+        XCTAssertEqual(model.messages.map(\.id), ["1", "2", "3", "4", "5"])
+        XCTAssertNil(model.before)
+    }
+
+    func testAnAgentFinishingDoesNotImplyItsEditsWereApplied() throws {
+        func state(_ workspace: String, _ integration: String) throws -> AgentEditState? {
+            let row = [
+                "id": "one", "name": "Calendar", "task": "Compare dates", "model": "code",
+                "status": "completed", "updatedAt": "2026-12-26T00:00:00Z",
+                "workspace": workspace, "integration": integration
+            ]
+            let data = try JSONSerialization.data(withJSONObject: row)
+            return AgentEditState(try JSONDecoder().decode(Specialist.self, from: data))
+        }
+
+        XCTAssertEqual(try state("shared", "applied"), .applied)
+        XCTAssertEqual(try state("isolated", "applied"), .imported)
+        XCTAssertEqual(try state("isolated", "pending"), .pending)
+        XCTAssertEqual(try state("shared", "conflict"), .conflict)
+        XCTAssertEqual(try state("shared", "discarded"), .discarded)
+        XCTAssertNil(try state("future", "applied"))
+    }
 }

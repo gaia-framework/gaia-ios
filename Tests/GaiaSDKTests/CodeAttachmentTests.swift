@@ -179,6 +179,28 @@ final class CodeAttachmentTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file.previewURL), AttachmentProtocol.content)
     }
 
+    func testQuickLookKeepsNamesInSeparatePrivateFoldersAndUsesTheMediaExtension() throws {
+        func clip(_ name: String) throws -> CodeAttachmentFile {
+            try CodeAttachmentFile(name: name, mimeType: "audio/wav", data: Data([7]))
+        }
+
+        var first: CodeAttachmentFile? = try clip("Demo clip.wav")
+        let url = try XCTUnwrap(first?.previewURL)
+        let second = try clip("Demo clip.wav")
+        let folder = url.deletingLastPathComponent()
+        let manager = FileManager.default
+        XCTAssertEqual(url.lastPathComponent, "Demo clip.wav")
+        XCTAssertNotEqual(url, second.previewURL)
+        XCTAssertEqual(try manager.attributesOfItem(atPath: folder.path)[.posixPermissions] as? Int, 0o700)
+        XCTAssertEqual(try clip("Demo clip.exe").previewURL.lastPathComponent, "Demo clip.wav")
+        XCTAssertEqual(try clip(String(repeating: "🌼", count: 90)).previewURL.lastPathComponent, "Audio.wav")
+        XCTAssertEqual(try clip(".hidden").previewURL.lastPathComponent, "Audio.wav")
+
+        first = nil
+        XCTAssertFalse(manager.fileExists(atPath: folder.path))
+        XCTAssertEqual(try Data(contentsOf: second.previewURL), Data([7]))
+    }
+
     func testFilenamesByteCapsDuplicateIDsAndTemporaryFileOwnership() throws {
         for name in ["", "folder/image.png", "a\\b", "..", "x\ny", String(repeating: "🌼", count: 91)] {
             XCTAssertThrowsError(try CodeAttachmentFile(name: name, mimeType: "image/png", data: Data([7])))

@@ -6,6 +6,7 @@ struct ContextDetails: View {
     let context: CodeSession.Activity.Context
     let percent: String
     let model: String?
+    var agentName: String?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -22,7 +23,17 @@ struct ContextDetails: View {
     private var details: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                if let model { Text(verbatim: model).foregroundStyle(.secondary) }
+                if let agentName {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Label(agentName, systemImage: "person")
+                            .font(.headline)
+                            .accessibilityIdentifier("code.context.agent")
+                        if let model { Text(verbatim: model).foregroundStyle(.secondary) }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                } else if let model {
+                    Text(verbatim: model).foregroundStyle(.secondary)
+                }
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .firstTextBaseline) { usage }
                     VStack(alignment: .leading, spacing: 4) { usage }

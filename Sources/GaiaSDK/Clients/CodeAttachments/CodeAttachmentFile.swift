@@ -8,6 +8,7 @@ public final class CodeAttachmentFile: Identifiable, Sendable {
 
     /// Valid only while this handle is retained. Never persist this URL as a task reference.
     public let previewURL: URL
+    private let directory: URL
 
     public convenience init(copying url: URL, mimeType: String, name: String? = nil) throws {
         guard url.isFileURL else { throw CodeAttachmentError.invalidFile }
@@ -56,15 +57,31 @@ public final class CodeAttachmentFile: Identifiable, Sendable {
 
     init(empty metadata: CodeAttachment) throws {
         try metadata.validate()
-        guard let ext = metadata.fileExtension else { throw CodeAttachmentError.invalidFile }
+        guard let ext = metadata.fileExtension, let kind = metadata.kind else {
+            throw CodeAttachmentError.invalidFile
+        }
+
+        // Quick Look uses the filename as its title. Keep the UUID in the private
+        // directory and derive the suffix only from the supported media type.
+        let stem = (metadata.name as NSString).deletingPathExtension
+        let safe = !stem.isEmpty && !stem.hasPrefix(".") && !stem.contains(":") && stem.utf8.count <= 220
+        let filename = (safe ? stem : kind.rawValue.capitalized) + "." + ext
+        let manager = FileManager.default
+        directory = manager.temporaryDirectory.appending(component: "code-media-" + UUID().uuidString,
+                                                         directoryHint: .isDirectory)
+        previewURL = directory.appending(component: filename, directoryHint: .notDirectory)
         self.metadata = metadata
-        previewURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("code-media-" + UUID().uuidString)
-            .appendingPathExtension(ext)
-        try Data().write(to: previewURL, options: .withoutOverwriting)
+        try manager.createDirectory(at: directory, withIntermediateDirectories: false,
+                                    attributes: [.posixPermissions: 0o700])
+        do {
+            try Data().write(to: previewURL, options: .withoutOverwriting)
+        } catch {
+            try? manager.removeItem(at: directory)
+            throw error
+        }
     }
 
     deinit {
-        try? FileManager.default.removeItem(at: previewURL)
+        try? FileManager.default.removeItem(at: directory)
     }
 }

@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Visible image tiles fetch just in time. Audio and movies transfer only on demand.
 struct CodeAttachmentTile: View {
-    static let height: CGFloat = 68
+    @ScaledMetric(relativeTo: .caption) private var labelWidth: CGFloat = 114
 
     let item: CodeAttachment
     var local: CodeAttachmentFile?
@@ -56,11 +56,11 @@ struct CodeAttachmentTile: View {
                         }
                         .lineLimit(1)
                         .font(.caption)
-                        .frame(maxWidth: 114, alignment: .leading)
+                        .frame(maxWidth: min(210, labelWidth), alignment: .leading)
                     }
                 }
                 .padding(.horizontal, 6)
-                .frame(height: Self.height)
+                .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
             }
             .accessibilityLabel(failed ? "Retry \(item.name)" : "Preview \(item.name)")
@@ -73,7 +73,8 @@ struct CodeAttachmentTile: View {
                 Button(action: remove) {
                     Image(systemName: "xmark.circle.fill")
                         .symbolRenderingMode(.hierarchical)
-                        .frame(width: activityHitHeight, height: Self.height)
+                        .frame(width: activityHitHeight)
+                        .frame(maxHeight: .infinity)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Remove \(item.name)")

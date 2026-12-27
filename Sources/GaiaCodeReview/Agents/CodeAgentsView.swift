@@ -17,11 +17,14 @@ struct CodeAgentsView: View {
     }
 
     private var status: String {
-        let active = agents.filter(\.active).count
-        let failed = agents.filter { $0.status == "failed" }.count
-        if active > 0 { return "\(active) active" }
-        if failed > 0 { return "\(failed) failed" }
-        return "\(agents.count) finished"
+        let total = agents.count
+        let failed = agents.lazy.filter { $0.status == "failed" }.count
+        if failed > 0 { return "\(failed) of \(total) failed" }
+        let active = agents.lazy.filter(\.active).count
+        if active > 0 { return "\(active) of \(total) active" }
+        let stopped = agents.lazy.filter { $0.status == "stopped" }.count
+        if stopped > 0 { return "\(stopped) of \(total) stopped" }
+        return "\(total) finished"
     }
 
     var body: some View {
@@ -30,8 +33,16 @@ struct CodeAgentsView: View {
                 Button { expanded.toggle() } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "person.2")
-                        Text("Agents").fontWeight(.medium)
-                        Text(status).foregroundStyle(.secondary)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                Text("Agents").fontWeight(.medium)
+                                Text(status).foregroundStyle(.secondary)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Agents").fontWeight(.medium)
+                                Text(status).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
                         ActivityChevron(expanded: expanded)
                     }
                     .frame(minHeight: activityHitHeight)
@@ -39,11 +50,12 @@ struct CodeAgentsView: View {
                 }
                 .accessibilityIdentifier("code.agents.expand")
                 .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-                .help("Show agents for this turn")
+                .help(expanded ? "Hide agents for this turn" : "Show agents for this turn")
                 Spacer(minLength: 0)
                 Button { destination = Destination(agentID: nil) } label: {
                     Text("Details")
                         .foregroundStyle(.tint)
+                        .fixedSize()
                         .frame(minWidth: 44, minHeight: activityHitHeight)
                         .contentShape(Rectangle())
                 }
@@ -52,6 +64,7 @@ struct CodeAgentsView: View {
                 .help("View assignments and results")
             }
             .font(.callout)
+            .multilineTextAlignment(.leading)
             .buttonStyle(.plain)
             if expanded {
                 VStack(alignment: .leading, spacing: 4) {
@@ -69,6 +82,7 @@ struct CodeAgentsView: View {
                 }
                 .padding(.leading, 12)
                 .overlay(alignment: .leading) { Capsule().fill(.tertiary).frame(width: 2) }
+                .padding(.bottom, 8)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -105,15 +119,22 @@ struct AgentHeading: View {
     var body: some View {
         let name = Text(verbatim: agent.name).font(.callout.weight(.semibold))
         HStack(spacing: 10) {
-            ViewThatFits(in: .horizontal) {
-                HStack {
-                    name.fixedSize()
-                    Spacer(minLength: 4)
-                    status.fixedSize()
+            VStack(alignment: .leading, spacing: 3) {
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        name.fixedSize()
+                        Spacer(minLength: 4)
+                        status.fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        name
+                        status
+                    }
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    name
-                    status
+                if disclosure, let outcome = AgentEditState(agent), let label = outcome.label {
+                    Label(label, systemImage: outcome.symbol)
+                        .font(.caption)
+                        .foregroundStyle(outcome == .conflict ? Color.primary : Color.secondary)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

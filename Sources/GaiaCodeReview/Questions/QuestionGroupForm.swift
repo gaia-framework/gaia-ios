@@ -266,8 +266,17 @@ struct QuestionGroupForm: View {
 
     private var review: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if group.completed(in: items) < items.count {
-                Text("Answer or skip each question before submitting.")
+            if let missing = items.firstIndex(where: { group[$0].reply == nil }) {
+                Button { move(to: missing) } label: {
+                    Label("Answer or skip question \(missing + 1) to continue", systemImage: "arrow.turn.down.right")
+                        .font(.callout.weight(.medium))
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: activityHitHeight, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("code.questions.unanswered")
             } else {
                 Text("Check your answers before sending. If the task has finished, your replies may start a follow-up.")
             }

@@ -809,11 +809,14 @@ public struct CodePrompt: View {
             #endif
             .toolbar {
                 #if os(iOS)
-                // iPad supplies its own dismissal control on the system keyboard.
-                if item == nil && UIDevice.current.userInterfaceIdiom == .phone {
-                    ToolbarItemGroup(placement: .keyboard) {
-                        Spacer()
-                        Button("Done") { focused = false }
+                // Keep the dismiss action clear of the prompt and the keyboard.
+                if item == nil && focused && UIDevice.current.userInterfaceIdiom == .phone {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Hide keyboard", systemImage: "keyboard.chevron.compact.down") {
+                            focused = false
+                        }
+                        .labelStyle(.iconOnly)
+                        .accessibilityIdentifier("code.prompt.hideKeyboard")
                     }
                 }
                 #endif

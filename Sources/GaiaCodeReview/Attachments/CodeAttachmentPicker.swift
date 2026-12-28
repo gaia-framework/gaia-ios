@@ -51,7 +51,7 @@ public struct CodeAttachmentPicker: View {
         }
     }
 
-    public var body: some View {
+    private var menu: some View {
         Menu {
             if kinds.isEmpty {
                 Text("Choose a model that supports media.")
@@ -88,19 +88,28 @@ public struct CodeAttachmentPicker: View {
         .accessibilityHint(kinds.isEmpty ? "Choose a model that supports media." : "Browse files or photos.")
         .accessibilityIdentifier("code.attachments.add")
         .help("Attach a photo, video or audio file")
-        .photosPicker(isPresented: $pickingPhotos, selection: $selection,
-                      maxSelectionCount: max(1, CodeAttachment.maximumCount - draft.files.count),
-                      selectionBehavior: .ordered, matching: photoFilter, preferredItemEncoding: .current)
-        .onChange(of: selection) {
-            guard !selection.isEmpty else { return }
-            draft.choose(selection, kinds: kinds)
-            selection = []
-        }
-        .fileImporter(isPresented: $pickingFiles, allowedContentTypes: fileTypes, allowsMultipleSelection: true) { result in
-            switch result {
-            case .success(let urls): draft.choose(urls, kinds: kinds)
-            case .failure(let error): draft.report(error)
-            }
+    }
+
+    public var body: some View {
+        if kinds.isEmpty {
+            menu
+        } else {
+            menu
+                .photosPicker(isPresented: $pickingPhotos, selection: $selection,
+                              maxSelectionCount: max(1, CodeAttachment.maximumCount - draft.files.count),
+                              selectionBehavior: .ordered, matching: photoFilter, preferredItemEncoding: .current)
+                .onChange(of: selection) {
+                    guard !selection.isEmpty else { return }
+                    draft.choose(selection, kinds: kinds)
+                    selection = []
+                }
+                .fileImporter(isPresented: $pickingFiles, allowedContentTypes: fileTypes,
+                              allowsMultipleSelection: true) { result in
+                    switch result {
+                    case .success(let urls): draft.choose(urls, kinds: kinds)
+                    case .failure(let error): draft.report(error)
+                    }
+                }
         }
     }
 }

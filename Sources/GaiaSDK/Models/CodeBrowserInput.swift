@@ -6,6 +6,13 @@ public struct CodeBrowserViewport: Equatable, Sendable {
     public let width: Int
     public let height: Int
 
+    /// A host-owned display can fall outside the resizable browser's bounds.
+    /// Keep its exact input coordinates when projecting the captured image.
+    init(renderedWidth: Int, renderedHeight: Int) {
+        self.width = max(1, min(16384, renderedWidth))
+        self.height = max(1, min(16384, renderedHeight))
+    }
+
     public init(width: Int, height: Int) {
         let width = min(4096, max(160, width))
         let height = min(4096, max(160, height))
@@ -31,6 +38,8 @@ public enum CodeBrowserInput: Equatable, Sendable {
         "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"
     ]
     private static let textLimit = 1024
+
+    static func acceptsKey(_ key: String) -> Bool { keys.contains(key) }
 
     private static func validText(_ text: String) -> Bool {
         // Check Unicode controls without rejecting joiners in emoji clusters.
@@ -66,7 +75,7 @@ public enum CodeBrowserInput: Equatable, Sendable {
         case .text(let text):
             return text.utf16.count <= Self.textLimit && Self.validText(text)
         case .key(let key):
-            return Self.keys.contains(key)
+            return Self.acceptsKey(key)
         case .scroll(let x, let y, let deltaX, let deltaY):
             return debug.viewport?.contains(x: x, y: y) == true
                 && (-1200...1200).contains(deltaX) && (-1200...1200).contains(deltaY)

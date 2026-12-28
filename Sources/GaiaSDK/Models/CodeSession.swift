@@ -45,6 +45,7 @@ public struct CodeCapabilities: Decodable, Sendable {
     public let agentEdits: Bool?
     public let localAgentEdits: Bool?
     public let sharedAgentEdits: Bool?
+    public let browserSessions: Bool?
     public let reasoningEfforts: [String: [String]]?
     public let turnModels: Bool?
     public let steering: Bool?
@@ -197,6 +198,7 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
     public let delegation: String?
     public let agentEdits: Bool?
     public let agentWorkspace: String?
+    public let browserActivity: CodeBrowserActivity?
 
     public struct Permissions: Codable, Sendable, Equatable {
         public var debug: Bool

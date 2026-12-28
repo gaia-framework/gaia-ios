@@ -759,49 +759,65 @@ public struct CodePrompt: View {
 
     public var body: some View {
         NavigationStack {
-            promptForm
-                .onAppear {
-                    #if os(iOS)
-                    // Keep the destination visible when an iPad sheet opens. A docked
-                    // keyboard can consume most of the sheet in landscape.
-                    if item == nil && UIDevice.current.userInterfaceIdiom == .pad { return }
-                    // The call catalog may still be loading. Focusing the draft
-                    // here would bring up the keyboard over Start with voice.
-                    focused = item != nil || !api.isPaired
-                    #else
-                    focused = item != nil || !api.isPaired || voiceTask == nil
-                    #endif
-                }
-                .task(id: selected + ":" + retryInspection.uuidString) { await inspect() }
-                .onChange(of: selectedModel) { resetConsent() }
-                .onChange(of: supportedDelegation) {
-                    if let delegation, !supportedDelegation.contains(delegation) { self.delegation = nil }
-                }
-                .onChange(of: media.ids) {
-                    requestID = UUID()
-                    failure = nil
-                    onInteraction()
-                }
-                .onChange(of: effort) { resetConsent() }
-                .onChange(of: destination?.id) {
-                    if destination == nil { selected = "" }
-                    agentWorkspace = nil
-                    permissions = .init()
-                    resetConsent()
-                }
-                .onChange(of: models) {
-                    guard !models.contains(selectedModel) else { return }
-                    selectedModel = item == nil ? models.first ?? "" : ""
-                    resetConsent()
-                }
-                .onChange(of: canDebug) { resetConsent() }
-                .onChange(of: permissions) { requestID = UUID() }
-                .onChange(of: allowDebug) { requestID = UUID() }
-                .onChange(of: text) {
-                    requestID = UUID()
-                    onInteraction()
-                }
+            requestForm
         }
+    }
+
+    private var requestForm: some View {
+        formObservingCapabilities
+            .onChange(of: permissions) { requestID = UUID() }
+            .onChange(of: allowDebug) { requestID = UUID() }
+            .onChange(of: text) {
+                requestID = UUID()
+                onInteraction()
+            }
+    }
+
+    private var formObservingCapabilities: some View {
+        formObservingSelections
+            .onChange(of: destination?.id) {
+                if destination == nil { selected = "" }
+                agentWorkspace = nil
+                permissions = .init()
+                resetConsent()
+            }
+            .onChange(of: models) {
+                guard !models.contains(selectedModel) else { return }
+                selectedModel = item == nil ? models.first ?? "" : ""
+                resetConsent()
+            }
+            .onChange(of: canDebug) { resetConsent() }
+    }
+
+    private var formObservingSelections: some View {
+        sessionForm
+            .onChange(of: selectedModel) { resetConsent() }
+            .onChange(of: supportedDelegation) {
+                if let delegation, !supportedDelegation.contains(delegation) { self.delegation = nil }
+            }
+            .onChange(of: media.ids) {
+                requestID = UUID()
+                failure = nil
+                onInteraction()
+            }
+            .onChange(of: effort) { resetConsent() }
+    }
+
+    private var sessionForm: some View {
+        promptForm
+            .onAppear {
+                #if os(iOS)
+                // Keep the destination visible when an iPad sheet opens. A docked
+                // keyboard can consume most of the sheet in landscape.
+                if item == nil && UIDevice.current.userInterfaceIdiom == .pad { return }
+                // The call catalog may still be loading. Focusing the draft
+                // here would bring up the keyboard over Start with voice.
+                focused = item != nil || !api.isPaired
+                #else
+                focused = item != nil || !api.isPaired || voiceTask == nil
+                #endif
+            }
+            .task(id: selected + ":" + retryInspection.uuidString) { await inspect() }
     }
 
     private var promptForm: some View {

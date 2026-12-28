@@ -168,7 +168,7 @@ public struct CodeReviewView: View {
         #endif
     }
 
-    public var body: some View {
+    private var reviewList: some View {
         reviewContainer {
             if let failure {
                 Text(failure)
@@ -196,178 +196,208 @@ public struct CodeReviewView: View {
                     reviewSections(review, diffFirst: diffFirst)
                 }
                 if diffFirst { sessionInformation(item) }
-                if workspace == nil, catalog.canReview, let turns = item.history, !turns.isEmpty {
-                    DisclosureGroup("Session history (\(turns.count))") {
-                        ForEach(rows(turns, group: "turn")) { row in
-                            CodeTurnView(turn: row.value, api: api, sessionID: item.id,
-                                         latest: row.value.activity?.id == turns.last?.activity?.id,
-                                         isCurrent: isCurrent)
-                                .id(row.value.activity?.id ?? row.id)
-                        }
+                sessionHistory(item)
+                sessionActions(item)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func sessionHistory(_ item: CodeSession) -> some View {
+        if workspace == nil, catalog.canReview, let turns = item.history, !turns.isEmpty {
+            DisclosureGroup("Session history (\(turns.count))") {
+                ForEach(rows(turns, group: "turn")) { row in
+                    CodeTurnView(turn: row.value, api: api, sessionID: item.id,
+                                 latest: row.value.activity?.id == turns.last?.activity?.id,
+                                 isCurrent: isCurrent)
+                        .id(row.value.activity?.id ?? row.id)
+                }
+            }
+        }
+        if catalog.canReview, let checkpoints = item.checkpoints, !checkpoints.isEmpty {
+            DisclosureGroup("Checkpoints (\(checkpoints.count))") {
+                ForEach(rows(checkpoints, group: "checkpoint")) { row in
+                    Text(verbatim: row.value).font(.system(.caption, design: .monospaced)).textSelection(
+                        .enabled)
+                }
+            }
+        }
+        if catalog.canReview, let comments = item.comments, !comments.isEmpty {
+            Section("Comments") {
+                ForEach(rows(comments, group: "comment")) { row in
+                    let comment = row.value
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(comment.body).textSelection(.enabled)
+                        let anchor = (comment.path ?? "Review") + (comment.line.map { " · Line \($0)" } ?? "")
+                        Text("\(anchor) · \(comment.revision.prefix(10))")
+                            .foregroundStyle(.secondary).font(.caption)
                     }
                 }
-                if catalog.canReview, let checkpoints = item.checkpoints, !checkpoints.isEmpty {
-                    DisclosureGroup("Checkpoints (\(checkpoints.count))") {
-                        ForEach(rows(checkpoints, group: "checkpoint")) { row in
-                            Text(verbatim: row.value).font(.system(.caption, design: .monospaced)).textSelection(
-                                .enabled)
-                        }
-                    }
-                }
-                if catalog.canReview, let comments = item.comments, !comments.isEmpty {
-                    Section("Comments") {
-                        ForEach(rows(comments, group: "comment")) { row in
-                            let comment = row.value
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(comment.body).textSelection(.enabled)
-                                let anchor = (comment.path ?? "Review") + (comment.line.map { " · Line \($0)" } ?? "")
-                                Text("\(anchor) · \(comment.revision.prefix(10))")
-                                    .foregroundStyle(.secondary).font(.caption)
-                            }
-                        }
-                    }
-                }
-                if failure == nil, let actions = availableActions?.filter({ $0 != .rerun }), !actions.isEmpty {
-                    Section(item.state == "blocked" ? "Recovery" : "Review actions") {
-                        ForEach(actions) { action in
-                            Button(action.title, systemImage: action.symbol) { decision = action }
-                                .buttonStyle(.bordered)
-                        }
-                    }
-                }
-                if workspace != nil && showsTaskControls && catalog.canCreate && failure == nil {
-                    if item.canStop {
-                        Button(role: .destructive) {
-                            confirmingStop = item
-                        } label: {
-                            Label(stopping ? "Stopping…" : "Stop task", systemImage: "stop.circle")
-                        }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func sessionActions(_ item: CodeSession) -> some View {
+        if failure == nil, let actions = availableActions?.filter({ $0 != .rerun }), !actions.isEmpty {
+            Section(item.state == "blocked" ? "Recovery" : "Review actions") {
+                ForEach(actions) { action in
+                    Button(action.title, systemImage: action.symbol) { decision = action }
                         .buttonStyle(.bordered)
-                        .disabled(stopping)
-                    } else if item.canContinue && verification == .current {
-                        Button {
-                            if let requestChanges { requestChanges() } else { editing = true }
-                        } label: {
-                            Label("Request changes", systemImage: "arrow.turn.up.right")
+                }
+            }
+        }
+        if workspace != nil && showsTaskControls && catalog.canCreate && failure == nil {
+            if item.canStop {
+                Button(role: .destructive) {
+                    confirmingStop = item
+                } label: {
+                    Label(stopping ? "Stopping…" : "Stop task", systemImage: "stop.circle")
+                }
+                .buttonStyle(.bordered)
+                .disabled(stopping)
+            } else if item.canContinue && verification == .current {
+                Button {
+                    if let requestChanges { requestChanges() } else { editing = true }
+                } label: {
+                    Label("Request changes", systemImage: "arrow.turn.up.right")
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+            }
+        }
+    }
+
+    private var reviewPanes: some View {
+        reviewList
+            .opacity(checksOnly ? 0 : 1)
+            .allowsHitTesting(!checksOnly)
+            .accessibilityHidden(checksOnly)
+            .overlay {
+                // Reuse the existing verified snapshot and decision sheet. Keep
+                // the diff mounted so returning to Changes preserves its state.
+                if checksOnly, let item, catalog.canReview {
+                    reviewContainer {
+                        if let review = item.review {
+                            Section("Workspace checks") {
+                                workspaceChecks(review, canRun: failure == nil && availableActions?.contains(.rerun) == true)
+                            }
+                        } else {
+                            Label("Waiting for check results", systemImage: "clock")
+                                .foregroundStyle(.secondary)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .keyboardShortcut("r", modifiers: [.command, .shift])
-                    }
-                }
-            }
-        }
-        .opacity(checksOnly ? 0 : 1)
-        .allowsHitTesting(!checksOnly)
-        .accessibilityHidden(checksOnly)
-        .overlay {
-            // Reuse the existing verified snapshot and decision sheet. Keep
-            // the diff mounted so returning to Changes preserves its state.
-            if checksOnly, let item, catalog.canReview {
-                reviewContainer {
-                    if let review = item.review {
-                        Section("Workspace checks") {
-                            workspaceChecks(review, canRun: failure == nil && availableActions?.contains(.rerun) == true)
+                        if catalog.supportsHostedChecks(item), let sha = item.pushed {
+                            HostedChecksSection(api: api, item: item, sha: sha).id([item.id, sha])
                         }
-                    } else {
-                        Label("Waiting for check results", systemImage: "clock")
-                            .foregroundStyle(.secondary)
-                    }
-                    if catalog.supportsHostedChecks(item), let sha = item.pushed {
-                        HostedChecksSection(api: api, item: item, sha: sha).id([item.id, sha])
                     }
                 }
             }
-        }
-        // A recycled list cell can keep its spinner animating after the session opens.
-        .overlay {
-            if item == nil, failure == nil {
-                ProgressView("Opening session…").padding()
-            } else if !reviewPresented, presentedVersion != item?.version, verification == .checking, failure == nil {
-                verificationMessage
-            }
-        }
-        .onChange(of: reviewPresented ? item?.version : nil, initial: true) {
-            if reviewPresented { presentedVersion = item?.version }
-        }
-        .navigationTitle("Session")
-        #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-        #endif
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if workspace == nil, let item, failure == nil {
-                CodeSessionActivity(
-                    api: api, session: item, catalog: catalog,
-                    followUp: verification == .current ? followUp : nil, isCurrent: isCurrent
-                ) { result in
-                    if let result { accept(result) }
-                    reload = UUID()
+    }
+
+    private var sessionContent: some View {
+        reviewPanes
+            // A recycled list cell can keep its spinner animating after the session opens.
+            .overlay {
+                if item == nil, failure == nil {
+                    ProgressView("Opening session…").padding()
+                } else if !reviewPresented, presentedVersion != item?.version, verification == .checking, failure == nil {
+                    verificationMessage
                 }
             }
-        }
-        .refreshable { reload = UUID() }
-        .onChange(of: failure == nil && verification == .current ? item?.version : nil, initial: true) {
-            sessionChanged(failure == nil && verification == .current ? item : nil)
-        }
-        .task(id: verificationKey) {
-            if verificationKey != nil, let item { await checkWorktree(item) }
-        }
-        .onChange(of: refreshID) { reload = UUID() }
-        .onChange(of: failure == nil && item != nil ? submittedTurn?.version : nil, initial: true) {
-            // Wait for the authorized detail before applying a retained receipt.
-            guard let receipt = submittedTurn, let item, isCurrent(), failure == nil,
-                  receipt.id.utf8.elementsEqual(id.utf8), receipt.id.utf8.elementsEqual(item.id.utf8),
-                  receipt.targetId.map({ Data($0.utf8) }) == item.targetId.map({ Data($0.utf8) }),
-                  receipt.supersedes(item) else { return }
-            accept(receipt)
-            reload = UUID()
-        }
-        .task(id: phase == .active && !editing && !stopping && decision == nil ? reload : nil) {
-            guard phase == .active && !editing && !stopping && decision == nil else { return }
-            await observe()
-        }
-        .sheet(
-            item: $decision,
-            onDismiss: {
-                anchor = nil
+            .onChange(of: reviewPresented ? item?.version : nil, initial: true) {
+                if reviewPresented { presentedVersion = item?.version }
+            }
+            .navigationTitle("Session")
+            #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if workspace == nil, let item, failure == nil {
+                    CodeSessionActivity(
+                        api: api, session: item, catalog: catalog,
+                        followUp: verification == .current ? followUp : nil, isCurrent: isCurrent
+                    ) { result in
+                        if let result { accept(result) }
+                        reload = UUID()
+                    }
+                }
+            }
+    }
+
+    private var verifiedReview: some View {
+        sessionContent
+            .refreshable { reload = UUID() }
+            .onChange(of: failure == nil && verification == .current ? item?.version : nil, initial: true) {
+                sessionChanged(failure == nil && verification == .current ? item : nil)
+            }
+            .task(id: verificationKey) {
+                if verificationKey != nil, let item { await checkWorktree(item) }
+            }
+            .onChange(of: refreshID) { reload = UUID() }
+    }
+
+    private var activeReview: some View {
+        verifiedReview
+            .onChange(of: failure == nil && item != nil ? submittedTurn?.version : nil, initial: true) {
+                // Wait for the authorized detail before applying a retained receipt.
+                guard let receipt = submittedTurn, let item, isCurrent(), failure == nil,
+                      receipt.id.utf8.elementsEqual(id.utf8), receipt.id.utf8.elementsEqual(item.id.utf8),
+                      receipt.targetId.map({ Data($0.utf8) }) == item.targetId.map({ Data($0.utf8) }),
+                      receipt.supersedes(item) else { return }
+                accept(receipt)
                 reload = UUID()
             }
-        ) { action in
-            if let item {
-                DecisionSheet(
-                    api: api, item: item, catalog: catalog, action: action, isCurrent: isCurrent, anchor: anchor
-                ) { result in
-                    if let result { accept(result) }
-                    decision = nil
-                }
+            .task(id: phase == .active && !editing && !stopping && decision == nil ? reload : nil) {
+                guard phase == .active && !editing && !stopping && decision == nil else { return }
+                await observe()
             }
-        }
-        .onChange(of: failure == nil && catalog.canCreate ? item?.version : nil) {
-            guard let confirmingStop else { return }
-            if failure != nil || !catalog.canCreate || item?.permitsStopConfirmed(for: confirmingStop) != true {
-                self.confirmingStop = nil
-            }
-        }
-        .confirmationDialog("Stop the current task?", isPresented: Binding(
-            get: { confirmingStop != nil }, set: { if !$0 { confirmingStop = nil } }
-        ), titleVisibility: .visible, presenting: confirmingStop) { request in
-            Button(item?.queuedPrompt?.isEmpty == false ? "Stop both" : "Stop task", role: .destructive) {
-                Task { await stop(request) }
-            }
-        } message: { _ in
-            if item?.queuedPrompt?.isEmpty == false {
-                Text("Stopping also cancels the queued follow-up.")
-            }
-        }
-        .sheet(isPresented: $editing) {
-            if let item {
-                CodePrompt(api: api, targets: [], item: item, model: item.model, catalog: catalog, isCurrent: isCurrent)
-                { value in
-                    if let value { accept(value) }
-                    editing = false
+    }
+
+    public var body: some View {
+        activeReview
+            .sheet(
+                item: $decision,
+                onDismiss: {
+                    anchor = nil
                     reload = UUID()
                 }
+            ) { action in
+                if let item {
+                    DecisionSheet(
+                        api: api, item: item, catalog: catalog, action: action, isCurrent: isCurrent, anchor: anchor
+                    ) { result in
+                        if let result { accept(result) }
+                        decision = nil
+                    }
+                }
             }
-        }
+            .onChange(of: failure == nil && catalog.canCreate ? item?.version : nil) {
+                guard let confirmingStop else { return }
+                if failure != nil || !catalog.canCreate || item?.permitsStopConfirmed(for: confirmingStop) != true {
+                    self.confirmingStop = nil
+                }
+            }
+            .confirmationDialog("Stop the current task?", isPresented: Binding(
+                get: { confirmingStop != nil }, set: { if !$0 { confirmingStop = nil } }
+            ), titleVisibility: .visible, presenting: confirmingStop) { request in
+                Button(item?.queuedPrompt?.isEmpty == false ? "Stop both" : "Stop task", role: .destructive) {
+                    Task { await stop(request) }
+                }
+            } message: { _ in
+                if item?.queuedPrompt?.isEmpty == false {
+                    Text("Stopping also cancels the queued follow-up.")
+                }
+            }
+            .sheet(isPresented: $editing) {
+                if let item {
+                    CodePrompt(api: api, targets: [], item: item, model: item.model, catalog: catalog, isCurrent: isCurrent)
+                    { value in
+                        if let value { accept(value) }
+                        editing = false
+                        reload = UUID()
+                    }
+                }
+            }
     }
 
     private var availableActions: [CodeAction]? {

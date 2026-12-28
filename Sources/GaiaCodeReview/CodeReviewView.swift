@@ -759,187 +759,208 @@ public struct CodePrompt: View {
 
     public var body: some View {
         NavigationStack {
-            Form {
-                if let item {
-                    Section("Session") {
-                        Text(item.title).font(.headline)
-                        LabeledContent("Branch", value: item.branch)
-                        LabeledContent("Host", value: item.host)
-                    }
-                } else {
-                    Section("Destination") {
-                        if targets.count > 1 || destination == nil {
-                            Menu {
-                                Picker("Repository", selection: $selected) {
-                                    if destination == nil { Text("Choose a repository").tag("").disabled(true) }
-                                    ForEach(targets) { choice in
-                                        Text(verbatim: "\(choice.name) · \(choice.branch) · \(choice.host)")
-                                            .tag(choice.id)
-                                    }
-                                }
-                                .pickerStyle(.inline)
-                            } label: {
-                                LabeledContent("Repository") {
-                                    HStack {
-                                        Text(verbatim: destination?.name ?? "Choose a repository")
-                                            .lineLimit(2).truncationMode(.middle)
-                                        Image(systemName: "chevron.up.chevron.down").font(.caption2)
-                                    }
-                                }
-                            }
-                            .disabled(targets.isEmpty)
-                            .accessibilityIdentifier("code.repository")
-                        } else if let target = destination {
-                            LabeledContent("Repository", value: target.name)
-                        }
-                        if let target = destination {
-                            LabeledContent("Base branch", value: target.branch)
-                            LabeledContent("Host", value: target.host)
-                            if target.local == true {
-                                checkoutDetails
-                            } else if target.host.localizedCaseInsensitiveContains("managed") {
-                                Text("GAIA runs this task in a separate checkout on the server. Your local files stay unchanged.")
-                                    .font(.callout).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
+            promptForm
+                .onAppear {
+                    #if os(iOS)
+                    // Keep the destination visible when an iPad sheet opens. A docked
+                    // keyboard can consume most of the sheet in landscape.
+                    if item == nil && UIDevice.current.userInterfaceIdiom == .pad { return }
+                    // The call catalog may still be loading. Focusing the draft
+                    // here would bring up the keyboard over Start with voice.
+                    focused = item != nil || !api.isPaired
+                    #else
+                    focused = item != nil || !api.isPaired || voiceTask == nil
+                    #endif
                 }
-                Section("Task") {
-                    CodeModelPicker(
-                        model: Binding(
-                            get: { effortModel },
-                            set: { selectedModel = models.contains($0) ? $0 : "" }
-                        ),
-                        models: models, choices: $reasoning, catalog: catalog, previous: item,
-                        identifier: item == nil ? "code.model" : "code.turnModel",
-                        allowsKeepingCurrent: item != nil,
-                        onPresent: { focused = false })
-                    if !supportedDelegation.isEmpty {
-                        agentOptions
-                    }
-                    if canDebug || !tools.isEmpty {
-                        CodeDebugPermissions(allowed: $allowDebug, permissions: $permissions,
-                                             sessionSupported: sessionSupported, canDebug: canDebug, tools: tools,
-                                             onPresent: { focused = false })
-                    }
-                    if item == nil {
-                        newTaskField
-                            .codeImagePaste(media, kinds: mediaKinds, enabled: focused && !submitting)
-                    } else {
-                        TextField("Describe the change or checks to run", text: $text, axis: .vertical)
-                            .lineLimit(4...12).focused($focused)
-                            .codeImagePaste(media, kinds: mediaKinds, enabled: focused && !submitting)
-                    }
-                    if text.utf16.count > 4000 {
-                        Text("Shorten this request to 4,000 characters.").font(.callout)
-                    }
-                    CodeAttachmentTray(draft: media, kinds: mediaKinds)
-                    if catalog?.offersMedia == true {
-                        CodeAttachmentPicker(draft: media, kinds: mediaKinds, compact: false) {
-                            focused = false
-                        }
-                    }
-                    if item == nil, api.isPaired, let voiceTask {
-                        Button("Start with voice", systemImage: "headphones") {
-                            guard isCurrent(), let options = voiceOptions else { return }
-                            focused = false
-                            onInteraction()
-                            voiceTask(options)
-                        }
-                        .disabled(voiceOptions == nil)
-                        .accessibilityIdentifier("voice.new")
-                        if allowDebug {
-                            Text("One-turn debugging applies only to written requests.")
-                                .font(.callout).foregroundStyle(.secondary)
-                        } else if media.occupied || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Text("Send or clear this draft before starting a voice call.")
-                                .font(.callout).foregroundStyle(.secondary)
-                        }
-                    }
+                .task(id: selected + ":" + retryInspection.uuidString) { await inspect() }
+                .onChange(of: selectedModel) { resetConsent() }
+                .onChange(of: supportedDelegation) {
+                    if let delegation, !supportedDelegation.contains(delegation) { self.delegation = nil }
                 }
-                if let failure { Text(failure).foregroundStyle(.secondary) }
+                .onChange(of: media.ids) {
+                    requestID = UUID()
+                    failure = nil
+                    onInteraction()
+                }
+                .onChange(of: effort) { resetConsent() }
+                .onChange(of: destination?.id) {
+                    if destination == nil { selected = "" }
+                    agentWorkspace = nil
+                    permissions = .init()
+                    resetConsent()
+                }
+                .onChange(of: models) {
+                    guard !models.contains(selectedModel) else { return }
+                    selectedModel = item == nil ? models.first ?? "" : ""
+                    resetConsent()
+                }
+                .onChange(of: canDebug) { resetConsent() }
+                .onChange(of: permissions) { requestID = UUID() }
+                .onChange(of: allowDebug) { requestID = UUID() }
+                .onChange(of: text) {
+                    requestID = UUID()
+                    onInteraction()
+                }
+        }
+    }
+
+    private var promptForm: some View {
+        Form {
+            if let item {
+                Section("Session") {
+                    Text(item.title).font(.headline)
+                    LabeledContent("Branch", value: item.branch)
+                    LabeledContent("Host", value: item.host)
+                }
+            } else {
+                destinationSection
             }
-            .formStyle(.grouped)
-            .disabled(submitting || refreshRequired)
-            .scrollDismissesKeyboard(.interactively)
-            .navigationTitle(item == nil ? "New session" : "Request changes")
+            taskSection
+            if let failure { Text(failure).foregroundStyle(.secondary) }
+        }
+        .formStyle(.grouped)
+        .disabled(submitting || refreshRequired)
+        .scrollDismissesKeyboard(.interactively)
+        .navigationTitle(item == nil ? "New session" : "Request changes")
+        #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar {
             #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                #if os(iOS)
-                // Keep the dismiss action clear of the prompt and the keyboard.
-                if item == nil && focused && UIDevice.current.userInterfaceIdiom == .phone {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Hide keyboard", systemImage: "keyboard.chevron.compact.down") {
-                            focused = false
-                        }
-                        .labelStyle(.iconOnly)
-                        .accessibilityIdentifier("code.prompt.hideKeyboard")
+            // Keep the dismiss action clear of the prompt and the keyboard.
+            if item == nil && focused && UIDevice.current.userInterfaceIdiom == .phone {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Hide keyboard", systemImage: "keyboard.chevron.compact.down") {
+                        focused = false
                     }
-                }
-                #endif
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(refreshRequired ? "Refresh" : "Cancel") { done(nil) }.disabled(submitting)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        Task { await submit() }
-                    } label: {
-                        if submitting { ProgressView() } else { Text("Send") }
-                    }
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(
-                        submitting || refreshRequired || !validSelection
-                            || (localTarget != nil && checkout == nil)
-                            || !validDraft)
+                    .labelStyle(.iconOnly)
+                    .accessibilityIdentifier("code.prompt.hideKeyboard")
                 }
             }
-            .interactiveDismissDisabled(submitting || refreshRequired || !text.isEmpty || media.occupied)
-            #if os(macOS)
-                .frame(minWidth: 460, idealWidth: item == nil ? 560 : nil,
-                       minHeight: 380, idealHeight: item == nil ? 520 : nil)
             #endif
-            .onAppear {
-                #if os(iOS)
-                // Keep the destination visible when an iPad sheet opens. A docked
-                // keyboard can consume most of the sheet in landscape.
-                if item == nil && UIDevice.current.userInterfaceIdiom == .pad { return }
-                // The call catalog may still be loading. Focusing the draft
-                // here would bring up the keyboard over Start with voice.
-                focused = item != nil || !api.isPaired
-                #else
-                focused = item != nil || !api.isPaired || voiceTask == nil
-                #endif
+            ToolbarItem(placement: .cancellationAction) {
+                Button(refreshRequired ? "Refresh" : "Cancel") { done(nil) }.disabled(submitting)
             }
-            .task(id: selected + ":" + retryInspection.uuidString) { await inspect() }
-            .onChange(of: selectedModel) { resetConsent() }
-            .onChange(of: supportedDelegation) {
-                if let delegation, !supportedDelegation.contains(delegation) { self.delegation = nil }
+            ToolbarItem(placement: .confirmationAction) {
+                Button {
+                    Task { await submit() }
+                } label: {
+                    if submitting { ProgressView() } else { Text("Send") }
+                }
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(
+                    submitting || refreshRequired || !validSelection
+                        || (localTarget != nil && checkout == nil)
+                        || !validDraft)
             }
-            .onChange(of: media.ids) {
-                requestID = UUID()
-                failure = nil
+        }
+        .interactiveDismissDisabled(submitting || refreshRequired || !text.isEmpty || media.occupied)
+        #if os(macOS)
+            .frame(minWidth: 460, idealWidth: item == nil ? 560 : nil,
+                   minHeight: 380, idealHeight: item == nil ? 520 : nil)
+        #endif
+    }
+
+    private var destinationSection: some View {
+        Section("Destination") {
+            if targets.count > 1 || destination == nil {
+                repositoryMenu
+            } else if let target = destination {
+                LabeledContent("Repository", value: target.name)
+            }
+            if let target = destination {
+                LabeledContent("Base branch", value: target.branch)
+                LabeledContent("Host", value: target.host)
+                if target.local == true {
+                    checkoutDetails
+                } else if target.host.localizedCaseInsensitiveContains("managed") {
+                    Text("GAIA runs this task in a separate checkout on the server. Your local files stay unchanged.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var repositoryMenu: some View {
+        Menu {
+            Picker("Repository", selection: $selected) {
+                if destination == nil { Text("Choose a repository").tag("").disabled(true) }
+                ForEach(targets) { choice in
+                    Text(verbatim: "\(choice.name) · \(choice.branch) · \(choice.host)")
+                        .tag(choice.id)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            LabeledContent("Repository") {
+                HStack {
+                    Text(verbatim: destination?.name ?? "Choose a repository")
+                        .lineLimit(2).truncationMode(.middle)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                }
+            }
+        }
+        .disabled(targets.isEmpty)
+        .accessibilityIdentifier("code.repository")
+    }
+
+    private var taskSection: some View {
+        Section("Task") {
+            CodeModelPicker(
+                model: Binding(
+                    get: { effortModel },
+                    set: { selectedModel = models.contains($0) ? $0 : "" }
+                ),
+                models: models, choices: $reasoning, catalog: catalog, previous: item,
+                identifier: item == nil ? "code.model" : "code.turnModel",
+                allowsKeepingCurrent: item != nil,
+                onPresent: { focused = false })
+            if !supportedDelegation.isEmpty {
+                agentOptions
+            }
+            if canDebug || !tools.isEmpty {
+                CodeDebugPermissions(allowed: $allowDebug, permissions: $permissions,
+                                     sessionSupported: sessionSupported, canDebug: canDebug, tools: tools,
+                                     onPresent: { focused = false })
+            }
+            if item == nil {
+                newTaskField
+                    .codeImagePaste(media, kinds: mediaKinds, enabled: focused && !submitting)
+            } else {
+                TextField("Describe the change or checks to run", text: $text, axis: .vertical)
+                    .lineLimit(4...12).focused($focused)
+                    .codeImagePaste(media, kinds: mediaKinds, enabled: focused && !submitting)
+            }
+            if text.utf16.count > 4000 {
+                Text("Shorten this request to 4,000 characters.").font(.callout)
+            }
+            CodeAttachmentTray(draft: media, kinds: mediaKinds)
+            if catalog?.offersMedia == true {
+                CodeAttachmentPicker(draft: media, kinds: mediaKinds, compact: false) {
+                    focused = false
+                }
+            }
+            voiceControls
+        }
+    }
+
+    @ViewBuilder
+    private var voiceControls: some View {
+        if item == nil, api.isPaired, let voiceTask {
+            Button("Start with voice", systemImage: "headphones") {
+                guard isCurrent(), let options = voiceOptions else { return }
+                focused = false
                 onInteraction()
+                voiceTask(options)
             }
-            .onChange(of: effort) { resetConsent() }
-            .onChange(of: destination?.id) {
-                if destination == nil { selected = "" }
-                agentWorkspace = nil
-                permissions = .init()
-                resetConsent()
-            }
-            .onChange(of: models) {
-                guard !models.contains(selectedModel) else { return }
-                selectedModel = item == nil ? models.first ?? "" : ""
-                resetConsent()
-            }
-            .onChange(of: canDebug) { resetConsent() }
-            .onChange(of: permissions) { requestID = UUID() }
-            .onChange(of: allowDebug) { requestID = UUID() }
-            .onChange(of: text) {
-                requestID = UUID()
-                onInteraction()
+            .disabled(voiceOptions == nil)
+            .accessibilityIdentifier("voice.new")
+            if allowDebug {
+                Text("One-turn debugging applies only to written requests.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else if media.occupied || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text("Send or clear this draft before starting a voice call.")
+                    .font(.callout).foregroundStyle(.secondary)
             }
         }
     }

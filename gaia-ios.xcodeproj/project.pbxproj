@@ -306,6 +306,8 @@
 		8BF1799422A749FA8D2333CD /* SubagentWorkerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85529A6884D64DC28A9D2574 /* SubagentWorkerView.swift */; };
 		30233C5646E049A08FC81CE6 /* SubagentRows.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD0F0F58A61E4448BE4292B9 /* SubagentRows.swift */; };
 		14AA09B518834436971B6ED2 /* SubagentFollowUpSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58FA251B2D3A42BF815D35C3 /* SubagentFollowUpSheet.swift */; };
+		C0DE01230104000000000003 /* PairCodeDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE01230104000000000004 /* PairCodeDevice.swift */; };
+		C0DE01230104000000000006 /* AssistantPairingStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE01230104000000000007 /* AssistantPairingStateTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -663,6 +665,8 @@
 		85529A6884D64DC28A9D2574 /* SubagentWorkerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubagentWorkerView.swift; sourceTree = "<group>"; };
 		CD0F0F58A61E4448BE4292B9 /* SubagentRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubagentRows.swift; sourceTree = "<group>"; };
 		58FA251B2D3A42BF815D35C3 /* SubagentFollowUpSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubagentFollowUpSheet.swift; sourceTree = "<group>"; };
+		C0DE01230104000000000004 /* PairCodeDevice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairCodeDevice.swift; sourceTree = "<group>"; };
+		C0DE01230104000000000007 /* AssistantPairingStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantPairingStateTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -852,6 +856,7 @@
 				A254E376461F5A0EC732B706 /* CompanionIntegrationTests.swift */,
 				86850FC2F4B37BC0A4D11679 /* LiveRunExecutionAcceptanceTests.swift */,
 				5A5629A62BF950740008B12C /* GaiaTests.swift */,
+				C0DE01230104000000000008 /* Code */,
 				AD66A1000000000000000022 /* DeskToolReviewTests.swift */,
 				AD66A1000000000000000012 /* DeskSectionsTests.swift */,
 				AD66A1000000000000000002 /* AskDeskTests.swift */,
@@ -923,6 +928,7 @@
 				5B60000B2F6000010000000B /* App */,
 				5B60000C2F6000010000000C /* Account */,
 				5B60000D2F6000010000000D /* Chat */,
+				C0DE01230104000000000005 /* Code */,
 				5B60000E2F6000010000000E /* Content */,
 				5B60000F2F6000010000000F /* Media */,
 				5A66546A2C045582006F90AA /* Modals */,
@@ -938,7 +944,6 @@
 			children = (
 				5A5629E32BF9A9240008B12C /* MainView.swift */,
 				5BA000022FB0000100000002 /* GaiaTabShellView.swift */,
-				C0DE01230104000000000002 /* CodeSessionsView.swift */,
 				5A5629E52BF9A9390008B12C /* HomeView.swift */,
 				5AA956342D48A5FD00BB6890 /* SplashView.swift */,
 			);
@@ -1457,6 +1462,23 @@
 			path = Configs;
 			sourceTree = "<group>";
 		};
+		C0DE01230104000000000005 /* Code */ = {
+			isa = PBXGroup;
+			children = (
+				C0DE01230104000000000002 /* CodeSessionsView.swift */,
+				C0DE01230104000000000004 /* PairCodeDevice.swift */,
+			);
+			path = Code;
+			sourceTree = "<group>";
+		};
+		C0DE01230104000000000008 /* Code */ = {
+			isa = PBXGroup;
+			children = (
+				C0DE01230104000000000007 /* AssistantPairingStateTests.swift */,
+			);
+			path = Code;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -1780,6 +1802,7 @@
 				5A5629E62BF9A9390008B12C /* HomeView.swift in Sources */,
 				5BA000012FB0000100000001 /* GaiaTabShellView.swift in Sources */,
 				C0DE01230104000000000001 /* CodeSessionsView.swift in Sources */,
+				C0DE01230104000000000003 /* PairCodeDevice.swift in Sources */,
 				ADEC12061213000000000001 /* InsightsViewModel.swift in Sources */,
 				ADEC12061213000000000003 /* InsightPreferencesModel.swift in Sources */,
 				ADEC12061213000000000005 /* InsightDetailModel.swift in Sources */,
@@ -1935,6 +1958,7 @@
 				A254E376461F5A0EC732B716 /* CompanionIntegrationTests.swift in Sources */,
 				FE2D3659185D818871C57C46 /* LiveRunExecutionAcceptanceTests.swift in Sources */,
 				5A5629A72BF950740008B12C /* GaiaTests.swift in Sources */,
+				C0DE01230104000000000006 /* AssistantPairingStateTests.swift in Sources */,
 				AD66A1000000000000000021 /* DeskToolReviewTests.swift in Sources */,
 				AD66A1000000000000000011 /* DeskSectionsTests.swift in Sources */,
 				AD66A1000000000000000001 /* AskDeskTests.swift in Sources */,

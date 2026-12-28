@@ -5,9 +5,9 @@ import XCTest
 
 @MainActor
 final class AgentTranscriptTests: XCTestCase {
-    private func page(_ ids: [Int], before: String? = nil) throws -> CodeAgentTranscript {
+    private func page(_ ids: [Int], before: String? = nil, prefix: String = "Message") throws -> CodeAgentTranscript {
         let messages = ids.map {
-            ["id": String($0), "role": "assistant", "text": "Message \($0)", "at": "2026-12-26T00:00:00Z"]
+            ["id": String($0), "role": "assistant", "text": "\(prefix) \($0)", "at": "2026-12-26T00:00:00Z"]
         }
         var data: [String: Any] = ["messages": messages]
         data["before"] = before
@@ -54,6 +54,33 @@ final class AgentTranscriptTests: XCTestCase {
         XCTAssertEqual(model.messages.map(\.id), ["1", "2", "3", "4"])
         XCTAssertNil(model.failed)
         XCTAssertNil(model.before)
+    }
+
+    func testMissingOlderPageOffersRetryWithoutHidingLoadedMessages() async throws {
+        let model = AgentTranscriptModel()
+        await model.fetch(.latest, agentID: "one") { _, _ in try self.page([3], before: "third") }
+        await model.fetch(.earlier, agentID: "one") { _, _ in
+            throw NetworkError.httpError(statusCode: 404, message: nil)
+        }
+        XCTAssertEqual(model.failed, .earlier)
+        XCTAssertFalse(model.unavailable)
+        XCTAssertEqual(model.before, "third")
+        XCTAssertEqual(model.messages.map(\.id), ["3"])
+
+        await model.fetch(.earlier, agentID: "one") { _, _ in try self.page([1, 2]) }
+        XCTAssertNil(model.failed)
+        XCTAssertEqual(model.messages.map(\.id), ["1", "2", "3"])
+    }
+
+    func testRefreshPrefersNewestMessageAtOverlappingPageBoundary() async throws {
+        let model = AgentTranscriptModel()
+        await model.fetch(.latest, agentID: "one") { _, _ in try self.page([1, 2]) }
+        await model.fetch(.latest, agentID: "one") { _, cursor in
+            if cursor == "fourth" { return try self.page([2, 3, 4]) }
+            return try self.page([4, 5], before: "fourth", prefix: "Updated")
+        }
+        XCTAssertEqual(model.messages.map(\.id), ["1", "2", "3", "4", "5"])
+        XCTAssertEqual(model.messages.first(where: { $0.id == "4" })?.text, "Updated 4")
     }
 
     func testFilteredPagesAndPersistingALiveMessagePreserveHistory() async throws {

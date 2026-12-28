@@ -14,6 +14,14 @@ In the app, open a completed watcher and choose **Watch again** to review its se
 
 ## Code
 
+The [Code clients](../Sources/GaiaSDK/Clients/Code) group session APIs, workspace
+operations, review, attachments and automation. Their [models](../Sources/GaiaSDK/Models/Code)
+carry the same wire format for Assistant and GAIA Code. Use the matching
+[client tests](../Tests/GaiaSDKTests/Code) for request examples. The separate
+[review package](../Sources/GaiaCodeReview) groups SwiftUI views and state by feature
+with [focused tests](../Tests/GaiaCodeReviewTests). The Assistant's
+[Code screens](../Gaia/Views/Code) host the session list and one-time pairing sheet.
+
 Use `let code = gaia.codeSessions` after signing in. Check
 `try await code.capabilities().available` before showing navigation. A server
 without this feature may return 404. Missing, disabled, denied and unknown

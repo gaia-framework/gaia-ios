@@ -581,6 +581,16 @@ final class CodeSessionsTests: XCTestCase {
         XCTAssertEqual(sessions.first?.version, 4)
     }
 
+    func testAppendingOverlappingPagesUpdatesInPlaceAndPreservesOrder() async throws {
+        let api = client("pages").codeSessions
+        let first = try await api.page()
+        let second = try await api.page(after: first.next)
+        let merged = first.appending(to: second.sessions + second.sessions)
+        XCTAssertEqual(merged.map(\.id), ["calendar", "archive"])
+        XCTAssertEqual(merged.map(\.version), [4, 3])
+        XCTAssertEqual(second.appending(to: merged).map(\.version), [4, 3])
+    }
+
     func testUnknownStateAndVersionRemainReadOnly() async throws {
         let api = client("future").codeSessions
         let capabilities = try await api.capabilities()

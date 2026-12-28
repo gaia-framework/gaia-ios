@@ -36,7 +36,12 @@ final class AgentTranscriptModel {
             return
         } catch NetworkError.httpError(404, _), NetworkError.apiError(404, _, _) {
             // Older journals can provide an assignment and result without a transcript.
-            unavailable = !active && messages.isEmpty
+            guard !Task.isCancelled else { return }
+            if request == .earlier {
+                failed = .earlier
+            } else {
+                unavailable = !active && messages.isEmpty
+            }
         } catch {
             if !Task.isCancelled { failed = request }
         }
@@ -87,8 +92,16 @@ final class AgentTranscriptModel {
             }
         }
 
+        // Pages can overlap while an agent is publishing a result. Keep the
+        // copy from the most recent page, including any updated message text.
         var ids = Set<String>()
-        let updates = newestFirst.reversed().flatMap(\.messages).filter { ids.insert($0.id).inserted }
+        var updates = [CodeAgentTranscript.Message]()
+        for part in newestFirst {
+            for message in part.messages.reversed() where ids.insert(message.id).inserted {
+                updates.append(message)
+            }
+        }
+        updates.reverse()
         if let first = updates.first, let overlap = messages.lastIndex(where: { $0.id == first.id }) {
             if !messages[overlap...].elementsEqual(updates) {
                 messages.replaceSubrange(overlap..., with: updates)

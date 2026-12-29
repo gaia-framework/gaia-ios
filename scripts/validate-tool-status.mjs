@@ -11,6 +11,12 @@ const root = resolve(import.meta.dirname, '..');
 const read = path => readFileSync(join(root, path), 'utf8').replaceAll('\r\n', '\n').replaceAll('import GaiaSDK\n', '');
 // These files are compiled together as one temporary Linux test module.
 const sdk = path => read('Sources/GaiaSDK/' + path + '.swift').replace(/\b(public|open) /g, '');
+function section(text, start, end) {
+  const first = text.indexOf(start);
+  const last = end ? text.indexOf(end, first) : text.length;
+  assert(first >= 0 && last > first, `Missing Swift section from ${start} to ${end}`);
+  return text.slice(first, last);
+}
 const temporary = mkdtempSync(join(tmpdir(), 'gaia-ios-tool-status-'));
 const project = read('gaia-ios.xcodeproj/project.pbxproj');
 assert.equal((project.match(/ToolStatusTests.swift in Sources/g) ?? []).length, 2);
@@ -55,15 +61,10 @@ try {
     writeFileSync(join(temporary, 'native', `${file.split('/').at(-1)}.swift`), read(`Gaia/${file}.swift`));
   }
   writeFileSync(join(temporary, 'RunModels.swift'), read('Gaia/Models/Chat/RunModels.swift').split('enum UserEventPayloadMapper')[0] + sdk('Models/RunModels').split('struct NotificationChannelPreference:')[0]);
-  for (const model of ['MessagePage', 'DeskModels', 'DeskMessageLink', 'ExactDate', 'InsightTimeZone', 'MailTrackingReview']) {
+  for (const model of ['MessagePage', 'DeskModels', 'DeskMessageLink', 'ExactDate', 'InsightTimeZone', 'MailTrackingReview', 'RunInspection', 'TeamInspection', 'AgentTeam', 'ErrorResponse']) {
     writeFileSync(join(temporary, model + '.swift'), sdk('Models/' + model));
   }
-  const desk = (file, start, end) => {
-    const text = read('Gaia/Activity/Desk/' + file + '.swift');
-    const from = text.indexOf(start), to = text.indexOf(end, from);
-    assert(from >= 0 && to > from, 'Missing portable Desk section in ' + file);
-    return text.slice(from, to);
-  };
+  const desk = (file, start, end) => section(read('Gaia/Activity/Desk/' + file + '.swift'), start, end);
   writeFileSync(join(temporary, 'DeskReview.swift'),
     desk('DeskModel', 'import Foundation', '@MainActor\nfinal class DeskModel')
     + desk('DeskEditor', 'extension DeskInput', 'struct DeskEditor:')
@@ -87,10 +88,42 @@ try {
   writeFileSync(join(temporary, 'native', 'SubagentActivityModel.swift'), read('Gaia/ViewModels/Chat/SubagentActivityModel.swift'));
   const subagentService = read('Gaia/Services/Chat/SubagentsService.swift');
   writeFileSync(join(temporary, 'SubagentServiceShim.swift'), subagentService.slice(0, subagentService.indexOf('final class SubagentsService:')));
-  writeFileSync(join(temporary, 'NetworkError.swift'), sdk('Models/NetworkError'));
+  for (const path of ['HTTPMethod', 'Models/NetworkError', 'Contract/Operations.generated']) {
+    writeFileSync(join(temporary, path.split('/').at(-1) + '.swift'), sdk(path));
+  }
+  writeFileSync(join(temporary, 'GaiaOperation.swift'), sdk('Contract/GaiaOperation').split('extension GaiaClient')[0]);
+  // Exercise the SDK create, model and history requests through the tests' URLProtocol fixtures.
+  const conversations = sdk('Clients/ConversationsClient');
+  writeFileSync(join(temporary, 'ConversationsClient.swift'), 'import Foundation\nimport FoundationNetworking\n'
+    + section(conversations, 'class ConversationsClient:', '    func fetchConversationList()')
+    + section(conversations, '    func createConversation(', '    func updateChatInstructions(')
+    + section(conversations, '    func fetchMessages(', '    func setPin(')
+    + section(conversations, '    func fetchMessagePage(', '    private func interactivePath(')
+    + section(conversations, '    private func noCacheHeaders()', 'private struct UpdateConversationInstructionsRequest:'));
+  writeFileSync(join(temporary, 'RunExperience.swift'), 'import Foundation\n'
+    + section(read('Gaia/Components/Chat/RunExperience.swift'), 'struct RunAccountScope:', 'struct VisibleRunObservation:'));
   writeFileSync(join(temporary, 'VoiceTaskReview.swift'), read('Gaia/ViewModels/Realtime/VoiceTaskReview.swift').replace('import Combine', ''));
   writeFileSync(join(temporary, 'VoiceApprovalDecisionStore.swift'), read('Gaia/Services/Voice/VoiceApprovalDecisionStore.swift'));
   writeFileSync(join(temporary, 'VoiceAudioFrame.swift'), sdk('Models/VoiceProtocolError') + read('Gaia/Utilities/Networking/VoiceAudioFrame.swift'));
+  // Retain the attachment limits, review decisions and upload preparation used by ChatViewModel.
+  // The Apple picker, AVFoundation import and CryptoKit upload transport stay in the native tests.
+  writeFileSync(join(temporary, 'MediaResultProjections.swift'), 'import Foundation\n'
+    + section(sdk('Models/MediaGeneration'), 'enum VideoResultProjection {')
+    + section(sdk('Models/MusicGeneration'), 'enum MusicResultProjection {'));
+  const clips = read('Gaia/Models/Chat/ChatMediaAttachment.swift');
+  const uploads = sdk('Clients/MediaUploads');
+  const videos = sdk('Clients/MediaClient');
+  const live = read('Gaia/Services/Voice/LiveVoiceSession.swift');
+  writeFileSync(join(temporary, 'ChatVideoReview.swift'), read('Gaia/Models/Chat/ChatVideoReview.swift'));
+  writeFileSync(join(temporary, 'ChatMediaAttachment.swift'), 'import Foundation\n'
+    + section(clips, 'struct ChatAttachmentLimits', '    func preparePreview()')
+      .replace(section(clips, '        var fileTypes:', '\n    }'), '')
+    + '    static func read(_ url: URL, kind: Kind, uploadLimit: Int? = nil) async throws -> Self { fatalError("Native media import") }\n}\n'
+    + section(clips, 'enum AudioOnlyWebM {'));
+  writeFileSync(join(temporary, 'PreparedUploads.swift'), 'import Foundation\n'
+    + section(uploads, 'final class PreparedMediaUpload:', '    private struct Manifest:') + '}\n'
+    + section(videos, 'final class PreparedVideoUpload:'));
+  writeFileSync(join(temporary, 'ActivityCallPolicy.swift'), section(live, 'enum ActivityCallPolicy {', 'struct VoiceConversationPolicy'));
   for (const file of ['Models/Chat/RunStatusPresentation', 'ViewModels/Chat/ConversationRunsViewModel', 'Utilities/App/SettingsManager']) {
     writeFileSync(join(temporary, `${file.split('/').at(-1)}.swift`), read(`Gaia/${file}.swift`).replace('import Combine', ''));
   }
@@ -112,12 +145,42 @@ try {
   writeFileSync(join(temporary, 'PlatformShims.swift'), `import Foundation
 import FoundationNetworking
 protocol ObservableObject: AnyObject {}
+extension ObservableObject { var objectWillChange: Observation { Observation() } }
+struct Observation { func send() {} }
+struct PhotosPickerItem {
+ func loadTransferable(type: Data.Type) async throws -> Data? { fatalError("Native image import") }
+}
+struct OAuthCredentialState {
+ static let shared = OAuthCredentialState()
+ let currentAuthority = UUID()
+}
+enum ServerProfile { static let current = 0 }
 extension Notification.Name {
  static let gaiaSessionEnding = Notification.Name("gaia.session.ending")
  static let gaiaAuthorizationChanged = Notification.Name("gaia.authorization.changed")
 }
-@propertyWrapper struct Published<Value> { var wrappedValue: Value; init(wrappedValue: Value) { self.wrappedValue = wrappedValue } }
+// The tests observe one matching value (including the current one) on the main actor.
+@propertyWrapper final class Published<Value> {
+ var wrappedValue: Value { didSet { receive?(wrappedValue) } }
+ var projectedValue: Published { self }
+ private var receive: ((Value) -> Void)?
+ init(wrappedValue: Value) { self.wrappedValue = wrappedValue }
+ func first(where matches: @escaping (Value) -> Bool) -> First { First(source: self, matches: matches) }
+ struct First {
+   let source: Published
+   let matches: (Value) -> Bool
+   func sink(_ consume: @escaping (Value) -> Void) -> First {
+     source.receive = { [weak source, matches] value in
+       if matches(value) { source?.receive = nil; consume(value) }
+     }
+     source.receive?(source.wrappedValue)
+     return self
+   }
+   func cancel() { source.receive = nil }
+ }
+}
 final class UIImage: Equatable {
+    init() {}
     init?(data: Data) { return nil }
     static func == (lhs: UIImage, rhs: UIImage) -> Bool { lhs === rhs }
     func jpegData(compressionQuality: Double) -> Data? { nil }
@@ -146,27 +209,22 @@ final class ModelService {
  func fetchModels() async throws -> [IdentifiableModel] { [] }
  func fetchImageModels() async throws -> [IdentifiableModel] { [] }
 }
-final class MediaLibraryService { func editingCapabilities() async throws -> NativeImageEditingCapabilities { throw NSError(domain: "Portable image discovery fixture", code: 503) } }
+final class MediaLibraryService {
+ @MainActor lazy var modelPreferences = ChatModelPreferences()
+ struct Receipt { let id: String }
+ func uploadMedia(_ upload: PreparedMediaUpload, partBytes: Int, progress: @escaping @Sendable (PreparedMediaUpload.Progress) async -> Void) async throws -> Receipt { fatalError("Native media upload") }
+ func uploadVideo(_ upload: PreparedVideoUpload) async throws -> Receipt { fatalError("Native video upload") }
+ func editingCapabilities() async throws -> NativeImageEditingCapabilities { throw NSError(domain: "Portable image discovery fixture", code: 503) }
+}
 final class AuthService {}
 final class SpeechService { func fetchSpeech(from: String, voiceName: String, platform: String) async throws -> Data { fatalError("Not exercised") } }
 extension String { init(localized key: String) { self = key } }
-final class ConversationsClient {
- func updateChatModel(chatId: String, model: String) async throws { fatalError("Not exercised") }
- func createConversation(title: String, model: String, instructions: String?, assistantId: String?, fresh: Bool? = nil, workUpdates: WorkUpdates? = nil, delegation: DelegationSettings? = nil) async throws -> Chat { fatalError("Not exercised") }
- func fetchChat(chatId: String) async throws -> Chat { fatalError("Not exercised") }
-}
 typealias ConversationService = ConversationsClient
 typealias MessageService = ConversationsClient
-extension ConversationsClient {
- func fetchMessages(chatId: String, includeIntermediate: Bool = false) async throws -> [Message] { fatalError("Not exercised") }
- func fetchMessagePage(chatId: String, anchor: MessagePageAnchor, includeIntermediate: Bool = false) async throws -> MessagePage { fatalError("Not exercised") }
-}
 final class AssistantService {
  func getAssistants() async throws -> [Assistant] { fatalError("Not exercised") }
  func getAssistant(id: String) async throws -> Assistant { fatalError("Not exercised") }
 }
-struct ErrorResponse: Error { let error: String }
-enum HTTPMethod { case GET, POST }
 final class APIClient: GaiaClient {}
 class GaiaClient {
  func captureSession() -> (() throws -> Void)? { nil }
@@ -174,9 +232,35 @@ class GaiaClient {
  func approvalDecisionScope() async throws -> VoiceApprovalDecisionScope { throw VoiceProtocolError.incompatible }
  let requestHandler: ((URLRequest) throws -> (Int, Data))?
  init(requestHandler: ((URLRequest) throws -> (Int, Data))? = nil) { self.requestHandler = requestHandler }
- func requestJSON<T: Decodable>(_ path: String) async throws -> T { try await requestJSON(path, queryItems: []) }
- func requestJSON<T: Decodable>(_ path: String, queryItems: [URLQueryItem]) async throws -> T {
-   let (data, _) = try performRequest(path, queryItems: queryItems)
+ var conversations: ConversationsClient { ConversationsClient(apiClient: self) }
+ private var fixture: (URL, URLSession, (URL) -> String?)?
+ init(endpoint: URL, session: URLSession, bearerToken: @escaping (URL) -> String?) {
+   requestHandler = nil
+   fixture = (endpoint, session, bearerToken)
+ }
+ func encode<P: Encodable>(_ payload: P) throws -> Data { try JSONEncoder().encode(payload) }
+ func perform(_ op: GaiaOperation, headers: [String: String], body: Data) async throws -> (Data, URLResponse) {
+   try await rawResponse(op.path, method: op.method, headers: headers, body: body)
+ }
+ func rawResponse(_ path: String, method: HTTPMethod = .GET, queryItems: [URLQueryItem] = [],
+                  headers: [String: String] = [:], body: Data? = nil) async throws -> (Data, URLResponse) {
+   guard let (endpoint, session, bearerToken) = fixture else {
+     precondition(method == .GET && body == nil, "Run discovery only supports GET")
+     return try performRequest(path, queryItems: queryItems, headers: headers)
+   }
+   var url = URLComponents(string: endpoint.absoluteString + path)!
+   if !queryItems.isEmpty { url.queryItems = queryItems }
+   var request = URLRequest(url: url.url!)
+   request.httpMethod = method.rawValue
+   request.httpBody = body
+   request.allHTTPHeaderFields = headers
+   if let token = bearerToken(url.url!) { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
+   let (data, response) = try await session.data(for: request)
+   guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else { throw NetworkError.invalidResponse }
+   return (data, http)
+ }
+ func requestJSON<T: Decodable>(_ path: String, queryItems: [URLQueryItem] = [], headers: [String: String] = [:]) async throws -> T {
+   let (data, _) = try await rawResponse(path, queryItems: queryItems, headers: headers)
    return try JSONDecoder().decode(T.self, from: data)
  }
  private func performRequest(_ path: String, queryItems: [URLQueryItem] = [], headers: [String: String] = [:]) throws -> (Data, HTTPURLResponse) {
@@ -190,7 +274,11 @@ class GaiaClient {
    guard (200...299).contains(status) else { throw NSError(domain: "HTTP", code: status) }
    return (data, HTTPURLResponse(url: url.url!, statusCode: status, httpVersion: nil, headerFields: [:])!)
  }
- func requestJSON<P: Encodable, T: Decodable>(_ path: String, method: HTTPMethod, payload: P, headers: [String: String] = [:]) async throws -> T { fatalError("Not exercised") }
+ func requestVoid<P: Encodable>(_ path: String, method: HTTPMethod, payload: P) async throws { fatalError("Not exercised") }
+ func requestJSON<P: Encodable, T: Decodable>(_ path: String, method: HTTPMethod, payload: P, headers: [String: String] = [:]) async throws -> T {
+   let (data, _) = try await rawResponse(path, method: method, headers: headers, body: encode(payload))
+   return try JSONDecoder().decode(T.self, from: data)
+ }
  func request(_ path: String) async throws -> (Data, HTTPURLResponse) { try performRequest(path) }
  func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T { try JSONDecoder().decode(type, from: data) }
  func openStream(_ path: String, queryItems: [URLQueryItem], headers: [String: String]) async throws -> (AsyncThrowingStream<UInt8, Error>, HTTPURLResponse) {
@@ -202,10 +290,21 @@ class GaiaClient {
  }
 }
 `);
-  // This fixture has no system Keychain or server picker; Xcode runs this particular test in full.
-  const tests = read('GaiaTests/ToolStatusTests.swift').replace('@testable import Gaia', 'typealias ConfiguredServerTestCase = XCTestCase')
-    .replace(/( {4}func testOtherServerAndAccountReceiptsDoNotHideAnAuthoritativePendingApproval\(\) async throws \{)[\s\S]*?\n {4}\}/,
-      '$1\n        throw XCTSkip("Uses the native Keychain and server profile")\n    }');
+  const nativeTests = read('GaiaTests/ToolStatusTests.swift');
+  let tests = nativeTests.replace('@testable import Gaia', 'typealias ConfiguredServerTestCase = XCTestCase')
+    + '\n' + section(nativeTests, 'private final class RunDiscoveryURLProtocol:', '\n#endif');
+  // Keep native-only tests visible in the count. Xcode runs their original implementations.
+  for (const name of [
+    'testOtherServerAndAccountReceiptsDoNotHideAnAuthoritativePendingApproval',
+    'testFileBatchImportIsAtomicWhenAnItemIsInvalidOrTheCountIsExceeded',
+    'testM4AFileImportPreservesOriginalBytesAndRejectsItAsVideo',
+    'testCombinedPhotoBudgetBlocksRunWithoutConsumingTheDraft',
+    'testPhotoPickerImageDeclaresItsEncodedFormat',
+  ]) {
+    const body = section(tests, '    func ' + name + '()', '\n    }');
+    assert(body.includes('throws {'), 'Expected a throwing native test: ' + name);
+    tests = tests.replace(body, body.split('throws {')[0] + 'throws {\n        throw XCTSkip("Requires native Keychain, AVFoundation or UIKit")');
+  }
   const integrationTests = read('GaiaTests/GoogleIntegrationTests.swift');
   const operationStart = integrationTests.indexOf('@MainActor\nfinal class IntegrationAccountOperationTests:');
   const operationEnd = integrationTests.indexOf('\n#if canImport(UIKit)', operationStart);
@@ -215,11 +314,11 @@ class GaiaClient {
     + integrationTests.slice(integrationTests.indexOf('    func testCalendarSafetyReview'), integrationTests.indexOf('    func testGmailSendReview')) + '}\n'
     + integrationTests.slice(integrationTests.indexOf('final class CalendarApprovalScopeTests:'));
   const voiceTests = read('GaiaTests/LiveVoiceTaskTests.swift').replace('@testable import Gaia', '');
-  writeFileSync(join(temporary, 'native', 'ToolStatusTests.swift'), tests);
+  writeFileSync(join(temporary, 'native', 'ToolStatusTests.swift'), nativeTests);
   const contractSection = tests.slice(0, tests.indexOf('@MainActor\nfinal class ToolStatusViewModelTests'));
   const stateSection = tests.slice(tests.indexOf('final class ToolStatusViewModelTests'), tests.indexOf('private func waitingModel'));
   const serviceSection = tests.slice(tests.indexOf('final class RunDiscoveryServiceTests'), tests.indexOf('private func makeService'));
-  const methods = section => [...section.matchAll(/func (test\w+)\(/g)].map(match => match[1]);
+  const methods = source => [...source.matchAll(/func (test\w+)\(/g)].map(match => match[1]);
   const calendarContracts = methods(calendarCases.slice(0, calendarCases.indexOf('final class CalendarApprovalScopeTests:')));
   const formStart = calendarCases.indexOf('final class IntegrationAccountFormTests:');
   assert(formStart > 0, 'Retained account form tests must remain part of the portable checks');
@@ -290,7 +389,9 @@ class GaiaClient {
     casesFor('SubagentApprovalPresentationTests', approvalMethods),
   ];
   const registrations = suites.map(cases => `testCase([${cases.join(',')}])`);
-  const testSource = [tests, voiceTests, runStatusTests, inspectionCases, approvalCases, groupCases, nameCases, calendarCases, operationCases].join('\n');
+  // Only the Run status suites above are registered here. Keep the separate Watcher editor tests in the native parse.
+  const runSuites = section(runStatusTests, 'import XCTest', 'final class WatcherArgumentValidationTests:');
+  const testSource = [tests, voiceTests, runSuites, inspectionCases, approvalCases, groupCases, nameCases, calendarCases, operationCases].join('\n');
   writeFileSync(join(temporary, 'main.swift'), `${testSource}\nXCTMain([\n    ${registrations.join(',\n    ')}])\n`);
   // Docker Desktop can stall swift-corelibs XCTest with many CPUs; keep affinity optional.
   const cpuSet = process.env.GAIA_PORTABLE_CPUSET;

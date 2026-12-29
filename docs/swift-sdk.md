@@ -289,6 +289,8 @@ snapshot into pages. The original `files(id:)` call remains unpaged.
 
 When `catalog.canPair == true`, **More → Code → Pair app** shows
 the API address. Choose **Create pairing code** to issue a one-time code.
+On the web, use **Code → Devices → Pair GAIA Code**. Review linked clients
+under **Code → Devices → Paired sessions**.
 The Assistant hides the code when it becomes inactive. Copying the code
 keeps it on this device and sets the clipboard item to expire with the code.
 Never give an Assistant token to the dedicated app. The standalone app

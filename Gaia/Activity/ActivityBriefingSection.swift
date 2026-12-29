@@ -326,7 +326,7 @@ extension View {
     @MainActor
     func activityPlanning(_ model: ActivityContinuityModel, sources: [InsightSource],
                           access: DelegationCapabilities? = nil, source: Delegation? = nil,
-                          delivery: (any ActivityServices)? = nil, onOpen: @escaping (String) -> Void = { _ in }) -> some View {
+                          delivery: (any ActivityServices)? = nil, onOpen: @escaping (String) -> Void = { _ in /* No observer is required. */ }) -> some View {
         sheet(item: Binding(get: { model.page }, set: { model.page = $0 })) { page in
             if let state = model.state, model.current {
                 ActivityPlanningSheet(model: model, initial: state, start: page,

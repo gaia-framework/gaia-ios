@@ -3,7 +3,7 @@ import GaiaSDK
 import XCTest
 
 private final class BackendFixture: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         guard let url = request.url else { return XCTFail("Missing fixture URL") }
@@ -97,13 +97,13 @@ private final class BackendFixture: URLProtocol {
         client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
 }
 
 final class GaiaSDKTests: XCTestCase {
     private let endpoint = URL(string: "https://gaia.example/api/v1")!
 
-    private func client(verify: @escaping @Sendable () throws -> Void = {}) -> GaiaClient {
+    private func client(verify: @escaping @Sendable () throws -> Void = { /* This fixture does not observe the callback. */ }) -> GaiaClient {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [BackendFixture.self]
         return GaiaClient(
@@ -154,12 +154,12 @@ final class GaiaSDKTests: XCTestCase {
         do {
             _ = try await keyOnly.perform(.authCreateIdentityLinkToken)
             XCTFail("Hosted linking requires a human session")
-        } catch NetworkError.missingBearerToken {}
+        } catch NetworkError.missingBearerToken { /* Unauthenticated requests must fail. */ }
         let signedOut = GaiaClient(endpoint: endpoint, apiKey: "fixture-key", bearerToken: { _ in nil })
         do {
             _ = try await signedOut.perform(.listProjects)
             XCTFail("A signed-out user session must not fall back to a configured API key")
-        } catch NetworkError.missingBearerToken {}
+        } catch NetworkError.missingBearerToken { /* Unauthenticated requests must fail. */ }
     }
 
     func testAggregatedInventoryAndPersonalComputer() async throws {
@@ -218,7 +218,7 @@ final class GaiaSDKTests: XCTestCase {
         do {
             _ = try await client(verify: { throw Obsolete() }).projects.list()
             XCTFail("Discard the previous session's data")
-        } catch is Obsolete {}
+        } catch is Obsolete { /* This test expects the operation to fail. */ }
     }
 
     func testAccountAccessDesktopAndSpeechClientsUseSelectedDeployment() async throws {
@@ -239,7 +239,7 @@ final class GaiaSDKTests: XCTestCase {
         do {
             _ = try await client().projects.memories(project)
             XCTFail("Expected repeated cursor to end pagination")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
     }
 
     func testInvalidRouteDoesNotAskForCredentials() {

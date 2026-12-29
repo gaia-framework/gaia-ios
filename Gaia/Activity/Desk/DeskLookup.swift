@@ -148,6 +148,18 @@ struct DeskLookup: View {
     }
 
     var body: some View {
+        let lookupPrompt: LocalizedStringKey = if sentOnly {
+            "Filter sent messages"
+        } else if source == .contacts && current == nil {
+            "Find saved people"
+        } else {
+            "Search this account"
+        }
+        let lookupTitle: LocalizedStringKey = if source == .destinations {
+            "Mail destination"
+        } else if source == .mail {
+            "Messages"
+        } else if source == .files { "Files" } else { "People" }
         List {
             if account == nil {
                 Section {
@@ -188,7 +200,10 @@ struct DeskLookup: View {
                         Text("Browse your OneDrive root or enter an exact path, such as /Reports/Plan.docx.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
-                    Button(sentOnly ? "Show recent sent messages" : query.isEmpty ? "Browse" : "Search") { beginSearch() }
+                    let searchButtonTitle: LocalizedStringKey = if sentOnly {
+                        "Show recent sent messages"
+                    } else if query.isEmpty { "Browse" } else { "Search" }
+                    Button(searchButtonTitle) { beginSearch() }
                         .disabled(searching)
                 }
                 if searching {
@@ -219,10 +234,10 @@ struct DeskLookup: View {
             }
         }
         .gaiaReadableListContent()
-        .navigationTitle(source == .destinations ? "Mail destination" : source == .mail ? "Messages" : source == .files ? "Files" : "People")
+        .navigationTitle(lookupTitle)
         .navigationBarTitleDisplayMode(.inline)
         .scrollDismissesKeyboard(.immediately)
-        .searchable(text: $query, prompt: sentOnly ? "Filter sent messages" : source == .contacts && current == nil ? "Find saved people" : "Search this account")
+        .searchable(text: $query, prompt: lookupPrompt)
         .onSubmit(of: .search) { beginSearch() }
         .onAppear {
             if connectedOnly && selectedAccount.isEmpty { selectedAccount = choices.first?.id ?? "" }
@@ -243,7 +258,7 @@ struct DeskLookup: View {
             DeskEmailPicker { deviceEmail = $0 }
         }
         .alert("This email address isn’t supported", isPresented: $invalidDeviceEmail) {
-            Button("OK", role: .cancel) {}
+            Button(dismissing: "OK", role: .cancel)
         } message: {
             Text("Choose another address or update it in Contacts.")
         }
@@ -405,16 +420,16 @@ private struct DeskEmailPicker: UIViewControllerRepresentable {
         return picker
     }
 
-    func updateUIViewController(_ controller: CNContactPickerViewController, context: Context) {}
+    func updateUIViewController(_: CNContactPickerViewController, context _: Context) { /* Configuration is fixed for this presentation. */ }
 
     final class Coordinator: NSObject, CNContactPickerDelegate {
         let pick: (DeskEntry?) -> Void
 
         init(_ pick: @escaping (DeskEntry?) -> Void) { self.pick = pick }
 
-        func contactPickerDidCancel(_ picker: CNContactPickerViewController) { pick(nil) }
+        func contactPickerDidCancel(_: CNContactPickerViewController) { pick(nil) }
 
-        func contactPicker(_ picker: CNContactPickerViewController, didSelect property: CNContactProperty) {
+        func contactPicker(_: CNContactPickerViewController, didSelect property: CNContactProperty) {
             guard property.key == CNContactEmailAddressesKey,
                   let email = property.value as? String else { pick(nil); return }
             pick(DeskEntry(id: UUID().uuidString, title: email, detail: "", email: email, kind: "device"))

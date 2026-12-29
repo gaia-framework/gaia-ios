@@ -463,16 +463,18 @@ private struct VoiceCallOrbView: View {
             let phase = timeline.date.timeIntervalSinceReferenceDate
             let wave = reduceMotion ? 0.45 : (sin(phase * 2.15) + 1) / 2
             let softWave = reduceMotion ? 0.35 : (sin(phase * 1.35 + 0.7) + 1) / 2
-            let speechPulse = reduceMotion ? 0 : (isUserSpeaking ? normalizedLevel * 0.16 : 0)
-            let assistantPulse = reduceMotion ? 0 : (isAssistantSpeaking ? normalizedLevel * 0.11 : 0)
-            let connectingPulse = reduceMotion ? 0 : ((isConnecting || isReconnecting) ? CGFloat(wave) * 0.055 : 0)
-            let errorPulse = reduceMotion ? 0 : (hasError ? CGFloat(wave) * 0.045 : 0)
+            let speechPulse = !reduceMotion && isUserSpeaking ? normalizedLevel * 0.16 : 0
+            let assistantPulse = !reduceMotion && isAssistantSpeaking ? normalizedLevel * 0.11 : 0
+            let connectingPulse = !reduceMotion && (isConnecting || isReconnecting) ? CGFloat(wave) * 0.055 : 0
+            let errorPulse = !reduceMotion && hasError ? CGFloat(wave) * 0.045 : 0
             let pulse = 1 + speechPulse + assistantPulse + connectingPulse + errorPulse
             let userRingOpacityBase = reduceMotion ? 0.06 : 0.13
             let userRingLevelScale = normalizedLevel * (reduceMotion ? 0.06 : 0.18)
             let userRingWaveScale = CGFloat(wave) * (reduceMotion ? 0 : 0.04)
             let userRingLineWidth = max(1.2, size * 0.018)
-            let outerStrokeOpacity = hasError ? 0.42 : (isReconnecting ? 0.34 : 0.18)
+            let outerStrokeOpacity = if hasError {
+                0.42
+            } else if isReconnecting { 0.34 } else { 0.18 }
             let outerStrokeWidth = max(2, size * 0.03)
             let outerScale = pulse + (reduceMotion ? 0.05 : 0.08)
             let ringAngle = Angle.degrees(reduceMotion ? 18 : phase * (isActive ? 42 : 22))

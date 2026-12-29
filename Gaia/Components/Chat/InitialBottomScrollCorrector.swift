@@ -32,7 +32,7 @@ struct InitialBottomScrollCorrector: UIViewRepresentable {
         Coordinator()
     }
 
-    func makeUIView(context: Context) -> UIView {
+    func makeUIView(context _: Context) -> UIView {
         let view = UIView(frame: .zero)
         view.backgroundColor = .clear
         view.isUserInteractionEnabled = false
@@ -247,10 +247,10 @@ final class TranscriptAnchorProbe {
 struct TranscriptAnchorRow: UIViewRepresentable {
     let id: String
     let probe: TranscriptAnchorProbe
-    func makeUIView(context: Context) -> UIView {
+    func makeUIView(context _: Context) -> UIView {
         let view = UIView(frame: .zero)
         view.isUserInteractionEnabled = false
         return view
     }
-    func updateUIView(_ view: UIView, context: Context) { probe.register(view, for: id) }
+    func updateUIView(_ view: UIView, context _: Context) { probe.register(view, for: id) }
 }

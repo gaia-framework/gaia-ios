@@ -2,7 +2,7 @@ import XCTest
 @testable import GaiaSDK
 
 private final class PaintedEditTransport: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         guard let url = request.url else { return XCTFail("Missing URL") }
@@ -39,7 +39,7 @@ private final class PaintedEditTransport: URLProtocol {
         client?.urlProtocol(self, didLoad: Data(json.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
 }
 
 final class PaintedImageTests: XCTestCase {

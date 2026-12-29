@@ -5,7 +5,7 @@ class SpeechService {
     let transcription: TranscriptionService
     private let apiClient: APIClient
 
-    init(baseURL: String, apiVersion: String, bearerToken: String, apiClient: APIClient? = nil) {
+    init(baseURL: String, apiVersion: String, bearerToken _: String, apiClient: APIClient? = nil) {
         let client = apiClient ?? APIClient(configuration: APIClientConfiguration(baseURL: baseURL, apiVersion: apiVersion, apiKey: ""))
         self.apiClient = client
         transcription = TranscriptionService(apiClient: client)

@@ -44,42 +44,50 @@ def declaration(method, path, operation, access):
     return "\n".join(lines)
 
 
-def generate(document):
-    declarations = {}
+def access_mode(name, tags, operation, default_security):
+    if tags.intersection({"Administration", "Machine administration", "Code review"}):
+        return None
+    # Authorize is browser navigation. The other OAuth family is admin CLI assurance.
+    if not USER_TAGS.intersection(tags) and name not in {
+        "oauthCompleteAuthorization", "oauthExchangeToken", "oauthRevokeToken",
+    }:
+        return None
+    if not any(str(status).startswith("2") for status in operation["responses"]):
+        return None  # Redirect-only entry points must open in the system browser.
+    security = operation.get("security", default_security)
+    if {"bearerAuth": []} in security:
+        key = {"apiKeyAuth": []} in security
+        if {} in security:
+            return "optionalBearerOrKey" if key else "optionalBearer"
+        return "bearerOrKey" if key else "bearer"
+    if name in PUBLIC and (not security or {} in security):
+        return "anonymous"
+    return None
+
+
+def user_operations(document):
     for full_path, item in document["paths"].items():
         if not full_path.startswith("/api/v1/") or "admin" in full_path.split("/"):
             continue
         for method, operation in item.items():
-            if method not in METHODS:
-                continue
-            name = operation["operationId"]
-            tags = set(operation.get("tags", []))
-            if tags.intersection({"Administration", "Machine administration", "Code review"}):
-                continue
-            # Authorize is browser navigation. The other OAuth family is admin CLI assurance.
-            if not USER_TAGS.intersection(tags) and name not in {
-                "oauthCompleteAuthorization", "oauthExchangeToken", "oauthRevokeToken",
-            }:
-                continue
-            if not any(str(status).startswith("2") for status in operation["responses"]):
-                continue  # Redirect-only entry points must open in the system browser.
-            security = operation.get("security", document.get("security", []))
-            if {"bearerAuth": []} in security:
-                key = {"apiKeyAuth": []} in security
-                if {} in security:
-                    access = "optionalBearerOrKey" if key else "optionalBearer"
-                else:
-                    access = "bearerOrKey" if key else "bearer"
-            elif name in PUBLIC and (not security or {} in security):
-                access = "anonymous"
-            else:
-                continue
-            # Private operations require the signed-in owner's session.
-            if tags.intersection({"Insights", "Activity"}) and access != "bearer":
-                continue
-            if name in declarations:
-                raise ValueError(f"Duplicate operation {name}")
-            declarations[name] = declaration(method, full_path.removeprefix("/api/v1"), operation, access)
+            if method in METHODS:
+                yield full_path, method, operation
+
+
+def generate(document):
+    declarations = {}
+    for full_path, method, operation in user_operations(document):
+        name = operation["operationId"]
+        tags = set(operation.get("tags", []))
+        access = access_mode(name, tags, operation, document.get("security", []))
+        if access is None:
+            continue
+        # Private operations require the signed-in owner's session.
+        if tags.intersection({"Insights", "Activity"}) and access != "bearer":
+            continue
+        if name in declarations:
+            raise ValueError(f"Duplicate operation {name}")
+        declarations[name] = declaration(method, full_path.removeprefix("/api/v1"), operation, access)
     if missing := PUBLIC.difference(declarations):
         raise ValueError(f"Review removed or changed public operations: {sorted(missing)}")
     contents = "\n\n".join(declarations[name] for name in sorted(declarations))

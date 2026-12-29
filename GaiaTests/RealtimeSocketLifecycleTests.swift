@@ -409,7 +409,7 @@ final class RealtimeLoopbackFixture: @unchecked Sendable {
               let data = try? JSONSerialization.data(withJSONObject: json) else { return }
         let metadata = NWProtocolWebSocket.Metadata(opcode: .text)
         connection.send(content: data, contentContext: .init(identifier: "event", metadata: [metadata]),
-                        isComplete: true, completion: .contentProcessed { _ in })
+                        isComplete: true, completion: .contentProcessed { _ in /* This fixture does not observe the callback. */ })
     }
 
     func dropCurrentConnection() { lock.withLock { sockets.last }?.cancel() }

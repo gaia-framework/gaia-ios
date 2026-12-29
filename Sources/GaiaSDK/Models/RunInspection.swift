@@ -3,8 +3,14 @@ import Foundation
 /// Retained metadata for one run. Missing usage is unknown, and child usage is separate.
 public struct RunInspection: Decodable, Sendable, Identifiable {
     public var id: String { runId }
-    public let runId, status, createdAt: String
-    public let completedAt, statusDetail, origin, model, admissionTraceId: String?
+    public let runId: String
+    public let status: String
+    public let createdAt: String
+    public let completedAt: String?
+    public let statusDetail: String?
+    public let origin: String?
+    public let model: String?
+    public let admissionTraceId: String?
     public let context: Context
     public let usage: Usage
     public let timeline: [Event]
@@ -18,24 +24,44 @@ public struct RunInspection: Decodable, Sendable, Identifiable {
 
     /// Opaque revision labels from admission. These never include the instruction or tool content.
     public struct Versions: Decodable, Sendable {
-        public let instructions, tools, settings, agent, release: String?
+        public let instructions: String?
+        public let tools: String?
+        public let settings: String?
+        public let agent: String?
+        public let release: String?
     }
 
     public struct Context: Decodable, Sendable {
-        public let historyMessages, availableTools, memoryClaims, compactions, contextCountingSkips: Int?
+        public let historyMessages: Int?
+        public let availableTools: Int?
+        public let memoryClaims: Int?
+        public let compactions: Int?
+        public let contextCountingSkips: Int?
         public let scope: String?
     }
 
     public struct Usage: Decodable, Sendable {
-        public let inputTokens, outputTokens, cachedInputTokens, reasoningOutputTokens: Int?
-        public let reportedCostMicroUnits, estimatedCostMicroUnits: Int?
-        public let reservations, missingTokenReports, unpriced: Int?
+        public let inputTokens: Int?
+        public let outputTokens: Int?
+        public let cachedInputTokens: Int?
+        public let reasoningOutputTokens: Int?
+        public let reportedCostMicroUnits: Int?
+        public let estimatedCostMicroUnits: Int?
+        public let reservations: Int?
+        public let missingTokenReports: Int?
+        public let unpriced: Int?
     }
 
     /// A future event can still be displayed with its time and kind.
     public struct Event: Decodable, Sendable {
-        public let kind, at: String
-        public let state, name, status, decidedAt, runId, completedAt: String?
+        public let kind: String
+        public let at: String
+        public let state: String?
+        public let name: String?
+        public let status: String?
+        public let decidedAt: String?
+        public let runId: String?
+        public let completedAt: String?
         public let usage: Usage?
         public let reservedCostMicroUnits: Int?
     }
@@ -48,10 +74,19 @@ public struct RunInspection: Decodable, Sendable, Identifiable {
     }
 
     public struct Operation: Decodable, Sendable {
-        public let kind, at, status: String
-        public let name, provider, model, reason: String?
+        public let kind: String
+        public let at: String
+        public let status: String
+        public let name: String?
+        public let provider: String?
+        public let model: String?
+        public let reason: String?
         public let durationMs: Double?
-        public let inputTokens, outputTokens, httpStatus, retries, waitMs: Int?
+        public let inputTokens: Int?
+        public let outputTokens: Int?
+        public let httpStatus: Int?
+        public let retries: Int?
+        public let waitMs: Int?
     }
 
     public struct Tree: Decodable, Sendable {
@@ -62,8 +97,12 @@ public struct RunInspection: Decodable, Sendable, Identifiable {
 
     public struct Node: Decodable, Sendable, Identifiable {
         public var id: String { runId }
-        public let runId, status, createdAt: String
-        public let parentRunId, model, completedAt: String?
+        public let runId: String
+        public let status: String
+        public let createdAt: String
+        public let parentRunId: String?
+        public let model: String?
+        public let completedAt: String?
         public let usage: Usage
     }
 }
@@ -72,18 +111,26 @@ public struct RunInspection: Decodable, Sendable, Identifiable {
 public struct ConversationInspection: Decodable, Sendable {
     public let conversationId: String
     public let turns: [Turn]
-    public let usage, childUsage: RunInspection.Usage
+    public let usage: RunInspection.Usage
+    public let childUsage: RunInspection.Usage
     public let models: [ModelUsage]
-    public let toolCalls, childRuns, modelSwitches: Int
+    public let toolCalls: Int
+    public let childRuns: Int
+    public let modelSwitches: Int
     public let partial: Bool
     public let nextBefore: String?
 
     public struct Turn: Decodable, Sendable, Identifiable {
         public var id: String { runId }
-        public let runId, status, createdAt: String
-        public let completedAt, model: String?
-        public let historyMessages, inputContextTokens: Int?
-        public let toolCalls, childRuns: Int
+        public let runId: String
+        public let status: String
+        public let createdAt: String
+        public let completedAt: String?
+        public let model: String?
+        public let historyMessages: Int?
+        public let inputContextTokens: Int?
+        public let toolCalls: Int
+        public let childRuns: Int
         public let usage: RunInspection.Usage
         public let versions: RunInspection.Versions?
         public let team: TeamTurnSummary?
@@ -185,17 +232,27 @@ public struct RunExperienceCoverage: Encodable, Sendable {
 /// Decode only the evaluation fields intended for sharing. Never export the raw inspector response.
 public struct RunEvaluationSample: Codable, Sendable {
     public struct Tool: Codable, Sendable {
-        public let tool, status: String
+        public let tool: String
+        public let status: String
     }
 
     public struct Team: Codable, Sendable {
         public struct TreeUsage: Codable, Sendable {
             public let partial: Bool
-            public let inputTokens, outputTokens, reportedCostMicroUnits: Int?
+            public let inputTokens: Int?
+            public let outputTokens: Int?
+            public let reportedCostMicroUnits: Int?
         }
 
         public let status: String
-        public let tasks, accepted, abandoned, attempts, retries, dependencies, messages, delivered: Int
+        public let tasks: Int
+        public let accepted: Int
+        public let abandoned: Int
+        public let attempts: Int
+        public let retries: Int
+        public let dependencies: Int
+        public let messages: Int
+        public let delivered: Int
         public let tree: TreeUsage
     }
 
@@ -203,7 +260,12 @@ public struct RunEvaluationSample: Codable, Sendable {
     public let version: Int
     public let status: String
     public let partial: Bool
-    public let durationMs, inputTokens, outputTokens, reportedCostMicroUnits, compactions: Int?
+    public let durationMs: Int?
+    public let inputTokens: Int?
+    public let outputTokens: Int?
+    public let reportedCostMicroUnits: Int?
+    public let compactions: Int?
     public let tools: [Tool]
-    public let approvals, children: [String]
+    public let approvals: [String]
+    public let children: [String]
 }

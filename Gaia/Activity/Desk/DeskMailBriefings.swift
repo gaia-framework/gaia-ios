@@ -131,7 +131,7 @@ struct DeskMailBriefings: View {
         ), presenting: reviewing) { approved in
             Button("Schedule briefing") { Task { await schedule(approved) } }
                 .accessibilityIdentifier("desk.briefing.confirm")
-            Button("Go back", role: .cancel) {}
+            Button(dismissing: "Go back", role: .cancel)
         } message: { approved in
             Text(verbatim: approved.description)
         }
@@ -140,7 +140,7 @@ struct DeskMailBriefings: View {
         ), presenting: removing) { item in
             Button("Remove schedule", role: .destructive) { Task { await remove(item) } }
                 .accessibilityIdentifier("desk.briefing.remove")
-            Button("Keep", role: .cancel) {}
+            Button(dismissing: "Keep", role: .cancel)
         } message: { item in
             Text(verbatim: owner(item) + "\n" + cadence(item))
         }

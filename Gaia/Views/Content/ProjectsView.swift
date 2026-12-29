@@ -92,7 +92,7 @@ struct ProjectsView: View {
             entries = []
             entriesLoaded = false
             do { try await loadEntries() }
-            catch is CancellationError { }
+            catch is CancellationError { /* Cancellation needs no error message. */ }
             catch { if !Task.isCancelled { loadError = error.localizedDescription } }
         }
         .task(id: hasPendingReferences) {
@@ -150,7 +150,13 @@ struct ProjectsView: View {
                     }
                 case .chat:
                     guard let selected else { return }
-                    let choice: JSONValue? = values.assistant == "inherit" ? nil : (values.assistant.isEmpty ? .null : .string(values.assistant))
+                    let choice: JSONValue? = if values.assistant == "inherit" {
+                        nil
+                    } else if values.assistant.isEmpty {
+                        .null
+                    } else {
+                        .string(values.assistant)
+                    }
                     let chat = try await api.createChat(selected, model: values.model, assistant: choice)
                     try checkAccount()
                     sheet = nil
@@ -350,6 +356,7 @@ struct ProjectsView: View {
             try await select(projectID)
             loadError = nil
         } catch is CancellationError {
+            // Cancellation needs no error message.
         } catch {
             if !Task.isCancelled { loadError = error.localizedDescription }
         }
@@ -394,7 +401,7 @@ struct ProjectsView: View {
         busy = true
         defer { busy = false }
         do { try checkAccount(); try await action() }
-        catch is CancellationError { }
+        catch is CancellationError { /* Cancellation needs no error message. */ }
         catch { self.error = error.localizedDescription }
     }
 }
@@ -496,7 +503,7 @@ private struct ProjectOriginal: FileDocument {
         guard let bytes = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
         data = bytes
     }
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
+    func fileWrapper(configuration _: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
 }
 
 private struct ProjectFormValues {
@@ -648,7 +655,7 @@ private struct ProjectForm: View {
             .interactiveDismissDisabled(saving)
             .confirmationDialog("Change to project-only memory?", isPresented: $confirmProjectOnly, titleVisibility: .visible) {
                 Button("Use project-only memory") { values.mode = "project-only" }
-                Button("Cancel", role: .cancel) {}
+                Button(dismissing: "Cancel", role: .cancel)
             } message: {
                 Text("After saving, this project’s memories and identity experiences stay within this project. You cannot switch it back to Default.")
             }

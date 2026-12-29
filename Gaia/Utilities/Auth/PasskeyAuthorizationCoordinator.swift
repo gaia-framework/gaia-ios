@@ -51,11 +51,11 @@ final class PasskeyAuthorizationCoordinator: NSObject, ASAuthorizationController
         return try await perform(request: request)
     }
 
-    func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor {
+    func presentationAnchor(for _: ASAuthorizationController) -> ASPresentationAnchor {
         presentationAnchorRef ?? ASPresentationAnchor()
     }
 
-    func authorizationController(controller: ASAuthorizationController, didCompleteWithAuthorization authorization: ASAuthorization) {
+    func authorizationController(controller _: ASAuthorizationController, didCompleteWithAuthorization authorization: ASAuthorization) {
         if let credential = authorization.credential as? ASAuthorizationPlatformPublicKeyCredentialRegistration {
             continuation?.resume(returning: registrationPayload(from: credential))
             continuation = nil
@@ -72,7 +72,7 @@ final class PasskeyAuthorizationCoordinator: NSObject, ASAuthorizationController
         continuation = nil
     }
 
-    func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
+    func authorizationController(controller _: ASAuthorizationController, didCompleteWithError error: Error) {
         continuation?.resume(throwing: error)
         continuation = nil
     }

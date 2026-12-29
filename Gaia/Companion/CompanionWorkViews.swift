@@ -19,7 +19,11 @@ struct CompanionProgress: View {
 
     private var completed: Bool { work.activity == .completed }
     private var approval: Bool { work.activity == .approval }
-    private var tint: Color { approval ? .orange : completed ? .green : .cyan }
+    private var tint: Color {
+        if approval {
+            .orange
+        } else if completed { .green } else { .cyan }
+    }
     private var eligible: Bool {
         ready && expressive && !work.terminal && !work.id.isEmpty && center.prefs.canDirectChat &&
             !reduceMotion && scene == .active
@@ -27,7 +31,10 @@ struct CompanionProgress: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            CompanionScene(frame: CompanionFrame(phase: work.terminal ? .idle : approval ? .attend : .busy,
+            let phase: CompanionFrame.Phase = if work.terminal {
+                .idle
+            } else if approval { .attend } else { .busy }
+            CompanionScene(frame: CompanionFrame(phase: phase,
                                                   style: center.prefs.style, completed: completed,
                                                   direction: director.direction, cueId: director.cue),
                            still: center.prefs.still, ready: $ready)
@@ -72,7 +79,9 @@ struct CompanionProgress: View {
         let event: CompanionEvent = work.activity == .working
             ? .message(run: work.id, personalize: center.prefs.personalize)
             : .runActivity(run: work.id, activity: work.activity)
-        let delay = work.activity == .approval ? 450 : work.activity == .working ? 650 : 1400
+        let delay = if work.activity == .approval {
+            450
+        } else if work.activity == .working { 650 } else { 1400 }
         director.direct(event, key: "\(work.id):\(work.activity.rawValue)", center: center, delay: delay)
     }
 }
@@ -129,7 +138,10 @@ struct CompanionDock: View {
                 open(item)
             } label: {
                 HStack(spacing: 8) {
-                    CompanionScene(frame: CompanionFrame(phase: item.terminal ? .idle : item.activity == .approval ? .attend : .busy,
+                    let phase: CompanionFrame.Phase = if item.terminal {
+                        .idle
+                    } else if item.activity == .approval { .attend } else { .busy }
+                    CompanionScene(frame: CompanionFrame(phase: phase,
                                                          style: center.prefs.style, completed: item.activity == .completed),
                                    still: center.prefs.still, ready: $ready)
                         .frame(width: 44, height: 52)

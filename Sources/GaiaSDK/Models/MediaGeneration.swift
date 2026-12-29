@@ -10,26 +10,47 @@ public struct GenerationModel: Decodable, Identifiable, Sendable {
 }
 
 public struct GenerationCapabilities: Decodable, Sendable {
-    public let sizes, qualities, backgrounds, outputFormats, sourceOperations, upscaleSizes: [String]?
+    public let sizes: [String]?
+    public let qualities: [String]?
+    public let backgrounds: [String]?
+    public let outputFormats: [String]?
+    public let sourceOperations: [String]?
+    public let upscaleSizes: [String]?
     public let customSize: NativeImageModelCapabilities.CustomSize?
     public let supportsLayerEditor: Bool?
     public let layerization: String?
-    public let textToVideo, imageToVideo, referenceImages, firstLastFrames, startFrameOnly: Bool?
-    public let aspectRatios, resolutions, renderModes: [String]?
-    public let maxReferences, maxDuration: Int?
-    public let videoEditing, videoExtension, outputAudio, durationControl, automaticDuration: Bool?
-    public let editPreservesDuration, extensionVideoOnly: Bool?
+    public let textToVideo: Bool?
+    public let imageToVideo: Bool?
+    public let referenceImages: Bool?
+    public let firstLastFrames: Bool?
+    public let startFrameOnly: Bool?
+    public let aspectRatios: [String]?
+    public let resolutions: [String]?
+    public let renderModes: [String]?
+    public let maxReferences: Int?
+    public let maxDuration: Int?
+    public let videoEditing: Bool?
+    public let videoExtension: Bool?
+    public let outputAudio: Bool?
+    public let durationControl: Bool?
+    public let automaticDuration: Bool?
+    public let editPreservesDuration: Bool?
+    public let extensionVideoOnly: Bool?
     public let referenceLimits: ReferenceLimits?
     public let durationSeconds: [String: DurationRange]?
 
     public struct ReferenceLimits: Decodable, Sendable {
-        public let maxImages, maxVideos, maxAudio: Int
+        public let maxImages: Int
+        public let maxVideos: Int
+        public let maxAudio: Int
         public let maxClipSeconds: Double?
-        public let clipLimitPerReference, standaloneLastFrame: Bool?
+        public let clipLimitPerReference: Bool?
+        public let standaloneLastFrame: Bool?
     }
 
     public struct DurationRange: Decodable, Sendable {
-        public let min, max: Int
+        public let min: Int
+        public let max: Int
         public let allowedValues: [Int]?
         public let preferred: Int
         enum CodingKeys: String, CodingKey { case min, max, allowedValues, preferred = "default" }
@@ -99,8 +120,15 @@ public enum ImageLayerRequest: Sendable, Equatable {
 public struct MediaGenerationRequest: Encodable, Sendable {
     public var model: String
     public var prompt: String
-    public var operation, sourceMediaId, size, quality, background, outputFormat: String?
-    public var aspectRatio, resolution, renderMode: String?
+    public var operation: String?
+    public var sourceMediaId: String?
+    public var size: String?
+    public var quality: String?
+    public var background: String?
+    public var outputFormat: String?
+    public var aspectRatio: String?
+    public var resolution: String?
+    public var renderMode: String?
     public var duration: Int?
     public var audio: Bool?
     public var references: [Reference]?
@@ -111,7 +139,8 @@ public struct MediaGenerationRequest: Encodable, Sendable {
     }
 
     public struct Reference: Codable, Sendable {
-        public let mediaId, role: String
+        public let mediaId: String
+        public let role: String
         public init(mediaId: String, role: String) {
             self.mediaId = mediaId
             self.role = role

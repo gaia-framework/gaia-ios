@@ -212,7 +212,7 @@ struct SavedImageView: View {
             NativeImageShareSheet(url: item.url) { NativeImageExports.remove(item.url); export = nil }
         }
         .alert("Could not export image", isPresented: $exportError) {
-            Button("OK", role: .cancel) { }
+            Button(dismissing: "OK", role: .cancel)
         } message: { Text("The original image could not be prepared. No image was regenerated or converted.") }
         .onDisappear { exportTask?.cancel(); exportTask = nil }
     }
@@ -250,7 +250,7 @@ struct SavedImageView: View {
                     let file = try NativeImageExports.write(original)
                     exportFile = file
                     export = NativeImageExport(url: file)
-                } catch is CancellationError { }
+                } catch is CancellationError { /* Cancellation needs no error message. */ }
                 catch { exportError = true }
             }
         } label: { Label(isExporting ? "Preparing…" : "Share", systemImage: "square.and.arrow.up") }
@@ -280,7 +280,7 @@ struct NativeZoomImage: UIViewRepresentable {
     }
     final class Coordinator: NSObject, UIScrollViewDelegate {
         weak var imageView: UIImageView?
-        func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+        func viewForZooming(in _: UIScrollView) -> UIView? { imageView }
     }
 }
 
@@ -288,12 +288,12 @@ private struct NativeImageExport: Identifiable { let id = UUID(); let url: URL }
 private struct NativeImageShareSheet: UIViewControllerRepresentable {
     let url: URL
     let completion: () -> Void
-    func makeUIViewController(context: Context) -> UIActivityViewController {
+    func makeUIViewController(context _: Context) -> UIActivityViewController {
         let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
         controller.completionWithItemsHandler = { _, _, _, _ in completion() }
         return controller
     }
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) { }
+    func updateUIViewController(_: UIActivityViewController, context _: Context) { /* Configuration is fixed for this presentation. */ }
 }
 
 enum NativeImageExports {

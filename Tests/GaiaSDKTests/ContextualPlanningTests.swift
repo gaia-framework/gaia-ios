@@ -37,7 +37,7 @@ final class ContextualPlanningTests: XCTestCase {
             do {
                 _ = try await api.activity.advice(for: draft, on: current)
                 XCTFail("Advice requires both the capability and permission to learn.")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         } else {
             let advice = try await api.activity.advice(for: draft, on: current)
             XCTAssertNil(advice, "This fixture has no comparable completed work.")
@@ -105,15 +105,15 @@ final class ContextualPlanningTests: XCTestCase {
             do {
                 _ = try await api.nextAction(on: page, availability: .minutes(15), goalId: excluded)
                 XCTFail("Next action requested for an ineligible goal")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
             do {
                 _ = try await api.compare(.target(Date()), goalId: excluded, on: page)
                 XCTFail("Forecast requested for an ineligible goal")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
             do {
                 _ = try await api.compare(.prioritize(beforeGoalId: excluded), goalId: "release", on: page)
                 XCTFail("Priority comparison included an ineligible goal")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         }
     }
 
@@ -128,7 +128,7 @@ final class ContextualPlanningTests: XCTestCase {
             do {
                 _ = try await api.compare(scenario, goalId: "release", on: page)
                 XCTFail("Dependency timing requires both a pending check and unfinished manual work")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         }
     }
 
@@ -167,12 +167,12 @@ final class ContextualPlanningTests: XCTestCase {
             do {
                 _ = try await api.nextAction(on: current, availability: .until(invalid))
                 XCTFail("Past and more distant end times must be rejected before transport")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         }
         do {
             _ = try await client("overrun").insights.nextAction(on: current, availability: .until(end))
             XCTFail("Server window cannot extend past the requested end")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         for scenario in [InsightScenario.target(instant), .delayStart(instant), .busy(start: instant, end: instant.addingTimeInterval(60)),
                          .effort(step: 2, minutes: 15), .prioritize(beforeGoalId: "second")] {
             let estimate = try await api.compare(scenario, goalId: "release", on: current)
@@ -185,18 +185,18 @@ final class ContextualPlanningTests: XCTestCase {
             do {
                 _ = try await api.compare(scenario, goalId: "release", on: current)
                 XCTFail("Invalid scenario sent")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         }
         for host in ["stale", "overrun"] {
             do {
                 _ = try await client(host).insights.nextAction(on: current, availability: .minutes(15))
                 XCTFail("Invalid recommendation displayed")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         }
         do {
             _ = try await api.nextAction(on: current, availability: .minutes(0))
             XCTFail("Invalid duration accepted")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
     }
 
     func testScopedAdviceIsReadOnlyUntilExplicitDismissal() async throws {
@@ -212,19 +212,19 @@ final class ContextualPlanningTests: XCTestCase {
         do {
             _ = try await api.advice(for: .draft(steps: ["Check"], planId: UUID().uuidString), on: current)
             XCTFail("Cannot reuse an unrelated or stale plan")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         let updated = try await api.updateContinuity(.dismissAdvice(adviceId: "de90f4b9-9ab7-4384-88b6-2dcc199bb312"), on: current)
         XCTAssertEqual(updated.briefing.revision, 13)
         do {
             _ = try await api.advice(for: .routine(id: "other"), on: current)
             XCTFail("Unknown routine")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         let legacy = try await api.continuity()
         XCTAssertNil(legacy.briefing.contextualAdvice)
         do {
             _ = try await api.advice(for: .draft(steps: ["Check"]), on: legacy)
             XCTFail("Unsupported advice request")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
     }
 }
 
@@ -233,9 +233,9 @@ private final class ContextTransport: URLProtocol {
     static let scope = InsightScope(projectId: "9be71ff0-0c83-4f90-bb92-eee207b9ad39", assistantId: "9c32b27f-ee64-4742-af1a-4ba3d3b72a86")
     static let planID = "6becf47c-f965-425a-bd21-e6598b1789bf"
     static let assignment = "fb4f0a8c-9f39-4503-a268-e0c671736401"
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
 
     private var body: [String: Any] {
         if let input = request.httpBodyStream {

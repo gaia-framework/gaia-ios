@@ -140,7 +140,7 @@ struct ComputersView: View {
                         Button("Set up Computer") {
                             perform { try await services.computers.create(name: offer.name, profile: offer.id) }
                         }
-                        Button("Cancel", role: .cancel) {}
+                        Button(dismissing: "Cancel", role: .cancel)
                     } message: {
                         Text([offer.location, offer.costEstimate].compactMap { $0 }.joined(separator: " · "))
                     }
@@ -469,7 +469,7 @@ private struct ComputerDetailsView: View {
                 pending = try services.computers.pending(computer)
                 try await inspect()
                 try await load(nil)
-            } catch is CancellationError {} catch {
+            } catch is CancellationError { /* Cancellation needs no error message. */ } catch {
                 self.error = error.localizedDescription
             }
         }
@@ -485,7 +485,7 @@ private struct ComputerDetailsView: View {
         }
         .refreshable {
             do { try await refresh() }
-            catch is CancellationError {}
+            catch is CancellationError { /* Cancellation needs no error message. */ }
             catch { self.error = error.localizedDescription }
         }
         .confirmationDialog("Delete this Computer?", isPresented: $confirmDelete) {
@@ -572,7 +572,7 @@ private struct ComputerDetailsView: View {
         Task {
             defer { busy = false }
             do { try await operation() }
-            catch is CancellationError {}
+            catch is CancellationError { /* Cancellation needs no error message. */ }
             catch { self.error = error.localizedDescription }
         }
     }

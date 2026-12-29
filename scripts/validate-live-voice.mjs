@@ -21,8 +21,9 @@ const project = read('gaia-ios.xcodeproj/project.pbxproj');
 for (const file of files) {
   const name = file.split('/').at(-1);
   assert.equal(project.split(`/* ${name} in Sources */`).length - 1, 2, `${name} is in the application target`);
-  const prefix = name === 'VoiceModels.swift' ? sdk('Models/VoiceModels') :
-    name === 'VoiceAudioFrame.swift' ? sdk('Models/VoiceProtocolError') : '';
+  let prefix = '';
+  if (name === 'VoiceModels.swift') prefix = sdk('Models/VoiceModels');
+  if (name === 'VoiceAudioFrame.swift') prefix = sdk('Models/VoiceProtocolError');
   writeFileSync(join(directory, name), prefix + '\n' + read(file));
 }
 const runModels = sdk('Models/RunModels');
@@ -36,8 +37,13 @@ const conversationModels = sdk('Models/Chat') + sdk('Models/SubagentModels').spl
 writeFileSync(join(directory, 'VoiceConversation.swift'), 'import Foundation\n' + policy + conversationModels);
 writeFileSync(join(directory, 'NetworkError.swift'), sdk('Models/NetworkError'));
 const tests = read('GaiaTests/LiveVoiceTests.swift').replace('@testable import Gaia', '');
-const methods = [...tests.matchAll(/    func (test\w+)\(/g)].map(match => match[1]);
-writeFileSync(join(directory, 'main.swift'), tests + `\nXCTMain([testCase([${methods.map(name => tests.includes(`func ${name}() async`) ? `("${name}", asyncTest(LiveVoiceTests.${name}))` : `("${name}", LiveVoiceTests.${name})`).join(',')}])])\n`);
+const methods = [...tests.matchAll(/ {4}func (test\w+)\(/g)].map(match => match[1]);
+const liveCases = methods.map(name => {
+  const method = `LiveVoiceTests.${name}`;
+  const reference = tests.includes(`func ${name}() async`) ? `asyncTest(${method})` : method;
+  return `("${name}", ${reference})`;
+});
+writeFileSync(join(directory, 'main.swift'), tests + `\nXCTMain([testCase([${liveCases.join(',')}])])\n`);
 const result = spawnSync(docker, ['run', '--rm', '--network', 'none', ...affinity, '--mount',
   `type=bind,source=${directory},target=/checks,readonly`, 'swift:6.1.3-noble', 'bash', '-lc',
   'swiftc -swift-version 5 /checks/*.swift -o /tmp/live-tests && /tmp/live-tests'], { stdio: 'inherit' });

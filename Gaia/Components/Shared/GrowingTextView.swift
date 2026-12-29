@@ -23,7 +23,7 @@ struct GrowingTextView: UIViewRepresentable {
         return textView
     }
 
-    func updateUIView(_ textView: UITextView, context: Context) {
+    func updateUIView(_ textView: UITextView, context _: Context) {
         textView.text = text
         textView.textColor = UIColor.label
 
@@ -67,7 +67,7 @@ struct GrowingTextView: UIViewRepresentable {
         }
 
         // ✅ Detect and handle paste events properly
-        func textView(_: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+        func textView(_: UITextView, shouldChangeTextIn _: NSRange, replacementText text: String) -> Bool {
             if text.count > 50 {  // Large paste detected
                 isPasting = true
                 DispatchQueue.main.async {

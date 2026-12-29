@@ -646,7 +646,7 @@ final class LiveTestServerSelectionTests: XCTestCase {
         try await runs.approveRunApproval(id, approvalRequestId: approvalRequestId)
         throw URLError(.networkConnectionLost)
     }
-    func rejectRunApproval(_ id: String, approvalRequestId: String) async throws {
+    func rejectRunApproval(_: String, approvalRequestId _: String) async throws {
         XCTFail("This fixture exercises only the owned calculator approval")
         throw VoiceProtocolError.incompatible
     }

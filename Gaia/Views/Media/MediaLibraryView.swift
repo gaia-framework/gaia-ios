@@ -608,6 +608,9 @@ private struct MediaDetailSheet: View {
 
     var body: some View {
         NavigationStack {
+            let detailTitle: String = if item.isGeneratedMusic {
+                "Music"
+            } else if item.type == .image { "Media Details" } else { item.type.title }
             GeometryReader { geometry in
                 let previewHeightCap = min(max(geometry.size.height * 0.3, 210), 290)
 
@@ -618,7 +621,7 @@ private struct MediaDetailSheet: View {
                 .scrollBounceBehavior(.basedOnSize)
             }
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
-            .navigationTitle(item.isGeneratedMusic ? "Music" : item.type == .image ? "Media Details" : item.type.title)
+            .navigationTitle(detailTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -663,7 +666,7 @@ private struct MediaDetailSheet: View {
                     catch { feedbackMessage = error.localizedDescription }
                 }
             }
-            Button("Cancel", role: .cancel) {}
+            Button(dismissing: "Cancel", role: .cancel)
         } message: {
             Text("This item will disappear from your media library.")
         }
@@ -677,7 +680,7 @@ private struct MediaDetailSheet: View {
                     }
                 }
             }
-            Button("Cancel", role: .cancel) {}
+            Button(dismissing: "Cancel", role: .cancel)
         } message: {
             Text("Are you sure you want to delete this media item?")
         }
@@ -872,8 +875,18 @@ private struct MediaCard: View {
 
                 Spacer(minLength: 0)
 
+                let actionLabel: LocalizedStringKey = if item.type == .image {
+                    "View image"
+                } else if item.type == .video { "Play video" } else { "Download media" }
                 if (item.type != .image && item.type != .audio) || imageService == nil { Button(action: onOpen) {
-                    Image(systemName: item.type == .image ? "arrow.up.right" : item.type == .video ? "play.fill" : "square.and.arrow.down")
+                    let actionSymbol: String = if item.type == .image {
+                        "arrow.up.right"
+                    } else if item.type == .video {
+                        "play.fill"
+                    } else {
+                        "square.and.arrow.down"
+                    }
+                    Image(systemName: actionSymbol)
                         .font(.footnote.weight(.bold))
                         .foregroundStyle(.secondary)
                         .frame(width: 32, height: 32)
@@ -883,7 +896,7 @@ private struct MediaCard: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(item.type == .image ? "View image" : item.type == .video ? "Play video" : "Download media")
+                .accessibilityLabel(actionLabel)
                 .disabled(isDownloading)
                 }
             }
@@ -1201,11 +1214,11 @@ private struct MediaImageViewer: View {
 struct LibraryShareSheet: UIViewControllerRepresentable {
     let items: [Any]
 
-    func makeUIViewController(context: Context) -> UIActivityViewController {
+    func makeUIViewController(context _: Context) -> UIActivityViewController {
         UIActivityViewController(activityItems: items, applicationActivities: nil)
     }
 
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+    func updateUIViewController(_: UIActivityViewController, context _: Context) { /* Configuration is fixed for this presentation. */ }
 }
 
 private extension View {

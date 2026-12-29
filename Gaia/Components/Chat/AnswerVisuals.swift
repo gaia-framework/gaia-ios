@@ -208,7 +208,8 @@ struct AnswerTableData {
             return value
         }
         return matches.sorted { lhs, rhs in
-            let a = lhs[sort], b = rhs[sort]
+            let a = lhs[sort]
+            let b = rhs[sort]
             switch (number(a), number(b)) {
             case let (x?, y?): return descending ? x > y : x < y
             case (_?, nil): return true
@@ -283,14 +284,26 @@ struct AnswerTable: View {
             Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 10) {
                 GridRow {
                     ForEach(data.headers.indices, id: \.self) { col in
+                        let sortDescription: LocalizedStringKey = if state.sort != col {
+                            "Unsorted"
+                        } else if state.descending { "Descending" } else { "Ascending" }
                         Button { state.sort(by: col) } label: {
                             HStack(spacing: 3) {
                                 Text(verbatim: data.headers[col]).bold()
-                                Image(systemName: state.sort == col ? (state.descending ? "arrow.down" : "arrow.up") : "chevron.down")
+                                let sortSymbol: String = if state.sort == col {
+                                    if state.descending {
+                                        "arrow.down"
+                                    } else {
+                                        "arrow.up"
+                                    }
+                                } else {
+                                    "chevron.down"
+                                }
+                                Image(systemName: sortSymbol)
                                     .font(.caption2).accessibilityHidden(true)
                             }.frame(minWidth: 44, maxWidth: 170, minHeight: 44, alignment: .leading).contentShape(Rectangle())
                         }
-                        .accessibilityValue(state.sort != col ? "Unsorted" : (state.descending ? "Descending" : "Ascending"))
+                        .accessibilityValue(sortDescription)
                         .accessibilityHint("Sort by this column")
                     }
                 }

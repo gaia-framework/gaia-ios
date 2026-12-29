@@ -175,7 +175,7 @@ struct AnswerAcceptanceView: View {
                 VStack(spacing: 18) {
                     if failed { Text("Couldn’t load fixture") }
                     ForEach(messages) { message in
-                        ChatRow(message: message, voiceName: "", platform: "", readAloudAction: { _, _, _ in },
+                        ChatRow(message: message, voiceName: "", platform: "", readAloudAction: { _, _, _ in /* Audio playback is disabled in this row. */ },
                                 approvalDecisionInFlight: nil, approveAction: nil, rejectAction: nil,
                                 realtimeToolApprovalDecisionAction: nil, answers: answers[message.id],
                                 answerContext: AnswerContext(conversation: conversation, client: client.conversations,

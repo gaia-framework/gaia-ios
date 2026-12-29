@@ -422,7 +422,7 @@ final class AppSessionStore: ObservableObject {
 
     func hydrateConversation(
         _ id: String, using service: any ConversationPolicyServing, authority: UUID,
-        validate: (Chat) throws -> Void = { _ in }
+        validate: (Chat) throws -> Void = { _ in /* No extra validation by default. */ }
     ) async throws -> Chat {
         let context = try beginConversationLoad(id, authority: authority)
         let chat = try await service.fetchChat(chatId: id)
@@ -928,7 +928,7 @@ final class AppSessionStore: ObservableObject {
         }
     }
 
-    private func maybeStartSessionChannelAfterHydration(using services: ServiceBundle) async {
+    private func maybeStartSessionChannelAfterHydration(using _: ServiceBundle) async {
         guard hasRequiredHydrationForSessionStart() else {
             print(
                 "[AppSessionStore] deferring session start until shell hydration is ready conversationReady=\(userEventHydrationReady.contains(.conversation)) notificationReady=\(userEventHydrationReady.contains(.notification))"
@@ -1367,6 +1367,9 @@ final class AppSessionStore: ObservableObject {
         }
 
         let current = notifications[index]
+        let readTimestamp: String? = if read == true {
+            (updatedAt ?? current.updatedAt)
+        } else if read == false { nil } else { current.readAt }
         let updatedNotification = AppNotification(
             id: current.id,
             userId: current.userId,
@@ -1383,7 +1386,7 @@ final class AppSessionStore: ObservableObject {
             metadata: current.metadata,
             createdAt: current.createdAt,
             updatedAt: updatedAt ?? current.updatedAt,
-            readAt: read == true ? (updatedAt ?? current.updatedAt) : (read == false ? nil : current.readAt),
+            readAt: readTimestamp,
             archivedAt: archived == true ? (updatedAt ?? current.updatedAt) : current.archivedAt
         )
 

@@ -40,7 +40,7 @@ final class InsightsLocalBackendTests: XCTestCase {
             _ = try await api.updateContinuity(.settings(workSchedule: defaults), on: original)
             XCTFail("A stale schedule overwrote the current workweek")
         } catch NetworkError.httpError(statusCode: 409, message: _),
-                NetworkError.apiError(statusCode: 409, message: _, code: _) {}
+                NetworkError.apiError(statusCode: 409, message: _, code: _) { /* The server must reject the conflicting change. */ }
         let restored = try await api.updateContinuity(.settings(workSchedule: defaults, timeZone: original.timeZone), on: refreshed)
         XCTAssertEqual(restored.timeZone, original.timeZone)
         XCTAssertEqual(restored.workSchedule, defaults)
@@ -246,7 +246,7 @@ final class InsightsLocalBackendTests: XCTestCase {
             _ = try await api.updateContinuity(.settings(investigationLimit: limit), on: original)
             XCTFail("Stale revision accepted.")
         } catch NetworkError.httpError(statusCode: 409, message: _),
-                NetworkError.apiError(statusCode: 409, message: _, code: _) {}
+                NetworkError.apiError(statusCode: 409, message: _, code: _) { /* The server must reject the conflicting change. */ }
         let removed = try await review(.exclude, on: confirmed)
         XCTAssertEqual(try relationship(removed), .excluded)
         let restored = try await review(.restore, on: removed)
@@ -327,7 +327,7 @@ final class InsightsLocalBackendTests: XCTestCase {
             _ = try await api.updateContinuity(.settings(smartCatchUp: !original.smartCatchUp), on: original)
             XCTFail("A stale edit was accepted.")
         } catch NetworkError.httpError(statusCode: 409, message: _),
-                NetworkError.apiError(statusCode: 409, message: _, code: _) {}
+                NetworkError.apiError(statusCode: 409, message: _, code: _) { /* The server must reject the conflicting change. */ }
         var current = try await api.continuity()
         XCTAssertEqual(current.smartCatchUp, original.smartCatchUp)
         var edit = InsightGoalDraft(goal: goal)
@@ -396,7 +396,7 @@ final class InsightsLocalBackendTests: XCTestCase {
             _ = try await api.save(desired, comparedTo: before)
             XCTFail("An older preference revision was accepted.")
         } catch NetworkError.httpError(statusCode: 409, message: _),
-                NetworkError.apiError(statusCode: 409, message: _, code: _) {}
+                NetworkError.apiError(statusCode: 409, message: _, code: _) { /* The server must reject the conflicting change. */ }
 
         let page = try await api.list()
         let item = try XCTUnwrap(page.items.first { $0.delivery?.canProtect == true })
@@ -656,7 +656,7 @@ final class InsightsLocalBackendTests: XCTestCase {
             _ = try await api.importHistory(preview, selected: [historical.id])
             XCTFail("A history preview was replayed.")
         } catch NetworkError.httpError(statusCode: 409, message: _),
-                NetworkError.apiError(statusCode: 409, message: _, code: _) {}
+                NetworkError.apiError(statusCode: 409, message: _, code: _) { /* The server must reject the conflicting change. */ }
 
         var after = try await api.list()
         for _ in 0..<16 where after.items.isEmpty {

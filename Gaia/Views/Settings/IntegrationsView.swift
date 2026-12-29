@@ -1484,7 +1484,7 @@ private struct FlowStack: Layout {
     var horizontalSpacing: CGFloat = 8
     var verticalSpacing: CGFloat = 8
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
         let maxWidth = proposal.width ?? .infinity
         var currentX: CGFloat = 0
         var currentRowHeight: CGFloat = 0
@@ -1512,7 +1512,7 @@ private struct FlowStack: Layout {
         return CGSize(width: proposal.width ?? maxRowWidth, height: totalHeight)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
         var point = CGPoint(x: bounds.minX, y: bounds.minY)
         var rowHeight: CGFloat = 0
 

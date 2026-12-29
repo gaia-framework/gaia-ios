@@ -66,11 +66,16 @@ struct VoiceCompanion: View {
 
     private var frame: CompanionFrame {
         let speaking = manager.isAssistantSpeaking
-        let raw = speaking ? manager.assistantAudioLevel : manager.isMuted ? 0 : manager.smoothedAudioLevel
+        let raw: CGFloat = if speaking {
+            manager.assistantAudioLevel
+        } else if manager.isMuted { 0 } else { manager.smoothedAudioLevel }
         let level = raw.isFinite ? (min(1, max(0, Double(raw))) * 32).rounded() / 32 : 0
         // A quiet breath after a reply must not interrupt the remaining beats.
         let attending = !manager.isMuted && state.captions.last?.speaker != "assistant"
-        return CompanionFrame(phase: speaking ? .speaking : attending ? .attend : .idle,
+        let phase: CompanionFrame.Phase = if speaking {
+            .speaking
+        } else if attending { .attend } else { .idle }
+        return CompanionFrame(phase: phase,
                               level: level, style: center.prefs.style, interrupt: state.playbackInterruptions &+ userTurn,
                               moodReset: state.epoch, direction: ready ? director.direction : nil, cueId: director.cue)
     }

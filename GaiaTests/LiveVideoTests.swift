@@ -447,7 +447,8 @@ import XCTest
 
     func testFrameCannotSurviveDetachmentOrPreviewReplacement() {
         let grant = LiveCameraGrant()
-        let original = UUID(), replacement = UUID()
+        let original = UUID()
+        let replacement = UUID()
         let region = CGRect(x: 0, y: 0, width: 1, height: 1)
         grant.attachPreview(original)
         grant.setVisibleRegion(region, for: original)
@@ -631,7 +632,7 @@ import XCTest
         try await waitFor { server.port != nil }
         let socket = LiveVoiceSocket()
         let wire = try ready(model(duplex: true))
-        try await socket.open(request: server.request, onEvent: { _ in }, onFailure: { _ in })
+        try await socket.open(request: server.request, onEvent: { _ in /* This fixture does not observe the callback. */ }, onFailure: { _ in /* This fixture does not observe the callback. */ })
         let frame = try syntheticJPEG()
         let source = FakeLiveCamera()
         let camera = LiveCamera(makeSource: { source }, permission: { true })
@@ -694,8 +695,8 @@ private final class FakeLiveCamera: LiveCameraSource {
     private(set) var stopped = false
     private var receive: (@Sendable (Result<LiveCameraFrame, LiveCameraFailure>) -> Void)?
 
-    func start(position: AVCaptureDevice.Position, grant: LiveCameraGrant, rate: LivePreviewRate,
-               preview: @escaping @MainActor @Sendable (LiveCameraFeed) -> Void,
+    func start(position: AVCaptureDevice.Position, grant: LiveCameraGrant, rate _: LivePreviewRate,
+               preview _: @escaping @MainActor @Sendable (LiveCameraFeed) -> Void,
                receive: @escaping @Sendable (Result<LiveCameraFrame, LiveCameraFailure>) -> Void) {
         self.position = position
         token = grant

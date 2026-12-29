@@ -13,7 +13,7 @@ struct SignOutToChangeServerButton: View {
         Button("Change server") { confirming = true }
             .confirmationDialog("Sign out to change servers?", isPresented: $confirming, titleVisibility: .visible) {
                 Button("Sign out and change server", role: .destructive, action: action)
-                Button("Cancel", role: .cancel) {}
+                Button(dismissing: "Cancel", role: .cancel)
             }
     }
 }
@@ -375,7 +375,7 @@ private struct AuthorizationSessionsView: View {
             Button("Sign Out Everywhere", role: .destructive) {
                 Task { await revokeAll() }
             }
-            Button("Cancel", role: .cancel) {}
+            Button(dismissing: "Cancel", role: .cancel)
         } message: {
             Text("Every active GAIA session will be revoked, including this device.")
         }

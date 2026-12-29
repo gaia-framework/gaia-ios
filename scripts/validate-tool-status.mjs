@@ -29,14 +29,14 @@ assert(row.includes('item.hasPendingToolApproval && onApprovalDecision != nil'))
 assert(view.includes('viewModel.decisionInFlight(for: message.pendingApproval?.approvalRequestId)'));
 assert(view.includes('viewModel.messages.filter { !$0.isEmptySettledRunRow }'));
 assert(view.includes('let messages = displayMessages'));
-assert(view.includes('ForEach(Array(messages.enumerated().dropFirst(startIndex)), id: \\.element.id)'));
+assert(view.includes(String.raw`ForEach(Array(messages.enumerated().dropFirst(startIndex)), id: \.element.id)`));
 assert(view.includes('RunStatusAnchors(messages: viewModel.messages'));
 assert(view.includes('conversationRuns.suspend()'));
 const disappear = view.slice(view.indexOf('private func handleChatDisappear()'), view.indexOf('private func handleConversationLatestSequenceChange'));
 assert(disappear.includes('conversationRuns.suspend()') && disappear.includes('guard !ChatInspectionNavigation.preservesCall'));
 assert(disappear.indexOf('conversationRuns.suspend()') < disappear.indexOf('guard !ChatInspectionNavigation.preservesCall'));
 for (const file of ['RunStatusPresentation', 'ConversationRunsViewModel', 'RunStatusRow', 'RunStatusTests']) {
-  assert.equal((project.match(new RegExp(`${file}\\.swift in Sources`, 'g')) ?? []).length, 2);
+  assert.equal((project.match(new RegExp(String.raw`${file}\.swift in Sources`, 'g')) ?? []).length, 2);
 }
 const service = read('Gaia/Services/Chat/RunsService.swift');
 assert(service.includes('sequence <= lastSequence'));
@@ -95,14 +95,19 @@ try {
     writeFileSync(join(temporary, `${file.split('/').at(-1)}.swift`), read(`Gaia/${file}.swift`).replace('import Combine', ''));
   }
   let model = read('Gaia/ViewModels/Chat/ChatViewModel.swift').replace('import PhotosUI', 'import FoundationNetworking').replace('import Combine', '');
-  model = model.replace(/        self.audioService.\$isPlaying\n            \.receive\(on: RunLoop.main\)\n            \.assign\(to: &\$isPlayingAudio\)/, '');
+  model = model.replace(/ {8}self.audioService.\$isPlaying\n {12}\.receive\(on: RunLoop.main\)\n {12}\.assign\(to: &\$isPlayingAudio\)/, '');
   assert(!model.includes('URLSession.shared.data(from: url)'));
   assert(!model.includes('OriginalNativeImage.download('));
   assert(row.includes('OriginalNativeImage.download(url: url'));
   // Apple image decoding is behind canImport(UIKit); this runner validates orchestration only.
   writeFileSync(join(temporary, 'ChatViewModel.swift'), model);
   for (const file of ['Chat/Chat', 'Chat/LocalConversationActivity', 'Content/Assistant', 'Content/Model', 'Realtime/Voice']) {
-    writeFileSync(join(temporary, `${file.split('/').at(-1)}.swift`), (file.endsWith('LocalConversationActivity') ? read(`Gaia/Models/${file}.swift`) : sdk('Models/' + file.split('/').at(-1)) + (file.endsWith('/Model') ? read('Gaia/Models/Content/Model.swift') : '')).replace('import SwiftUI', ''));
+    const modelName = file.split('/').at(-1);
+    const appExtension = file.endsWith('/Model') ? read('Gaia/Models/Content/Model.swift') : '';
+    const source = file.endsWith('LocalConversationActivity')
+      ? read(`Gaia/Models/${file}.swift`)
+      : sdk('Models/' + modelName) + appExtension;
+    writeFileSync(join(temporary, `${modelName}.swift`), source.replace('import SwiftUI', ''));
   }
   writeFileSync(join(temporary, 'PlatformShims.swift'), `import Foundation
 import FoundationNetworking
@@ -199,7 +204,7 @@ class GaiaClient {
 `);
   // This fixture has no system Keychain or server picker; Xcode runs this particular test in full.
   const tests = read('GaiaTests/ToolStatusTests.swift').replace('@testable import Gaia', 'typealias ConfiguredServerTestCase = XCTestCase')
-    .replace(/(    func testOtherServerAndAccountReceiptsDoNotHideAnAuthoritativePendingApproval\(\) async throws \{)[\s\S]*?\n    \}/,
+    .replace(/( {4}func testOtherServerAndAccountReceiptsDoNotHideAnAuthoritativePendingApproval\(\) async throws \{)[\s\S]*?\n {4}\}/,
       '$1\n        throw XCTSkip("Uses the native Keychain and server profile")\n    }');
   const integrationTests = read('GaiaTests/GoogleIntegrationTests.swift');
   const operationStart = integrationTests.indexOf('@MainActor\nfinal class IntegrationAccountOperationTests:');
@@ -259,10 +264,34 @@ class GaiaClient {
     const reference = contractSection.includes(`@MainActor func ${name}(`) ? `asyncTest(${method})` : method;
     return `("${name}", ${reference})`;
   });
-  writeFileSync(join(temporary, 'main.swift'), `${tests}\n${voiceTests}\n${runStatusTests}\n${inspectionCases}\n${approvalCases}\n${groupCases}\n${nameCases}\n${calendarCases}\n${operationCases}\nXCTMain([
-    testCase([${editorMethods.map(name => `("${name}", DeskEditorReviewTests.${name})`).join(",")}]),
-    testCase([${presentationMethods.map(name => `("${name}", asyncTest(DeskReviewPresentationTests.${name}))`).join(",")}]),
-    testCase([${formMethods.map(name => `("${name}", asyncTest(IntegrationAccountFormTests.${name}))`).join(",")}]), testCase([${operationMethods.map(name => `("${name}", asyncTest(IntegrationAccountOperationTests.${name}))`).join(',')}]), testCase([${calendarContracts.map(name => `("${name}", CalendarApprovalContractTests.${name})`).join(',')}]), testCase([${calendarScopes.map(name => `("${name}", CalendarApprovalScopeTests.${name})`).join(',')}]), testCase([${nameMethods.map(name => `("${name}", SubagentNameTests.${name})`).join(',')}]), testCase([${contractCases.join(',')}]), testCase([${states.map(name => `("${name}", asyncTest(ToolStatusViewModelTests.${name}))`).join(',')}]), testCase([${discovery.map(name => `("${name}", asyncTest(RunDiscoveryServiceTests.${name}))`).join(',')}]), testCase([${voiceMethods.map(name => `("${name}", asyncTest(LiveVoiceTaskTests.${name}))`).join(',')}]), testCase([${statusPolicies.map(name => `("${name}", RunStatusPresentationTests.${name})`).join(',')}]), testCase([${statusMetadata.map(name => `("${name}", asyncTest(ConversationRunsTests.${name}))`).join(',')}]), testCase([${inspectionMethods.map(name => `("${name}", asyncTest(SubagentStateTests.${name}))`).join(',')}]), testCase([${groupMethods.map(name => `("${name}", asyncTest(SubagentAcknowledgmentStateTests.${name}))`).join(',')}]), testCase([${approvalMethods.map(name => `("${name}", SubagentApprovalPresentationTests.${name})`).join(',')}])])\n`);
+  function casesFor(suite, names, isAsync = false) {
+    return names.map(name => {
+      const method = `${suite}.${name}`;
+      const reference = isAsync ? `asyncTest(${method})` : method;
+      return `("${name}", ${reference})`;
+    });
+  }
+  const suites = [
+    casesFor('DeskEditorReviewTests', editorMethods),
+    casesFor('DeskReviewPresentationTests', presentationMethods, true),
+    casesFor('IntegrationAccountFormTests', formMethods, true),
+    casesFor('IntegrationAccountOperationTests', operationMethods, true),
+    casesFor('CalendarApprovalContractTests', calendarContracts),
+    casesFor('CalendarApprovalScopeTests', calendarScopes),
+    casesFor('SubagentNameTests', nameMethods),
+    contractCases,
+    casesFor('ToolStatusViewModelTests', states, true),
+    casesFor('RunDiscoveryServiceTests', discovery, true),
+    casesFor('LiveVoiceTaskTests', voiceMethods, true),
+    casesFor('RunStatusPresentationTests', statusPolicies),
+    casesFor('ConversationRunsTests', statusMetadata, true),
+    casesFor('SubagentStateTests', inspectionMethods, true),
+    casesFor('SubagentAcknowledgmentStateTests', groupMethods, true),
+    casesFor('SubagentApprovalPresentationTests', approvalMethods),
+  ];
+  const registrations = suites.map(cases => `testCase([${cases.join(',')}])`);
+  const testSource = [tests, voiceTests, runStatusTests, inspectionCases, approvalCases, groupCases, nameCases, calendarCases, operationCases].join('\n');
+  writeFileSync(join(temporary, 'main.swift'), `${testSource}\nXCTMain([\n    ${registrations.join(',\n    ')}])\n`);
   // Docker Desktop can stall swift-corelibs XCTest with many CPUs; keep affinity optional.
   const cpuSet = process.env.GAIA_PORTABLE_CPUSET;
   const result = spawnSync(docker, ['run', '--rm', '--network', 'none', ...(cpuSet ? ['--cpuset-cpus', cpuSet] : []), '--mount', `type=bind,source=${temporary},target=/checks,readonly`, 'swift:6.1.3-noble', 'bash', '-lc', 'swiftc -frontend -parse /checks/native/*.swift && swiftc -swift-version 5 /checks/*.swift -o /tmp/tool-status-tests && /tmp/tool-status-tests'], { stdio: 'inherit' });

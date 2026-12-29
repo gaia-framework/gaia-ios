@@ -56,7 +56,7 @@ struct ActivityView: View {
                 get: { reviewing != nil }, set: { if !$0 { reviewing = nil } }
             ), presenting: reviewing) { policy in
                 Button("Unfreeze changes") { changePolicy(policy) }
-                Button("Cancel", role: .cancel) {}
+                Button(dismissing: "Cancel", role: .cancel)
             } message: { _ in
                 Text("You can approve changes again on every device. Unfreezing won’t restore earlier permissions. Review pending plans before you decide.")
             }

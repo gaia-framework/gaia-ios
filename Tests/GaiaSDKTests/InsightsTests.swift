@@ -34,7 +34,7 @@ final class InsightsTests: XCTestCase {
         do {
             _ = try await client.perform(.listInsights)
             XCTFail("An API key must not access private insights")
-        } catch NetworkError.missingBearerToken {}
+        } catch NetworkError.missingBearerToken { /* Unauthenticated requests must fail. */ }
     }
 
     func testTypedInsightsRejectKeyOnlyClientsAndNeverForwardTheKey() async throws {
@@ -46,11 +46,11 @@ final class InsightsTests: XCTestCase {
         do {
             _ = try await keyOnly.status()
             XCTFail("Private status requires an owner")
-        } catch NetworkError.missingBearerToken {}
+        } catch NetworkError.missingBearerToken { /* Unauthenticated requests must fail. */ }
         do {
             _ = try await keyOnly.refresh()
             XCTFail("A service key cannot request checks")
-        } catch NetworkError.missingBearerToken {}
+        } catch NetworkError.missingBearerToken { /* Unauthenticated requests must fail. */ }
 
         let owner = GaiaClient(endpoint: endpoint, apiKey: "fixture-key", session: session) { _ in "owner" }
         let status = try await owner.insights.status()
@@ -70,12 +70,12 @@ final class InsightsTests: XCTestCase {
                 _ = try await client.sendDiscussion(review, message: "unsent", regularChatConfirmed: false,
                                                      providerStreamingEnabled: false)
                 XCTFail("A regular chat requires explicit confirmation")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
             do {
                 _ = try await discussionClient("personal").sendDiscussion(review, message: "unsent",
                     regularChatConfirmed: true, providerStreamingEnabled: false)
                 XCTFail("A different account or server cannot reuse a review")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
             let receipt = try await client.sendDiscussion(review, message: "Edited by owner", regularChatConfirmed: true,
                                                            providerStreamingEnabled: false)
             XCTAssertEqual(receipt.conversationId, "conversation")
@@ -91,7 +91,7 @@ final class InsightsTests: XCTestCase {
                 _ = try await client.sendDiscussion(review, message: "unsent", regularChatConfirmed: true,
                                                      providerStreamingEnabled: false)
                 XCTFail("Never send into an unverified conversation")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         }
     }
 
@@ -103,7 +103,7 @@ final class InsightsTests: XCTestCase {
                 _ = try await discussionClient(target).prepareDiscussion(on: item,
                     scope: .init(projectId: item.projectId), preferredModel: "main")
                 XCTFail("Review requires current access to the exact revision and destination")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         }
     }
 
@@ -194,7 +194,7 @@ final class InsightsTests: XCTestCase {
             do {
                 _ = try await api.save(changed, comparedTo: original)
                 XCTFail("An unsupported time zone was sent")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         }
     }
 
@@ -231,7 +231,7 @@ final class InsightsTests: XCTestCase {
             do {
                 _ = try await api.preview(action, on: item, reminderTiming: timing, remindAt: instant)
                 XCTFail("Expected invalid reminder")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         }
     }
 
@@ -322,7 +322,7 @@ final class InsightsTests: XCTestCase {
         do {
             _ = try await api.updateContinuity(.settings(investigationLimit: 3), on: page)
             XCTFail("An older server received a setting it did not advertise.")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         var draft = InsightGoalDraft()
         draft.title = "  Plan  "
         draft.steps = [.init(label: " Review notes ")]
@@ -349,7 +349,7 @@ final class InsightsTests: XCTestCase {
                 _ = try await api.updateContinuity(.relate(id: situation.id, itemId: id, relation: .blocks,
                                                            itemRevision: revision), on: page)
                 XCTFail("Sent an excluded, stale or unsupported link change.")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         }
     }
 
@@ -391,7 +391,7 @@ final class InsightsTests: XCTestCase {
             do {
                 _ = try await api.updateContinuity(command, on: page)
                 XCTFail("An unbound link or invalid limit reached the server.")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         }
         for limit in [0, 12] {
             let updated = try await api.updateContinuity(.settings(investigationLimit: limit), on: page)
@@ -428,7 +428,7 @@ final class InsightsTests: XCTestCase {
             do {
                 _ = try await api.updateContinuity(command, on: page)
                 XCTFail("Unexpected request")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         }
     }
 
@@ -446,18 +446,18 @@ final class InsightsTests: XCTestCase {
         do {
             _ = try await api.acknowledge(empty)
             XCTFail("An empty batch cannot move the review point")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         do {
             _ = try await api.catchUp(scope: .init(projectId: "different"))
             XCTFail("A cross-scope item cannot be silently acknowledged")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
     }
 
     func testQuietRejectsNegativeReasonCounts() async throws {
         do {
             _ = try await api.quiet(scope: .init(projectId: "invalid-count"))
             XCTFail("A negative reason count must invalidate the report")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
     }
 
     func testQuietUsesOnlyTheSpecifiedSimulationAndPreservesGlobalReasons() async throws {
@@ -474,7 +474,7 @@ final class InsightsTests: XCTestCase {
             do {
                 _ = try await api.quiet(preview: invalid)
                 XCTFail("Invalid clock or limit reached the server")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         }
     }
 
@@ -572,7 +572,7 @@ final class InsightsTests: XCTestCase {
             do {
                 _ = try await api.importHistory(preview, selected: selection)
                 XCTFail("Unexpected history selection was accepted")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         }
         let imported = try await api.importHistory(preview, selected: ["second"])
         XCTAssertEqual(imported, 1)
@@ -673,7 +673,7 @@ final class InsightsTests: XCTestCase {
         do {
             _ = try await api.save(changed, comparedTo: current)
             XCTFail("Invalid follow-up interval reached the network.")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         changed.semantic = true
         let legacySave = try await api.save(changed, comparedTo: legacy)
         XCTAssertNil(legacySave.reliability)
@@ -704,7 +704,7 @@ final class InsightsTests: XCTestCase {
             do {
                 _ = try await api.reportReceipt(notificationId: id, on: card)
                 XCTFail("Invalid notification reached the network.")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         }
         let received = try await api.reportReceipt(notificationId: notification, on: card)
         XCTAssertEqual(received.delivery?.stage, "received")
@@ -714,7 +714,7 @@ final class InsightsTests: XCTestCase {
         do {
             _ = try await api.respond(.acknowledge, on: acknowledged)
             XCTFail("A duplicate acknowledgment reached the network.")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         let protected = try await api.respond(.protect, on: card)
         XCTAssertEqual(protected.delivery?.protected, true)
         let unprotected = try await api.respond(.unprotect, on: protected)
@@ -729,7 +729,7 @@ final class InsightsTests: XCTestCase {
         do {
             _ = try await api.respond(.acknowledge, on: old)
             XCTFail("A response for an unsupported item reached the network.")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
     }
 
     func testChannelAdviceCannotGrantDeliveryAndBriefingCanBeUndone() async throws {
@@ -739,7 +739,7 @@ final class InsightsTests: XCTestCase {
         do {
             _ = try await api.updateContinuity(.reviewSuggestion(id: channel.id, accept: true), on: page)
             XCTFail("Channel advice reached the network as an approval.")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         let dismissed = try await api.updateContinuity(.reviewSuggestion(id: channel.id, accept: false), on: page)
         XCTAssertTrue(dismissed.suggestions.isEmpty)
         let briefing = try XCTUnwrap(page.suggestions.first { $0.effect == "briefing" })
@@ -765,7 +765,7 @@ final class InsightsTests: XCTestCase {
                 do {
                     _ = try await api.updateContinuity(.reviewSuggestion(id: restore.id, accept: false), on: updated)
                     XCTFail("Restore controls cannot be dismissed.")
-                } catch NetworkError.invalidResponse {}
+                } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
                 let standard = try await api.updateContinuity(.reviewSuggestion(id: restore.id, accept: true), on: updated)
                 XCTAssertTrue(standard.suggestions.isEmpty)
             } else {
@@ -775,7 +775,7 @@ final class InsightsTests: XCTestCase {
         do {
             _ = try await api.updateContinuity(.reviewSuggestion(id: "other", accept: true), on: page)
             XCTFail("An unrelated suggestion reached the network.")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
     }
 
     func testObsoleteOrMalformedTargetsCannotFallThrough() async throws {
@@ -783,23 +783,31 @@ final class InsightsTests: XCTestCase {
             do {
                 _ = try await api.detail(id)
                 XCTFail("Invalid ID was accepted")
-            } catch NetworkError.invalidURL {}
+            } catch NetworkError.invalidURL { /* Invalid URLs must be rejected. */ }
         }
         do {
             _ = try await api.detail("stale")
             XCTFail("Expected conflict")
-        } catch NetworkError.httpError(statusCode: 409, message: _) {}
+        } catch NetworkError.httpError(statusCode: 409, message: _) { /* The server must reject the conflicting change. */ }
     }
 }
 
 private final class InsightTransport: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
 
     override func startLoading() {
+        do {
+            try respond()
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    private func respond() throws {
         guard let url = request.url else { return XCTFail("Expected URL") }
-        if url.host?.hasSuffix(".test") == true { return discussion(url) }
+        if url.host?.hasSuffix(".test") == true { return try discussion(url) }
         let root = "/api/v1/me/insights"
         XCTAssertTrue(url.path.hasPrefix(root))
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer owner")
@@ -920,9 +928,9 @@ private final class InsightTransport: URLProtocol {
                 XCTAssertTrue(body["briefingTime"] is NSNull)
                 XCTAssertEqual(body["sources"] as? [String], ["memory"])
             }
-            var saved = try! JSONSerialization.jsonObject(with: Data(settings.utf8)) as! [String: Any]
+            var saved = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(settings.utf8)) as? [String: Any])
             saved.merge(body) { _, new in new }
-            result = String(decoding: try! JSONSerialization.data(withJSONObject: saved), as: UTF8.self)
+            result = String(decoding: try JSONSerialization.data(withJSONObject: saved), as: UTF8.self)
         case ("GET", ""):
             for (name, value) in [("history", "true"), ("assistantId", "atlas"), ("projectId", "project"), ("after", "next")] {
                 XCTAssertTrue(query.contains(URLQueryItem(name: name, value: value)))
@@ -945,13 +953,13 @@ private final class InsightTransport: URLProtocol {
             if let action, !["received", "acknowledge", "protect", "unprotect", "clear_outcome"].contains(action) {
                 delivery["outcome"] = action
             }
-            var card = try! JSONSerialization.jsonObject(with: Data(item.utf8)) as! [String: Any]
+            var card = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(item.utf8)) as? [String: Any])
             card["id"] = "alert"
             card.removeValue(forKey: "assistantId")
             card["priority"] = "critical"
             card["planningNote"] = "Allow 30 minutes."
             card["delivery"] = delivery
-            result = String(decoding: try! JSONSerialization.data(withJSONObject: card), as: UTF8.self)
+            result = String(decoding: try JSONSerialization.data(withJSONObject: card), as: UTF8.self)
         case ("GET", "/a/evidence"): result = #"{"evidence":\#(evidence)}"#
         case ("POST", "/a/feedback"):
             XCTAssertEqual(body["revision"] as? Int, 2)
@@ -1122,7 +1130,7 @@ private final class InsightTransport: URLProtocol {
         }
     }
 
-    private func discussion(_ url: URL) {
+    private func discussion(_ url: URL) throws {
         let scenario = url.host?.split(separator: ".").first
         let project = scenario == "project" || scenario == "named" || scenario == "revoked"
         let named = scenario == "named"
@@ -1177,7 +1185,7 @@ private final class InsightTransport: URLProtocol {
         }
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!,
                             cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: response))
+        client?.urlProtocol(self, didLoad: try JSONSerialization.data(withJSONObject: response))
         client?.urlProtocolDidFinishLoading(self)
     }
 

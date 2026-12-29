@@ -37,16 +37,32 @@ public struct GaiaServer: Codable, Equatable, Sendable {
     private struct Metadata: Decodable {
         struct Mobile: Decodable {
             let version: Int
-            let apple_login: String?
-            let frontend_url: URL
-            let api_base_url: URL
+            let appleLogin: String?
+            let frontendURL: URL
+            let apiBaseURL: URL
+
+            enum CodingKeys: String, CodingKey {
+                case version
+                case appleLogin = "apple_login"
+                case frontendURL = "frontend_url"
+                case apiBaseURL = "api_base_url"
+            }
         }
         let issuer: URL
-        let authorization_endpoint: URL
-        let token_endpoint: URL
-        let revocation_endpoint: URL
-        let code_challenge_methods_supported: [String]
-        let gaia_mobile: Mobile?
+        let authorizationEndpoint: URL
+        let tokenEndpoint: URL
+        let revocationEndpoint: URL
+        let codeChallengeMethodsSupported: [String]
+        let gaiaMobile: Mobile?
+
+        enum CodingKeys: String, CodingKey {
+            case issuer
+            case authorizationEndpoint = "authorization_endpoint"
+            case tokenEndpoint = "token_endpoint"
+            case revocationEndpoint = "revocation_endpoint"
+            case codeChallengeMethodsSupported = "code_challenge_methods_supported"
+            case gaiaMobile = "gaia_mobile"
+        }
     }
 
     /// Resolve the address and corroborate a separately advertised issuer before using credentials.
@@ -123,26 +139,26 @@ public struct GaiaServer: Codable, Equatable, Sendable {
 
     public static func decodeMetadata(_ data: Data) throws -> Self {
         let metadata = try JSONDecoder().decode(Metadata.self, from: data)
-        guard let mobile = metadata.gaia_mobile, mobile.version == 1,
-            mobile.apple_login == "app_scheme_v1",
-            metadata.code_challenge_methods_supported.contains("S256")
+        guard let mobile = metadata.gaiaMobile, mobile.version == 1,
+            mobile.appleLogin == "app_scheme_v1",
+            metadata.codeChallengeMethodsSupported.contains("S256")
         else { throw DiscoveryError.incompatible }
-        let api = mobile.api_base_url
+        let api = mobile.apiBaseURL
         guard httpsOrigin(metadata.issuer) == metadata.issuer, sharesHTTPSOrigin(api, metadata.issuer),
-            let apiOrigin = httpsOrigin(api), httpsOrigin(mobile.frontend_url) != nil,
+            let apiOrigin = httpsOrigin(api), httpsOrigin(mobile.frontendURL) != nil,
             let path = URLComponents(url: api, resolvingAgainstBaseURL: false)?.percentEncodedPath,
             path.isEmpty || path == "/" || (path.hasPrefix("/") && !path.hasSuffix("/") && !path.contains("//")),
             path.dropFirst().split(separator: "/").allSatisfy({ segment in
                 segment != "." && segment != ".."
                     && segment.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-._~".contains($0)) }
             }),
-            metadata.authorization_endpoint == api.appending(path: "oauth/authorize"),
-            metadata.token_endpoint == api.appending(path: "oauth/token"),
-            metadata.revocation_endpoint == api.appending(path: "oauth/revoke")
+            metadata.authorizationEndpoint == api.appending(path: "oauth/authorize"),
+            metadata.tokenEndpoint == api.appending(path: "oauth/token"),
+            metadata.revocationEndpoint == api.appending(path: "oauth/revoke")
         else { throw DiscoveryError.mismatch }
         // The origin and its single trailing slash denote the same root mount.
         let apiBase = path == "/" ? apiOrigin : api
-        return Self(issuer: metadata.issuer, frontend: mobile.frontend_url, api: apiBase)
+        return Self(issuer: metadata.issuer, frontend: mobile.frontendURL, api: apiBase)
     }
 
     // Origin checks use host and effective port. Preserve the advertised issuer verbatim for OAuth.

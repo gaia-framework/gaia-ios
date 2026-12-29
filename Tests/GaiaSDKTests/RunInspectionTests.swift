@@ -102,7 +102,7 @@ final class RunInspectionTests: XCTestCase {
         do {
             _ = try await runs.getConversationInspection("different")
             XCTFail("Expected a mismatched conversation to fail")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
     }
 
     func testBoundedCoverageWithAndWithoutMeasurements() async throws {
@@ -119,7 +119,7 @@ final class RunInspectionTests: XCTestCase {
             do {
                 try await runs.reportExperience([], coverage: Array(repeating: item, count: count))
                 XCTFail("Expected duplicate or excessive counters to fail")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         }
     }
 
@@ -179,7 +179,7 @@ final class RunInspectionTests: XCTestCase {
             do {
                 try await runs.reportExperience(Array(repeating: measurement, count: count))
                 XCTFail("Expected invalid batch")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         }
     }
 
@@ -188,19 +188,19 @@ final class RunInspectionTests: XCTestCase {
             do {
                 _ = try await client().getRunInspection(id)
                 XCTFail("Expected invalid identifier")
-            } catch NetworkError.invalidURL {}
+            } catch NetworkError.invalidURL { /* Invalid URLs must be rejected. */ }
         }
         do {
             _ = try await client().getRunInspection("wrong")
             XCTFail("Expected a different run to be rejected")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
     }
 }
 
 private final class InspectionTransport: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
 
     override func startLoading() {
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer synthetic")

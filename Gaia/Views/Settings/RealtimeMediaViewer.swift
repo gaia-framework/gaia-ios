@@ -108,8 +108,13 @@ final class RealtimeMediaViewerModel: ObservableObject {
                     if track !== nextTrack { rendering = false }
                     track = nextTrack
                     try recovery.observe(rendering: track != nil && rendering, now: ProcessInfo.processInfo.systemUptime)
-                    message = connection.connectionState == .reconnecting ? "Reconnecting to live stream..." :
-                        track == nil ? "Waiting for the device video track..." : ""
+                    message = if connection.connectionState == .reconnecting {
+                        "Reconnecting to live stream..."
+                    } else if track == nil {
+                        "Waiting for the device video track..."
+                    } else {
+                        ""
+                    }
                     if ticks % 5 == 0 {
                         let latest = try await service.getSession(sessionId)
                         guard latest.active else {
@@ -212,7 +217,7 @@ private struct NativeDeviceVideo: UIViewRepresentable {
         context.coordinator.observe(view)
         return view
     }
-    func updateUIView(_ uiView: VideoView, context: Context) { uiView.track = track }
+    func updateUIView(_ uiView: VideoView, context _: Context) { uiView.track = track }
     static func dismantleUIView(_ uiView: VideoView, coordinator: Coordinator) {
         coordinator.timer?.invalidate()
         uiView.track = nil

@@ -21,7 +21,7 @@ private struct WorkflowTemplateFile: FileDocument {
         data = contents
     }
 
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+    func fileWrapper(configuration _: WriteConfiguration) throws -> FileWrapper {
         FileWrapper(regularFileWithContents: data)
     }
 }
@@ -66,7 +66,7 @@ func formattedJSON(_ value: JSONValue) -> String {
             do {
                 try await operation(key)
                 keys.removeValue(forKey: action)
-            } catch is CancellationError {} catch { self.error = error.localizedDescription }
+            } catch is CancellationError { /* Cancellation needs no error message. */ } catch { self.error = error.localizedDescription }
         }
     }
 }
@@ -197,8 +197,17 @@ struct WorkflowsView: View {
                     Button("Retry saved workflows") { Task { await load() } }.disabled(loadingLibrary)
                 }
                 if items.isEmpty && !loadingLibrary && !libraryFailed && !action.busy && !adding && action.error == nil {
+                    let emptyTitle: LocalizedStringKey = if search.isEmpty {
+                        if filter == "archived" {
+                            "No archived workflows"
+                        } else {
+                            "No saved workflows yet"
+                        }
+                    } else {
+                        "No matching workflows"
+                    }
                     ContentUnavailableView(
-                        search.isEmpty ? (filter == "archived" ? "No archived workflows" : "No saved workflows yet") : "No matching workflows",
+                        emptyTitle,
                         systemImage: "point.3.connected.trianglepath.dotted")
                 }
             }
@@ -505,7 +514,7 @@ private struct WorkflowEditor: View {
         }
         .alert("Archive workflow?", isPresented: $confirmArchive, presenting: workflow) { item in
             Button("Archive", role: .destructive) { archive(item) }
-            Button("Cancel", role: .cancel) {}
+            Button(dismissing: "Cancel", role: .cancel)
         } message: { item in
             Text(
                 item.draft == graph && (item.resourceBindings ?? [:]) == resources
@@ -769,7 +778,7 @@ private struct WorkflowEditor: View {
                     triggers = try await service.bindings(id)
                 }
             }
-            Button("Cancel", role: .cancel) {}
+            Button(dismissing: "Cancel", role: .cancel)
         } message: { _ in
             Text("This trigger will stop starting new executions. Its history stays available.")
         }
@@ -824,6 +833,14 @@ private struct WorkflowEditor: View {
                                 .init(id: $0.id, label: $0.title, detail: $0.source)
                             } }
                         ) { if let item = $0 { triggerId = item.id } }
+                        Picker("Start executions", selection: $watcherMode) {
+                            Text("Once per match").tag("per-match")
+                            Text("Once per qualifying item").tag("per-item")
+                        }
+                        if watcherMode == "per-item" {
+                            Text("Use item as the first field in the mapping path for a qualifying item.").font(
+                                .caption)
+                        }
                     } else if triggerKind == "device_event" {
                         WorkflowDevicePicker(service: service, selection: triggerId, slots: [:], event: true,
                             command: eventType, selectDevice: { device in
@@ -833,22 +850,11 @@ private struct WorkflowEditor: View {
                             }, selectCommand: { event in
                                 if eventType != event { eventType = event; stream = "" }
                             })
+                        TextField("Stream key (optional)", text: $stream)
                     } else if triggerKind == "webhook" {
                         TextField("Webhook source ID", text: $triggerId).textInputAutocapitalization(.never)
                     }
-                    if triggerKind == "watcher" {
-                        Picker("Start executions", selection: $watcherMode) {
-                            Text("Once per match").tag("per-match")
-                            Text("Once per qualifying item").tag("per-item")
-                        }
-                        if watcherMode == "per-item" {
-                            Text("Use item as the first field in the mapping path for a qualifying item.").font(
-                                .caption)
-                        }
-                    }
-                    if triggerKind == "device_event" {
-                        TextField("Stream key (optional)", text: $stream)
-                    }
+
                 }
                 Text("Input mapping (JSON)").font(.caption)
                 TextEditor(text: $bindingMapping).font(.body.monospaced()).frame(minHeight: 65)
@@ -1406,7 +1412,7 @@ private struct WorkflowStepEditor: View {
             Button("Remove step", role: .destructive) { confirmingRemoval = true }
                 .alert("Remove \(node.workflowStepTitle)?", isPresented: $confirmingRemoval) {
                     Button("Remove step", role: .destructive, action: remove)
-                    Button("Cancel", role: .cancel) {}
+                    Button(dismissing: "Cancel", role: .cancel)
                 } message: {
                     Text("This will remove the step and its connections from the draft.")
                 }
@@ -1842,7 +1848,7 @@ private struct WorkflowRunView: View {
                     try await service.rerun(id, key: key).id
                 } present: { navigate(.execution($0)) }
             }
-            Button("Cancel", role: .cancel) {}
+            Button(dismissing: "Cancel", role: .cancel)
         } message: {
             Text("Start a new execution using the original version, input and runtime.")
         }
@@ -1858,7 +1864,7 @@ private struct WorkflowRunView: View {
                     try await refresh()
                 }
             }
-            Button("Cancel", role: .cancel) {}
+            Button(dismissing: "Cancel", role: .cancel)
         } message: { _ in
             Text("The previous action may have already taken effect. Repeating it can create a duplicate.")
         }
@@ -1889,7 +1895,7 @@ private struct WorkflowRunView: View {
                     try await refresh()
                 }
             }
-            Button("Keep running", role: .cancel) {}
+            Button(dismissing: "Keep running", role: .cancel)
         }
     }
 

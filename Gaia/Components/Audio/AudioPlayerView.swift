@@ -75,9 +75,9 @@ struct AudioPlayerView: View {
 struct BlurView: UIViewRepresentable {
     var style: UIBlurEffect.Style
     
-    func makeUIView(context: Context) -> UIVisualEffectView {
+    func makeUIView(context _: Context) -> UIVisualEffectView {
         return UIVisualEffectView(effect: UIBlurEffect(style: style))
     }
     
-    func updateUIView(_ uiView: UIVisualEffectView, context: Context) {}
+    func updateUIView(_: UIVisualEffectView, context _: Context) { /* Configuration is fixed for this presentation. */ }
 }

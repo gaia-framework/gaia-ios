@@ -3,7 +3,7 @@ import GaiaSDK
 import XCTest
 
 private final class MemoryTransport: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let url = request.url!
@@ -23,7 +23,7 @@ private final class MemoryTransport: URLProtocol {
         client?.urlProtocol(self,didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
 }
 final class MemoryLearningTests: XCTestCase {
     func testFreshDefaultAgainstLocalBackend() async throws {

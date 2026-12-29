@@ -6,7 +6,7 @@ import XCTest
 private final class PartTransport: URLProtocol {
     static let missingParts = OSAllocatedUnfairLock(initialState: [Int]())
 
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
@@ -80,7 +80,11 @@ private final class PartTransport: URLProtocol {
         }
     }
 
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
+}
+
+private func cancelUploadTask() {
+    withUnsafeCurrentTask { $0?.cancel() }
 }
 
 final class MediaUploadsTests: XCTestCase {
@@ -131,7 +135,7 @@ final class MediaUploadsTests: XCTestCase {
                     XCTFail("Should reject the configuration before reading any parts")
                 }
                 XCTFail("Unsupported part size or part count succeeded")
-            } catch PreparedMediaUpload.UploadError.partSize {}
+            } catch PreparedMediaUpload.UploadError.partSize { /* This test expects the operation to fail. */ }
         }
     }
 
@@ -145,13 +149,13 @@ final class MediaUploadsTests: XCTestCase {
         let initial = try sample()
         let task = Task {
             try await media.uploadMedia(initial, partBytes: 4) { event in
-                if case .uploading(completed: 1, total: _) = event { withUnsafeCurrentTask { $0?.cancel() } }
+                if case .uploading(completed: 1, total: _) = event { cancelUploadTask() }
             }
         }
         do {
             _ = try await task.value
             XCTFail("Expected to stop after confirming one part")
-        } catch is CancellationError {}
+        } catch is CancellationError { /* Cancellation is the expected outcome. */ }
         XCTAssertEqual(PartTransport.missingParts.withLock { $0 }, [2, 0])
 
         let received = Events()
@@ -168,13 +172,13 @@ final class MediaUploadsTests: XCTestCase {
         let upload = try sample()
         let task = Task {
             try await media.uploadMedia(upload, partBytes: 4) { event in
-                if case .uploading = event { withUnsafeCurrentTask { $0?.cancel() } }
+                if case .uploading = event { cancelUploadTask() }
             }
         }
         do {
             _ = try await task.value
             XCTFail("Canceled upload must stop")
-        } catch is CancellationError {}
+        } catch is CancellationError { /* Cancellation is the expected outcome. */ }
     }
 
     func testAccountSwitchDuringCredentialLookupStopsBeforeSendingPart() async throws {
@@ -183,9 +187,10 @@ final class MediaUploadsTests: XCTestCase {
         config.protocolClasses = [PartTransport.self]
         let api = GaiaClient(endpoint: URL(string: "https://cancel.test/api/v1")!, session: URLSession(configuration: config),
             captureSession: {
-                let original = switched.withLock { $0 }
+                @Sendable func isSwitched() -> Bool { switched.withLock { $0 } }
+                let original = isSwitched()
                 return {
-                    if switched.withLock({ $0 }) != original { throw CancellationError() }
+                    if isSwitched() != original { throw CancellationError() }
                 }
             }, bearerToken: { url in
                 if url.path.contains("/parts/") { switched.withLock { $0 = true } }
@@ -194,7 +199,7 @@ final class MediaUploadsTests: XCTestCase {
         do {
             _ = try await api.media.uploadMedia(sample(), partBytes: 4)
             XCTFail("A replacement account must not receive the original upload")
-        } catch is CancellationError {}
+        } catch is CancellationError { /* Cancellation is the expected outcome. */ }
         XCTAssertTrue(switched.withLock { $0 })
     }
 
@@ -203,7 +208,7 @@ final class MediaUploadsTests: XCTestCase {
             do {
                 _ = try await client(host).uploadMedia(sample(), partBytes: 4)
                 XCTFail("Unexpected upload success on \(host)")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         }
         XCTAssertThrowsError(try PreparedMediaUpload(name: "a.wav", mimeType: "audio/wav", data: Data(), maximumBytes: 1))
         XCTAssertThrowsError(try PreparedMediaUpload(name: "a.wav", mimeType: "audio/wav", data: Data([1, 2]), maximumBytes: 1))

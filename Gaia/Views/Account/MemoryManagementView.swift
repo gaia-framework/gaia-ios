@@ -465,7 +465,7 @@ private struct SavedMemoriesView: View {
         }
         .alert("Clear all saved memories?", isPresented: $clearing) {
             Button("Clear All", role: .destructive) { Task { await viewModel.clearAllMemories() } }
-            Button("Cancel", role: .cancel) {}
+            Button(dismissing: "Cancel", role: .cancel)
         } message: {
             Text("This permanently deletes all \(viewModel.allTotal) saved memories.")
         }
@@ -718,7 +718,7 @@ private struct MemoryEditor: View {
         }
         .alert("Discard changes?", isPresented: $confirmingDiscard) {
             Button("Discard changes", role: .destructive) { dismiss() }
-            Button("Keep editing", role: .cancel) {}
+            Button(dismissing: "Keep editing", role: .cancel)
         }
         .interactiveDismissDisabled(saving || changed)
         .onDisappear { model.clearMutationError() }

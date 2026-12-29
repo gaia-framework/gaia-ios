@@ -182,7 +182,7 @@ private struct GoogleIntegrationAccountRow: View {
             Button("Disconnect", role: .destructive) {
                 Task { await viewModel.disconnectGoogle(account) }
             }
-            Button("Cancel", role: .cancel) {}
+            Button(dismissing: "Cancel", role: .cancel)
         } message: {
             Text(
                 "GAIA will no longer be able to use this Google account until you reconnect it. Google revocation may also revoke other grants or clients for this account within the same GAIA Google project; those connections may need to reconnect. Previous conversation history and saved memories will remain."
@@ -535,7 +535,7 @@ private struct MicrosoftIntegrationAccountRow: View {
             Button("Disconnect", role: .destructive) {
                 Task { await viewModel.disconnectMicrosoft(account) }
             }
-            Button("Cancel", role: .cancel) {}
+            Button(dismissing: "Cancel", role: .cancel)
         } message: {
             Text(
                 "GAIA will no longer be able to use this Microsoft account until you reconnect it.  Previous conversation history and saved memories will remain."

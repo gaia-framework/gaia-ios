@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-D8xn4PMLQT73G/F1uRzN04lHsMG2CgSvUiBCaTCO5is='; style-src 'sha256-PL+7oDA79gKF33Ru5VEfE6/zg2qO9Hr+Hp34rWpr/mI='; img-src blob: data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-eNxDnddg2+x1dfDY+EgqRxjNn7aXsB6cs7sGtvyhLhI='; style-src 'sha256-PL+7oDA79gKF33Ru5VEfE6/zg2qO9Hr+Hp34rWpr/mI='; img-src blob: data:; base-uri 'none'; form-action 'none'">
 <title>Layer canvas</title>
 <style>
 html, body, #stage { margin: 0; width: 100%; height: 100%; overflow: hidden; }
@@ -60,18 +60,23 @@ const names = new Set('font-weight font-style text-anchor dominant-baseline grad
 const paints = new Set(['fill', 'stroke', 'stop-color', 'flood-color', 'color']);
 const resources = new Set(['mask', 'filter', 'clip-path']);
 const color = /^(?:#[\da-f]{3,8}|[a-z]+|rgba?\([\d.,%\s]+\))$/i;
-function accept(tag, key, value) {
-    if (key === 'href') {
-        if (tag === 'image')
-            return /^data:image\/(?:png;base64,iVBORw0KGgo|jpeg;base64,\/9j\/)[a-zA-Z\d+/=\s]+$/.test(value);
-        return ['use', 'linearGradient', 'radialGradient'].includes(tag) && value.startsWith('#') && idPattern.test(value.slice(1));
-    }
-    if (value.length > (key === 'd' || key === 'points' ? 500000 : 1000))
-        return false;
+function acceptLink(tag, value) {
+    if (tag === 'image')
+        return /^data:image\/(?:png;base64,iVBORw0KGgo|jpeg;base64,\/9j\/)[a-zA-Z\d+/=\s]+$/.test(value);
+    return ['use', 'linearGradient', 'radialGradient'].includes(tag) && value.startsWith('#') && idPattern.test(value.slice(1));
+}
+function acceptTextSize(tag, key, value) {
     if (key === 'textLength')
         return (tag === 'text' || tag === 'tspan') && scalar.test(value);
-    if (key === 'lengthAdjust')
-        return (tag === 'text' || tag === 'tspan') && ['spacing', 'spacingAndGlyphs'].includes(value);
+    return (tag === 'text' || tag === 'tspan') && ['spacing', 'spacingAndGlyphs'].includes(value);
+}
+function accept(tag, key, value) {
+    if (key === 'href')
+        return acceptLink(tag, value);
+    if (value.length > (key === 'd' || key === 'points' ? 500000 : 1000))
+        return false;
+    if (key === 'textLength' || key === 'lengthAdjust')
+        return acceptTextSize(tag, key, value);
     if (key === 'id')
         return idPattern.test(value);
     if (paints.has(key))
@@ -185,6 +190,21 @@ function readScene(xml) {
         throw new Error('The provider returned no editable layers.');
     return { root, elements: all, layers, width, height };
 }
+function replaceLayerText(el, originalText, replacement) {
+    const text = replacement.slice(0, 4000);
+    el.textContent = text;
+    // Keep the provider's text anchor and cap longer copy at its original width.
+    // A shorter replacement should not stretch to fill the old title.
+    const length = el.getAttribute('textLength');
+    if (!text) {
+        el.removeAttribute('textLength');
+    } else if (length && originalText) {
+        const ratio = Math.min(1, [...text].length / [...originalText].length);
+        const units = length.match(/px$|%$/i)?.[0] ?? '';
+        const width = Number.parseFloat(length) * ratio;
+        if (ratio < 1 && Number.isFinite(width)) el.setAttribute('textLength', width + units);
+    }
+}
 function editedRoot(scene, edits) {
     const root = scene.root.cloneNode(true);
     const elements = root.querySelectorAll('*');
@@ -193,21 +213,8 @@ function editedRoot(scene, edits) {
         if (!edit)
             continue;
         const el = elements[layer.index];
-        if (layer.text !== undefined && typeof edit.text === 'string') {
-            const text = edit.text.slice(0, 4000);
-            el.textContent = text;
-            // Keep the provider's text anchor and cap longer copy at its original width.
-            // A shorter replacement should not stretch to fill the old title.
-            const length = el.getAttribute('textLength');
-            if (!text) {
-                el.removeAttribute('textLength');
-            } else if (length && layer.text) {
-                const ratio = Math.min(1, [...text].length / [...layer.text].length);
-                const units = length.match(/px$|%$/i)?.[0] ?? '';
-                const width = Number.parseFloat(length) * ratio;
-                if (ratio < 1 && Number.isFinite(width)) el.setAttribute('textLength', width + units);
-            }
-        }
+        if (layer.text !== undefined && typeof edit.text === 'string')
+            replaceLayerText(el, layer.text, edit.text);
         if (layer.paintAttribute && edit.color && /^#[\da-f]{6}$/i.test(edit.color))
             el.setAttribute(layer.paintAttribute, edit.color);
         const { x = 0, y = 0 } = edit;
@@ -307,12 +314,12 @@ function exportScene(scene, edits) {
         if (members.slice(1).every((el, i) => members[i].nextElementSibling === el)) {
             const wrapper = root.ownerDocument.createElementNS(root.namespaceURI, 'g');
             members[0].before(wrapper);
-            wrapper.setAttribute('data-gaia-link', String(id));
+            wrapper.dataset.gaiaLink = String(id);
             wrapper.append(...members);
         }
         else {
             for (const el of members)
-                el.setAttribute('data-gaia-link', String(id));
+                el.dataset.gaiaLink = String(id);
         }
     }
     return new XMLSerializer().serializeToString(root);
@@ -321,6 +328,14 @@ function exportScene(scene, edits) {
 // GAIA Framework pickLayer
 // Sample the rendered alpha rather than bounding boxes. Overlapping or transparent raster
 // layers, masks, gradients, text and transformed <use> instances retain the SVG renderer's semantics.
+function showLeafRange(leaves, start, end) {
+    leaves.forEach((leaf, i) => {
+        if (i < start || i >= end)
+            leaf.setAttribute('display', 'none');
+        else
+            leaf.removeAttribute('display');
+    });
+}
 async function pickLayer(scene, edits, x, y, signal, visibleInstance = false) {
     if (x < 0 || y < 0 || x >= 1 || y >= 1)
         return;
@@ -337,12 +352,7 @@ async function pickLayer(scene, edits, x, y, signal, visibleInstance = false) {
         return;
     async function painted(start, end) {
         signal.throwIfAborted();
-        leaves.forEach((leaf, i) => {
-            if (i < start || i >= end)
-                leaf.setAttribute('display', 'none');
-            else
-                leaf.removeAttribute('display');
-        });
+        showLeafRange(leaves, start, end);
         const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(root)], { type: 'image/svg+xml' }));
         try {
             const image = new Image();
@@ -367,7 +377,9 @@ async function pickLayer(scene, edits, x, y, signal, visibleInstance = false) {
     }
     if (!await painted(lo, hi))
         return;
-    const leaf = leaves[lo];
+    return selectedLayer(leaves[lo], root, elements, indices, visibleInstance);
+}
+function selectedLayer(leaf, root, elements, indices, visibleInstance) {
     if (leaf.localName === 'text') {
         const text = leaf.querySelector('tspan') ?? leaf;
         return indices.get(text);
@@ -381,6 +393,9 @@ async function pickLayer(scene, edits, x, y, signal, visibleInstance = false) {
             return indices.get(text.querySelector('tspan') ?? text);
         }
     }
+    return indices.get(enclosingObject(leaf, root));
+}
+function enclosingObject(leaf, root) {
     // Select the object (for example the whole pendant), not just one of its painted parts.
     let object = leaf;
     for (let parent = leaf.parentElement; parent && parent !== root; parent = parent.parentElement) {
@@ -389,7 +404,7 @@ async function pickLayer(scene, edits, x, y, signal, visibleInstance = false) {
             object = parent;
         }
     }
-    return indices.get(object);
+    return object;
 }
 
 const byId = id => document.getElementById(id);
@@ -426,19 +441,39 @@ if (typeof ResizeObserver === 'function') {
 // A prepared cutout can be a stack of full-size transparent bitmaps. Keep those
 // decoded while dragging. Complex scenes still use the passive SVG renderer.
 // Only create our own <img> elements with already validated data URLs.
-function bitmapStack(scene) {
-  const {root, elements, width, height} = scene;
-  if (root.getAttribute('viewBox') !== `0 0 ${width} ${height}`) return;
-  const groups = Array.from(root.children).filter(el => el.localName !== 'defs');
-  if (groups.length < 2 || groups.length > 12 || width * height * groups.length > 16e6) return;
+function plain(el, tag, ...keys) {
+  return el?.localName === tag &&
+    el.getAttributeNames().every(key => key === 'id' || keys.includes(key));
+}
+
+function bitmapSource(template, width, height) {
+  if (!plain(template, 'g', 'transform') || template.parentElement.localName !== 'defs' ||
+      template.childElementCount !== 1 || (template.hasAttribute('transform') &&
+      !/^translate\(0,\s*0\)$/.test(template.getAttribute('transform')))) return;
+  const source = template.firstElementChild;
+  if (!plain(source, 'image', 'href', 'x', 'y', 'width', 'height') || !source.hasAttribute('href') ||
+      Number(source.getAttribute('x')) !== 0 || Number(source.getAttribute('y')) !== 0 ||
+      Number(source.getAttribute('width')) !== width || Number(source.getAttribute('height')) !== height) return;
+  return source;
+}
+
+function uniqueElements(elements) {
   const ids = new Map();
   for (const el of elements) {
     if (!el.id) continue;
     if (ids.has(el.id)) return;
     ids.set(el.id, el);
   }
-  const plain = (el, tag, ...keys) => el?.localName === tag &&
-    el.getAttributeNames().every(key => key === 'id' || keys.includes(key));
+  return ids;
+}
+
+function bitmapStack(scene) {
+  const {root, elements, width, height} = scene;
+  if (root.getAttribute('viewBox') !== `0 0 ${width} ${height}`) return;
+  const groups = Array.from(root.children).filter(el => el.localName !== 'defs');
+  if (groups.length < 2 || groups.length > 12 || width * height * groups.length > 16e6) return;
+  const ids = uniqueElements(elements);
+  if (!ids) return;
   const stack = [];
   for (const group of groups) {
     if (!plain(group, 'g') || !group.id || group.childElementCount > 1) return;
@@ -446,13 +481,8 @@ function bitmapStack(scene) {
     if (!use) continue;
     if (!plain(use, 'use', 'href') || use.childElementCount) return;
     const template = ids.get(use.getAttribute('href')?.slice(1));
-    if (!plain(template, 'g', 'transform') || template.parentElement.localName !== 'defs' ||
-        template.childElementCount !== 1 || (template.hasAttribute('transform') &&
-        !/^translate\(0,\s*0\)$/.test(template.getAttribute('transform')))) return;
-    const source = template.firstElementChild;
-    if (!plain(source, 'image', 'href', 'x', 'y', 'width', 'height') || !source.hasAttribute('href') ||
-        Number(source.getAttribute('x')) !== 0 || Number(source.getAttribute('y')) !== 0 ||
-        Number(source.getAttribute('width')) !== width || Number(source.getAttribute('height')) !== height) return;
+    const source = bitmapSource(template, width, height);
+    if (!source) return;
     const image = new Image();
     image.alt = '';
     image.src = source.getAttribute('href');
@@ -484,6 +514,20 @@ async function pickBitmap(stack, x, y, signal) {
 
 // The selection ring is chrome outside the document. Measure one isolated layer
 // on a bounded alpha mask, never the live canvas or the exported SVG.
+function isolateLayer(scene, state, index) {
+  const root = editedRoot(scene, state);
+  let target = root.querySelectorAll('*')[index];
+  // A definition may be reused in multiple places. It has no unique position.
+  if (!target || target.closest('defs')) return;
+  while (target !== root) {
+    for (const sibling of target.parentElement.children) {
+      if (sibling !== target && draw.has(sibling.localName)) sibling.setAttribute('display', 'none');
+    }
+    target = target.parentElement;
+  }
+  return root;
+}
+
 async function selectionBounds(scene, state, index) {
   const mask = document.createElement('canvas');
   const scale = Math.min(1, 320 / Math.max(scene.width, scene.height));
@@ -498,16 +542,8 @@ async function selectionBounds(scene, state, index) {
     const width = image.naturalWidth * fit, height = image.naturalHeight * fit;
     context.drawImage(image, (w-width)/2 + bitmap.x*w/scene.width, (h-height)/2 + bitmap.y*h/scene.height, width, height);
   } else {
-    const root = editedRoot(scene, state);
-    let target = root.querySelectorAll('*')[index];
-    // A definition may be reused in multiple places. It has no unique position.
-    if (!target || target.closest('defs')) return;
-    while (target !== root) {
-      for (const sibling of target.parentElement.children) {
-        if (sibling !== target && draw.has(sibling.localName)) sibling.setAttribute('display', 'none');
-      }
-      target = target.parentElement;
-    }
+    const root = isolateLayer(scene, state, index);
+    if (!root) return;
     const svg = new XMLSerializer().serializeToString(root);
     const url = URL.createObjectURL(new Blob([svg], {type:'image/svg+xml'}));
     try {
@@ -538,7 +574,7 @@ let boundsVersion = 0;
 function highlightSelection() {
   const version = ++boundsVersion;
   clearTimeout(boundsTimer);
-  surface.removeAttribute('data-bounds');
+  delete surface.dataset.bounds;
   if (gesture?.preview) return;
   // Coalesce typing and leave drag frames free for the artwork.
   boundsTimer = setTimeout(async () => {
@@ -546,7 +582,7 @@ function highlightSelection() {
       const bounds = await selectionBounds(scene, edits, selected);
       if (!bounds || boundsVersion !== version) return;
       for (const [name, value] of Object.entries(bounds)) surface.style.setProperty('--' + name, 100 * value + '%');
-      surface.setAttribute('data-bounds', '');
+      surface.dataset.bounds = '';
     } catch {
       // An unmeasurable layer is still selectable through the native inspector.
     }
@@ -600,14 +636,14 @@ function referencedTitle(index) {
 function inspector() {
   const layer = scene.layers.find(item => item.index === selected);
   const edit = edits[selected] || {};
-  const group = peers(edits, selected).filter(index => index !== selected);
+  const group = new Set(peers(edits, selected).filter(index => index !== selected));
   const fields = {
     id: selected,
     x: edit.x ?? 0,
     y: edit.y ?? 0,
     canMove: !isDefinition(selected),
     linking,
-    companions: choices.filter(item => group.includes(item.id)).map(item => item.label),
+    companions: choices.filter(item => group.has(item.id)).map(item => item.label),
   };
   if (layer.text !== undefined) fields.text = edit.text ?? layer.text;
   if (layer.paintAttribute) {
@@ -705,6 +741,25 @@ function cancelGesture() {
   gesture = undefined;
 }
 
+function cleanEdit(edit) {
+  const clean = {};
+  if (typeof edit.text === 'string') clean.text = edit.text.slice(0,4000);
+  if (typeof edit.color === 'string' && /^#[0-9a-f]{6}$/i.test(edit.color)) clean.color = edit.color;
+  for (const axis of ['x','y']) if (Number.isFinite(edit[axis])) clean[axis] = edit[axis];
+  if (Number.isInteger(edit.link) && edit.link >= 0) clean.link = edit.link;
+  return clean;
+}
+
+function restoreEdits(layers, draft) {
+  const restored = {};
+  for (const {index} of layers) {
+    const edit = draft?.[index];
+    if (!edit || typeof edit !== 'object') continue;
+    restored[index] = cleanEdit(edit);
+  }
+  return restored;
+}
+
 function open({svg, edits: draft}) {
   try {
     cancelGesture();
@@ -722,18 +777,7 @@ function open({svg, edits: draft}) {
         surface.append(image);
       }
     }
-    const restored = {};
-    for (const {index} of scene.layers) {
-      const edit = draft?.[index];
-      if (!edit || typeof edit !== 'object') continue;
-      const clean = {};
-      if (typeof edit.text === 'string') clean.text = edit.text.slice(0,4000);
-      if (typeof edit.color === 'string' && /^#[0-9a-f]{6}$/i.test(edit.color)) clean.color = edit.color;
-      for (const axis of ['x','y']) if (Number.isFinite(edit[axis])) clean[axis] = edit[axis];
-      if (Number.isInteger(edit.link) && edit.link >= 0) clean.link = edit.link;
-      restored[index] = clean;
-    }
-    edits = savedEdits = restored;
+    edits = savedEdits = restoreEdits(scene.layers, draft);
     lastInput = undefined;
     submitted = undefined;
     // Do not offer empty placeholder groups or a second handle for the same cutout.
@@ -790,6 +834,17 @@ surface.onkeydown = event => {
   window.gaiaLayers.nudge(step * vector[0], step * vector[1]);
 };
 
+function handleTap(current, hit) {
+  if (current.preview) {
+    current.preview = undefined;
+    showImage(edits);
+  }
+  if (current.released) {
+    const title = referencedTitle(hit);
+    if (title !== undefined) select(title);
+  }
+}
+
 surface.onpointerdown = async event => {
   if (!event.isPrimary || event.button !== 0) return;
   surface.focus({preventScroll: true});
@@ -819,14 +874,7 @@ surface.onpointerdown = async event => {
         return;
       }
       if (Math.hypot(current.dx,current.dy) < 3) {
-        if (current.preview) {
-          current.preview = undefined;
-          showImage(edits);
-        }
-        if (current.released) {
-          const title = referencedTitle(hit);
-          if (title !== undefined) select(title);
-        }
+        handleTap(current, hit);
         return;
       }
       const next = moveLayers(scene, initial, hit, current.dx*scene.width/area.width, current.dy*scene.height/area.height);

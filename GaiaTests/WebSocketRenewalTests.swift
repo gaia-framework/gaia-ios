@@ -15,9 +15,9 @@ final class WebSocketRenewalTests: XCTestCase {
         let f = RenewalFixture(); let client = f.client()
         // Keep the exchange in flight while both refresh notifications arrive.
         await f.setDelay(80_000_000)
-        _ = await client.consume(f.challenge())
+        _ = try await client.consume(f.challenge())
         await client.credentialsRefreshed(); await client.credentialsRefreshed()
-        _ = await client.consume(f.challenge())
+        _ = try await client.consume(f.challenge())
         try await f.waitForMessages(1)
         assertEqualValues(await f.exchangeCount(), 1)
         assertEqualValues(await f.messageCount(), 1)
@@ -25,7 +25,7 @@ final class WebSocketRenewalTests: XCTestCase {
     }
     func testUncertainAcknowledgmentRetriesSameCommandAndGrantThenFails() async throws {
         let f = RenewalFixture(); let client = f.client(acknowledgment: 20_000_000)
-        _ = await client.consume(f.challenge()); await client.credentialsRefreshed()
+        _ = try await client.consume(f.challenge()); await client.credentialsRefreshed()
         try await Task.sleep(nanoseconds: 130_000_000)
         let messages = await f.messages
         XCTAssertEqual(messages.count, 3); XCTAssertEqual(Set(messages).count, 1)
@@ -34,13 +34,13 @@ final class WebSocketRenewalTests: XCTestCase {
     func testMatchingAcknowledgmentExtendsAuthorityAndCrossedOneDoesNot() async throws {
         let f = RenewalFixture(); let client = f.client(acknowledgment: 100_000_000)
         let expiry = Date().timeIntervalSince1970 * 1_000 + 300_000
-        _ = await client.consume(f.challenge(expiresAt: expiry)); await client.credentialsRefreshed()
+        _ = try await client.consume(f.challenge(expiresAt: expiry)); await client.credentialsRefreshed()
         try await f.waitForMessages(1)
         let id = try await f.commandID()
-        _ = await client.consume(f.challenge(type: "connection.auth.renewed", id: id, revision: 1, connection: "wrong", expiresAt: expiry + 300_000))
+        _ = try await client.consume(f.challenge(type: "connection.auth.renewed", id: id, revision: 1, connection: "wrong", expiresAt: expiry + 300_000))
         try await f.waitForMessages(2)
         assertGreaterValues(await f.messageCount(), 1)
-        _ = await client.consume(f.challenge(type: "connection.auth.renewed", id: id, revision: 1, expiresAt: expiry + 300_000))
+        _ = try await client.consume(f.challenge(type: "connection.auth.renewed", id: id, revision: 1, expiresAt: expiry + 300_000))
         let count = await f.messageCount()
         try await Task.sleep(nanoseconds: 250_000_000)
         assertEqualValues(await f.messageCount(), count); assertEqualValues(await f.failureCount(), 0)
@@ -48,7 +48,7 @@ final class WebSocketRenewalTests: XCTestCase {
     }
     func testAbsoluteDeadlineWinsWhileExchangeIsSuspended() async throws {
         let f = RenewalFixture(); await f.setDelay(300_000_000); let client = f.client()
-        _ = await client.consume(f.challenge(expiresAt: Date().timeIntervalSince1970 * 1_000 + 60))
+        _ = try await client.consume(f.challenge(expiresAt: Date().timeIntervalSince1970 * 1_000 + 60))
         await client.credentialsRefreshed()
         try await Task.sleep(nanoseconds: 140_000_000)
         assertEqualValues(await f.failureCount(), 1); assertEqualValues(await f.messageCount(), 0)
@@ -57,7 +57,7 @@ final class WebSocketRenewalTests: XCTestCase {
     }
     func testDisposeFencesLateProof() async throws {
         let f = RenewalFixture(); await f.setDelay(80_000_000); let client = f.client()
-        _ = await client.consume(f.challenge()); await client.credentialsRefreshed()
+        _ = try await client.consume(f.challenge()); await client.credentialsRefreshed()
         await client.dispose()
         try await Task.sleep(nanoseconds: 120_000_000)
         assertEqualValues(await f.messageCount(), 0); assertEqualValues(await f.failureCount(), 0)
@@ -70,7 +70,7 @@ final class WebSocketRenewalTests: XCTestCase {
     func testExchangeTimeoutIsBoundedWithoutWaitingForUncooperativeHTTP() async throws {
         let f = RenewalFixture(); await f.setDelay(300_000_000)
         let client = f.client(exchangeTimeout: 20_000_000, retry: 10_000_000)
-        _ = await client.consume(f.challenge()); await client.credentialsRefreshed()
+        _ = try await client.consume(f.challenge()); await client.credentialsRefreshed()
         try await Task.sleep(nanoseconds: 160_000_000)
         assertEqualValues(await f.exchangeCount(), 3); assertEqualValues(await f.failureCount(), 1)
         assertEqualValues(await f.messageCount(), 0)
@@ -78,11 +78,11 @@ final class WebSocketRenewalTests: XCTestCase {
     func testTwoConsecutiveRenewalsUseNewCommandsAndFenceOldAcknowledgment() async throws {
         let f = RenewalFixture(); let client = f.client()
         let expiry = floor(Date().timeIntervalSince1970 * 1_000 + 300_000)
-        _ = await client.consume(f.challenge(expiresAt: expiry))
+        _ = try await client.consume(f.challenge(expiresAt: expiry))
         await client.credentialsRefreshed()
         try await f.waitForMessages(1)
         let first = try await f.commandID()
-        _ = await client.consume(f.challenge(type: "connection.auth.renewed", id: first, revision: 1, expiresAt: expiry + 300_000))
+        _ = try await client.consume(f.challenge(type: "connection.auth.renewed", id: first, revision: 1, expiresAt: expiry + 300_000))
         await client.credentialsRefreshed()
         try await f.waitForMessages(2)
         let messages = await f.messages
@@ -90,8 +90,8 @@ final class WebSocketRenewalTests: XCTestCase {
         let command = try JSONSerialization.jsonObject(with: Data(messages[1].utf8)) as! [String: Any]
         let second = try XCTUnwrap(command["id"] as? String)
         XCTAssertNotEqual(second, first)
-        _ = await client.consume(f.challenge(type: "connection.auth.renewed", id: first, revision: 1, expiresAt: expiry + 300_000))
-        _ = await client.consume(f.challenge(type: "connection.auth.renewed", id: second, revision: 2, expiresAt: expiry + 600_000))
+        _ = try await client.consume(f.challenge(type: "connection.auth.renewed", id: first, revision: 1, expiresAt: expiry + 300_000))
+        _ = try await client.consume(f.challenge(type: "connection.auth.renewed", id: second, revision: 2, expiresAt: expiry + 600_000))
         assertEqualValues(await f.exchangeCount(), 2)
         assertEqualValues(await f.failureCount(), 0)
         await client.dispose()
@@ -105,7 +105,7 @@ private actor RenewalFixture {
     func exchangeCount() -> Int { exchanges }
     func messageCount() -> Int { messages.count }
     func failureCount() -> Int { failures }
-    func exchange(_ challenge: String) async throws -> WebSocketRenewalClient.Grant {
+    func exchange(_: String) async throws -> WebSocketRenewalClient.Grant {
         exchanges += 1
         // Deliberately uncooperative cancellation exercises late HTTP response fencing.
         if delay > 0 { await withCheckedContinuation { continuation in
@@ -132,8 +132,8 @@ private actor RenewalFixture {
             exchange: { try await self.exchange($0) }, send: { await self.send($0) }, failed: { _ in await self.fail() })
     }
     nonisolated func challenge(type: String = "connection.auth.challenge", id: String = "",
-        revision: Int = 0, connection: String = "connection", expiresAt: Double = Date().timeIntervalSince1970 * 1_000 + 300_000) -> Data {
-        try! JSONSerialization.data(withJSONObject: ["type": type, "id": id, "payload": ["connectionId": connection,
+        revision: Int = 0, connection: String = "connection", expiresAt: Double = Date().timeIntervalSince1970 * 1_000 + 300_000) throws -> Data {
+        try JSONSerialization.data(withJSONObject: ["type": type, "id": id, "payload": ["connectionId": connection,
             "revision": revision, "expiresAt": floor(expiresAt), "challenge": "memory-only-challenge"]])
     }
 }

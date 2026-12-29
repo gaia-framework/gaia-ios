@@ -198,7 +198,8 @@ final class LibraryLayerCanvasTests: XCTestCase {
 
     func testLayerEditExcludesDuplicatePreparationAndDefersNavigationOnlyInItsWindow() async throws {
         let registry = LayerEditorRegistry()
-        let window = UUID(), other = UUID()
+        let window = UUID()
+        let other = UUID()
         let file = try LayerDraft.location(["server", "account", "same-media"])
         var lease = registry.acquire(file, in: window)
         XCTAssertEqual(lease?.file, file)
@@ -212,7 +213,7 @@ final class LibraryLayerCanvasTests: XCTestCase {
         XCTAssertFalse(registry.isEditing(in: window))
         XCTAssertTrue(registry.isEditing(in: other))
         XCTAssertNotNil(registry.acquire(file, in: window))
-        withExtendedLifetime(otherLease) {}
+        withExtendedLifetime(otherLease) { /* Keep the resource alive through this point. */ }
     }
 
     func testClosingRetainedEditorImmediatelyReleasesOnlyItsOwnLease() async throws {
@@ -223,7 +224,7 @@ final class LibraryLayerCanvasTests: XCTestCase {
         let reopened = try XCTUnwrap(registry.acquire(file, in: UUID()))
         first.close()
         XCTAssertNil(registry.acquire(file, in: UUID()))
-        withExtendedLifetime(reopened) {}
+        withExtendedLifetime(reopened) { /* Keep the resource alive through this point. */ }
     }
 
     func testUnreadableLayerDraftDoesNotOfferPaidReplacement() throws {
@@ -1668,7 +1669,7 @@ final class SelfHostedRecoveryTests: ConfiguredServerTestCase {
                 throw CancellationError()
             }
             XCTFail("Expected cancellation")
-        } catch is CancellationError {}
+        } catch is CancellationError { /* Cancellation is the expected outcome. */ }
         let result = try await second.withExclusiveBrowserFlow { "available" }
         XCTAssertEqual(result, "available")
     }
@@ -1697,12 +1698,12 @@ final class SelfHostedRecoveryTests: ConfiguredServerTestCase {
             do {
                 try await oldWindow.value
                 XCTFail("The first window's result is obsolete after disconnect")
-            } catch OAuthCredentialState.Failure.obsolete {}
+            } catch OAuthCredentialState.Failure.obsolete { /* The old session must be rejected. */ }
             do {
                 try await login.authService.withExclusiveBrowserFlow { XCTFail("The new window still owns the browser") }
-            } catch NetworkError.browserAuthenticationInProgress {}
+            } catch NetworkError.browserAuthenticationInProgress { /* This test expects the operation to fail. */ }
         }
-        try await login.authService.withExclusiveBrowserFlow {}
+        try await login.authService.withExclusiveBrowserFlow { /* Only acquisition of the browser lock is under test. */ }
     }
 
     func testSavedWebsiteFollowsMovedAPIMountOnlyWhenBothOriginsAgree() async throws {
@@ -1721,7 +1722,7 @@ final class SelfHostedRecoveryTests: ConfiguredServerTestCase {
         do {
             _ = try await saved.refreshedAPIMount { $0 == issuer ? moved : saved }
             XCTFail("Conflicting discovery must leave the saved address in place")
-        } catch ServerProfile.DiscoveryError.mismatch {}
+        } catch ServerProfile.DiscoveryError.mismatch { /* This test expects the operation to fail. */ }
         let unchanged = try await saved.refreshedAPIMount { origin in
             XCTAssertEqual(origin, issuer)
             return saved
@@ -1863,7 +1864,7 @@ final class SelfHostedRecoveryTests: ConfiguredServerTestCase {
         let next = try XCTUnwrap(URL(string: "https://replacement.invalid"))
         try model.selectServer(ServerProfile(issuer: next, frontend: next, api: next.appending(path: "api/v1")))
         XCTAssertEqual(model.selectedServer?.issuer, next)
-        withExtendedLifetime((restoreObserver, endObserver)) {}
+        withExtendedLifetime((restoreObserver, endObserver)) { /* Keep the resource alive through this point. */ }
     }
 
     @MainActor
@@ -2067,7 +2068,8 @@ final class RealtimeMediaStateTests: XCTestCase {
     }
 
     func testRefreshCannotHideUncertainMutationError() async throws {
-        let fake = FakeRealtimeMediaService(), device = try decode(ConnectedDevice.self, deviceJSON)
+        let fake = FakeRealtimeMediaService()
+        let device = try decode(ConnectedDevice.self, deviceJSON)
         fake.emptySessions = true; fake.failStart = true
         let model = RealtimeMediaFleetViewModel(service: fake)
         await model.refresh()
@@ -2115,7 +2117,8 @@ final class RealtimeMediaStateTests: XCTestCase {
     }
 
     func testRestorationDoesNotStartAgain() async throws {
-        let fake = FakeRealtimeMediaService(), device = try decode(ConnectedDevice.self, deviceJSON)
+        let fake = FakeRealtimeMediaService()
+        let device = try decode(ConnectedDevice.self, deviceJSON)
         let model = RealtimeMediaFleetViewModel(service: fake)
         await model.refresh()
         model.start(device: device, source: device.mediaSources[0], profileId: "720p15")
@@ -2127,10 +2130,12 @@ final class RealtimeMediaStateTests: XCTestCase {
     }
 
     func testFinishSingleFlightAndSuspendNeverStopsPublisher() async throws {
-        let fake = FakeRealtimeMediaService(), model = RealtimeMediaFleetViewModel(service: FakeRealtimeMediaService())
+        let fake = FakeRealtimeMediaService()
+        let model = RealtimeMediaFleetViewModel(service: FakeRealtimeMediaService())
         let tested = RealtimeMediaFleetViewModel(service: fake)
         await tested.refresh()
-        let session = try decode(RealtimeMediaSession.self, sessionJSON), recording = try decode(RealtimeMediaRecording.self, recordingJSON)
+        let session = try decode(RealtimeMediaSession.self, sessionJSON)
+        let recording = try decode(RealtimeMediaRecording.self, recordingJSON)
         tested.finish(recording, session: session); tested.finish(recording, session: session)
         for _ in 0..<100 where !tested.busy.isEmpty { try await Task.sleep(nanoseconds: 1_000_000) }
         XCTAssertEqual(fake.finishes, 1)
@@ -2142,7 +2147,8 @@ final class RealtimeMediaStateTests: XCTestCase {
     func testLateMutationAndUnsupportedProfile() async throws {
         let fake = FakeRealtimeMediaService()
         fake.emptySessions = true; fake.delayStart = true
-        let model = RealtimeMediaFleetViewModel(service: fake), device = try decode(ConnectedDevice.self, deviceJSON)
+        let model = RealtimeMediaFleetViewModel(service: fake)
+        let device = try decode(ConnectedDevice.self, deviceJSON)
         await model.refresh()
         model.start(device: device, source: device.mediaSources[0], profileId: "bad")
         await Task.yield(); XCTAssertEqual(fake.starts, 0)
@@ -2153,9 +2159,11 @@ final class RealtimeMediaStateTests: XCTestCase {
     }
 
     func testUncertainStartReusesKeyAndCannotChangeProfileAcrossSuspend() async throws {
-        let fake = FakeRealtimeMediaService(), device = try decode(ConnectedDevice.self, deviceJSON)
+        let fake = FakeRealtimeMediaService()
+        let device = try decode(ConnectedDevice.self, deviceJSON)
         fake.emptySessions = true; fake.failStart = true
-        let model = RealtimeMediaFleetViewModel(service: fake), source = try sourceWithAlternativeProfile(device)
+        let model = RealtimeMediaFleetViewModel(service: fake)
+        let source = try sourceWithAlternativeProfile(device)
         await model.refresh()
         model.start(device: device, source: source, profileId: "720p15")
         try await waitUntilIdle(model)
@@ -2177,7 +2185,8 @@ final class RealtimeMediaStateTests: XCTestCase {
     }
 
     func testRecoveredActiveStartClearsKeyEvenWhenRecordingRefreshFails() async throws {
-        let fake = FakeRealtimeMediaService(), device = try decode(ConnectedDevice.self, deviceJSON)
+        let fake = FakeRealtimeMediaService()
+        let device = try decode(ConnectedDevice.self, deviceJSON)
         fake.emptySessions = true; fake.failStart = true
         let model = RealtimeMediaFleetViewModel(service: fake)
         await model.refresh()
@@ -2200,7 +2209,8 @@ final class RealtimeMediaStateTests: XCTestCase {
     }
 
     func testUnmatchedOrTerminalSessionDoesNotClearUncertainStart() async throws {
-        let fake = FakeRealtimeMediaService(), device = try decode(ConnectedDevice.self, deviceJSON)
+        let fake = FakeRealtimeMediaService()
+        let device = try decode(ConnectedDevice.self, deviceJSON)
         fake.emptySessions = true; fake.failStart = true
         let model = RealtimeMediaFleetViewModel(service: fake)
         await model.refresh()
@@ -2223,9 +2233,11 @@ final class RealtimeMediaStateTests: XCTestCase {
     }
 
     func testInFlightProfileTapDoesNotCreatePendingIntent() async throws {
-        let fake = FakeRealtimeMediaService(), device = try decode(ConnectedDevice.self, deviceJSON)
+        let fake = FakeRealtimeMediaService()
+        let device = try decode(ConnectedDevice.self, deviceJSON)
         fake.emptySessions = true; fake.delayStart = true
-        let model = RealtimeMediaFleetViewModel(service: fake), source = try sourceWithAlternativeProfile(device)
+        let model = RealtimeMediaFleetViewModel(service: fake)
+        let source = try sourceWithAlternativeProfile(device)
         await model.refresh()
         model.start(device: device, source: source, profileId: "720p15")
         model.start(device: device, source: source, profileId: "480p15")
@@ -2238,7 +2250,8 @@ final class RealtimeMediaStateTests: XCTestCase {
     }
 
     func testViewerSubscribesBeforeConnectResolvesAndCancelsPolling() async throws {
-        var subscribed = false, calls = 0
+        var subscribed = false
+        var calls = 0
         try await RealtimeMediaViewerConnection.connect(timeoutNanoseconds: 500_000_000) {
             while !subscribed { try await Task.sleep(nanoseconds: 1_000_000) }
         } subscribe: {
@@ -2256,7 +2269,7 @@ final class RealtimeMediaStateTests: XCTestCase {
             try await RealtimeMediaViewerConnection.connect(timeoutNanoseconds: 20_000_000) {
                 defer { cancelled = Task.isCancelled }
                 try await Task.sleep(nanoseconds: 5_000_000_000)
-            } subscribe: { }
+            } subscribe: { /* The test does not need a live subscription. */ }
             XCTFail("Expected bounded connection timeout")
         } catch { XCTAssertTrue(error is DeviceFormError) }
         XCTAssertTrue(cancelled)
@@ -2275,7 +2288,8 @@ final class RealtimeMediaStateTests: XCTestCase {
     }
 
     func testViewerCancellationDrainsConnectionChildren() async throws {
-        var subscribed = false, cancelled = false
+        var subscribed = false
+        var cancelled = false
         let task = Task {
             try await RealtimeMediaViewerConnection.connect {
                 defer { cancelled = Task.isCancelled }
@@ -3047,7 +3061,7 @@ final class MediaPlaybackTests: XCTestCase {
 
 private final class StubDeviceURLProtocol: URLProtocol, @unchecked Sendable {
     static var handler: ((URLRequest) throws -> (Int, Data))?
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         do {
@@ -3057,7 +3071,7 @@ private final class StubDeviceURLProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didLoad: data); client?.urlProtocolDidFinishLoading(self)
         } catch { client?.urlProtocol(self, didFailWithError: error) }
     }
-    override func stopLoading() { }
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
 }
 
 private final class RequestCounter: @unchecked Sendable {
@@ -3071,7 +3085,8 @@ private func requestBody(_ request: URLRequest) -> Data {
     if let body = request.httpBody { return body }
     guard let stream = request.httpBodyStream else { return Data() }
     stream.open(); defer { stream.close() }
-    var data = Data(), buffer = [UInt8](repeating: 0, count: 1024)
+    var data = Data()
+    var buffer = [UInt8](repeating: 0, count: 1024)
     while stream.hasBytesAvailable {
         let count = stream.read(&buffer, maxLength: buffer.count)
         if count <= 0 { break }; data.append(buffer, count: count)
@@ -3083,14 +3098,22 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T { 
 
 @MainActor
 private final class FakeRealtimeMediaService: RealtimeMediaServing {
-    var starts = 0, stops = 0, finishes = 0, recordingsStarted = 0
-    var emptySessions = false, delayStart = false, delayRecordings = false, loadingRecordings = false
-    var failStart = false, failRecordings = false, delaySnapshot = false
+    var starts = 0
+    var stops = 0
+    var finishes = 0
+    var recordingsStarted = 0
+    var emptySessions = false
+    var delayStart = false
+    var delayRecordings = false
+    var loadingRecordings = false
+    var failStart = false
+    var failRecordings = false
+    var delaySnapshot = false
     var startInputs: [StartRealtimeMediaSession] = []
     var sessionList: [RealtimeMediaSession]?
     func capabilities() async throws -> RealtimeMediaCapabilities { RealtimeMediaCapabilities(enabled: true, ready: true, provider: "livekit", visionEnabled: true, reason: nil) }
     func listSessions() async throws -> [RealtimeMediaSession] { try sessionList ?? (emptySessions ? [] : [decode(RealtimeMediaSession.self, sessionJSON)]) }
-    func getSession(_ id: String) async throws -> RealtimeMediaSession { try decode(RealtimeMediaSession.self, sessionJSON) }
+    func getSession(_: String) async throws -> RealtimeMediaSession { try decode(RealtimeMediaSession.self, sessionJSON) }
     func start(_ input: StartRealtimeMediaSession) async throws -> RealtimeMediaSession {
         starts += 1
         startInputs.append(input)
@@ -3099,24 +3122,24 @@ private final class FakeRealtimeMediaService: RealtimeMediaServing {
         return try decode(RealtimeMediaSession.self, sessionJSON)
     }
     func stop(_ id: String) async throws -> RealtimeMediaSession { stops += 1; return try await getSession(id) }
-    func viewerGrant(_ id: String) async throws -> RealtimeMediaViewerGrant { throw DeviceFormError("Not used") }
-    func snapshot(_ id: String) async throws -> RealtimeMediaSnapshot {
+    func viewerGrant(_: String) async throws -> RealtimeMediaViewerGrant { throw DeviceFormError("Not used") }
+    func snapshot(_: String) async throws -> RealtimeMediaSnapshot {
         if delaySnapshot { try await Task.sleep(nanoseconds: 200_000_000) }
         return RealtimeMediaSnapshot(mediaId: "media", mimeType: "image/jpeg", fileSize: 10, width: 1280, height: 720) }
-    func record(_ id: String, durationSeconds: Int?) async throws -> RealtimeMediaRecording {
+    func record(_: String, durationSeconds _: Int?) async throws -> RealtimeMediaRecording {
         recordingsStarted += 1
         return try decode(RealtimeMediaRecording.self, recordingJSON)
     }
     func finishRecording(_ id: String) async throws -> RealtimeMediaRecording { finishes += 1; return try await getRecording(id) }
-    func getRecording(_ id: String) async throws -> RealtimeMediaRecording { try decode(RealtimeMediaRecording.self, recordingJSON) }
+    func getRecording(_: String) async throws -> RealtimeMediaRecording { try decode(RealtimeMediaRecording.self, recordingJSON) }
     func listRecordings(_ id: String) async throws -> [RealtimeMediaRecording] {
         loadingRecordings = true
         if failRecordings { throw DeviceFormError("Recording refresh failed") }
         if delayRecordings { try await Task.sleep(nanoseconds: 50_000_000) }
         return [try await getRecording(id)]
     }
-    func analyze(_ id: String, input: AnalyzeRealtimeMedia) async throws -> RealtimeMediaAnalysis { try await getAnalysis(id) }
-    func getAnalysis(_ id: String) async throws -> RealtimeMediaAnalysis { try decode(RealtimeMediaAnalysis.self, analysisJSON) }
+    func analyze(_ id: String, input _: AnalyzeRealtimeMedia) async throws -> RealtimeMediaAnalysis { try await getAnalysis(id) }
+    func getAnalysis(_: String) async throws -> RealtimeMediaAnalysis { try decode(RealtimeMediaAnalysis.self, analysisJSON) }
     func listAnalyses(_ id: String) async throws -> [RealtimeMediaAnalysis] { [try await getAnalysis(id)] }
 }
 
@@ -3233,7 +3256,7 @@ final class SpeechTranscriptionHTTPTests: ConfiguredServerTestCase {
         XCTAssertEqual(updates, ["Hello", "Hello world"])
         StubDeviceURLProtocol.handler = { _ in (200, Data("data: {\"type\":\"transcript.delta\",\"delta\":\"Partial\"}\n\n".utf8)) }
         do {
-            try await service.transcribe(file: file, options: TranscriptionOptions(model: "openai/test"), stream: true) { _ in }
+            try await service.transcribe(file: file, options: TranscriptionOptions(model: "openai/test"), stream: true) { _ in /* This fixture does not observe the callback. */ }
             XCTFail("An incomplete stream must not be reported as completed")
         } catch { XCTAssertTrue(error.localizedDescription.contains("before the transcript was complete")) }
     }
@@ -3242,7 +3265,7 @@ final class SpeechTranscriptionHTTPTests: ConfiguredServerTestCase {
 private final class PendingSpeechProtocol: URLProtocol, @unchecked Sendable {
     static var started: XCTestExpectation?
     static var stopped: XCTestExpectation?
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "audio/wav"])!
@@ -3340,7 +3363,7 @@ final class SpeechSynthesisHTTPTests: ConfiguredServerTestCase {
             do {
                 _ = try await service.fetchSpeechResult(from: "Test", voiceName: "test", platform: provider, model: model)
                 XCTFail("A successful HTTP response with no audio must not become a clip")
-            } catch SpeechAudioError.invalidAudio { }
+            } catch SpeechAudioError.invalidAudio { /* This test expects the operation to fail. */ }
         }
     }
 }
@@ -3955,7 +3978,7 @@ final class ComputerLifecycleRetryTests: ConfiguredServerTestCase {
         do {
             try await service.operate("stop", on: ready)
             XCTFail("Expected the server to refuse the stop")
-        } catch NetworkError.apiError(409, _, "computer_has_workspaces") {}
+        } catch NetworkError.apiError(409, _, "computer_has_workspaces") { /* The server must reject the conflicting change. */ }
         XCTAssertNil(try ComputersService(api: api).pending(ready))
     }
 
@@ -3975,7 +3998,7 @@ final class ComputerLifecycleRetryTests: ConfiguredServerTestCase {
         do {
             try await service.operate("stop", on: computer)
             XCTFail("Expected the competing provisioning operation to reject cancel")
-        } catch NetworkError.apiError(409, _, "computer_conflict") {}
+        } catch NetworkError.apiError(409, _, "computer_conflict") { /* The server must reject the conflicting change. */ }
         XCTAssertNil(try ComputersService(api: api).pending(computer))
     }
 
@@ -3985,7 +4008,7 @@ final class ComputerLifecycleRetryTests: ConfiguredServerTestCase {
         do {
             try await service.operate("delete", on: computer)
             XCTFail("Expected an unconfirmed delete")
-        } catch NetworkError.httpError(404, _) {}
+        } catch NetworkError.httpError(404, _) { /* A missing resource is expected here. */ }
         let saved = try XCTUnwrap(service.pending(computer))
         let record = ComputersService.DeletedRecord(id: computer.id, owner: computer.userId, operation: saved)
         respond(to: "delete") { id in
@@ -3995,7 +4018,7 @@ final class ComputerLifecycleRetryTests: ConfiguredServerTestCase {
         do {
             try await ComputersService(api: api).retryDeletion(record)
             XCTFail("Expected the server to report the missing Computer")
-        } catch NetworkError.apiError(404, _, "computer_not_found") {}
+        } catch NetworkError.apiError(404, _, "computer_not_found") { /* A missing resource is expected here. */ }
         XCTAssertNil(try service.pending(computer))
     }
 
@@ -4005,7 +4028,7 @@ final class ComputerLifecycleRetryTests: ConfiguredServerTestCase {
         do {
             try await service.operate("start", on: computer)
             XCTFail("Expected the service outage")
-        } catch NetworkError.httpError(503, _) {}
+        } catch NetworkError.httpError(503, _) { /* This test expects the operation to fail. */ }
         let startID = try XCTUnwrap(service.pending(computer)?.operationId)
 
         respond(to: "start") { id in
@@ -4074,7 +4097,7 @@ final class DesktopControlConflictTests: ConfiguredServerTestCase {
         defer { model.close() }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
-        let picture = UIGraphicsImageRenderer(size: CGSize(width: 1280, height: 800), format: format).pngData { _ in }.base64EncodedString()
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 1280, height: 800), format: format).pngData { _ in /* An empty canvas is enough to exercise image dimensions. */ }.base64EncodedString()
         let reads = RequestCounter()
         StubDeviceURLProtocol.handler = { request in
             XCTAssertTrue(request.httpMethod == "GET" || ["performance", "screenshot"].contains(request.url?.lastPathComponent ?? ""))
@@ -4125,7 +4148,7 @@ final class DesktopControlConflictTests: ConfiguredServerTestCase {
         XCTAssertNil(model.image)
         try await Task.sleep(for: .milliseconds(1200))
         XCTAssertEqual(reads.value, 5)
-        withExtendedLifetime((errorObserver, imageObserver, deniedObserver)) {}
+        withExtendedLifetime((errorObserver, imageObserver, deniedObserver)) { /* Keep the resource alive through this point. */ }
     }
 
     @MainActor func testRejectedAccessAndInvalidRepliesDoNotAutomaticallyReconnect() {
@@ -4206,7 +4229,7 @@ final class DesktopControlConflictTests: ConfiguredServerTestCase {
 
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
-        let picture = UIGraphicsImageRenderer(size: CGSize(width: 1280, height: 800), format: format).pngData { _ in }.base64EncodedString()
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 1280, height: 800), format: format).pngData { _ in /* An empty canvas is enough to exercise image dimensions. */ }.base64EncodedString()
         let attempts = RequestCounter()
         StubDeviceURLProtocol.handler = { request in
             let body: String
@@ -4278,7 +4301,7 @@ final class ComputersContractTests: XCTestCase {
 
 
     @MainActor func testSignOutWhileRoomJoinIsPendingClearsOldAccountBeforeLateCompletion() async throws {
-        let credentials = OAuthCredentialState(read: { _ in nil }, write: { _,_ in true }, remove: { _ in })
+        let credentials = OAuthCredentialState(read: { _ in nil }, write: { _,_ in true }, remove: { _ in /* The fixture has no persistent credentials. */ })
         let service = ComputersService(api: APIClient(configuration: .init(baseURL: "https://test.invalid", apiVersion: "", apiKey: "")),
                                       credentials: credentials)
         let joinStarted = expectation(description: "Room join is pending")
@@ -4446,7 +4469,7 @@ final class ComputersContractTests: XCTestCase {
 }
 
 private final class WorkflowExecutionDetailsTransport: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         guard let url = request.url else {
@@ -4478,7 +4501,7 @@ private final class WorkflowExecutionDetailsTransport: URLProtocol {
         client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
 }
 
 final class WorkflowNavigationTests: XCTestCase {

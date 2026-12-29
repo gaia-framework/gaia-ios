@@ -19,21 +19,21 @@ struct RealtimeSessionClientConfiguration: Sendable {
 }
 
 struct RealtimeChatEventHandlers {
-    var onSpeechStarted: () -> Void = {}
-    var onUserTranscriptCompleted: (_ transcript: String, _ itemId: String?) -> Void = { _, _ in }
-    var onMessageTextDelta: (_ delta: String, _ contentItemId: String?) -> Void = { _, _ in }
-    var onIntermediateTextDelta: (_ delta: String, _ contentItemId: String?) -> Void = { _, _ in }
-    var onIntermediateCompleted: (_ contentItems: [MessageContentItem]) -> Void = { _ in }
-    var onToolInvocationUpdated: (_ contentItem: MessageContentItem) -> Void = { _ in }
-    var onMessageCompleted: (_ messageId: String?, _ contentItems: [MessageContentItem]) -> Void = { _, _ in }
-    var onRealtimeItemAdded: (_ role: String, _ metadata: RealtimeTimelineMetadata) -> Void = { _, _ in }
-    var onRealtimeMessageDelta: (_ text: String, _ role: String, _ contentType: String, _ metadata: RealtimeTimelineMetadata) -> Void = { _, _, _, _ in }
-    var onRealtimeContentItemUpdated: (_ role: String, _ text: String?, _ contentItem: MessageContentItem?, _ metadata: RealtimeTimelineMetadata) -> Void = { _, _, _, _ in }
-    var onRealtimeMessageCompleted: (_ role: String, _ messageId: String?, _ sequence: Int?, _ contentItems: [MessageContentItem], _ metadata: RealtimeTimelineMetadata) -> Void = { _, _, _, _, _ in }
-    var onRealtimeItemInterrupted: (_ metadata: RealtimeTimelineMetadata) -> Void = { _ in }
-    var onRealtimeItemRemoved: (_ metadata: RealtimeTimelineMetadata) -> Void = { _ in }
-    var onSavedConversationSources: (String?, [ConversationSource]?) -> Void = { _, _ in }
-    var onSavedMessageSources: (_ messageId: String?, _ sources: MessageWebSources?) -> Void = { _, _ in }
+    var onSpeechStarted: () -> Void = { /* Ignore events until a listener is attached. */ }
+    var onUserTranscriptCompleted: (_ transcript: String, _ itemId: String?) -> Void = { _, _ in /* Ignore events until a listener is attached. */ }
+    var onMessageTextDelta: (_ delta: String, _ contentItemId: String?) -> Void = { _, _ in /* Ignore events until a listener is attached. */ }
+    var onIntermediateTextDelta: (_ delta: String, _ contentItemId: String?) -> Void = { _, _ in /* Ignore events until a listener is attached. */ }
+    var onIntermediateCompleted: (_ contentItems: [MessageContentItem]) -> Void = { _ in /* Ignore events until a listener is attached. */ }
+    var onToolInvocationUpdated: (_ contentItem: MessageContentItem) -> Void = { _ in /* Ignore events until a listener is attached. */ }
+    var onMessageCompleted: (_ messageId: String?, _ contentItems: [MessageContentItem]) -> Void = { _, _ in /* Ignore events until a listener is attached. */ }
+    var onRealtimeItemAdded: (_ role: String, _ metadata: RealtimeTimelineMetadata) -> Void = { _, _ in /* Ignore events until a listener is attached. */ }
+    var onRealtimeMessageDelta: (_ text: String, _ role: String, _ contentType: String, _ metadata: RealtimeTimelineMetadata) -> Void = { _, _, _, _ in /* Ignore events until a listener is attached. */ }
+    var onRealtimeContentItemUpdated: (_ role: String, _ text: String?, _ contentItem: MessageContentItem?, _ metadata: RealtimeTimelineMetadata) -> Void = { _, _, _, _ in /* Ignore events until a listener is attached. */ }
+    var onRealtimeMessageCompleted: (_ role: String, _ messageId: String?, _ sequence: Int?, _ contentItems: [MessageContentItem], _ metadata: RealtimeTimelineMetadata) -> Void = { _, _, _, _, _ in /* Ignore events until a listener is attached. */ }
+    var onRealtimeItemInterrupted: (_ metadata: RealtimeTimelineMetadata) -> Void = { _ in /* Ignore events until a listener is attached. */ }
+    var onRealtimeItemRemoved: (_ metadata: RealtimeTimelineMetadata) -> Void = { _ in /* Ignore events until a listener is attached. */ }
+    var onSavedConversationSources: (String?, [ConversationSource]?) -> Void = { _, _ in /* Ignore events until a listener is attached. */ }
+    var onSavedMessageSources: (_ messageId: String?, _ sources: MessageWebSources?) -> Void = { _, _ in /* Ignore events until a listener is attached. */ }
 }
 
 private struct RealtimeConfigureEnvelope: Encodable {
@@ -243,41 +243,47 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
         guard let receivingTask = webSocketTask else { return }
         receivingTask.receive { [weak self] result in
             DispatchQueue.main.async {
-            guard let self, self.webSocketTask === receivingTask, !self.isDisconnecting else { return }
-            switch result {
-            case .failure(let error):
-                print("[WebSocketManager] WebSocket receive failed: \(error)")
-                let wasDisconnecting = self.isDisconnecting
-                DispatchQueue.main.async {
-                    guard self.webSocketTask === receivingTask, !self.isDisconnecting else { return }
-                    self.isConnected = false
-                    self.isAssistantSpeaking = false
-                    self.assistantAudioLevel = 0.0
-                    if !wasDisconnecting {
-                        self.isReconnecting = true
-                        self.connectionError = false
-                    }
-                }
-                self.stopCallTimer()
-                self.stopOutput()
-                self.stopRecording()
+                guard let self, self.webSocketTask === receivingTask, !self.isDisconnecting else { return }
+                self.received(result, from: receivingTask)
+            }
+        }
+    }
+
+    @MainActor private func received(
+        _ result: Result<URLSessionWebSocketTask.Message, Error>, from receivingTask: URLSessionWebSocketTask
+    ) {
+        switch result {
+        case .failure(let error):
+            print("[WebSocketManager] WebSocket receive failed: \(error)")
+            let wasDisconnecting = self.isDisconnecting
+            DispatchQueue.main.async {
+                guard self.webSocketTask === receivingTask, !self.isDisconnecting else { return }
+                self.isConnected = false
+                self.isAssistantSpeaking = false
+                self.assistantAudioLevel = 0.0
                 if !wasDisconnecting {
-                    self.attemptReconnection()
+                    self.isReconnecting = true
+                    self.connectionError = false
                 }
-            case .success(.string(let message)):
-                let authorization = self.authorization
-                Task {
-                    let consumed = await authorization?.consume(Data(message.utf8)) == true
-                    await MainActor.run {
-                        guard self.webSocketTask === receivingTask, !self.isDisconnecting else { return }
-                        if !consumed { self.handleMessage(message) }
-                        self.listenForMessages()
-                    }
+            }
+            self.stopCallTimer()
+            self.stopOutput()
+            self.stopRecording()
+            if !wasDisconnecting {
+                self.attemptReconnection()
+            }
+        case .success(.string(let message)):
+            let authorization = self.authorization
+            Task {
+                let consumed = await authorization?.consume(Data(message.utf8)) == true
+                await MainActor.run {
+                    guard self.webSocketTask === receivingTask, !self.isDisconnecting else { return }
+                    if !consumed { self.handleMessage(message) }
+                    self.listenForMessages()
                 }
-            case .success:
-                self.listenForMessages()
             }
-            }
+        case .success:
+            self.listenForMessages()
         }
     }
     
@@ -711,7 +717,7 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
             let event = receipt.completed ? "playback_completed" : "playback_cancelled"
             let payload = ["type": "realtime.response.continuation." + event, "continuationId": receipt.id]
             guard let data = try? JSONEncoder().encode(payload) else { continue }
-            webSocketTask.send(.string(String(decoding: data, as: UTF8.self))) { _ in }
+            webSocketTask.send(.string(String(decoding: data, as: UTF8.self))) { _ in /* Best effort; do not retry stale realtime data. */ }
         }
     }
 
@@ -790,14 +796,14 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
         }
     }
 
-    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
+    func urlSession(_: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol _: String?) {
         DispatchQueue.main.async {
             guard self.webSocketTask === webSocketTask, !self.isDisconnecting else { return }
             self.sendRealtimeConfigureIfNeeded()
         }
     }
 
-    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
+    func urlSession(_: URLSession, webSocketTask _: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
         let reasonText = reason.flatMap { String(data: $0, encoding: .utf8) } ?? ""
         print("[WebSocketManager] WebSocket closed with code \(closeCode.rawValue). \(reasonText)")
     }
@@ -849,20 +855,7 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
             var sum: Float = 0
             for i in 0..<n { sum += ch[i] * ch[i] }
             let rms = sqrtf(sum / Float(n))
-            self.meterQueue.async {
-                self.currentOutputRMS = rms
-                let normalizedOutputLevel = CGFloat(min(max(rms / 0.12, 0), 1))
-                DispatchQueue.main.async {
-                    let heldPlayback = Date() < self.assistantPlaybackHoldUntil
-                    let decayedLevel = max(normalizedOutputLevel, self.assistantAudioLevel * 0.82)
-                    let shouldShowAssistant = heldPlayback || decayedLevel > 0.035
-
-                    self.isAssistantSpeaking = shouldShowAssistant
-                    self.assistantAudioLevel = shouldShowAssistant
-                        ? max(decayedLevel, heldPlayback ? 0.14 : 0)
-                        : 0.0
-                }
-            }
+            self.updateOutputMeter(rms)
         }
 
         // MIC input tap (unchanged except we enforce mono Float32 path)
@@ -946,6 +939,23 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
         }
     }
     
+    private func updateOutputMeter(_ rms: Float) {
+        self.meterQueue.async {
+            self.currentOutputRMS = rms
+            let normalizedOutputLevel = CGFloat(min(max(rms / 0.12, 0), 1))
+            DispatchQueue.main.async {
+                let heldPlayback = Date() < self.assistantPlaybackHoldUntil
+                let decayedLevel = max(normalizedOutputLevel, self.assistantAudioLevel * 0.82)
+                let shouldShowAssistant = heldPlayback || decayedLevel > 0.035
+
+                self.isAssistantSpeaking = shouldShowAssistant
+                self.assistantAudioLevel = shouldShowAssistant
+                    ? max(decayedLevel, heldPlayback ? 0.14 : 0)
+                    : 0.0
+            }
+        }
+    }
+
     private func convertToPCM16(buffer: AVAudioPCMBuffer) -> [Int16] {
         var pcm16Array: [Int16] = []
         
@@ -968,7 +978,7 @@ class WebSocketManager: GaiaWebSocketDelegate, ObservableObject, @unchecked Send
         return pcm16Array
     }
     
-    func sendAudio(pcm16Array: [Int16], channelId: UInt8 = 1) {
+    func sendAudio(pcm16Array: [Int16], channelId _: UInt8 = 1) {
         guard !pcm16Array.isEmpty else {
             DispatchQueue.main.async {
                 self.smoothedAudioLevel = 0.0

@@ -179,16 +179,14 @@ final class RunsService: RunsClient, RunServing, RunStatusServing, @unchecked Se
                 content: snapshot.partialMessage?.contentItems ?? [], reasoningText: "", webSources: seedSources,
                 conversationSources: seedReferences, pause: pause)
         } else {
-            stream = try await streamRunWithFallback(
-                runId: snapshot.runId,
-                handlers: handlers,
-                after: snapshot.latestSequence,
-                seedAssistantText: Self.extractText(from: snapshot.partialMessage?.contentItems ?? []) ?? "",
-                seedContent: snapshot.partialMessage?.contentItems ?? [],
-                seedReasoningText: "",
-                seedResultMessageId: seedMessageId,
-                seedWebSources: seedSources, seedReferences: seedReferences
+            let seed = StreamRunEventsResult(
+                lastSequence: snapshot.latestSequence, terminalEvent: nil, terminalPayload: nil,
+                approvalRequired: nil, resultMessageId: seedMessageId,
+                assistantText: Self.extractText(from: snapshot.partialMessage?.contentItems ?? []) ?? "",
+                content: snapshot.partialMessage?.contentItems ?? [], reasoningText: "",
+                webSources: seedSources, conversationSources: seedReferences
             )
+            stream = try await streamRunWithFallback(runId: snapshot.runId, handlers: handlers, seed: seed)
         }
 
         let finalStatus = finalStreamStatus(from: stream, fallbackStatus: mapRunStatus(snapshot.status))
@@ -299,24 +297,12 @@ final class RunsService: RunsClient, RunServing, RunStatusServing, @unchecked Se
     private func streamRunWithFallback(
         runId: String,
         handlers: RunStreamHandlers,
-        after: Int? = nil,
-        seedAssistantText: String = "",
-        seedContent: [RunContentItem] = [],
-        seedReasoningText: String = "",
-        seedResultMessageId: String? = nil,
-        seedWebSources: MessageWebSources? = nil,
-        seedReferences: [ConversationSource]? = nil
+        seed: StreamRunEventsResult? = nil
     ) async throws -> StreamRunEventsResult {
-        var accumulator = StreamRunEventsResult(
-            lastSequence: after,
-            terminalEvent: nil,
-            terminalPayload: nil,
-            approvalRequired: nil,
-            resultMessageId: seedResultMessageId,
-            assistantText: seedAssistantText,
-            content: seedContent,
-            reasoningText: seedReasoningText,
-            webSources: seedWebSources, conversationSources: seedReferences
+        var accumulator = seed ?? StreamRunEventsResult(
+            lastSequence: nil, terminalEvent: nil, terminalPayload: nil, approvalRequired: nil,
+            resultMessageId: nil, assistantText: "", content: [], reasoningText: "",
+            webSources: nil, conversationSources: nil
         )
 
         for attempt in 1...maxSseAttempts {

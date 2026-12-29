@@ -3,7 +3,7 @@ import GaiaSDK
 import XCTest
 
 private final class MCPTransport: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
@@ -35,7 +35,7 @@ private final class MCPTransport: URLProtocol {
         client?.urlProtocol(self, didLoad: Data(response.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
 }
 
 final class MCPClientTests: XCTestCase {
@@ -62,7 +62,7 @@ final class MCPClientTests: XCTestCase {
         do {
             _ = try await GaiaClient(endpoint: endpoint, apiKey: "test").mcp.accounts()
             XCTFail("A personal endpoint needs a user session")
-        } catch NetworkError.missingBearerToken {}
+        } catch NetworkError.missingBearerToken { /* Unauthenticated requests must fail. */ }
         XCTAssertThrowsError(try GaiaOperation.integrationsCompletePersonalMcp(serverId: "../other"))
     }
 }

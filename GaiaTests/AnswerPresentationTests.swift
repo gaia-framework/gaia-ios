@@ -8,7 +8,7 @@ final class AnswerPresentationTests: XCTestCase {
     private func tree(_ nodes: [Node], inputs: [String: String] = [:],
                       presentation: AnswerPresentation = .init()) -> AnswerTree {
         AnswerTree(answer: .init(version: 2, title: "Trip", revises: false, nodes: nodes, bytes: 0),
-                   inputs: inputs, change: { _, _ in }, presentation: presentation) { _, _ in AnyView(EmptyView()) }
+                   inputs: inputs, change: { _, _ in /* This fixture does not observe the callback. */ }, presentation: presentation) { _, _ in AnyView(EmptyView()) }
     }
 
     func testTextFollowsResolvedChoicesAndProgress() {

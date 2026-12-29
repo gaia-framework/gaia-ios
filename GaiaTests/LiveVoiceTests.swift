@@ -318,7 +318,7 @@ final class LiveVoiceTests: XCTestCase {
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         XCTAssertGreaterThan(pcm.count, 48_000)
         let audio = LiveVoiceAudio()
-        _ = try await audio.start(muted: true) { _ in }
+        _ = try await audio.start(muted: true) { _ in /* This fixture does not observe the callback. */ }
         do {
             for offset in stride(from: 0, to: pcm.count, by: 1920) {
                 let accepted = try await audio.play(pcm.subdata(in: offset..<min(offset + 1920, pcm.count)))

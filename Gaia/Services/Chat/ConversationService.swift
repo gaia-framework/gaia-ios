@@ -22,7 +22,7 @@ class ConversationService: ConversationsClient, ConversationPolicyServing, @unch
     init(continuityFixture: APIClient) { super.init(apiClient: continuityFixture) }
     #endif
 
-    init(baseURL: String, apiVersion: String, apiKey: String, bearerToken: String) {
+    init(baseURL: String, apiVersion: String, apiKey: String, bearerToken _: String) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.urlCache = nil

@@ -30,7 +30,8 @@ struct TeamInspectionReport {
     struct Interval {
         let task: String
         let attempt: TeamInspection.Attempt
-        let start, end: Date?
+        let start: Date?
+        let end: Date?
 
         var duration: Double? {
             guard let start, let end, end >= start else { return nil }
@@ -148,8 +149,12 @@ struct TeamInspectionReport {
 
 /// Report the known portions separately. An absent value never becomes zero.
 struct TeamUsage {
-    let input, output, reported, estimated: Int?
-    let missingTokens, unpriced: Int?
+    let input: Int?
+    let output: Int?
+    let reported: Int?
+    let estimated: Int?
+    let missingTokens: Int?
+    let unpriced: Int?
     let incomplete: Bool
 
     init(_ records: [RunInspection.Usage?]) {

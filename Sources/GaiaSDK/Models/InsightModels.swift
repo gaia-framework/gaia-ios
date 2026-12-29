@@ -93,7 +93,7 @@ public struct InsightQuietReport: Decodable, Sendable {
 }
 
 private extension KeyedDecodingContainer {
-    func decode(_ type: InsightFocus.Type, forKey key: Key) throws -> InsightFocus {
+    func decode(_: InsightFocus.Type, forKey key: Key) throws -> InsightFocus {
         .init(wrappedValue: try decodeIfPresent(String.self, forKey: key), supported: contains(key))
     }
 }
@@ -294,7 +294,10 @@ public enum InsightReminderTiming: String, CaseIterable, Codable, Sendable {
                       calendar.isDate(morning, inSameDayAs: due) else { return nil }
                 date = morning
             } else {
-                date = due.addingTimeInterval(self == .beforeOneHour ? -3600 : self == .before15Minutes ? -900 : 0)
+                let offset: TimeInterval = if self == .beforeOneHour {
+                    -3600
+                } else if self == .before15Minutes { -900 } else { 0 }
+                date = due.addingTimeInterval(offset)
             }
         }
         guard date > now, date <= now.addingTimeInterval(365 * 86400), date <= (due ?? .distantFuture) else { return nil }

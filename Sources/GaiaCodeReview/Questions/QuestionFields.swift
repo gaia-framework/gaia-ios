@@ -12,7 +12,10 @@ struct QuestionFields: View {
     let needsRefresh: Bool
 
     var body: some View {
-        if !options.isEmpty { suggestions }
+        // A short landscape sheet can fit the prompt and focused editor,
+        // but the suggestions can push the reply behind the keyboard during
+        // rotation. Hide keyboard restores every option without losing text.
+        if !compactEditing && !options.isEmpty { suggestions }
         replyEditor.id(QuestionAnchor.editor)
     }
 

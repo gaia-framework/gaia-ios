@@ -184,13 +184,17 @@ import XCTest
     func getMedia(id: String) async throws -> MediaItem {
         requests.append(id)
         if suspend { await withCheckedContinuation { continuation = $0 } }
-        let url = if variant == "http" {
-            "http://storage.invalid/audio"
-        } else if variant == "userinfo" {
-            "https://user:password@storage.invalid/audio"
-        } else {
-            "https://storage.invalid/audio?access=\(requests.count)"
+        var location = URLComponents()
+        location.scheme = variant == "http" ? "http" : "https"
+        location.host = "storage.invalid"
+        location.path = "/audio"
+        if variant == "userinfo" {
+            location.user = "user"
+            location.password = "password"
+        } else if variant != "http" {
+            location.queryItems = [URLQueryItem(name: "access", value: String(requests.count))]
         }
+        let url = try XCTUnwrap(location.string)
         let data = try JSONSerialization.data(withJSONObject: ["id": variant == "foreign" ? "other" : id,
             "type": variant == "image" ? "image" : "audio", "origin": "realtime_audio", "timestamp": "2026-10-01T00:00:00Z", "signedUrl": url])
         return try JSONDecoder().decode(MediaItem.self, from: data)

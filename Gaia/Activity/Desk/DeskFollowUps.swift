@@ -85,7 +85,7 @@ struct DeskFollowUps: View {
             get: { reviewing != nil }, set: { if !$0 { reviewing = nil } }
         ), presenting: reviewing) { approved in
             Button("Start follow-up") { Task { await start(approved) } }
-            Button("Go back", role: .cancel) {}
+            Button(dismissing: "Go back", role: .cancel)
         } message: { approved in
             Text(verbatim: summary(approved))
         }
@@ -94,7 +94,7 @@ struct DeskFollowUps: View {
         ), presenting: stop) { item in
             Button("Remove follow-up", role: .destructive) { Task { await cancel(item) } }
                 .accessibilityIdentifier("desk.stopfollowup")
-            Button("Keep", role: .cancel) {}
+            Button(dismissing: "Keep", role: .cancel)
         } message: { item in
             Text(verbatim: "\(owner(item))\nReply from \(item.expectedEmail)\nDue \(due(item))\nNo message will be changed.")
         }

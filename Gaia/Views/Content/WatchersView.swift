@@ -592,7 +592,7 @@ private struct WatcherEditorView: View {
             .scrollDismissesKeyboard(.interactively)
             .disabled(busy)
             .alert("Couldn’t save watcher", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-                Button("OK", role: .cancel) {}
+                Button(dismissing: "OK", role: .cancel)
             } message: { Text(error ?? "") }
             .navigationTitle(target.title)
             .navigationBarTitleDisplayMode(.inline)

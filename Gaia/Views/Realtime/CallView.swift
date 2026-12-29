@@ -315,7 +315,14 @@ struct CallView: View {
         return Button {
             if resume { companion.expanded = true } else { Task { await prepareAndConnect() } }
         } label: {
-            Label(resume ? "Return to call" : typeSize.isAccessibilitySize ? "Start call" : "Start conversation",
+            let callAction: LocalizedStringKey = if resume {
+                "Return to call"
+            } else if typeSize.isAccessibilitySize {
+                "Start call"
+            } else {
+                "Start conversation"
+            }
+            Label(callAction,
                   systemImage: resume ? "phone.fill" : "mic.fill")
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 4)

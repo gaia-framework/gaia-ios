@@ -335,7 +335,7 @@ final class ConnectedDevicesViewModel: ObservableObject {
             if selectedFleetTab == .events {
                 await refreshFleetEvents(showError: false)
             }
-        } catch is CancellationError { }
+        } catch is CancellationError { /* Cancellation needs no error message. */ }
         catch {
             errorMessage = "Could not refresh connected devices. Your previous device list is retained."
         }

@@ -109,7 +109,7 @@ struct ChatMessage: Identifiable, Equatable {
         images: [UIImage] = [],
         sequence: Int? = nil,
         content: [MessageContentItem]? = nil,
-        reasoningText: String = "",
+        reasoningText _: String = "",
         intermediateText: String = "",
         intermediateMessages: [String] = [],
         isPending: Bool = false,

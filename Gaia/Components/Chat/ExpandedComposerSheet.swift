@@ -109,6 +109,9 @@ struct ExpandedComposerSheet: View {
                     }
                     Spacer(minLength: 0)
 
+                    let primaryActionLabel: LocalizedStringKey = if activeRunId != nil {
+                        "Stop response"
+                    } else if isStartingRun { "Sending message" } else { "Send message" }
                     Button(action: handlePrimaryAction) {
                         ZStack {
                             Circle()
@@ -129,7 +132,7 @@ struct ExpandedComposerSheet: View {
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                     }
-                    .accessibilityLabel(activeRunId != nil ? "Stop response" : isStartingRun ? "Sending message" : "Send message")
+                    .accessibilityLabel(primaryActionLabel)
                     .accessibilityIdentifier(activeRunId == nil ? "chat.composer.send" : "chat.composer.stop")
                     .disabled((activeRunId == nil && !canSendMessage) || isStartingRun)
                 }
@@ -165,7 +168,7 @@ struct ExpandedComposerSheet: View {
             get: { chat.errorMessage != nil && !recordingAudio && !choosingModel },
             set: { if !$0 { chat.errorMessage = nil } }
         )) {
-            Button("OK", role: .cancel) {}
+            Button(dismissing: "OK", role: .cancel)
         } message: {
             Text(chat.errorMessage ?? "")
         }

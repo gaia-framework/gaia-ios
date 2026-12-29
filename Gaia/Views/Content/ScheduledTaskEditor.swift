@@ -142,10 +142,15 @@ struct ScheduledTaskEditor: View {
         } header: {
             Text("Results")
         } footer: {
+            let destinationNote: LocalizedStringKey = if task != nil {
+                "This task keeps its original destination."
+            } else if draft.existingConversation {
+                "Results appear in the conversation you choose."
+            } else {
+                "GAIA creates the conversation when the task first runs."
+            }
             Text(
-                task != nil ? "This task keeps its original destination." : draft.existingConversation
-                    ? "Results appear in the conversation you choose."
-                    : "GAIA creates the conversation when the task first runs.")
+                destinationNote)
         }
     }
 }

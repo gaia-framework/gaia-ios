@@ -1724,7 +1724,8 @@ final class ToolStatusViewModelTests: ConfiguredServerTestCase {
 
     func testPaintedSelectionStaysWithItsFirstImage() async throws {
         let model = ChatViewModel(runsService: ToolStatusRunStub(), id: "painted-selection", runStateDefaults: nil)
-        let first = SavedImageReference(mediaId: "first"), other = SavedImageReference(mediaId: "reference")
+        let first = SavedImageReference(mediaId: "first")
+        let other = SavedImageReference(mediaId: "reference")
         model.useImageForEdit(first)
         model.useImageForEdit(other)
         model.paintedDraft = PaintedImageDraft(selection: .init(model: "editor", maskMediaId: "mask", maskSourceMediaId: first.mediaId),
@@ -3284,7 +3285,7 @@ enum CalendarPreviewFixture {
 }
 
 private final class MediaDraftConversationTransport: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         guard let url = request.url else { return XCTFail("Missing conversation URL") }
@@ -3300,15 +3301,20 @@ private final class MediaDraftConversationTransport: URLProtocol {
         XCTAssertEqual(body?["model"] as? String, expectedModel)
         let response = HTTPURLResponse(url: url, statusCode: 201, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: try! JSONEncoder().encode(["id": "chat", "title": expectedTitle, "model": expectedModel]))
-        client?.urlProtocolDidFinishLoading(self)
+        do {
+            let data = try JSONEncoder().encode(["id": "chat", "title": expectedTitle, "model": expectedModel])
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
     }
-    override func stopLoading() { }
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
 }
 
 private final class ChatModelUpdateTransport: URLProtocol {
     @MainActor static var beforeSuccessfulReply: (() -> Void)?
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
@@ -3324,7 +3330,7 @@ private final class ChatModelUpdateTransport: URLProtocol {
         }
     }
 
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
 }
 
 @MainActor
@@ -3374,14 +3380,14 @@ final class ToolStatusRunStub: RunServing {
         discoveryContinuation = nil
         continuation?.resume(returning: run)
     }
-    func getRunRecovery(_ runId: String) async throws -> RunRecoveryResponse {
+    func getRunRecovery(_: String) async throws -> RunRecoveryResponse {
         recoveryCount += 1
         defer { recoveryCompletions += 1 }
         if holdRecovery { return try await withCheckedThrowingContinuation { recoveryContinuation = $0 } }
         guard !recoveries.isEmpty else { throw ToolStatusTestError.offline }
         return try recoveries.removeFirst().get()
     }
-    func approveRunApproval(_ runId: String, approvalRequestId: String) async throws {
+    func approveRunApproval(_: String, approvalRequestId: String) async throws {
         submissions += 1
         defer { submissionCompletions += 1 }
         if holdSubmission {
@@ -3395,7 +3401,7 @@ final class ToolStatusRunStub: RunServing {
     func rejectRunApproval(_ runId: String, approvalRequestId: String) async throws {
         try await approveRunApproval(runId, approvalRequestId: approvalRequestId)
     }
-    func cancelRun(_ runId: String) async throws {
+    func cancelRun(_: String) async throws {
         defer { cancellationCompletions += 1 }
         if holdCancellation {
             try await withCheckedThrowingContinuation { cancellationContinuation = $0 }
@@ -3413,7 +3419,7 @@ final class ToolStatusRunStub: RunServing {
         }
         throw streamError
     }
-    func sendMessageWithRunStream(message: String, conversationId: String, options: SendRunChatMessageOptions, handlers: RunStreamHandlers) async throws -> RunChatStreamResponse {
+    func sendMessageWithRunStream(message _: String, conversationId _: String, options: SendRunChatMessageOptions, handlers: RunStreamHandlers) async throws -> RunChatStreamResponse {
         newRuns += 1
         lastTools = options.tools
         lastContent = options.images
@@ -4018,7 +4024,7 @@ final class RunDiscoveryServiceTests: ConfiguredServerTestCase {
         do {
             _ = try await task?.value
             XCTFail("Cancelled polling must stop")
-        } catch is CancellationError { }
+        } catch is CancellationError { /* Cancellation is the expected outcome. */ }
         XCTAssertEqual(recoveryRequests, 4)
     }
 
@@ -4224,7 +4230,7 @@ final class RunDiscoveryServiceTests: ConfiguredServerTestCase {
         do {
             _ = try await task.value
             XCTFail("Cancelled observation must not resume streaming")
-        } catch is CancellationError { }
+        } catch is CancellationError { /* Cancellation is the expected outcome. */ }
         XCTAssertEqual(eventRequests, 1)
     }
 
@@ -4312,7 +4318,7 @@ final class RunDiscoveryServiceTests: ConfiguredServerTestCase {
         do {
             _ = try await service.findLatestActiveRun(conversationId: "conversation")
             XCTFail("An outage must remain an error")
-        } catch { }
+        } catch { /* This test expects the operation to fail. */ }
     }
 
     func testUnexpectedListShapeIsNotTreatedAsNoActiveRun() async throws {
@@ -4320,7 +4326,7 @@ final class RunDiscoveryServiceTests: ConfiguredServerTestCase {
         do {
             _ = try await service.findLatestActiveRun(conversationId: "conversation")
             XCTFail("An invalid response must remain an error")
-        } catch { }
+        } catch { /* This test expects the operation to fail. */ }
     }
 
     private func makeService(_ handler: @escaping (URLRequest) throws -> (Int, Data)) -> RunsService {
@@ -4347,7 +4353,7 @@ final class NativeImageOriginalFixtureTests: XCTestCase {
         let client = APIClient(configuration: .init(baseURL: "https://fixture.invalid", apiVersion: "v1", apiKey: ""))
         let service = MediaLibraryService(apiClient: client, imageLoader: { _ in original })
         let editor = PaintedImageEditor(source: .init(mediaId: "fixture"), service: service,
-                                        editorID: "fixture", limits: nil, draft: nil) { _ in }
+                                        editorID: "fixture", limits: nil, draft: nil) { _ in /* This fixture does not observe the callback. */ }
         let host = UIHostingController(rootView: editor)
         let container = UIViewController()
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -4488,7 +4494,7 @@ final class NativeImageOriginalFixtureTests: XCTestCase {
 
 private final class RunDiscoveryURLProtocol: URLProtocol, @unchecked Sendable {
     static var handler: ((URLRequest) throws -> (Int, Data))?
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         do {
@@ -4501,7 +4507,7 @@ private final class RunDiscoveryURLProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocolDidFinishLoading(self)
         } catch { client?.urlProtocol(self, didFailWithError: error) }
     }
-    override func stopLoading() { }
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
 }
 #endif
 
@@ -4619,7 +4625,7 @@ final class SourceIconNativeTests: XCTestCase {
 }
 
 private final class SourceIconTestProtocol: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
@@ -4640,7 +4646,9 @@ private final class SourceIconTestProtocol: URLProtocol {
         var headers = ["Content-Type": path == "html" ? "text/html" : "image/png"]
         if path != "unknown-length" { headers["Content-Length"] = String(data.count) }
         if path == "redirect" { headers["Location"] = "http://localhost/private" }
-        let status = path == "failed" ? 404 : path == "redirect" ? 302 : 200
+        let status = if path == "failed" {
+            404
+        } else if path == "redirect" { 302 } else { 200 }
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: headers)!
         if path == "redirect" {
             client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: URL(string: "http://localhost/private")!), redirectResponse: response)
@@ -4652,6 +4660,6 @@ private final class SourceIconTestProtocol: URLProtocol {
         client?.urlProtocolDidFinishLoading(self)
     }
 
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
 }
 #endif

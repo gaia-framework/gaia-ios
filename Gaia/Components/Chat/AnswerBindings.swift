@@ -1,7 +1,7 @@
 import Foundation
 
 extension InteractiveAnswer {
-    static let references = try! NSRegularExpression(pattern: #"\{([A-Za-z][A-Za-z0-9_]{0,39})\}"#)
+    static let references = try? NSRegularExpression(pattern: #"\{([A-Za-z][A-Za-z0-9_]{0,39})\}"#)
 
     static func number(_ value: Double) -> String {
         guard value.isFinite else { return "—" }
@@ -70,7 +70,8 @@ extension InteractiveAnswer {
             }
             guard source.contains("{") else { return .text(source) }
             let string = source as NSString
-            let matches = Self.references.matches(in: source, range: NSRange(location: 0, length: string.length))
+            guard let references = Self.references else { return .text("—") }
+            let matches = references.matches(in: source, range: NSRange(location: 0, length: string.length))
             var offset = 0
             var result = ""
             for match in matches {

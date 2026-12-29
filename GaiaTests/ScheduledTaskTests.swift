@@ -244,7 +244,7 @@ final class ScheduledTaskTests: XCTestCase {
         do {
             _ = try await service.save(original: recurrent, draft: stale)
             XCTFail("Concurrent text edits must conflict")
-        } catch ScheduledTaskFailure.conflict("text") {}
+        } catch ScheduledTaskFailure.conflict("text") { /* The server must reject the conflicting change. */ }
         try await service.operate(id: recurrent.id, action: .resume)
         try await service.operate(id: recurrent.id, action: .cancel)
         let afterCancel = try await service.list()
@@ -351,7 +351,7 @@ final class ScheduledTaskTests: XCTestCase {
     }
 
     func testOfflineListAndLatePreviousAccountResponse() async throws {
-        let credentials = OAuthCredentialState(read: { _ in nil }, write: { _, _ in true }, remove: { _ in })
+        let credentials = OAuthCredentialState(read: { _ in nil }, write: { _, _ in true }, remove: { _ in /* The fixture has no persistent credentials. */ })
         let model = makeModel(credentials)
         TasksOfflineProtocol.receive = { request in
             request.client?.urlProtocol(request, didFailWithError: URLError(.notConnectedToInternet))
@@ -398,10 +398,10 @@ final class ScheduledTaskTests: XCTestCase {
 
 private final class TasksOfflineProtocol: URLProtocol {
     @MainActor static var receive: ((TasksOfflineProtocol) -> Void)?
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() { Task { @MainActor in Self.receive?(self) } }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
 }
 
 final class DeskMailTimeTests: XCTestCase {

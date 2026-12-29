@@ -16,7 +16,7 @@ protocol VoiceRunReviewServing {
 extension VoiceRunReviewServing {
     @MainActor var authorizationGeneration: UUID? { nil }
     func approvalDecisionScope() async throws -> VoiceApprovalDecisionScope { throw VoiceProtocolError.incompatible }
-    func answerVoiceClarification(_ context: VoiceClarificationContext, text: String, commandId: String) async throws {
+    func answerVoiceClarification(_: VoiceClarificationContext, text _: String, commandId _: String) async throws {
         throw VoiceProtocolError.incompatible
     }
 }
@@ -207,9 +207,13 @@ struct VoiceTaskReviewItem: Identifiable {
             await refresh(runIds: [runId], conversationId: conversation)
         } catch {
             guard generation == expected, runs.authorizationGeneration == authorization, let index = items.firstIndex(where: { $0.id == runId }) else { return }
-            items[index].error = items[index].approvalAcknowledged ? "Decision recorded. Status recovery is unavailable."
-                : submitted ? "The decision is awaiting confirmation. Refresh its status before trying again."
-                : "The approval changed or could not be verified. Refresh its current details."
+            items[index].error = if items[index].approvalAcknowledged {
+                "Decision recorded. Status recovery is unavailable."
+            } else if submitted {
+                "The decision is awaiting confirmation. Refresh its status before trying again."
+            } else {
+                "The approval changed or could not be verified. Refresh its current details."
+            }
             // An uncertain write is never retried automatically or offered for duplicate submission.
             if !submitted { items[index].decision = nil; items[index].submittedApproval = nil }
         }
@@ -220,9 +224,11 @@ struct VoiceTaskReviewItem: Identifiable {
         return messages.map { message in
             guard !message.isUser && !message.isRealtime else { return message }
             var projected = message
-            projected.content = message.content.map { item in
-                receipts.filter { $0.runId == message.runId }.reduce(item) { $1.applying(to: $0, messageRunId: message.runId) }
+            let matching = receipts.filter { $0.runId == message.runId }
+            func apply(_ item: MessageContentItem) -> MessageContentItem {
+                matching.reduce(item) { $1.applying(to: $0, messageRunId: message.runId) }
             }
+            projected.content = message.content.map(apply)
             return projected
         }
     }

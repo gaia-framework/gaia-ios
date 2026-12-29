@@ -333,7 +333,10 @@ struct LiveCallDetails: View {
             if playing || player.preparing { player.stop() }
             else { Task { await player.play(ids, service: services.mediaLibraryService) } }
         } label: {
-            Label(playing ? "Stop playback" : player.preparing ? "Cancel loading" : "Play recording", systemImage: playing || player.preparing ? "stop.fill" : "play.fill")
+            let playbackAction: LocalizedStringKey = if playing {
+                "Stop playback"
+            } else if player.preparing { "Cancel loading" } else { "Play recording" }
+            Label(playbackAction, systemImage: playing || player.preparing ? "stop.fill" : "play.fill")
         }.disabled(audioOpen || ids.isEmpty).accessibilityIdentifier("voice.recordings.play.\(kind)")
         Button { export(kind) } label: { Label("Share recording", systemImage: "square.and.arrow.up") }
             .disabled(exporting || ids.isEmpty).accessibilityIdentifier("voice.recordings.export.\(kind)")
@@ -428,12 +431,12 @@ private struct VoiceExportFile: Identifiable { let id = UUID(); let url: URL }
 private struct VoiceExportShareSheet: UIViewControllerRepresentable {
     let url: URL
     let completed: () -> Void
-    func makeUIViewController(context: Context) -> UIActivityViewController {
+    func makeUIViewController(context _: Context) -> UIActivityViewController {
         let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
         controller.completionWithItemsHandler = { _, _, _, _ in completed() }
         return controller
     }
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) { }
+    func updateUIViewController(_: UIActivityViewController, context _: Context) { /* Configuration is fixed for this presentation. */ }
 }
 
 

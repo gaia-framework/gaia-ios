@@ -14,7 +14,8 @@ struct WorkflowGroupProjection {
         let groups = graph["groups"]?.arrayValue?.compactMap(\.objectValue) ?? []
         let indexed = Set(nodes.compactMap { $0["id"]?.stringValue })
         var occupied = indexed
-        var members: [String: String] = [:], lookup: [String: String] = [:]
+        var members: [String: String] = [:]
+        var lookup: [String: String] = [:]
         var cards: [[String: JSONValue]] = []
         for group in groups {
             guard let id = group["id"]?.stringValue, overrides[id] ?? group["collapsed"]?.boolValue ?? false else { continue }
@@ -31,7 +32,8 @@ struct WorkflowGroupProjection {
         self.nodes = nodes.filter { members[$0["id"]?.stringValue ?? ""] == nil } + cards
         self.edges = edges.compactMap { edge in
             guard let source = edge["from"]?.stringValue, let target = edge["to"]?.stringValue else { return nil }
-            let from = members[source] ?? source, to = members[target] ?? target
+            let from = members[source] ?? source
+            let to = members[target] ?? target
             guard from != to else { return nil }
             return edge.merging(["from": .string(from), "to": .string(to)]) { _, projected in projected }
         }
@@ -130,7 +132,8 @@ enum WorkflowCanvasGeometry {
 
     static func connection(from center: CGPoint, to target: CGPoint, card: CGSize, frames: [CGRect],
         lane: CGFloat, offset: CGFloat, horizontal: Bool? = nil) -> [CGPoint] {
-        let dx = target.x - center.x, dy = target.y - center.y
+        let dx = target.x - center.x
+        let dy = target.y - center.y
         let across = horizontal ?? (abs(dx) / card.width >= abs(dy) / card.height)
         let source = CGPoint(x: center.x + offset, y: center.y + card.height / 2)
         let direction = across ? CGVector(dx: dx >= 0 ? 1 : -1, dy: 0) : CGVector(dx: 0, dy: dy >= 0 ? 1 : -1)
@@ -405,7 +408,8 @@ final class WorkflowCanvasPlan {
 
     private static func preferredAxis(_ edges: [WorkflowRenderEdge], indexed: [String: WorkflowRenderCard]) -> Bool? {
         guard edges.count >= 4 else { return nil }
-        var right = 0, down = 0
+        var right = 0
+        var down = 0
         for edge in edges {
             guard let a = indexed[edge.source], let b = indexed[edge.target] else { continue }
             if b.origin.x - a.origin.x >= cardSize.width { right += 1 }

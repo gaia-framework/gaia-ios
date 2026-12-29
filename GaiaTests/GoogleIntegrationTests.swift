@@ -653,7 +653,7 @@ final class GoogleIntegrationTests: XCTestCase {
             do {
                 _ = try await flow.start(capabilities: capabilities)
                 XCTFail("Invalid capability selection accepted")
-            } catch {}
+            } catch { /* This test expects the operation to fail. */ }
         }
         XCTAssertEqual(service.starts, 0)
     }
@@ -673,7 +673,7 @@ final class GoogleIntegrationTests: XCTestCase {
     var status = "connected"
     var provider = "google"
     var responseTransaction = "known"
-    func startGoogle(capabilities: [String], providerAccountId: String?, redirectURI: String) async throws
+    func startGoogle(capabilities _: [String], providerAccountId _: String?, redirectURI: String) async throws
         -> GoogleIntegrationStart
     {
         starts += 1
@@ -681,7 +681,7 @@ final class GoogleIntegrationTests: XCTestCase {
         return GoogleIntegrationStart(txnId: "known", url: "https://accounts.google.com/authorize")
     }
 
-    func googleTransaction(_ id: String) async throws -> GoogleIntegrationTransaction {
+    func googleTransaction(_: String) async throws -> GoogleIntegrationTransaction {
         lookups += 1
         return GoogleIntegrationTransaction(
             txnId: responseTransaction, provider: provider, status: status, providerAccountId: "a", error: nil)
@@ -733,7 +733,7 @@ final class GoogleIntegrationTests: XCTestCase {
                     do {
                         _ = try await service.calendars(provider: provider, accountId: id)
                         XCTFail("Accepted relative account ID")
-                    } catch NetworkError.invalidURL {} catch { XCTFail("Unexpected error: \(error)") }
+                    } catch NetworkError.invalidURL { /* Invalid URLs must be rejected. */ } catch { XCTFail("Unexpected error: \(error)") }
                 }
             }
         }
@@ -949,7 +949,7 @@ final class GoogleIntegrationTests: XCTestCase {
                 do {
                     _ = try await client().downloadGoogleFile(id)
                     XCTFail("Invalid ID accepted")
-                } catch {}
+                } catch { /* This test expects the operation to fail. */ }
             }
         }
 
@@ -965,7 +965,7 @@ final class GoogleIntegrationTests: XCTestCase {
                 do {
                     _ = try await client().downloadGoogleFile(id)
                     XCTFail("Invalid response accepted")
-                } catch {}
+                } catch { /* This test expects the operation to fail. */ }
             }
             GoogleIntegrationURLProtocol.responseHeaders = [:]
             GoogleIntegrationURLProtocol.responseStatus = 200
@@ -975,7 +975,7 @@ final class GoogleIntegrationTests: XCTestCase {
             do {
                 _ = try await client().downloadGoogleFile(id)
                 XCTFail("Unbounded stream accepted")
-            } catch {}
+            } catch { /* This test expects the operation to fail. */ }
         }
 
         @MainActor func testGoogleDefaultsUseIndependentCanonicalServiceRoutes() async throws {
@@ -1225,7 +1225,7 @@ final class GoogleIntegrationTests: XCTestCase {
         static var handler: ((URLRequest) throws -> Data)?
         static var responseHeaders: [String: String] = [:]
         static var responseStatus = 200
-        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canInit(with _: URLRequest) -> Bool { true }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
         override func startLoading() {
             do {
@@ -1239,7 +1239,7 @@ final class GoogleIntegrationTests: XCTestCase {
                 client?.urlProtocolDidFinishLoading(self)
             } catch { client?.urlProtocol(self, didFailWithError: error) }
         }
-        override func stopLoading() {}
+        override func stopLoading() { /* The fixture owns no transport to cancel. */ }
     }
 #endif
 
@@ -1441,7 +1441,7 @@ final class MicrosoftIntegrationTests: XCTestCase {
             do {
                 _ = try await flow.start(capabilities: capabilities)
                 XCTFail("Invalid capability selection accepted")
-            } catch {}
+            } catch { /* This test expects the operation to fail. */ }
         }
         XCTAssertEqual(service.starts, 0)
     }
@@ -1461,7 +1461,7 @@ final class MicrosoftIntegrationTests: XCTestCase {
     var status = "connected"
     var provider = "microsoft"
     var responseTransaction = "known"
-    func startMicrosoft(capabilities: [String], providerAccountId: String?, redirectURI: String) async throws
+    func startMicrosoft(capabilities _: [String], providerAccountId _: String?, redirectURI: String) async throws
         -> MicrosoftIntegrationStart
     {
         starts += 1
@@ -1469,7 +1469,7 @@ final class MicrosoftIntegrationTests: XCTestCase {
         return MicrosoftIntegrationStart(txnId: "known", url: "https://accounts.microsoft.com/authorize")
     }
 
-    func microsoftTransaction(_ id: String) async throws -> MicrosoftIntegrationTransaction {
+    func microsoftTransaction(_: String) async throws -> MicrosoftIntegrationTransaction {
         lookups += 1
         return MicrosoftIntegrationTransaction(
             txnId: responseTransaction, provider: provider, status: status, providerAccountId: "a", error: nil)
@@ -1573,7 +1573,7 @@ final class MicrosoftIntegrationTests: XCTestCase {
                 do {
                     _ = try await client().downloadGoogleFile(id, provider: "microsoft")
                     XCTFail("Invalid ID accepted")
-                } catch {}
+                } catch { /* This test expects the operation to fail. */ }
             }
         }
 
@@ -1590,7 +1590,7 @@ final class MicrosoftIntegrationTests: XCTestCase {
                     _ = try await client().downloadGoogleFile(id, provider: "microsoft")
 
                     XCTFail("Invalid response accepted")
-                } catch {}
+                } catch { /* This test expects the operation to fail. */ }
             }
             MicrosoftIntegrationURLProtocol.responseHeaders = [:]
             MicrosoftIntegrationURLProtocol.responseStatus = 200
@@ -1601,7 +1601,7 @@ final class MicrosoftIntegrationTests: XCTestCase {
                 _ = try await client().downloadGoogleFile(id, provider: "microsoft")
 
                 XCTFail("Unbounded stream accepted")
-            } catch {}
+            } catch { /* This test expects the operation to fail. */ }
         }
 
         @MainActor func testMicrosoftDefaultsUseIndependentCanonicalServiceRoutes() async throws {
@@ -1854,7 +1854,7 @@ final class MicrosoftIntegrationTests: XCTestCase {
         static var handler: ((URLRequest) throws -> Data)?
         static var responseHeaders: [String: String] = [:]
         static var responseStatus = 200
-        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canInit(with _: URLRequest) -> Bool { true }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
         override func startLoading() {
             do {
@@ -1868,7 +1868,7 @@ final class MicrosoftIntegrationTests: XCTestCase {
                 client?.urlProtocolDidFinishLoading(self)
             } catch { client?.urlProtocol(self, didFailWithError: error) }
         }
-        override func stopLoading() {}
+        override func stopLoading() { /* The fixture owns no transport to cancel. */ }
     }
 #endif
 
@@ -2192,12 +2192,12 @@ final class IntegrationAccountOperationTests: ConfiguredServerTestCase {
 
     private final class IntegrationMutationURLProtocol: URLProtocol, @unchecked Sendable {
         @MainActor static var fixture: IntegrationMutationRaceFixture?
-        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canInit(with _: URLRequest) -> Bool { true }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
         override func startLoading() {
             Task { @MainActor in Self.fixture?.handle(self.request, transport: self) }
         }
-        override func stopLoading() {}
+        override func stopLoading() { /* The fixture owns no transport to cancel. */ }
         func respond(_ value: [String: Any], status: Int = 200) {
             do {
                 let data = try JSONSerialization.data(withJSONObject: value)

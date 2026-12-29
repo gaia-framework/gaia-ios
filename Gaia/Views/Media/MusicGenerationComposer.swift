@@ -133,7 +133,7 @@ struct MusicGenerationComposer: View {
                             upload?.cancel()
                             dismiss()
                         }
-                        Button("Keep editing", role: .cancel) {}
+                        Button(dismissing: "Keep editing", role: .cancel)
                     } message: {
                         Text(upload == nil ? "Your prompt will be lost. Saved audio stays in your library."
                                            : "Closing will stop the upload and discard this draft.")
@@ -162,7 +162,7 @@ struct MusicGenerationComposer: View {
             }
             .fileImporter(isPresented: $showingFiles, allowedContentTypes: [.wav, .mp3]) { result in
                 do { try startUpload(result.get()) }
-                catch CocoaError.userCancelled { }
+                catch CocoaError.userCancelled { /* The user dismissed the file picker. */ }
                 catch { self.error = error.localizedDescription }
             }
             .onChange(of: service.authorizationGeneration) { _, _ in dismiss() }
@@ -228,7 +228,14 @@ struct MusicGenerationComposer: View {
                     }
                 }
             } header: {
-                Text(editing ? "Original song" : source == nil ? "Audio (optional)" : "Instrumental reference")
+                let audioLabel: LocalizedStringKey = if editing {
+                    "Original song"
+                } else if source == nil {
+                    "Audio (optional)"
+                } else {
+                    "Instrumental reference"
+                }
+                Text(audioLabel)
             } footer: {
                 if editing {
                     Text("Edits can include vocals. A new version is saved alongside the original.")

@@ -26,10 +26,8 @@ struct ChatMessageActions: View {
     private var replayLabel: String {
         if loading { return "Cancel loading" }
         if playing { return "Stop playback" }
-        switch message.messageAudioSource {
-        case .speech: return "Read Aloud"
-        default: return "Play original call audio"
-        }
+        if case .speech = message.messageAudioSource { return "Read Aloud" }
+        return "Play original call audio"
     }
     private var offersAudio: Bool {
         switch message.messageAudioSource {
@@ -69,7 +67,10 @@ struct ChatMessageActions: View {
                     }
                     if offersAudio {
                         Button(action: toggleAudio) {
-                            Label(replayLabel, systemImage: loading ? "xmark" : playing ? "stop.fill" : "speaker.wave.2")
+                            let playbackSymbol: String = if loading {
+                                "xmark"
+                            } else if playing { "stop.fill" } else { "speaker.wave.2" }
+                            Label(replayLabel, systemImage: playbackSymbol)
                         }
                         .foregroundStyle(playing || loading ? Color.accentColor : Color.secondary)
                         .disabled(!playbackAllowed || !audioAvailable)
@@ -179,7 +180,7 @@ private struct MessageActionButtonStyle: ButtonStyle {
 /// Native selection handles let readers copy any portion without fighting a message context menu.
 private struct SelectableMessageText: UIViewRepresentable {
     let text: String
-    func makeUIView(context: Context) -> UITextView {
+    func makeUIView(context _: Context) -> UITextView {
         let view = UITextView()
         view.isEditable = false
         view.isSelectable = true
@@ -188,7 +189,7 @@ private struct SelectableMessageText: UIViewRepresentable {
         view.accessibilityIdentifier = "chat.message.selectText"
         return view
     }
-    func updateUIView(_ view: UITextView, context: Context) {
+    func updateUIView(_ view: UITextView, context _: Context) {
         guard view.text != text else { return }
         view.text = text
         view.font = .preferredFont(forTextStyle: .body)
@@ -214,7 +215,10 @@ struct SavedVoiceAudio: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button(action: toggle) {
-                Label(action, systemImage: player.preparing ? "xmark" : player.mediaId == nil ? "play.fill" : "stop.fill")
+                let playbackSymbol: String = if player.preparing {
+                    "xmark"
+                } else if player.mediaId == nil { "play.fill" } else { "stop.fill" }
+                Label(action, systemImage: playbackSymbol)
                     .lineLimit(nil)
                     .fixedSize(horizontal: false, vertical: true)
             }

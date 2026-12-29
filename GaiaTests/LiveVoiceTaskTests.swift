@@ -753,17 +753,17 @@ import XCTest
                 summary: summary, status: .pending, createdAt: "2026-09-11T00:00:00Z", gatedToolCalls: gated, completedToolCalls: nil) : nil)
     }
     func getRunResult(_ runId: String) async throws -> RunResultResponse { RunResultResponse(runId: runId, status: status.rawValue, message: nil, errorMessage: nil, errorCode: nil, errorRetryable: nil) }
-    func approveRunApproval(_ runId: String, approvalRequestId: String) async throws {
+    func approveRunApproval(_: String, approvalRequestId _: String) async throws {
         approvals += 1
         await decisionWait?()
         if !decisionSucceeds { throw VoiceProtocolError.uncertainCommand }
     }
-    func rejectRunApproval(_ runId: String, approvalRequestId: String) async throws {
+    func rejectRunApproval(_: String, approvalRequestId _: String) async throws {
         rejections += 1
         await decisionWait?()
         if !decisionSucceeds { throw VoiceProtocolError.uncertainCommand }
     }
-    func cancelRun(_ runId: String) async throws { cancellations += 1 }
+    func cancelRun(_: String) async throws { cancellations += 1 }
 }
 
 @MainActor private final class MultiVoiceTaskFixture: VoiceRunReviewServing {
@@ -774,9 +774,20 @@ import XCTest
     private var cancellation: CheckedContinuation<Void, Never>?
     func resumeCancellation() { cancellation?.resume(); cancellation = nil }
     func getRunRecovery(_ runId: String) async throws -> RunRecoveryResponse {
-        let terminal: RunStatus? = approved[runId] != nil ? .completed : cancelled.contains(runId) && cancellation == nil ? .cancelled : nil
+        let terminal: RunStatus? = if approved[runId] != nil {
+            .completed
+        } else if cancelled.contains(runId) && cancellation == nil {
+            .cancelled
+        } else {
+            nil
+        }
+        let latestSequence: Int = if terminal == nil {
+            if replaced { 3 } else { 2 }
+        } else {
+            4
+        }
         return RunRecoveryResponse(runId: runId, conversationId: "conversation", status: terminal ?? .running,
-            statusDetail: terminal == nil ? "waiting_for_approval" : "", latestSequence: terminal == nil ? (replaced ? 3 : 2) : 4,
+            statusDetail: terminal == nil ? "waiting_for_approval" : "", latestSequence: latestSequence,
             partialMessage: nil, resultMessageId: nil, errorMessage: nil, errorCode: nil, errorRetryable: nil,
             pendingApproval: terminal == nil ? PendingRunApproval(approvalRequestId: (replaced ? "replacement-" : "approval-") + runId,
                 checkpointId: "checkpoint-" + runId, summary: "Review " + runId, status: .pending, createdAt: "2026-10-01T00:00:00Z",
@@ -792,7 +803,7 @@ import XCTest
         XCTAssertNil(approved[runId], "One decision per current approval")
         approved[runId] = approvalRequestId
     }
-    func rejectRunApproval(_ runId: String, approvalRequestId: String) async throws { throw VoiceProtocolError.incompatible }
+    func rejectRunApproval(_: String, approvalRequestId _: String) async throws { throw VoiceProtocolError.incompatible }
     func cancelRun(_ runId: String) async throws {
         cancelled.append(runId)
         if suspendCancellation { await withCheckedContinuation { cancellation = $0 } }

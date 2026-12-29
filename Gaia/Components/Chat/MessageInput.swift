@@ -9,10 +9,10 @@ struct MessageInput: View {
     
     let services: ServiceBundle
     var instructions: String?
-    var onVoiceCall: () -> Void = {}
+    var onVoiceCall: () -> Void = { /* No observer is required. */ }
     var voiceInput: ((String, [String], [String]) async throws -> Void)? = nil
     var voiceOnly = false
-    var onPresentSheet: () -> Void = {}
+    var onPresentSheet: () -> Void = { /* No observer is required. */ }
     @State private var voiceInputPending = false
     @State private var voiceInputError: String?
     @State private var voiceInputTask: Task<Void, Never>?
@@ -423,6 +423,15 @@ struct MessageInput: View {
                 .accessibilityLabel("Voice options")
                 .disabled(isAwaitingApproval)
 
+                let primaryActionLabel: LocalizedStringKey = if composerRunId == nil {
+                    if viewModel.isStartingRun {
+                        "Sending message"
+                    } else {
+                        "Send message"
+                    }
+                } else {
+                    "Stop response"
+                }
                 Button(action: handlePrimaryAction) {
                     ZStack {
                         Circle()
@@ -443,7 +452,7 @@ struct MessageInput: View {
                 }
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
-                .accessibilityLabel(composerRunId == nil ? (viewModel.isStartingRun ? "Sending message" : "Send message") : "Stop response")
+                .accessibilityLabel(primaryActionLabel)
                 .accessibilityIdentifier(composerRunId == nil ? "chat.composer.send" : "chat.composer.stop")
                 .disabled(((composerRunId == nil) && !canSendMessage) || viewModel.isStartingRun || isAwaitingApproval || voiceInputPending)
             }
@@ -499,9 +508,7 @@ struct MessageInput: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-            }
 
-            if showsClearAction {
                 Button {
                     viewModel.clearDraftAssistant(defaultModel: settingsManager.selectedModel)
                 } label: {

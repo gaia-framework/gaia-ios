@@ -24,7 +24,7 @@ struct TextMessageDraftSheet: View {
     @State private var sendResult: MessageComposeResult?
     @State private var failed = false
 
-    init(draft: TextMessageDraft, onSent: @escaping () -> Void = {}) {
+    init(draft: TextMessageDraft, onSent: @escaping () -> Void = { /* No observer is required. */ }) {
         self.onSent = onSent
         _bodyText = State(initialValue: draft.body)
     }
@@ -109,7 +109,7 @@ struct TextMessageDraftSheet: View {
             }
             .ignoresSafeArea()
         }
-        .alert("Message couldn’t be sent", isPresented: $failed) { Button("OK") {} }
+        .alert("Message couldn’t be sent", isPresented: $failed) { Button(dismissing: "OK") }
     }
 }
 
@@ -128,13 +128,13 @@ private struct TextRecipientPicker: UIViewControllerRepresentable {
         return picker
     }
 
-    func updateUIViewController(_ picker: CNContactPickerViewController, context: Context) {}
+    func updateUIViewController(_: CNContactPickerViewController, context _: Context) { /* Configuration is fixed for this presentation. */ }
 
     final class Coordinator: NSObject, CNContactPickerDelegate {
         let completion: (String?, String?) -> Void
         init(_ completion: @escaping (String?, String?) -> Void) { self.completion = completion }
-        func contactPickerDidCancel(_ picker: CNContactPickerViewController) { completion(nil, nil) }
-        func contactPicker(_ picker: CNContactPickerViewController, didSelect property: CNContactProperty) {
+        func contactPickerDidCancel(_: CNContactPickerViewController) { completion(nil, nil) }
+        func contactPicker(_: CNContactPickerViewController, didSelect property: CNContactProperty) {
             let value = (property.value as? CNPhoneNumber)?.stringValue ?? property.value as? String
             completion(CNContactFormatter.string(from: property.contact, style: .fullName), value)
         }
@@ -154,12 +154,12 @@ private struct SystemTextComposer: UIViewControllerRepresentable {
         composer.messageComposeDelegate = context.coordinator
         return composer
     }
-    func updateUIViewController(_ composer: MFMessageComposeViewController, context: Context) {}
+    func updateUIViewController(_: MFMessageComposeViewController, context _: Context) { /* Configuration is fixed for this presentation. */ }
 
     final class Coordinator: NSObject, MFMessageComposeViewControllerDelegate {
         let completion: (MessageComposeResult) -> Void
         init(_ completion: @escaping (MessageComposeResult) -> Void) { self.completion = completion }
-        func messageComposeViewController(_ controller: MFMessageComposeViewController, didFinishWith result: MessageComposeResult) {
+        func messageComposeViewController(_: MFMessageComposeViewController, didFinishWith result: MessageComposeResult) {
             completion(result)
         }
     }

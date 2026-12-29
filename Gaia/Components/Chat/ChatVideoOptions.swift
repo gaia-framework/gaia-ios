@@ -31,7 +31,11 @@ struct ChatMediaOptions: View {
         let audio = chat.audioReview
         let canReviewVideo = video?.canChooseExecution == true || video?.canChooseReview == true
         let videoTitle = video?.canChooseReview == true ? "Video review" : "Video processing"
-        let title = canReviewVideo ? (audio == nil ? videoTitle : "Media review") : "Audio review"
+        let title = if canReviewVideo {
+            if audio == nil { videoTitle } else { "Media review" }
+        } else {
+            "Audio review"
+        }
 
         if canReviewVideo || audio != nil {
             Button {

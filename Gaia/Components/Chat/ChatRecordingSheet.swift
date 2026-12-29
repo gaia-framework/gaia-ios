@@ -332,7 +332,7 @@ final class ChatAttachmentRecording: NSObject, ObservableObject, AVAudioRecorder
         }
     }
 
-    nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
+    nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error _: Error?) {
         let recordingURL = recorder.url
         Task { @MainActor [weak self] in
             guard let self, self.recorder?.url == recordingURL else { return }
@@ -348,7 +348,7 @@ final class ChatAttachmentRecording: NSObject, ObservableObject, AVAudioRecorder
         }
     }
 
-    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error _: Error?) {
         audioPlayerDidFinishPlaying(player, successfully: false)
     }
 }

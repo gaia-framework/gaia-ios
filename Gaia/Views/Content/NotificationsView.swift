@@ -221,7 +221,7 @@ struct NotificationsView: View {
                     finishBulkEditing()
                 }
             }
-            Button("Cancel", role: .cancel) {}
+            Button(dismissing: "Cancel", role: .cancel)
         } message: {
             Text("Are you sure you want to delete the selected notifications?")
         }

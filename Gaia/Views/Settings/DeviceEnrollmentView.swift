@@ -174,7 +174,7 @@ struct DevicePairingCodeView: View {
         }
         .task(id: copied) {
             guard copied != nil else { return }
-            do { try await Task.sleep(for: .seconds(3)); copied = nil } catch { }
+            do { try await Task.sleep(for: .seconds(3)); copied = nil } catch { /* A new selection restarts the expiry timer. */ }
         }
     }
 

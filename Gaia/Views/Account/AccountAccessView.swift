@@ -572,22 +572,32 @@ struct AccountAccessView: View {
                 }
             }
 
+            let coverage: String = if !viewModel.isTotpEnabledOnServer {
+                "This GAIA environment is not currently offering authenticator app verification to mobile clients."
+            } else if viewModel.isTotpEnabledForUser {
+                "Required after your primary sign-in when the backend challenges for authenticator verification."
+            } else {
+                "Finish sign-in first, then set up an authenticator app here to protect future logins on this account."
+            }
             metricRow(
                 title: "Coverage",
-                value: !viewModel.isTotpEnabledOnServer
-                    ? "This GAIA environment is not currently offering authenticator app verification to mobile clients."
-                    : viewModel.isTotpEnabledForUser
-                        ? "Required after your primary sign-in when the backend challenges for authenticator verification."
-                        : "Finish sign-in first, then set up an authenticator app here to protect future logins on this account."
+                value: coverage
             )
 
+            let recoveryCodes: String = if !status.enrolled {
+                if status.backupCodesEnabled {
+                    "Available after setup"
+                } else {
+                    "Disabled by server"
+                }
+            } else if status.backupCodesEnabled {
+                "\(status.backupCodesRemaining) remaining"
+            } else {
+                "Not available"
+            }
             metricRow(
                 title: "Recovery Codes",
-                value: !status.enrolled
-                    ? (status.backupCodesEnabled ? "Available after setup" : "Disabled by server")
-                    : status.backupCodesEnabled
-                        ? "\(status.backupCodesRemaining) remaining"
-                        : "Not available"
+                value: recoveryCodes
             )
 
             if status.enrolled, let verifiedAt = status.verifiedAt {

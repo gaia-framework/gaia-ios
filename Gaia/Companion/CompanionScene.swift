@@ -131,13 +131,13 @@ private struct CompanionWebView: UIViewRepresentable {
 
         init(ready: Binding<Bool>) { self.ready = ready }
 
-        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        func webView(_: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard let entry = Self.entry, action.targetFrame?.isMainFrame == true,
                   action.request.url?.standardizedFileURL == entry.standardizedFileURL else { return .cancel }
             return .allow
         }
 
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        func webView(_ webView: WKWebView, didFinish _: WKNavigation!) {
             poll?.cancel()
             poll = Task { [weak self, weak webView] in
                 while !Task.isCancelled {

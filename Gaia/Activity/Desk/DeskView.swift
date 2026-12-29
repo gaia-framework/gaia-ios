@@ -84,6 +84,13 @@ struct DeskView: View {
         if !model.current {
             Color.clear
         } else if let snapshot = model.snapshot {
+            let searchPrompt: LocalizedStringKey = if page == .mail {
+                "Search mail in Desk"
+            } else if page == .people {
+                "Find saved people"
+            } else {
+                "Search files in Desk"
+            }
             List {
                 Section {
                     if typeSize.isAccessibilitySize {
@@ -116,7 +123,7 @@ struct DeskView: View {
             .listSectionSpacing(.compact)
             .gaiaReadableListContent()
             .scrollDismissesKeyboard(.immediately)
-            .searchable(text: $query, prompt: page == .mail ? "Search mail in Desk" : page == .people ? "Find saved people" : "Search files in Desk")
+            .searchable(text: $query, prompt: searchPrompt)
             .onChange(of: page) { query = "" }
             .refreshable { await model.load() }
         } else if let error = model.error {

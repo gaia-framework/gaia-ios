@@ -356,7 +356,7 @@ private struct LayerDocumentView: View {
             }
             .alert(session.needsInitialSave ? "Discard prepared layers?" : "Discard unsaved edits?", isPresented: $confirmClose) {
                 Button("Discard", role: .destructive) { close() }
-                Button("Keep editing", role: .cancel) {}
+                Button(dismissing: "Keep editing", role: .cancel)
             } message: {
                 if session.needsInitialSave {
                     Text(documentId == nil
@@ -630,7 +630,7 @@ struct LayerCanvas: UIViewRepresentable {
         return web
     }
 
-    func updateUIView(_ webView: WKWebView, context: Context) { context.coordinator.host = self }
+    func updateUIView(_: WKWebView, context: Context) { context.coordinator.host = self }
     static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
         coordinator.cancelOpening()
         web.navigationDelegate = nil
@@ -665,25 +665,25 @@ struct LayerCanvas: UIViewRepresentable {
             host.onError(message)
         }
 
-        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        func webViewWebContentProcessDidTerminate(_: WKWebView) {
             fail("The layer editor stopped unexpectedly.")
         }
 
-        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        func webView(_: WKWebView, didFail _: WKNavigation!, withError _: Error) {
             fail("The offline layer editor couldn’t load.")
         }
 
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        func webView(_: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError _: Error) {
             fail("The offline layer editor couldn’t start.")
         }
 
-        func webView(_ web: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+        func webView(_: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             decisionHandler(navigationAction.targetFrame?.isMainFrame == true &&
                             navigationAction.request.url?.absoluteString == "about:blank" ? .allow : .cancel)
         }
 
-        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        func userContentController(_: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.frameInfo.isMainFrame, let web = message.webView, web.navigationDelegate === self,
                   let payload = message.body as? [String: Any] else { return }
             if payload["type"] as? String == "ready" {

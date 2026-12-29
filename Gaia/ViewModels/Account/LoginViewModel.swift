@@ -228,7 +228,7 @@ final class LoginViewModel: ObservableObject {
         return try await authService.refreshTokenAsync()
     }
 
-    private func finishSignIn(accessToken: String) async {
+    private func finishSignIn(accessToken _: String) async {
         appRouter.navigateToHome()
         appRouter.consumePendingShortcutAction()
     }

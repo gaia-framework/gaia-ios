@@ -130,7 +130,7 @@ struct MCPEndpointEditor: View {
                     .disabled(saving)
                     .confirmationDialog("Discard your changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
                         Button("Discard changes", role: .destructive) { dismiss() }
-                        Button("Keep editing", role: .cancel) {}
+                        Button(dismissing: "Keep editing", role: .cancel)
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -148,7 +148,7 @@ struct MCPEndpointEditor: View {
             get: { tokenRemoval != nil }, set: { if !$0 { tokenRemoval = nil } }
         ), presenting: tokenRemoval) { input in
             Button("Save without token", role: .destructive) { persist(input) }
-            Button("Keep editing", role: .cancel) {}
+            Button(dismissing: "Keep editing", role: .cancel)
         } message: { _ in
             Text("This removes any saved token for this server. If it requires authentication, enter a token before saving.")
         }

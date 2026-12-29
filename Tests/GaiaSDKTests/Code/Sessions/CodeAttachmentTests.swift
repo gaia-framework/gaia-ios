@@ -44,16 +44,25 @@ final class CodeAttachmentTests: XCTestCase {
         let catalog = try await api.capabilities()
         XCTAssertEqual(catalog.supportedDelegation, [.team])
         await assertCodeFailure(.invalidResponse, "Unadvertised delegation mode should be blocked") {
-            _ = try await api.create(targetId: "calendar", prompt: "Review", capabilities: catalog,
-                                     requestId: UUID(), delegation: .standard)
+            _ = try await api.create(
+                targetId: "calendar", prompt: "Review",
+                workspace: .init(delegation: .standard),
+                capabilities: catalog, requestId: UUID()
+            )
         }
 
-        let voice = CodeSpeech.NewTask(targetId: "calendar", model: "camera", delegation: .team)
+        let voice = CodeSpeech.NewTask(
+            targetId: "calendar", model: "camera",
+            workspace: .init(delegation: .team)
+        )
         let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(voice)) as? [String: Any]
         XCTAssertEqual(json?["delegation"] as? String, "team")
 
-        let created = try await client("agents").create(targetId: "calendar", prompt: "Review",
-                                                        capabilities: catalog, requestId: UUID(), delegation: .team)
+        let created = try await client("agents").create(
+            targetId: "calendar", prompt: "Review",
+            workspace: .init(delegation: .team),
+            capabilities: catalog, requestId: UUID()
+        )
         XCTAssertEqual(created.delegation, "team")
         let activity = try XCTUnwrap(created.history?.last?.activity)
         let agents = try XCTUnwrap(activity.agents)
@@ -70,8 +79,11 @@ final class CodeAttachmentTests: XCTestCase {
         let file = try AttachmentProtocol.newFile()
         for model in ["legacy", "unknown"] {
             await assertCodeFailure(.unsupportedModel, "Unadvertised media must not be sent") {
-                _ = try await api.create(targetId: "calendar", prompt: "Describe", model: model,
-                                         capabilities: catalog, requestId: UUID(), attachments: [file])
+                _ = try await api.create(
+                    targetId: "calendar", prompt: "Describe",
+                    options: .init(model: model),
+                    capabilities: catalog, requestId: UUID(), attachments: [file]
+                )
             }
         }
     }
@@ -89,8 +101,10 @@ final class CodeAttachmentTests: XCTestCase {
         }
 
         let created = try await api.create(
-            targetId: "calendar", prompt: "Edit dates", capabilities: catalog, requestId: UUID(),
-            delegation: .team, agentWorkspace: .isolated)
+            targetId: "calendar", prompt: "Edit dates",
+            workspace: .init(delegation: .team, agentWorkspace: .isolated),
+            capabilities: catalog, requestId: UUID()
+        )
         XCTAssertEqual(created.agentEdits, true)
         XCTAssertNil(catalog.defaultAgentWorkspace(targetID: "calendar", delegation: .team))
         let shared = try await client("shared").capabilities()
@@ -98,8 +112,10 @@ final class CodeAttachmentTests: XCTestCase {
         XCTAssertEqual(shared.agentWorkspaces(targetID: "calendar", delegation: .team), [.shared, .isolated])
         XCTAssertNil(shared.defaultAgentWorkspace(targetID: "local", delegation: .team))
         let common = try await client("shared").create(
-            targetId: "calendar", prompt: "Edit dates", capabilities: shared, requestId: UUID(),
-            delegation: .team, agentWorkspace: .shared)
+            targetId: "calendar", prompt: "Edit dates",
+            workspace: .init(delegation: .team, agentWorkspace: .shared),
+            capabilities: shared, requestId: UUID()
+        )
         XCTAssertEqual(common.agentWorkspace, "shared")
         let agent = try XCTUnwrap(created.history?.last?.activity?.agents?.last)
         XCTAssertEqual(agent.workspace, "isolated")
@@ -114,13 +130,18 @@ final class CodeAttachmentTests: XCTestCase {
         ] as [(String, CodeDelegation?, CodeCapabilities)] {
             await assertCodeFailure(.invalidResponse, "Missing permission to edit in parallel.") {
                 _ = try await client("no-upload").create(
-                    targetId: target, prompt: "Edit dates", capabilities: capabilities, requestId: UUID(),
-                    delegation: mode, agentWorkspace: .isolated)
+                    targetId: target, prompt: "Edit dates",
+                    workspace: .init(delegation: mode, agentWorkspace: .isolated),
+                    capabilities: capabilities, requestId: UUID()
+                )
             }
         }
 
         for mode in [CodeDelegation.team, nil] {
-            let voice = CodeSpeech.NewTask(targetId: "calendar", model: "camera", delegation: mode, agentWorkspace: .shared)
+            let voice = CodeSpeech.NewTask(
+                targetId: "calendar", model: "camera",
+                workspace: .init(delegation: mode, agentWorkspace: .shared)
+            )
             let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(voice)) as? [String: Any]
             XCTAssertEqual(json?["agentEdits"] as? Bool, mode == nil ? nil : true)
             XCTAssertEqual(json?["agentWorkspace"] as? String, mode == nil ? nil : "shared")

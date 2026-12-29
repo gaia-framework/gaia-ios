@@ -126,8 +126,8 @@ final class CodeSpeechTests: XCTestCase {
         let catalog = try await client.speechCatalog()
         let voice = try XCTUnwrap(catalog.calls.first?.choice())
         let options = CodeSpeech.NewTask(
-            targetId: "book", model: "code", reasoningEffort: "high",
-            permissions: .init(debug: true), projectId: "team", expectedBase: "confirmed"
+            targetId: "book", model: "code", reasoningEffort: "high", permissions: .init(debug: true), projectId: "team",
+            workspace: .init(expectedBase: "confirmed")
         )
         let call = try await client.startCall(destination: .newTask(options), choice: voice)
         let packet = try await client.exchangeVoice(id: call, sequence: 0)

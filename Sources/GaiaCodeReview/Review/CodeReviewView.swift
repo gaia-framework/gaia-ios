@@ -768,6 +768,10 @@ public struct CodePrompt: View {
         reasoning.parameter(for: effortModel, in: catalog, previous: item)
     }
 
+    private var taskWorkspace: CodeTaskWorkspace {
+        .init(expectedBase: checkout?.base, delegation: delegation, agentWorkspace: confirmedWorkspace)
+    }
+
     private var voiceOptions: CodeSpeech.NewTask? {
         guard api.isPaired, item == nil, !submitting, !refreshRequired, !media.occupied,
               !allowDebug, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -777,8 +781,7 @@ public struct CodePrompt: View {
         if case .level(let selected)? = effort { level = selected } else { level = nil }
         return CodeSpeech.NewTask(
             targetId: selected, model: effortModel, reasoningEffort: level,
-            permissions: sessionSupported ? permissions : nil, expectedBase: checkout?.base,
-            delegation: delegation, agentWorkspace: confirmedWorkspace
+            permissions: sessionSupported ? permissions : nil, workspace: taskWorkspace
         )
     }
     @State private var text = ""
@@ -1102,20 +1105,23 @@ public struct CodePrompt: View {
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             let result: CodeSession
+            let model: String?
+            if item != nil {
+                model = selectedModel.isEmpty ? nil : selectedModel
+            } else {
+                model = models.count > 1 || media.occupied ? effortModel : nil
+            }
+            let options = CodeTurnOptions(
+                model: model, reasoningEffort: effort, allowDebug: canDebug && allowDebug,
+                permissions: sessionSupported ? permissions : nil)
             if let item {
                 result = try await api.turn(
-                    item, prompt: prompt, model: selectedModel.isEmpty ? nil : selectedModel,
-                    reasoningEffort: effort, capabilities: catalog, allowDebug: canDebug && allowDebug,
-                    permissions: sessionSupported ? permissions : nil, requestId: requestID,
-                    attachments: media.files)
+                    item, prompt: prompt, options: options, capabilities: catalog,
+                    requestId: requestID, attachments: media.files)
             } else {
                 result = try await api.create(
-                    targetId: selected, prompt: prompt,
-                    model: models.count > 1 || media.occupied ? effortModel : nil, reasoningEffort: effort,
-                    expectedBase: checkout?.base, capabilities: catalog,
-                    allowDebug: canDebug && allowDebug, permissions: sessionSupported ? permissions : nil,
-                    requestId: requestID, attachments: media.files, delegation: delegation,
-                    agentWorkspace: confirmedWorkspace)
+                    targetId: selected, prompt: prompt, options: options, workspace: taskWorkspace,
+                    capabilities: catalog, requestId: requestID, attachments: media.files)
             }
             guard isCurrent(), !Task.isCancelled else { return }
             done(result)

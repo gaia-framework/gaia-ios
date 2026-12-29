@@ -23,8 +23,8 @@ public struct CodeBrowserReport: Decodable, Sendable {
 
     // Match both the raw scheme and the normalized path. A remote file host
     // or a traversal out of the mounted checkout must never pass either test.
-    private static let checkout = URL(fileURLWithPath: "/", isDirectory: true)
-        .appendingPathComponent("work", isDirectory: true)
+    private static let mountName = "work"
+    private static let checkout = URL(fileURLWithPath: "/\(mountName)", isDirectory: true)
 
     public static func parse(_ output: String) -> Self? {
         guard output.utf8.count <= 2_000_000,

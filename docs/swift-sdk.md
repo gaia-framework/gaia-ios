@@ -33,7 +33,7 @@ check output and the diff, request another change, or stop active work. Opening
 a session only reads it. Sessions on this pilot use server-configured targets.
 When more than one model appears in `capabilities.selectableModels`, the
 new session form preselects `capabilities.model` and accepts a different
-choice. Pass its identifier in `create`. Omitting it uses the server default.
+choice. Pass its identifier in `options.model`. Omitting it uses the server default.
 For a follow-up, use `catalog.selectableTurnModels`. It is empty unless
 the deployment advertises `turnModels` and at least two distinct choices.
 Pass the selected model and catalog to `turn`. Without an override, the
@@ -45,6 +45,30 @@ the returned levels. For a model that supports reasoning, pass
 `reasoningEffort: .level(value)` on create, follow-up or queue. Use
 `.automatic` to reset an explicit setting and omit the field to preserve it
 when continuing with the same model.
+
+### Migrating a Code pilot client
+
+The unreleased pilot SDK now groups related arguments. For `create` and
+`turn`, move `model`, `reasoningEffort`, `allowDebug` and `permissions` into
+`CodeTurnOptions`. For `create` and `CodeSpeech.NewTask`, move `expectedBase`,
+`delegation` and `agentWorkspace` into `CodeTaskWorkspace`. The server payload
+and the `queue` method are unchanged. Keep the same options and request ID
+when retrying an uncertain submission.
+
+```swift
+let options = CodeTurnOptions(model: selectedModel, reasoningEffort: .automatic)
+let workspace = CodeTaskWorkspace(expectedBase: inspectedBase)
+let task = try await code.create(
+    targetId: target.id, prompt: prompt, options: options,
+    workspace: workspace, capabilities: catalog, requestId: requestID
+)
+```
+
+A voice task still requires an explicit coding model. Pass any confirmed
+session permissions directly to `CodeSpeech.NewTask`. A single-turn debug
+approval applies only to that text turn.
+
+### Activity and context
 
 Use the ordered `Turn.activity.entries` to display public summaries, tool
 activity and progress in sequence. Load a command result or patch only
@@ -119,7 +143,7 @@ Target rows include the branch and host so identical repositories on a
 managed host and a Local Agent remain distinct. Only targets already
 authorized in the server catalog are offered. When `target.local == true`,
 use `inspect(_:)` to show the exact commit and local paths excluded from the
-new worktree. Supply the returned `base` in `create` as `expectedBase`.
+new worktree. Supply the returned `base` in `workspace.expectedBase`.
 After a conflict, inspect again before authorizing the retry.
 
 When `catalog.verifiesWorktree(session)` is true, both Apple interfaces

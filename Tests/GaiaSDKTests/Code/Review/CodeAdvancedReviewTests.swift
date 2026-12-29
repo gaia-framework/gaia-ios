@@ -172,9 +172,9 @@ final class CodeAdvancedReviewTests: XCTestCase {
             #"{"title":"Demo","viewport":"tablet","width":800,"content":820,"missingAlt":3,"url":"file:///work/home.html"}"#
         XCTAssertEqual(CodeBrowserReport.parse(output)?.missingAlt, 3)
         XCTAssertNil(CodeBrowserReport.parse(output)?.requestedWidth)
-        let root = URL(fileURLWithPath: "/", isDirectory: true)
-        let checkout = root.appendingPathComponent("work", isDirectory: true).absoluteString
-        let outside = root.appendingPathComponent("else", isDirectory: true).absoluteString
+        func guestDirectory(_ name: String) -> String { "file:///\(name)/" }
+        let checkout = guestDirectory("work")
+        let outside = guestDirectory("else")
         let remote = CodeTestServer.endpoint("outside").absoluteString + "/"
         for replacement in [remote, checkout + "../", outside] {
             XCTAssertNil(CodeBrowserReport.parse(output.replacingOccurrences(of: checkout, with: replacement)))

@@ -143,56 +143,56 @@ public struct CodeSessionsClient: Sendable {
     }
 
     public func create(
-        targetId: String, prompt: String, model: String? = nil, reasoningEffort: CodeReasoning? = nil,
-        expectedBase: String? = nil,
-        capabilities: CodeCapabilities? = nil, allowDebug: Bool = false,
-        permissions: CodeSession.Permissions? = nil, requestId: UUID, attachments: [CodeAttachmentFile] = [],
-        delegation: CodeDelegation? = nil, agentWorkspace: CodeAgentWorkspace? = nil
+        targetId: String, prompt: String, options: CodeTurnOptions = .init(),
+        workspace: CodeTaskWorkspace = .init(), capabilities: CodeCapabilities? = nil,
+        requestId: UUID, attachments: [CodeAttachmentFile] = []
     ) async throws -> CodeSession {
-        if let delegation, capabilities?.supportedDelegation.contains(delegation) != true {
+        if let delegation = workspace.delegation, capabilities?.supportedDelegation.contains(delegation) != true {
             throw NetworkError.invalidResponse
         }
-        if let agentWorkspace,
-           capabilities?.agentWorkspaces(targetID: targetId, delegation: delegation).contains(agentWorkspace) != true {
+        if let selected = workspace.agentWorkspace,
+           capabilities?.agentWorkspaces(targetID: targetId, delegation: workspace.delegation).contains(selected) != true {
             throw NetworkError.invalidResponse
         }
-        if allowDebug, !isPaired || capabilities?.allowsAgentDebug(targetId: targetId) != true {
+        if options.allowDebug, !isPaired || capabilities?.allowsAgentDebug(targetId: targetId) != true {
             throw NetworkError.invalidResponse
         }
-        try check(reasoningEffort, model: model ?? capabilities?.model, capabilities: capabilities)
-        let scope = try allowedPermissions(permissions, for: targetId, capabilities: capabilities, allowDebug: allowDebug)
-        let ids = try await uploadAttachments(attachments, prompt: prompt, model: model ?? capabilities?.model,
-                                              catalog: capabilities)
+        let model = options.model ?? capabilities?.model
+        try check(options.reasoningEffort, model: model, capabilities: capabilities)
+        let scope = try allowedPermissions(
+            options.permissions, for: targetId, capabilities: capabilities, allowDebug: options.allowDebug)
+        let ids = try await uploadAttachments(attachments, prompt: prompt, model: model, catalog: capabilities)
         let body = Command(
-            requestId: requestId, targetId: targetId, prompt: prompt, version: nil, model: model,
-            reasoningEffort: reasoningEffort, expectedBase: expectedBase, allowDebug: allowDebug ? true : nil,
-            permissions: scope, attachmentIds: ids, delegation: delegation,
-            agentEdits: agentWorkspace == nil ? nil : true, agentWorkspace: agentWorkspace)
+            requestId: requestId, targetId: targetId, prompt: prompt, version: nil, model: options.model,
+            reasoningEffort: options.reasoningEffort, expectedBase: workspace.expectedBase,
+            allowDebug: options.allowDebug ? true : nil, permissions: scope, attachmentIds: ids,
+            delegation: workspace.delegation, agentEdits: workspace.agentWorkspace == nil ? nil : true,
+            agentWorkspace: workspace.agentWorkspace)
         return try await send(CodeRoute.sessions.path, body: body)
     }
 
     public func turn(
-        _ session: CodeSession, prompt: String, model: String? = nil,
-        reasoningEffort: CodeReasoning? = nil,
-        capabilities: CodeCapabilities? = nil, allowDebug: Bool = false,
-        permissions: CodeSession.Permissions? = nil, requestId: UUID, attachments: [CodeAttachmentFile] = []
+        _ session: CodeSession, prompt: String, options: CodeTurnOptions = .init(),
+        capabilities: CodeCapabilities? = nil, requestId: UUID, attachments: [CodeAttachmentFile] = []
     ) async throws -> CodeSession {
         guard session.canContinue else { throw NetworkError.invalidResponse }
-        if let model, capabilities?.selectableTurnModels.contains(model) != true {
+        if let selected = options.model, capabilities?.selectableTurnModels.contains(selected) != true {
             throw NetworkError.invalidResponse
         }
-        if allowDebug, !isPaired || capabilities?.allowsAgentDebug(targetId: session.targetId, task: session) != true {
+        if options.allowDebug,
+           !isPaired || capabilities?.allowsAgentDebug(targetId: session.targetId, task: session) != true {
             throw NetworkError.invalidResponse
         }
-        try check(reasoningEffort, model: model ?? session.model, capabilities: capabilities)
-        let scope = try allowedPermissions(permissions, for: session.targetId, task: session,
-                                           capabilities: capabilities, allowDebug: allowDebug)
-        let ids = try await uploadAttachments(attachments, prompt: prompt, model: model ?? session.model,
-                                              catalog: capabilities)
+        let model = options.model ?? session.model
+        try check(options.reasoningEffort, model: model, capabilities: capabilities)
+        let scope = try allowedPermissions(
+            options.permissions, for: session.targetId, task: session,
+            capabilities: capabilities, allowDebug: options.allowDebug)
+        let ids = try await uploadAttachments(attachments, prompt: prompt, model: model, catalog: capabilities)
         let body = Command(
-            requestId: requestId, targetId: nil, prompt: prompt, version: session.version, model: model,
-            reasoningEffort: reasoningEffort, allowDebug: allowDebug ? true : nil, permissions: scope,
-            attachmentIds: ids)
+            requestId: requestId, targetId: nil, prompt: prompt, version: session.version, model: options.model,
+            reasoningEffort: options.reasoningEffort, allowDebug: options.allowDebug ? true : nil,
+            permissions: scope, attachmentIds: ids)
         return try await send("\(CodeRoute.sessions.path)/\(codeSessionSegment(session.id))/turns", body: body, session: session)
     }
 

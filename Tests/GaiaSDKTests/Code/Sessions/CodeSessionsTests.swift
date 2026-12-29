@@ -21,14 +21,24 @@ final class CodeSessionsTests: XCTestCase {
         for (api, target, once) in [(assistant, "calendar", false), (paired, "limited", false),
                                     (paired, "calendar", true), (paired, "unknown", false)] {
             await assertCodeFailure(.invalidResponse, "Invalid permissions must not reach the server") {
-                _ = try await api.create(targetId: target, prompt: "Unused", capabilities: catalog, allowDebug: once,
-                                         permissions: all, requestId: UUID())
+                _ = try await api.create(
+                    targetId: target, prompt: "Unused",
+                    options: .init(allowDebug: once, permissions: all),
+                    capabilities: catalog, requestId: UUID()
+                )
             }
         }
-        let task = try await paired.create(targetId: "calendar", prompt: "Check", capabilities: catalog,
-                                           permissions: all, requestId: UUID())
+        let task = try await paired.create(
+            targetId: "calendar", prompt: "Check",
+            options: .init(permissions: all),
+            capabilities: catalog, requestId: UUID()
+        )
         XCTAssertEqual(task.permissions, all)
-        let next = try await paired.turn(task, prompt: "Again", capabilities: catalog, permissions: all, requestId: UUID())
+        let next = try await paired.turn(
+            task, prompt: "Again",
+            options: .init(permissions: all),
+            capabilities: catalog, requestId: UUID()
+        )
         let revoked = try await paired.revokePermissions(next, capabilities: catalog)
         XCTAssertNil(revoked.permissions)
         await assertCodeFailure(.invalidResponse, "Revocation is a single operation") {
@@ -81,20 +91,29 @@ final class CodeSessionsTests: XCTestCase {
         XCTAssertFalse(catalog.supports(.level("xhigh"), for: "synthetic"))
         for paired in [false, true] {
             let api = CodeSessionsClient(api: client("effort"), isPaired: paired)
-            let created = try await api.create(targetId: "calendar", prompt: "Fix test", reasoningEffort: .level("high"),
-                                               capabilities: catalog, requestId: UUID())
+            let created = try await api.create(
+                targetId: "calendar", prompt: "Fix test",
+                options: .init(reasoningEffort: .level("high")),
+                capabilities: catalog, requestId: UUID()
+            )
             XCTAssertEqual(created.reasoningEffort, "high")
             XCTAssertEqual(created.history?.first?.reasoningEffort, "high")
-            let automatic = try await api.turn(created, prompt: "Reset", reasoningEffort: .automatic,
-                                               capabilities: catalog, requestId: UUID())
+            let automatic = try await api.turn(
+                created, prompt: "Reset",
+                options: .init(reasoningEffort: .automatic),
+                capabilities: catalog, requestId: UUID()
+            )
             XCTAssertNil(automatic.reasoningEffort)
             let queued = try await api.queue(automatic, prompt: "Queue", model: "alternate",
                                              reasoningEffort: .level("xhigh"), capabilities: catalog, requestId: UUID())
             XCTAssertEqual(queued.queuedModel, "alternate")
             XCTAssertEqual(queued.queuedReasoningEffort, "xhigh")
             await assertCodeFailure(.invalidResponse, "Sent an unavailable reasoning level") {
-                _ = try await api.turn(created, prompt: "Refuse", model: "fixed", reasoningEffort: .level("high"),
-                                       capabilities: catalog, requestId: UUID())
+                _ = try await api.turn(
+                    created, prompt: "Refuse",
+                    options: .init(model: "fixed", reasoningEffort: .level("high")),
+                    capabilities: catalog, requestId: UUID()
+                )
             }
             await assertCodeFailure(.invalidResponse, "Sent an unsupported queued effort") {
                 _ = try await api.queue(automatic, prompt: "Refuse", reasoningEffort: .level("xhigh"),
@@ -437,16 +456,26 @@ final class CodeSessionsTests: XCTestCase {
         XCTAssertEqual(catalogWithChoices.selectableTurnModels, ["synthetic", "alternate"])
         let api = client("pick").codeSessions
         let key = UUID(uuidString: "12345678-1234-1234-1234-123456789012")!
-        let initial = try await api.create(targetId: "calendar", prompt: "Fix test", model: "alternate", requestId: key)
+        let initial = try await api.create(
+            targetId: "calendar", prompt: "Fix test",
+            options: .init(model: "alternate"),
+            requestId: key
+        )
         let stopped = try await api.stop(initial, requestId: key)
         for caps in [nil, catalogWithChoices] {
             await assertCodeFailure(.invalidResponse, "Sent an unsupported model") {
-                _ = try await api.turn(stopped, prompt: "Rerun tests", model: caps == nil ? "alternate" : "unknown",
-                                       capabilities: caps, requestId: key)
+                _ = try await api.turn(
+                    stopped, prompt: "Rerun tests",
+                    options: .init(model: caps == nil ? "alternate" : "unknown"),
+                    capabilities: caps, requestId: key
+                )
             }
         }
-        let next = try await api.turn(stopped, prompt: "Rerun tests", model: "alternate",
-                                      capabilities: catalogWithChoices, requestId: key)
+        let next = try await api.turn(
+            stopped, prompt: "Rerun tests",
+            options: .init(model: "alternate"),
+            capabilities: catalogWithChoices, requestId: key
+        )
         XCTAssertEqual(next.model, "alternate")
         XCTAssertEqual(next.history?.first?.model, "synthetic")
     }
@@ -459,7 +488,11 @@ final class CodeSessionsTests: XCTestCase {
         XCTAssertEqual(checkout.changed, 2)
         XCTAssertEqual(checkout.paths, ["docs/testing.md"])
         let key = UUID(uuidString: "12345678-1234-1234-1234-123456789012")!
-        _ = try await api.create(targetId: target.id, prompt: "Fix test", expectedBase: checkout.base, requestId: key)
+        _ = try await api.create(
+            targetId: target.id, prompt: "Fix test",
+            workspace: .init(expectedBase: checkout.base),
+            requestId: key
+        )
     }
 
     func testDebugConsentRequiresPairedTargetAndNeverAppliesToQueue() async throws {
@@ -473,19 +506,30 @@ final class CodeSessionsTests: XCTestCase {
             await assertCodeFailure(.invalidResponse, "Sent a debug grant without an eligible target and paired session") {
                 _ = try await rejected.create(
                     targetId: rejected.isPaired ? "missing" : "calendar", prompt: "Fix test",
-                    capabilities: catalog, allowDebug: true, requestId: key)
+                    options: .init(allowDebug: true),
+                    capabilities: catalog, requestId: key
+                )
             }
         }
         let running = try await api.create(
-            targetId: "calendar", prompt: "Fix test", capabilities: catalog, allowDebug: true, requestId: key)
+            targetId: "calendar", prompt: "Fix test",
+            options: .init(allowDebug: true),
+            capabilities: catalog, requestId: key
+        )
         XCTAssertFalse(catalog.allowsAgentDebug(targetId: "calendar", task: running))
         let stopped = try await api.stop(running, requestId: key)
         let queued = try await api.turn(
-            stopped, prompt: "Rerun tests", capabilities: catalog, allowDebug: true, requestId: key)
+            stopped, prompt: "Rerun tests",
+            options: .init(allowDebug: true),
+            capabilities: catalog, requestId: key
+        )
         XCTAssertFalse(catalog.allowsAgentDebug(targetId: "calendar", task: queued))
         await assertCodeFailure(.invalidResponse, "Sent debug consent after losing the grant") {
             _ = try await api.turn(
-                stopped, prompt: "Rerun tests", capabilities: nil, allowDebug: true, requestId: key)
+                stopped, prompt: "Rerun tests",
+                options: .init(allowDebug: true),
+                capabilities: nil, requestId: key
+            )
         }
     }
 
@@ -528,8 +572,11 @@ final class CodeSessionsTests: XCTestCase {
         let caps = try JSONDecoder().decode(CodeCapabilities.self, from: data)
         XCTAssertEqual(caps.selectableModels, ["alternate","recommended"])
         let key = UUID(uuidString: "12345678-1234-1234-1234-123456789012")!
-        _ = try await client("pick").codeSessions.create(targetId: "calendar", prompt: "Fix test",
-                                                        model: "alternate", requestId: key)
+        _ = try await client("pick").codeSessions.create(
+            targetId: "calendar", prompt: "Fix test",
+            options: .init(model: "alternate"),
+            requestId: key
+        )
     }
 
     func testCreateRetryStopAndContinue() async throws {

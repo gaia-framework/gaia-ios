@@ -88,16 +88,16 @@ public enum CodeSpeech {
         public init(
             targetId: String, model: String, reasoningEffort: String? = nil,
             permissions: CodeSession.Permissions? = nil, projectId: String? = nil,
-            expectedBase: String? = nil, delegation: CodeDelegation? = nil, agentWorkspace: CodeAgentWorkspace? = nil
+            workspace: CodeTaskWorkspace = .init()
         ) {
             self.targetId = targetId
             self.model = model
             self.reasoningEffort = reasoningEffort
             self.permissions = permissions?.active == true ? permissions : nil
             self.projectId = projectId
-            self.expectedBase = expectedBase
-            self.delegation = delegation
-            self.agentWorkspace = delegation == nil ? nil : agentWorkspace
+            self.expectedBase = workspace.expectedBase
+            self.delegation = workspace.delegation
+            self.agentWorkspace = workspace.delegation == nil ? nil : workspace.agentWorkspace
             self.agentEdits = self.agentWorkspace == nil ? nil : true
         }
     }

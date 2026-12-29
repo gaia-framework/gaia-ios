@@ -228,9 +228,10 @@ struct CodeFollowUp: View {
                 result = try await api.queue(session, prompt: prompt, model: preferred, reasoningEffort: effort,
                                              capabilities: catalog, requestId: UUID(), attachments: files)
             } else {
-                result = try await api.turn(session, prompt: prompt, model: preferred, reasoningEffort: effort,
-                                            capabilities: catalog, allowDebug: debugThisTurn, requestId: UUID(),
-                                            attachments: files)
+                result = try await api.turn(
+                    session, prompt: prompt,
+                    options: .init(model: preferred, reasoningEffort: effort, allowDebug: debugThisTurn),
+                    capabilities: catalog, requestId: UUID(), attachments: files)
             }
             guard isCurrent() else { return }
             if !stop {

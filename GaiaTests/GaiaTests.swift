@@ -2900,12 +2900,15 @@ final class ConnectedDeviceHTTPTests: ConfiguredServerTestCase {
     }
     @MainActor
     func testCatalogRoute() async throws {
+        let api = client()
+        let root = try XCTUnwrap(URL(string: api.apiRoot))
+        let catalog = root.appendingPathComponent("connected-devices").appendingPathComponent("device-runtimes")
         StubDeviceURLProtocol.handler = { request in
             XCTAssertEqual(request.httpMethod, "GET")
-            XCTAssertEqual(request.url?.path, "/api/v1/connected-devices/device-runtimes")
+            XCTAssertEqual(request.url, catalog)
             return (200, Data(#"{"runtimes":[{"name":"local","displayName":"Local","defaultDeviceKind":"desktop","defaultLabel":"Desk","transport":"local_agent_websocket"}]}"#.utf8))
         }
-        let model = ConnectedDevicesViewModel(connectedDeviceService: ConnectedDeviceService(apiClient: client()))
+        let model = ConnectedDevicesViewModel(connectedDeviceService: ConnectedDeviceService(apiClient: api))
         await model.openEnrollment()
         XCTAssertNil(model.enrollmentError)
         XCTAssertEqual(model.runtimeCatalog.map(\.name), ["local"])

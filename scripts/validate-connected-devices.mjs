@@ -55,9 +55,12 @@ try {
   assert.equal(result.status, 0, 'Portable Swift contract tests failed');
   writeFileSync(join(temporary, 'ConnectedDevicesViewModel.swift'), read('Gaia/ViewModels/Settings/ConnectedDevicesViewModel.swift').replace('import Combine', ''));
   writeFileSync(join(temporary, 'ConnectedDeviceService.swift'), sdk('Clients/ConnectedDeviceService'));
+  for (const path of ['HTTPMethod', 'Models/NetworkError', 'Contract/Operations.generated']) {
+    writeFileSync(join(temporary, path.split('/').at(-1) + '.swift'), sdk(path));
+  }
+  writeFileSync(join(temporary, 'GaiaOperation.swift'), sdk('Contract/GaiaOperation').split('extension GaiaClient')[0]);
   writeFileSync(join(temporary, 'APITypecheckOnly.swift'), `import Foundation
 struct ServiceBundle { let connectedDeviceService: ConnectedDeviceService }
-enum HTTPMethod { case GET, POST, PUT, PATCH, DELETE }
 final class GaiaClient {
  var apiRoot = "https://example.invalid/v1"
  func requestJSON<R: Decodable>(_ path: String, method: HTTPMethod = .GET, queryItems: [URLQueryItem] = []) async throws -> R { fatalError("Typecheck only") }

@@ -3,7 +3,7 @@ import GaiaSDK
 import XCTest
 
 private final class WorkflowTransport: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
 
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
@@ -202,7 +202,7 @@ private final class WorkflowTransport: URLProtocol {
         }
     }
 
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
 }
 
 final class WorkflowsClientTests: XCTestCase {
@@ -271,15 +271,15 @@ final class WorkflowsClientTests: XCTestCase {
         do {
             _ = try await workflows.list()
             XCTFail("Repeated workflow cursor was accepted")
-        } catch NetworkError.invalidResponse {} catch { XCTFail("Unexpected error: " + String(describing: error)) }
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ } catch { XCTFail("Unexpected error: " + String(describing: error)) }
         do {
             _ = try await workflows.publishedChildren(parentId: "parent", projectId: nil)
             XCTFail("Repeated cursor returned an incomplete child workflow picker")
-        } catch NetworkError.invalidResponse {} catch { XCTFail("Unexpected error: " + String(describing: error)) }
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ } catch { XCTFail("Unexpected error: " + String(describing: error)) }
         do {
             _ = try await workflows.executions()
             XCTFail("Repeated execution cursor was accepted")
-        } catch NetworkError.invalidResponse {} catch { XCTFail("Unexpected error: " + String(describing: error)) }
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ } catch { XCTFail("Unexpected error: " + String(describing: error)) }
     }
 
     func testRefreshingVisibleChildPagesUsesFreshCursorAndLatestChildStatus() async throws {

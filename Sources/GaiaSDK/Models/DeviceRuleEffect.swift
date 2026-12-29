@@ -118,13 +118,11 @@ public struct DeviceRuleEffect: Codable, Equatable, Identifiable, Sendable {
         {
             throw DeviceFormError("Camera analysis needs a prompt.")
         }
-        guard
-            candidates.allSatisfy({ device in
-                device.mediaSources.contains { source in
-                    source.sourceId == string("sourceId") && source.publisherModes.contains("whip")
-                        && source.profiles.contains { $0.id == string("profileId") }
-                }
-            })
+        func supportedSource(_ source: RealtimeMediaSource) -> Bool {
+            source.sourceId == string("sourceId") && source.publisherModes.contains("whip")
+                && source.profiles.contains { $0.id == string("profileId") }
+        }
+        guard candidates.allSatisfy({ $0.mediaSources.contains(where: supportedSource) })
         else { throw DeviceFormError("Choose a WHIP source and profile advertised by every possible target device.") }
     }
 }

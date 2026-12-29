@@ -20,7 +20,7 @@ final class DiscoveryTests: XCTestCase {
                 url == self.website ? profile : GaiaServer(issuer: self.issuer, frontend: self.issuer, api: self.issuer)
             }
             XCTFail("Expected disagreement between the website and issuer to fail")
-        } catch GaiaServer.DiscoveryError.mismatch {}
+        } catch GaiaServer.DiscoveryError.mismatch { /* This test expects the operation to fail. */ }
     }
 
     func testPreviewAndSingleOriginDiscoveryFetchOnlyOnce() async throws {

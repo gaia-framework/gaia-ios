@@ -88,7 +88,8 @@ open class ComputersClient: @unchecked Sendable {
     }
 
     public struct Preference: Decodable, Sendable {
-        public let computerId, conversationId: String?
+        public let computerId: String?
+        public let conversationId: String?
     }
 
     public func preference(_ computer: String?, conversation: String? = nil) async throws {
@@ -138,7 +139,8 @@ open class ComputersClient: @unchecked Sendable {
     }
 
     public struct Operation: Codable, Sendable {
-        public let action, operationId: String
+        public let action: String
+        public let operationId: String
 
         public init(action: String, operationId: String) {
             self.action = action

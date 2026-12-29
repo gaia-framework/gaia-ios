@@ -35,9 +35,10 @@ final class DeskTests: XCTestCase {
         for operation in ["prepare", "decision", "download"] {
             let switched = OSAllocatedUnfairLock(initialState: false)
             let desk = GaiaClient(endpoint: endpoint, session: URLSession(configuration: config), captureSession: {
-                let original = switched.withLock { $0 }
+                @Sendable func isSwitched() -> Bool { switched.withLock { $0 } }
+                let original = isSwitched()
                 return {
-                    if switched.withLock({ $0 }) != original { throw CancellationError() }
+                    if isSwitched() != original { throw CancellationError() }
                 }
             }, bearerToken: { url in
                 if url.lastPathComponent == operation { switched.withLock { $0 = true } }
@@ -51,7 +52,7 @@ final class DeskTests: XCTestCase {
                 default: _ = try await desk.download(saved)
                 }
                 XCTFail("A replacement account must never receive an earlier session's \(operation)")
-            } catch is CancellationError {}
+            } catch is CancellationError { /* Cancellation is the expected outcome. */ }
             XCTAssertTrue(switched.withLock { $0 })
         }
     }
@@ -69,7 +70,7 @@ final class DeskTests: XCTestCase {
             do {
                 _ = try await api.download(receipt)
                 XCTFail("A download differed from the reviewed file")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         }
     }
 
@@ -79,7 +80,7 @@ final class DeskTests: XCTestCase {
         do {
             _ = try await api.decide(.approve, reviewed: stale)
             XCTFail("Stale decision reached dispatch")
-        } catch DeskError.staleReview {}
+        } catch DeskError.staleReview { /* This test expects the operation to fail. */ }
     }
 
     func testRevisedDraftKeepsAllRecipientsAndTheNextRevision() throws {
@@ -133,11 +134,11 @@ final class DeskTests: XCTestCase {
         do {
             _ = try await desk.snapshot()
             XCTFail("A key-only client tried to access a private snapshot.")
-        } catch NetworkError.missingBearerToken {}
+        } catch NetworkError.missingBearerToken { /* Unauthenticated requests must fail. */ }
         do {
             _ = try await desk.prepare(DeskTransport.draft)
             XCTFail("A key-only client tried to create a private draft.")
-        } catch NetworkError.missingBearerToken {}
+        } catch NetworkError.missingBearerToken { /* Unauthenticated requests must fail. */ }
     }
 
     func testInertSearchAndPartialResults() async throws {
@@ -156,17 +157,17 @@ final class DeskTests: XCTestCase {
         do {
             _ = try await desk.messageLink(provider: .google, account: "mailbox", messageID: "ab46")
             XCTFail("A link for a different message was returned")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         do {
             _ = try await desk.messageLink(provider: .local, account: "mailbox", messageID: "ab45")
             XCTFail("A local item cannot have a mailbox link")
-        } catch DeskError.invalidInput {}
+        } catch DeskError.invalidInput { /* This test expects the operation to fail. */ }
         let url = try XCTUnwrap(URL(string: "https://fixture.invalid/api/v1"))
         do {
             _ = try await GaiaClient(endpoint: url, apiKey: "fixture").desk
                 .messageLink(provider: .google, account: "mailbox", messageID: "ab45")
             XCTFail("A key-only client attempted to open a private message")
-        } catch NetworkError.missingBearerToken {}
+        } catch NetworkError.missingBearerToken { /* Unauthenticated requests must fail. */ }
     }
 
     func testOnlySupportedProviderReadViewsCanBeOpened() {
@@ -264,7 +265,7 @@ final class DeskTests: XCTestCase {
             do {
                 _ = try await api.item(id)
                 XCTFail("Invalid reference was accepted")
-            } catch NetworkError.invalidURL {}
+            } catch NetworkError.invalidURL { /* Invalid URLs must be rejected. */ }
         }
         let call = RunApprovalGatedToolCall(providerCallId: "a", toolName: "prepare_desk_item",
                                              toolArgumentsHash: nil, summary: "Continue", approvalCategory: nil,
@@ -331,7 +332,7 @@ final class DeskTests: XCTestCase {
                                                        timeZone: zone, localTime: clock,
                                                        lookbackHours: duration, weekdaysOnly: false)
                 XCTFail("Invalid schedule was submitted")
-            } catch DeskError.invalidInput {}
+            } catch DeskError.invalidInput { /* This test expects the operation to fail. */ }
         }
     }
 
@@ -353,7 +354,7 @@ final class DeskTests: XCTestCase {
                 _ = try await desk.followUp(on: message, provider: .microsoft, account: "mailbox",
                                            due: date, timeZone: "America/New_York")
                 XCTFail("Invalid message or deadline reached dispatch")
-            } catch DeskError.invalidInput {}
+            } catch DeskError.invalidInput { /* This test expects the operation to fail. */ }
         }
     }
 
@@ -366,13 +367,13 @@ final class DeskTests: XCTestCase {
                 _ = try await desk.followUp(on: sent, provider: .microsoft, account: "mailbox",
                                            due: Date().addingTimeInterval(3_600), timeZone: "America/New_York")
                 XCTFail("Accepted an unexpected follow-up receipt for \(host)")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
             do {
                 _ = try await desk.scheduleMailBriefing(provider: .google, account: "mailbox",
                                                        timeZone: "America/New_York", localTime: "08:30",
                                                        lookbackHours: 24, weekdaysOnly: true)
                 XCTFail("Accepted an unexpected briefing receipt for \(host)")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         }
     }
 
@@ -575,7 +576,7 @@ final class DeskTests: XCTestCase {
             do {
                 _ = try await client().desk.decide(.approve, reviewed: incomplete)
                 XCTFail("Missing attachment evidence reached dispatch")
-            } catch DeskError.unavailable {}
+            } catch DeskError.unavailable { /* This test expects the operation to fail. */ }
         }
         mail.attachmentId = UUID().uuidString
         let other = try DeskTransport.payload(details: details, input: mail)
@@ -802,7 +803,7 @@ final class DeskTests: XCTestCase {
         do {
             _ = try await api.checkDraft(pending)
             XCTFail("An unapproved draft has no mailbox revision.")
-        } catch DeskError.invalidInput {}
+        } catch DeskError.invalidInput { /* This test expects the operation to fail. */ }
     }
 
     func testReplyToSelectedContactMatchesTheExactRevisedPreview() throws {
@@ -965,9 +966,9 @@ private final class DeskTransport: URLProtocol {
         ])
     }
 
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
 
     override func startLoading() {
         do {

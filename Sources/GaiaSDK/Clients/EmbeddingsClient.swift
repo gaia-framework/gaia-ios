@@ -4,11 +4,18 @@ public struct EmbeddingsClient: Sendable {
     let api: GaiaClient
 
     public struct Embedding: Decodable, Sendable {
-        public let id, text, createdAt, updatedAt: String
+        public let id: String
+        public let text: String
+        public let createdAt: String
+        public let updatedAt: String
         public let embedding: [Double]
         public let chunkIndex: Int?
         public let dimension: Double?
-        public let chunkGroupId, userId, model, embeddingSpaceKey, projectionGenerationId: String?
+        public let chunkGroupId: String?
+        public let userId: String?
+        public let model: String?
+        public let embeddingSpaceKey: String?
+        public let projectionGenerationId: String?
     }
 
     public struct Match: Decodable, Sendable {
@@ -20,13 +27,19 @@ public struct EmbeddingsClient: Sendable {
     }
 
     public struct Document: Decodable, Sendable {
-        public let id, status, createdAt: String
-        public let projectId, sourceName, errorCode, provider: String?
+        public let id: String
+        public let status: String
+        public let createdAt: String
+        public let projectId: String?
+        public let sourceName: String?
+        public let errorCode: String?
+        public let provider: String?
         public let originalAvailable: Bool
     }
 
     public struct KnowledgeImport: Decodable, Sendable {
-        public let id, createdAt: String
+        public let id: String
+        public let createdAt: String
         public let sourceName: String?
         public let chunkCount: Int
     }
@@ -39,8 +52,13 @@ public struct EmbeddingsClient: Sendable {
     public enum DocumentScope: Sendable { case all, personal, project(String) }
 
     private struct VectorRequest: Encodable {
-        var text, query, sourceName, profile, model: String?
-        var dimension, k: Int?
+        var text: String?
+        var query: String?
+        var sourceName: String?
+        var profile: String?
+        var model: String?
+        var dimension: Int?
+        var k: Int?
     }
 
     public func create(text: String, sourceName: String? = nil, profile: String? = nil,

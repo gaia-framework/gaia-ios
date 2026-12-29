@@ -21,12 +21,16 @@ let package = Package(
     name: "Consumer",
     platforms: [.macOS(.v14)],
     dependencies: [.package(url: "file://$package", exact: "$version")],
-    targets: [.executableTarget(name: "Consumer", dependencies: [.product(name: "GaiaSDK", package: "gaia-ios")], path: "Sources")]
+    targets: [.executableTarget(name: "Consumer", dependencies: [
+        .product(name: "GaiaSDK", package: "gaia-ios"),
+        .product(name: "GaiaCodeReview", package: "gaia-ios")
+    ], path: "Sources")]
 )
 MANIFEST
 cat > Sources/main.swift <<'SWIFT'
 import Foundation
 import GaiaSDK
+import GaiaCodeReview
 
 // Swift 6 checks that a main-actor UI can call the SDK and receive its results.
 @MainActor final class ProjectScreen {
@@ -62,6 +66,7 @@ let projects = try await ProjectScreen(client: api).load()
 precondition(projects.isEmpty)
 let sessions = try await api.codeSessions.list()
 precondition(sessions.isEmpty)
+precondition(CodeModelName.shortName("provider/example") == "example")
 let item = RunContentItem(type: "text", text: "Hello")
 precondition(tryResult(api, item) == "Hello")
 func tryResult(_ client: GaiaClient, _ item: RunContentItem) -> String? {

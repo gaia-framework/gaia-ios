@@ -17,7 +17,7 @@ concurrency:
 jobs:
   plan:
     if: >-
-      !github.event.repository.fork &&
+      github.repository == 'gaia-framework/gaia-ios' && !github.event.repository.fork &&
       ((github.event_name == 'push' && !github.event.deleted) ||
        (github.event.pull_request.merged &&
         github.event.pull_request.head.repo.full_name == github.repository &&
@@ -64,6 +64,9 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
           persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        with:
+          xcode-version: '26.3'
       - run: swift test
       - run: bash scripts/test-swift-sdk-consumer.sh
 

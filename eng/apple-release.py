@@ -11,7 +11,7 @@ NUMBER = r"(?:0|[1-9][0-9]*)"
 VERSION = rf"{NUMBER}\.{NUMBER}\.{NUMBER}"
 SDK_VERSION = "SDK_VERSION"
 APP_VERSION = "Gaia/Configs/AppVersion.xcconfig"
-PACKAGE_INPUTS = ("Package.swift", "Sources/GaiaSDK", "SDK_VERSION")
+PACKAGE_INPUTS = ("Package.swift", "Sources", "SDK_VERSION")
 
 
 def git(*args):

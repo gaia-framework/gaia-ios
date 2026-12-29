@@ -31,8 +31,8 @@ private final class BackendFixture: URLProtocol {
         case ("PATCH", "Bearer fixture", "/api/v1/conversations/model-fixture/model"):
             XCTAssertEqual(try chatUpdateBody(), ["model": "provider/chosen"])
             (status, body) = (200, #"{"message":"Conversation model updated successfully"}"#)
-        case ("PUT", "Bearer fixture", "/api/v1/conversations/notes?#"),
-             ("PUT", "Bearer fixture", "/api/v1/conversations/clear"):
+        case ("PUT", "Bearer fixture", _) where ["notes?#", "clear"].contains(url.lastPathComponent):
+            XCTAssertEqual(url.pathComponents, ["/", "api", "v1", "conversations", url.lastPathComponent])
             XCTAssertNil(url.query)
             XCTAssertNil(url.fragment)
             XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-cache, no-store, max-age=0")

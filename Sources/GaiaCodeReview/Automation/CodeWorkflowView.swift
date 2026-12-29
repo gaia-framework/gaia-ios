@@ -57,7 +57,7 @@ final class WorkflowModel: ObservableObject {
                 let current = try await api.workflow(catalog: catalog)
                 try Task.checkCancellation()
                 definitions = entries.filter { routine in
-                    routine.canJoinWorkflow && catalog.targets.contains { $0.id == routine.targetId }
+                    routine.canJoinWorkflow && catalog.target(id: routine.targetId) != nil
                 }
                 if current?.state == .running {
                     draft = []
@@ -285,7 +285,7 @@ struct CodeWorkflowView: View {
     private func selected(_ definition: CodeRoutine, _ selection: CodeWorkflow.Selection) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(definition.name).font(.headline)
-            if let host = catalog.targets.first(where: { $0.id == definition.targetId }) {
+            if let host = catalog.target(id: definition.targetId) {
                 Text("\(host.name) · \(host.branch) · \(host.host)").font(.caption).foregroundStyle(.secondary)
             }
             Text(definition.usesModel ? definition.model : "Checks only").font(.caption)

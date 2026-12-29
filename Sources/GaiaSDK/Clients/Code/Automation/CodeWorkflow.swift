@@ -52,7 +52,7 @@ public struct CodeWorkflow: Decodable, Identifiable, Sendable {
         for entry in entries {
             guard !entry.id.isEmpty, !entry.revision.isEmpty,
                 let approved = routines.first(where: { $0.id == entry.id }),
-                catalog.targets.contains(where: { $0.id == approved.targetId }),
+                catalog.target(id: approved.targetId) != nil,
                 approved.canJoinWorkflow,
                 Selection(approved, after: entry.after) == entry,
                 Set(entry.after).count == entry.after.count, Set(entry.after).isSubset(of: earlier),
@@ -98,10 +98,9 @@ extension CodeSessionsClient {
         }
         let approved = try await routines()
         return approved.filter { routine in
-            guard let target = current.targets.first(where: { $0.id == routine.targetId }) else { return false }
-            return catalog.targets.contains {
-                $0.id == target.id && $0.name == target.name && $0.host == target.host && $0.branch == target.branch
-            }
+            guard let target = current.target(id: routine.targetId),
+                  let previous = catalog.target(id: routine.targetId) else { return false }
+            return previous.name == target.name && previous.host == target.host && previous.branch == target.branch
         }
     }
 

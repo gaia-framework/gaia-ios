@@ -112,7 +112,7 @@ public struct CodeSessionsClient: Sendable {
         guard let permissions, permissions.active || task?.permissions?.active == true else { return nil }
         guard isPaired, let capabilities, capabilities.sessionPermissions == true, capabilities.available,
               capabilities.canCreate, task?.routine == nil, let target, !target.isEmpty,
-              capabilities.targets.filter({ $0.id.utf8.elementsEqual(target.utf8) }).count == 1,
+              capabilities.target(id: target) != nil,
               !permissions.debug || (!allowDebug && capabilities.allowsAgentDebug(targetId: target, task: task)),
               !permissions.autoApprove || !capabilities.approvalTools(for: target).isEmpty
         else { throw NetworkError.invalidResponse }
@@ -402,7 +402,7 @@ public struct CodeSessionsClient: Sendable {
         _ check: CodeProjects.LinkedCheck, on session: CodeSession, capabilities: CodeCapabilities
     ) async throws -> CodeSession {
         guard isPaired, capabilities.allows(.rerun, for: session),
-              capabilities.targets.contains(where: { $0.id == session.targetId }),
+              capabilities.target(id: session.targetId) != nil,
               check.matches(session), UUID(uuidString: check.requestId) != nil, session.queuedPrompt?.isEmpty != false
         else { throw NetworkError.invalidResponse }
         let result = try await send(

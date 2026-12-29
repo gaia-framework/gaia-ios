@@ -18,10 +18,8 @@ extension CodeCapabilities {
     /// A shared browser can remain active while the agent is working.
     /// The workspace must grant interactive access independently of file editing.
     public func allowsBrowser(_ session: CodeSession) -> Bool {
-        guard available, browserSessions == true, interactive == true, session.routine == nil,
-              let id = session.targetId, !id.isEmpty else { return false }
-        let matches = targets.filter { $0.id.utf8.elementsEqual(id.utf8) }
-        return matches.count == 1 && matches[0].interactive == true
+        available && browserSessions == true && interactive == true && session.routine == nil
+            && target(id: session.targetId)?.interactive == true
     }
 }
 

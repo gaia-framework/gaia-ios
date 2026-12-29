@@ -110,7 +110,7 @@ public struct CodeWorkspaceClient: Sendable {
         guard capabilities.allowsShell(session) else { throw NetworkError.invalidResponse }
         let lease = try await shell(session.id, ShellRequest(
             op: "open", version: session.version, debugOnly: debugOnly ? true : nil))
-        if capabilities.targets.contains(where: { $0.id == session.targetId && $0.local == true }),
+        if capabilities.target(id: session.targetId)?.local == true,
             lease.debugOnly != true
         {
             throw NetworkError.invalidResponse

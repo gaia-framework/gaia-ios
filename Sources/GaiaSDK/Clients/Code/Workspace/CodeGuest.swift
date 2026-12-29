@@ -41,8 +41,8 @@ public struct CodeBrowserReport: Decodable, Sendable {
 
 extension CodeCapabilities {
     public func extensions(for session: CodeSession) -> [CodeExtension] {
-        guard allowsManagedReview(session) else { return [] }
-        let options = (extensions ?? []).filter { $0.targetId == session.targetId }
+        guard allowsManagedReview(session), let id = session.targetId else { return [] }
+        let options = (extensions ?? []).filter { $0.targetId.utf8.elementsEqual(id.utf8) }
         guard Set(options.map(\.id)).count == options.count else { return [] }
         return options.filter { !$0.id.isEmpty && !$0.revision.isEmpty && !$0.image.isEmpty && !$0.command.isEmpty }
     }

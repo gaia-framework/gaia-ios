@@ -58,13 +58,25 @@ public struct CodeCapabilities: Decodable, Sendable {
 
     public var supportsRoutines: Bool { available && canCreate && routines == true }
 
+    /// Target IDs are opaque. Swift String equality considers distinct Unicode
+    /// encodings equivalent, while the host matches the original bytes.
+    public func target(id: String?) -> Target? {
+        guard let id, !id.isEmpty else { return nil }
+        var match: Target?
+        for candidate in targets where candidate.id.utf8.elementsEqual(id.utf8) {
+            guard match == nil else { return nil }
+            match = candidate
+        }
+        return match
+    }
+
     public func supportsHostedChecks(_ task: CodeSession) -> Bool {
         available && canReview && ci == true && task.github == true && task.pushed?.isEmpty == false
     }
 
     public func verifiesWorktree(_ session: CodeSession) -> Bool {
         worktreeStatus == true && session.state == "review" && canReview && session.review != nil
-            && targets.contains { $0.id == session.targetId && $0.local == true }
+            && target(id: session.targetId)?.local == true
     }
 
     public var selectableTurnModels: [String] {
@@ -122,38 +134,36 @@ public struct CodeCapabilities: Decodable, Sendable {
 
     private func allowsTaskWrite(_ session: CodeSession) -> Bool {
         guard available, canCreate else { return false }
-        guard let target = session.targetId else { return targets.isEmpty }
-        return !target.isEmpty && targets.contains { $0.id.utf8.elementsEqual(target.utf8) }
+        guard let id = session.targetId else { return targets.isEmpty }
+        return target(id: id) != nil
     }
 
     public func allowsEditing(_ session: CodeSession) -> Bool {
         guard available, interactive == true, session.version > 0, session.state == "review" else { return false }
         // Legacy single-workspace catalogs did not return target IDs.
         guard let id = session.targetId else { return targets.isEmpty }
-        let matches = targets.filter { $0.id == id }
-        return !id.isEmpty && matches.count == 1 && matches[0].interactive != false
+        guard let grant = target(id: id) else { return false }
+        return grant.interactive != false
     }
 
     /// Device-backed checkouts only accept the approved test command via rerun.
     /// Unknown targets must never fall back to the single-command endpoint.
     public func allowsCommand(_ session: CodeSession) -> Bool {
-        guard allowsEditing(session), let target = targets.first(where: { $0.id == session.targetId })
-        else { return false }
-        return target.local != true
+        guard allowsEditing(session), let grant = target(id: session.targetId) else { return false }
+        return grant.local != true
     }
 
     public func allowsAgentDebug(targetId: String?, task: CodeSession? = nil) -> Bool {
-        guard available, canCreate, let targetId, !targetId.isEmpty,
-            targets.contains(where: { $0.id == targetId && $0.agentDebug == true })
+        guard available, canCreate, let targetId, target(id: targetId)?.agentDebug == true
         else { return false }
         guard let task else { return true }
-        return task.targetId == targetId && task.canContinue && task.queuedPrompt?.isEmpty != false
+        return task.targetId?.utf8.elementsEqual(targetId.utf8) == true
+            && task.canContinue && task.queuedPrompt?.isEmpty != false
     }
 
     public func approvalTools(for targetId: String?) -> [String] {
-        guard available, canCreate, sessionPermissions == true, let targetId, !targetId.isEmpty else { return [] }
-        let matches = targets.filter { $0.id.utf8.elementsEqual(targetId.utf8) }
-        guard matches.count == 1, let names = matches[0].autoApproveTools else { return [] }
+        guard available, canCreate, sessionPermissions == true,
+              let names = target(id: targetId)?.autoApproveTools else { return [] }
         var seen = Set<String>()
         return names.filter { !$0.isEmpty && $0.allSatisfy { !$0.isWhitespace } && seen.insert($0).inserted }
     }
@@ -161,9 +171,7 @@ public struct CodeCapabilities: Decodable, Sendable {
     public func allowsShell(_ session: CodeSession) -> Bool {
         // Local agents can supply a copy to an approved sandbox. The grant
         // never enables arbitrary commands on the originating machine.
-        allowsEditing(session) && targets.contains { target in
-            target.id == session.targetId && target.shell == true
-                && (target.local != true || target.interactive == true)
-        }
+        guard allowsEditing(session), let grant = target(id: session.targetId) else { return false }
+        return grant.shell == true && (grant.local != true || grant.interactive == true)
     }
 }

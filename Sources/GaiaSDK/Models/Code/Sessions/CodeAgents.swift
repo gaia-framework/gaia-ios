@@ -19,9 +19,8 @@ extension CodeCapabilities {
 
     public func allowsAgentEdits(targetID: String, delegation: CodeDelegation?) -> Bool {
         guard agentEdits == true, let delegation, supportedDelegation.contains(delegation),
-              !targetID.isEmpty,
-              let target = targets.first(where: { $0.id.utf8.elementsEqual(targetID.utf8) }) else { return false }
-        return target.local != true || localAgentEdits == true
+              let grant = target(id: targetID) else { return false }
+        return grant.local != true || localAgentEdits == true
     }
 
     public func agentWorkspaces(targetID: String, delegation: CodeDelegation?) -> [CodeAgentWorkspace] {

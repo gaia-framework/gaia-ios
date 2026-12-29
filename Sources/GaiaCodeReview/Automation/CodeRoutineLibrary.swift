@@ -229,7 +229,7 @@ private struct RoutineLibrary: View {
     }
 
     private func target(for routine: CodeRoutine) -> CodeCapabilities.Target? {
-        catalog.targets.first { $0.id == routine.targetId }
+        catalog.target(id: routine.targetId)
     }
 }
 

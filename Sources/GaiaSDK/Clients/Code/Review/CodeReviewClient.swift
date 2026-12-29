@@ -37,7 +37,7 @@ public struct CodeProjects: Decodable, Sendable {
         public init?(_ task: CodeSession, capabilities: CodeCapabilities) {
             guard capabilities.checkBatches == true, capabilities.allows(.rerun, for: task),
                 !task.id.isEmpty, task.queuedPrompt?.isEmpty != false, let review = task.review,
-                capabilities.targets.contains(where: { !$0.id.isEmpty && $0.id == task.targetId })
+                capabilities.target(id: task.targetId) != nil
             else { return nil }
             sessionId = task.id
             version = task.version

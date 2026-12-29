@@ -100,7 +100,7 @@ struct PairCodeDevice: View {
                         if isCurrent, let result = pairing.result, let expires = result.expiration, expires > .now {
                             issued(result, expires: expires)
                         } else if pairing.request != nil {
-                            ProgressView("Creating a codeâ€¦")
+                            ProgressView("Creating a code…")
                                 .frame(maxWidth: .infinity, minHeight: 52)
                         } else {
                             issueControls
@@ -154,7 +154,7 @@ struct PairCodeDevice: View {
         VStack(spacing: 12) {
             switch pairing.notice {
             case .failed:
-                Label("Couldnâ€™t create a code. Check your connection and pairing access, then try again.",
+                Label("Couldn’t create a code. Check your connection and pairing access, then try again.",
                       systemImage: "exclamationmark.triangle")
             case .expired:
                 Label("This code expired. Create a new one to pair.", systemImage: "clock.badge.exclamationmark")

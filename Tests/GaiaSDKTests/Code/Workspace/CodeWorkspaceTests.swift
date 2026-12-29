@@ -91,6 +91,35 @@ final class CodeWorkspaceTests: XCTestCase {
         XCTAssertFalse(CodeShell.accepts("\u{03}"))
     }
 
+    func testTargetGrantsRequireTheOriginalBytesAcrossWorkspaceTools() throws {
+        let catalog: CodeCapabilities = try decode("""
+            {"enabled":true,"version":1,"canCreate":true,"canReview":true,"interactive":true,
+             "actions":["rerun"],"checkBatches":true,"browserSessions":true,
+             "targets":[{"id":"café","name":"Example","host":"Managed","branch":"develop",
+                         "interactive":true,"shell":true,"agentDebug":true}]}
+            """)
+        func task(_ target: String) throws -> CodeSession {
+            try decode(review.replacingOccurrences(of: #""id":"a""#, with: "\"id\":\"a\",\"targetId\":\"\(target)\""))
+        }
+        let granted = try task("café")
+        let different = try task("cafe\u{301}")
+        XCTAssertEqual(granted.targetId, different.targetId) // Swift normalizes String comparisons.
+        XCTAssertTrue(catalog.allowsManagedReview(granted))
+        XCTAssertTrue(catalog.allowsShell(granted))
+        XCTAssertTrue(catalog.allowsBrowser(granted))
+        XCTAssertTrue(catalog.allowsAgentDebug(targetId: granted.targetId, task: granted))
+        XCTAssertNotNil(CodeProjects.CheckReview(granted, capabilities: catalog))
+        XCTAssertNil(catalog.target(id: different.targetId))
+        XCTAssertFalse(catalog.allowsEditing(different))
+        XCTAssertFalse(catalog.allowsCommand(different))
+        XCTAssertFalse(catalog.allowsManagedReview(different))
+        XCTAssertFalse(catalog.allowsShell(different))
+        XCTAssertFalse(catalog.allowsBrowser(different))
+        XCTAssertFalse(catalog.allowsAgentDebug(targetId: different.targetId))
+        XCTAssertFalse(catalog.allowsAgentDebug(targetId: granted.targetId, task: different))
+        XCTAssertNil(CodeProjects.CheckReview(different, capabilities: catalog))
+    }
+
     func testLocalSnapshotShellRequiresExplicitTargetOptInAndNeverEnablesCommand() throws {
         let catalog: CodeCapabilities = try decode("""
             {"enabled":true,"version":1,"canCreate":true,"canReview":true,"interactive":true,

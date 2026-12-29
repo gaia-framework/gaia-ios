@@ -4,7 +4,7 @@ extension CodeCapabilities {
     public func allowsManagedReview(_ session: CodeSession) -> Bool {
         canReview && allowsCommand(session) && session.review?.revision.isEmpty == false
             && session.queuedPrompt?.isEmpty != false
-            && targets.contains { $0.id == session.targetId && $0.interactive == true && $0.local != true }
+            && target(id: session.targetId)?.interactive == true
     }
 
     public func revisions(in session: CodeSession) -> [String] {

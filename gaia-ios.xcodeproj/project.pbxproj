@@ -167,6 +167,7 @@
 		09630989B03144A6BA69E898 /* ComputersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10A47BAF535A43C7865AEBE6 /* ComputersView.swift */; };
 		5BA000012FB0000100000001 /* GaiaTabShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BA000022FB0000100000002 /* GaiaTabShellView.swift */; };
 		C0DE01230104000000000001 /* CodeSessionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE01230104000000000002 /* CodeSessionsView.swift */; };
+		C0DE012301040000F1170001 /* CodeSessionFilter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE012301040000F1170002 /* CodeSessionFilter.swift */; };
 		5BF000052FC0000100000005 /* MemoryManagementViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BF000062FC0000100000006 /* MemoryManagementViewModel.swift */; };
 		AD0123091200000000000005 /* AdaptiveIdentityViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD0123091200000000000006 /* AdaptiveIdentityViewModel.swift */; };
 		5BF000072FC0000100000007 /* MemoryManagementView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BF000082FC0000100000008 /* MemoryManagementView.swift */; };
@@ -310,6 +311,7 @@
 		14AA09B518834436971B6ED2 /* SubagentFollowUpSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58FA251B2D3A42BF815D35C3 /* SubagentFollowUpSheet.swift */; };
 		C0DE01230104000000000003 /* PairCodeDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE01230104000000000004 /* PairCodeDevice.swift */; };
 		C0DE01230104000000000006 /* AssistantPairingStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE01230104000000000007 /* AssistantPairingStateTests.swift */; };
+		C0DE012301040000F1170006 /* CodeSessionFilterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE012301040000F1170007 /* CodeSessionFilterTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -620,6 +622,7 @@
 		10A47BAF535A43C7865AEBE6 /* ComputersView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComputersView.swift; sourceTree = "<group>"; };
 		5BA000022FB0000100000002 /* GaiaTabShellView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GaiaTabShellView.swift; sourceTree = "<group>"; };
 		C0DE01230104000000000002 /* CodeSessionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeSessionsView.swift; sourceTree = "<group>"; };
+		C0DE012301040000F1170002 /* CodeSessionFilter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeSessionFilter.swift; sourceTree = "<group>"; };
 		5BF000062FC0000100000006 /* MemoryManagementViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryManagementViewModel.swift; sourceTree = "<group>"; };
 		AD0123091200000000000006 /* AdaptiveIdentityViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveIdentityViewModel.swift; sourceTree = "<group>"; };
 		5BF000082FC0000100000008 /* MemoryManagementView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryManagementView.swift; sourceTree = "<group>"; };
@@ -671,6 +674,7 @@
 		58FA251B2D3A42BF815D35C3 /* SubagentFollowUpSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubagentFollowUpSheet.swift; sourceTree = "<group>"; };
 		C0DE01230104000000000004 /* PairCodeDevice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairCodeDevice.swift; sourceTree = "<group>"; };
 		C0DE01230104000000000007 /* AssistantPairingStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantPairingStateTests.swift; sourceTree = "<group>"; };
+		C0DE012301040000F1170007 /* CodeSessionFilterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeSessionFilterTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -1472,6 +1476,7 @@
 			isa = PBXGroup;
 			children = (
 				C0DE01230104000000000002 /* CodeSessionsView.swift */,
+				C0DE012301040000F1170002 /* CodeSessionFilter.swift */,
 				C0DE01230104000000000004 /* PairCodeDevice.swift */,
 			);
 			path = Code;
@@ -1481,6 +1486,7 @@
 			isa = PBXGroup;
 			children = (
 				C0DE01230104000000000007 /* AssistantPairingStateTests.swift */,
+				C0DE012301040000F1170007 /* CodeSessionFilterTests.swift */,
 			);
 			path = Code;
 			sourceTree = "<group>";
@@ -1808,6 +1814,7 @@
 				5A5629E62BF9A9390008B12C /* HomeView.swift in Sources */,
 				5BA000012FB0000100000001 /* GaiaTabShellView.swift in Sources */,
 				C0DE01230104000000000001 /* CodeSessionsView.swift in Sources */,
+				C0DE012301040000F1170001 /* CodeSessionFilter.swift in Sources */,
 				C0DE01230104000000000003 /* PairCodeDevice.swift in Sources */,
 				ADEC12061213000000000001 /* InsightsViewModel.swift in Sources */,
 				ADEC12061213000000000003 /* InsightPreferencesModel.swift in Sources */,
@@ -1967,6 +1974,7 @@
 				FE2D3659185D818871C57C46 /* LiveRunExecutionAcceptanceTests.swift in Sources */,
 				5A5629A72BF950740008B12C /* GaiaTests.swift in Sources */,
 				C0DE01230104000000000006 /* AssistantPairingStateTests.swift in Sources */,
+				C0DE012301040000F1170006 /* CodeSessionFilterTests.swift in Sources */,
 				AD66A1000000000000000021 /* DeskToolReviewTests.swift in Sources */,
 				AD66A1000000000000000011 /* DeskSectionsTests.swift in Sources */,
 				AD66A1000000000000000001 /* AskDeskTests.swift in Sources */,

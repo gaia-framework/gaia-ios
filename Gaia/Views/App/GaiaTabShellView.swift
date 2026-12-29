@@ -790,7 +790,7 @@ private struct GaiaMoreView: View {
         List {
             Section("Work") {
                 if let codeAuthority, codeAuthority == OAuthCredentialState.shared.currentAuthority {
-                    MoreRow(title: "Code", subtitle: canPairCode ? "Sessions, reviews and app pairing" : "Start coding tasks and review changes",
+                    MoreRow(title: "Code", subtitle: canPairCode ? "Review tasks or pair GAIA Code" : "Track tasks and review changes",
                             systemImage: "chevron.left.forwardslash.chevron.right", tint: Color.gaiaAccentBlue) {
                         onOpenRoute(.code(codeAuthority))
                     }

@@ -66,7 +66,7 @@ struct PairCodeDevice: View {
                                 .foregroundStyle(.tint)
                                 .accessibilityHidden(true)
                         }
-                        Text("In GAIA Code, choose **Pair with GAIA** and enter both values below.")
+                        Text("In GAIA Code, open **Pair with GAIA**. Enter this API address and a one-time code.")
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -75,7 +75,7 @@ struct PairCodeDevice: View {
                     .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 0, trailing: 8))
                 }
                 if let address {
-                    Section("API address") {
+                    Section("1. API address") {
                         HStack(spacing: 12) {
                             // Allow character wrapping without adding visible hyphens to a hostname.
                             Text(verbatim: address.map(String.init).joined(separator: "\u{200B}"))
@@ -106,7 +106,7 @@ struct PairCodeDevice: View {
                             issueControls
                         }
                     } header: {
-                        Text("One-time code")
+                        Text("2. One-time code")
                     } footer: {
                         Text("Only pair a device you trust. It will have access to your coding sessions and permitted repository actions.")
                     }
@@ -174,6 +174,7 @@ struct PairCodeDevice: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .disabled(!isCurrent)
+            .accessibilityIdentifier("code.createPairing")
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(.vertical, 4)

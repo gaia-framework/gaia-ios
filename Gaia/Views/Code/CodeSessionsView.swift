@@ -25,13 +25,15 @@ struct CodeSessionsView: View {
     @State private var pairing = false
     @State private var failure: String?
     @State private var search = ""
+    @State private var filter = CodeSessionFilter.all
     @State private var generation = UUID()
 
-    private var visible: [CodeSession] {
-        guard !search.isEmpty else { return sessions }
-        return sessions.filter { item in
-            [item.title, item.repository, item.branch, item.host, item.model].contains { $0.localizedStandardContains(search) }
-        }
+    private var searching: Bool {
+        !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var canStart: Bool {
+        catalog?.canCreate == true && catalog?.targets.isEmpty == false
     }
 
     var body: some View {
@@ -42,31 +44,16 @@ struct CodeSessionsView: View {
                     Button("Try again") { Task { await refresh() } }
                 }
             }
-            if let catalog, search.isEmpty {
-                if catalog.canCreate, !catalog.targets.isEmpty {
-                    Button { creating = true } label: {
-                        Label("New session", systemImage: "square.and.pencil")
-                    }
-                    .accessibilityIdentifier("code.create")
-                }
-                CodeRoutinesButton(api: api, catalog: catalog) { result in
-                    guard authority == OAuthCredentialState.shared.currentAuthority else { return }
-                    sessions.removeAll { $0.id == result.id }
-                    sessions.insert(result, at: 0)
-                    selected = result.id
-                }
-                OpenSharedSession(api: api) { item in
-                    guard authority == OAuthCredentialState.shared.currentAuthority else { return }
-                    selected = item.id
-                }
-            }
-            let matches = visible
             if let catalog {
-                if !matches.isEmpty || (catalog.projects == true && search.isEmpty) {
+                let matches = filter.apply(to: sessions, search: search)
+                let showProjects = !searching && filter == .all
+                if !searching { actions(catalog) }
+                if filter != .all { activeFilter(count: matches.count) }
+                if !matches.isEmpty || (catalog.projects == true && showProjects) {
                     SessionOrganizer(
                         api: api, items: matches, projects: catalog.projects == true,
                         archive: catalog.archive == true, refreshID: generation,
-                        showProjectSection: search.isEmpty, catalog: catalog, renamed: { update in
+                        showProjectSection: showProjects, catalog: catalog, renamed: { update in
                             guard authority == OAuthCredentialState.shared.currentAuthority,
                                   let index = sessions.firstIndex(where: { $0.id == update.id }),
                                   update.supersedes(sessions[index]) else { return }
@@ -76,12 +63,12 @@ struct CodeSessionsView: View {
                 }
                 if matches.isEmpty {
                     Section {
-                        if search.isEmpty {
+                        if showProjects {
                             GaiaListEmptyState(title: "No sessions yet", icon: "chevron.left.forwardslash.chevron.right",
                                                description: "Coding tasks you can access will appear here.")
                         } else {
                             GaiaListEmptyState(title: "No matching sessions", icon: "magnifyingglass",
-                                               description: "Try another task, repository or branch.")
+                                               description: emptyHint)
                         }
                     }
                 }
@@ -98,16 +85,21 @@ struct CodeSessionsView: View {
         .navigationTitle("Code")
         .gaiaLibraryTitleDisplayMode()
         .toolbar {
+            if catalog != nil, !sessions.isEmpty || filter != .all {
+                filterMenu
+            }
             if catalog?.canPair == true {
                 Button("Pair app") { pairing = true }
                     .accessibilityLabel("Pair GAIA Code")
                     .accessibilityHint("Shows the API address and lets you create a one-time code")
+                    .accessibilityIdentifier("code.pair")
             }
         }
         .sheet(isPresented: $pairing) {
             PairCodeDevice(api: api, address: pairingAddress, authority: authority)
         }
         .onChange(of: catalog?.canPair) { if catalog?.canPair != true { pairing = false } }
+        .onChange(of: canStart) { if !canStart { creating = false } }
         .searchable(text: $search, placement: .gaiaLibrary(horizontalSizeClass: width), prompt: "Search sessions")
         .refreshable { await refresh() }
         .task(id: phase) { if phase == .active { await refresh() } }
@@ -118,9 +110,7 @@ struct CodeSessionsView: View {
                            isCurrent: { authority == OAuthCredentialState.shared.currentAuthority }) { result in
                     creating = false
                     if let result {
-                        sessions.removeAll { $0.id == result.id }
-                        sessions.insert(result, at: 0)
-                        selected = result.id
+                        showNewSession(result)
                     }
                     else { Task { await refresh() } }
                 }
@@ -141,6 +131,82 @@ struct CodeSessionsView: View {
                 .id(id)
             }
         }
+    }
+
+    private func actions(_ catalog: CodeCapabilities) -> some View {
+        Section {
+            if canStart {
+                Button { creating = true } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("New task").font(.headline).foregroundStyle(Color.primary)
+                            Text("Choose a repository and describe the task.")
+                                .font(.subheadline)
+                                .foregroundStyle(Color.primary.opacity(0.72))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.vertical, 4)
+                    } icon: {
+                        Image(systemName: "plus.circle.fill").font(.title2)
+                    }
+                }
+                .accessibilityIdentifier("code.create")
+            }
+            CodeRoutinesButton(api: api, catalog: catalog, onRun: showNewSession)
+            OpenSharedSession(api: api) { item in
+                guard authority == OAuthCredentialState.shared.currentAuthority else { return }
+                selected = item.id
+            }
+        }
+    }
+
+    private func showNewSession(_ result: CodeSession) {
+        guard authority == OAuthCredentialState.shared.currentAuthority else { return }
+        sessions.removeAll { $0.id == result.id }
+        sessions.insert(result, at: 0)
+        filter = .all
+        selected = result.id
+    }
+
+    private var filterMenu: some View {
+        Menu {
+            Picker("Filter sessions", selection: $filter) {
+                ForEach(CodeSessionFilter.allCases, id: \.self) { option in
+                    Text(option.rawValue).tag(option)
+                }
+            }
+        } label: {
+            Image(systemName: filter == .all
+                  ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+        }
+        .accessibilityLabel("Filter sessions")
+        .accessibilityValue(filter.rawValue)
+        .accessibilityIdentifier("code.filter")
+    }
+
+    private func activeFilter(count: Int) -> some View {
+        Section {
+            Button { filter = .all } label: {
+                HStack {
+                    Text("\(filter.rawValue) (\(count))")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Color.primary)
+                    Spacer()
+                    Image(systemName: "xmark.circle.fill")
+                }
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Remove filter, \(filter.rawValue)")
+            .accessibilityValue("\(count) matching sessions")
+            .accessibilityIdentifier("code.clearFilter")
+        }
+        .listSectionSpacing(.compact)
+    }
+
+    private var emptyHint: String {
+        if nextPage != nil { return "Load older sessions to search further back." }
+        if filter != .all { return "Remove the filter to see more sessions." }
+        return "Try another task, repository or branch."
     }
 
     private func refresh() async {

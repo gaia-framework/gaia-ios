@@ -24,6 +24,7 @@ struct ServiceBundle {
     let memoryService: MemoryService
     let adaptiveIdentity: AdaptiveIdentityClient
     let activity: ActivityClient
+    let codeAPI: GaiaClient
     let insights: InsightsClient
     let promptsService: PromptsService
     let projectsService: ProjectsService
@@ -112,6 +113,7 @@ class ServiceHelper {
             memoryService: memoryService,
             adaptiveIdentity: apiClient.adaptiveIdentity,
             activity: chatAPI.activity,
+            codeAPI: chatAPI,
             insights: chatAPI.insights,
             promptsService: promptsService,
             projectsService: ProjectsService(apiClient: apiClient),

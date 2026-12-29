@@ -1,0 +1,54 @@
+import Foundation
+import GaiaSDK
+import XCTest
+@testable import GaiaCodeReview
+
+final class SessionGroupsTests: XCTestCase {
+    private func state() throws -> CodeProjects {
+        try JSONDecoder().decode(CodeProjects.self, from: Data("""
+        {"version":4,"projects":[
+            {"id":"app","name":"Calendar","pinned":false},
+            {"id":"web","name":"Website","pinned":true}
+        ],"items":[
+            {"sessionId":"older","projectId":"app","pinned":true},
+            {"sessionId":"archived","projectId":"app","pinned":true,"archivedVersion":2},
+            {"sessionId":"newer","projectId":"app","pinned":true,"archivedVersion":1},
+            {"sessionId":"live","projectId":"app","pinned":false,"archivedVersion":2},
+            {"sessionId":"other","projectId":"web","pinned":false}
+        ]}
+        """.utf8))
+    }
+
+    private func task(_ id: String, state: String = "review") throws -> CodeSession {
+        try JSONDecoder().decode(CodeSession.self, from: Data("""
+        {"id":"\(id)","title":"Example","repository":"Calendar","branch":"main","host":"QA",
+         "model":"fixture","state":"\(state)","version":2,"updatedAt":"2026-01-01T00:00:00Z"}
+        """.utf8))
+    }
+
+    func testProjectsKeepSessionOrderAndExcludeOnlyCurrentInactiveArchives() throws {
+        let list = try [task("newer"), task("archived"), task("live", state: "running"),
+                        task("other"), task("older"), task("unassigned")]
+        let groups = try SessionGroups(items: list, state: state(), archive: true, showProjects: true)
+        XCTAssertEqual(groups.archived.map(\.id), ["archived"])
+        XCTAssertEqual(groups.pinned.map(\.id), ["newer", "older"])
+        XCTAssertEqual(groups.recent.map(\.id), ["live", "other", "unassigned"])
+        XCTAssertEqual(groups.children["app"]?.map(\.id), ["newer", "live", "older"])
+        XCTAssertEqual(groups.children["web"]?.map(\.id), ["other"])
+    }
+
+    func testSearchKeepsFolderLabelsAndHonorsPermissions() throws {
+        let list = try [task("archived"), task("other")]
+        let search = try SessionGroups(items: list, state: state(), archive: false, showProjects: false)
+        XCTAssertTrue(search.children.isEmpty)
+        XCTAssertTrue(search.archived.isEmpty)
+        XCTAssertEqual(search.pinned.map(\.id), ["archived"])
+        XCTAssertEqual(search.recent.map(\.id), ["other"])
+        let folder = try XCTUnwrap(search.assignments["other"]?.projectId)
+        XCTAssertEqual(search.folders[folder]?.name, "Website")
+
+        let plain = SessionGroups(items: list, state: nil, archive: true, showProjects: true)
+        XCTAssertEqual(plain.recent.map(\.id), ["archived", "other"])
+        XCTAssertTrue(plain.assignments.isEmpty && plain.folders.isEmpty)
+    }
+}

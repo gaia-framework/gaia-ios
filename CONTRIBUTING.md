@@ -15,7 +15,7 @@ Feature and documentation PRs target `develop`, where changes are integrated and
 | Component | Source | When to change it |
 | --- | --- | --- |
 | Apple app and widget | [AppVersion.xcconfig](Gaia/Configs/AppVersion.xcconfig) | Maintainers set `MARKETING_VERSION` for an app version and advance `CURRENT_PROJECT_VERSION` for the next distributed build. |
-| Swift SDK | [SDK_VERSION](SDK_VERSION) | Choose the next plain SemVer when releasing changes to `Sources/GaiaSDK` or `Package.swift` after a stable SDK tag. An app-only change can keep the existing SDK version. |
+| Swift SDK | [SDK_VERSION](SDK_VERSION) | Choose the next plain SemVer when releasing changes to either package product under [Sources](Sources) (`GaiaSDK` or `GaiaCodeReview`) or `Package.swift` after a stable SDK tag. An app-only change can keep the existing SDK version. |
 | Overall GAIA Apple release | [GitVersion configuration](GitVersion.yml) | Maintainers choose the release or hotfix branch version. GitVersion calculates the version and the workflow checks it against the branch name. |
 
 ## Cut a release

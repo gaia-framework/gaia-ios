@@ -2898,11 +2898,25 @@ final class ConnectedDeviceHTTPTests: ConfiguredServerTestCase {
         let result = try await RealtimeMediaService(apiClient: client()).record("session", durationSeconds: 15)
         XCTAssertEqual(result.id, "recording")
     }
+    @MainActor
     func testCatalogRoute() async throws {
         StubDeviceURLProtocol.handler = { request in
-            XCTAssertEqual(request.url?.path, "/api/v1/connected-devices/runtimes")
-            return (200, Data(#"{"runtimes":[]}"#.utf8))
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.url?.path, "/api/v1/connected-devices/device-runtimes")
+            return (200, Data(#"{"runtimes":[{"name":"local","displayName":"Local","defaultDeviceKind":"desktop","defaultLabel":"Desk","transport":"local_agent_websocket"}]}"#.utf8))
         }
+        let model = ConnectedDevicesViewModel(connectedDeviceService: ConnectedDeviceService(apiClient: client()))
+        await model.openEnrollment()
+        XCTAssertNil(model.enrollmentError)
+        XCTAssertEqual(model.runtimeCatalog.map(\.name), ["local"])
+        model.chooseRuntime("local")
+        XCTAssertEqual(model.enrollmentForm.label, "Desk")
+        XCTAssertEqual(model.enrollmentForm.deviceKind, "desktop")
+        XCTAssertEqual(model.enrollmentForm.transport, "local_agent_websocket")
+    }
+
+    func testEmptyRuntimeCatalog() async throws {
+        StubDeviceURLProtocol.handler = { _ in (200, Data(#"{"runtimes":[]}"#.utf8)) }
         let catalog = try await ConnectedDeviceService(apiClient: client()).listRuntimeCatalog()
         XCTAssertTrue(catalog.isEmpty)
     }

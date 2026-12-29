@@ -25,7 +25,7 @@ public struct CodeWorkspaceClient: Sendable {
             url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
             url.scheme?.lowercased() == "https"
                 || (url.scheme?.lowercased() == "http" && ["localhost", "127.0.0.1", "[::1]"].contains(host)),
-            url.path == "/api/v1", !url.absoluteString.contains("\\")
+            url.path == CodeRoute.apiRoot, !url.absoluteString.contains("\\")
         else { throw NetworkError.invalidURL }
         return url
     }
@@ -38,7 +38,7 @@ public struct CodeWorkspaceClient: Sendable {
         }
         let anonymous = GaiaClient(endpoint: try checkedEndpoint(endpoint), bearerToken: nil)
         let reply: Exchange = try await anonymous.requestJSON(
-            "/code/exchange", method: .POST,
+            CodeRoute.exchange.path, method: .POST,
             payload: ["code": code], requiresAuth: false)
         return try Self(endpoint: endpoint, codeToken: reply.token, expiresAt: reply.expiresAt,
                         session: nil, renewable: reply.renewable == true)
@@ -58,7 +58,7 @@ public struct CodeWorkspaceClient: Sendable {
         self.lease = lease
         api = GaiaClient(
             endpoint: try Self.checkedEndpoint(endpoint), session: session,
-            allowsRequest: { $0.path.hasPrefix("/api/v1/code/") },
+            allowsRequest: { $0.path.hasPrefix(CodeRoute.pairedPrefix) },
             captureSession: {
                 {
                     if let expiry = lease.current.expiration, expiry <= Date() {
@@ -84,7 +84,7 @@ public struct CodeWorkspaceClient: Sendable {
         try Task.checkCancellation()
         guard let previous = lease.beginRenewal() else { return }
         do {
-            let reply: Reply = try await api.requestJSON("/code/renew", method: .POST, payload: [String: String]())
+            let reply: Reply = try await api.requestJSON(CodeRoute.renew.path, method: .POST, payload: [String: String]())
             try lease.accept(reply.expiresAt, renewable: reply.renewable, replacing: previous)
         } catch NetworkError.httpError(401, _), NetworkError.apiError(401, _, _),
                 NetworkError.httpError(403, _), NetworkError.apiError(403, _, _) {
@@ -98,7 +98,7 @@ public struct CodeWorkspaceClient: Sendable {
 
     public func logout() async throws {
         defer { lease.invalidate() }
-        try await api.requestVoid("/code/logout", method: .POST, payload: [String: String]())
+        try await api.requestVoid(CodeRoute.logout.path, method: .POST, payload: [String: String]())
     }
 
     /// A snapshot shell belongs to this paired credential. Opening can reattach to a live shell.
@@ -139,7 +139,7 @@ public struct CodeWorkspaceClient: Sendable {
     public func closeShell(_ lease: CodeShell, sessionID: String) async throws {
         struct Receipt: Decodable { let closed: Bool }
         let receipt: Receipt = try await api.requestJSON(
-            "/code/sessions/\(codeSessionSegment(sessionID))/shell",
+            "\(CodeRoute.sessions.path)/\(codeSessionSegment(sessionID))/shell",
             method: .POST, payload: ShellRequest(op: "close", id: lease.id))
         guard receipt.closed else { throw NetworkError.invalidResponse }
     }
@@ -155,7 +155,7 @@ public struct CodeWorkspaceClient: Sendable {
 
     private func shell(_ sessionID: String, _ request: ShellRequest) async throws -> CodeShell {
         let snapshot: CodeShell = try await api.requestJSON(
-            "/code/sessions/\(codeSessionSegment(sessionID))/shell",
+            "\(CodeRoute.sessions.path)/\(codeSessionSegment(sessionID))/shell",
             method: .POST, payload: request)
         guard !snapshot.id.isEmpty, !snapshot.revision.isEmpty, snapshot.sequence >= 0,
             request.id == nil || request.id == snapshot.id
@@ -165,14 +165,14 @@ public struct CodeWorkspaceClient: Sendable {
 
     public func files(id: String) async throws -> [String] {
         struct Tree: Decodable { let files: [String] }
-        let tree: Tree = try await api.requestJSON("/code/sessions/\(codeSessionSegment(id))/tree")
+        let tree: Tree = try await api.requestJSON("\(CodeRoute.sessions.path)/\(codeSessionSegment(id))/tree")
         guard CodePathNode.hasUniquePaths(tree.files) else { throw NetworkError.invalidResponse }
         return tree.files
     }
 
     public func file(id: String, path: String) async throws -> CodeFile {
         let file: CodeFile = try await api.requestJSON(
-            "/code/sessions/\(codeSessionSegment(id))/file",
+            "\(CodeRoute.sessions.path)/\(codeSessionSegment(id))/file",
             queryItems: [URLQueryItem(name: "path", value: path)])
         guard file.path.utf8.elementsEqual(path.utf8), !file.revision.isEmpty else {
             throw NetworkError.invalidResponse
@@ -196,7 +196,7 @@ public struct CodeWorkspaceClient: Sendable {
             requestId: requestId, version: session.version, path: file.path,
             revision: file.revision, content: content)
         let result: CodeSession = try await api.requestJSON(
-            "/code/sessions/\(codeSessionSegment(session.id))/file",
+            "\(CodeRoute.sessions.path)/\(codeSessionSegment(session.id))/file",
             method: .POST, payload: edit)
         guard result.id == session.id, result.version >= session.version else { throw NetworkError.invalidResponse }
         return result
@@ -215,7 +215,7 @@ public struct CodeWorkspaceClient: Sendable {
         guard capabilities.allowsCommand(session), !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { throw NetworkError.invalidResponse }
         let result: CodeCommandResult = try await api.requestJSON(
-            "/code/sessions/\(codeSessionSegment(session.id))/terminal",
+            "\(CodeRoute.sessions.path)/\(codeSessionSegment(session.id))/terminal",
             method: .POST, payload: Command(requestId: requestId, version: session.version, command: command))
         guard result.session.id == session.id, result.session.version >= session.version else {
             throw NetworkError.invalidResponse

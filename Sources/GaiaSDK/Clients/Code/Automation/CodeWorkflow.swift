@@ -106,7 +106,7 @@ extension CodeSessionsClient {
 
     public func workflow(catalog: CodeCapabilities) async throws -> CodeWorkflow? {
         let approved = try await workflowAuthority(catalog)
-        let response: CodeWorkflow.Envelope = try await api.requestJSON("/code/workflow")
+        let response: CodeWorkflow.Envelope = try await api.requestJSON(CodeRoute.workflow.path)
         try verify()
         try response.workflow?.validate(routines: approved, catalog: catalog)
         return response.workflow
@@ -120,7 +120,7 @@ extension CodeSessionsClient {
         try CodeWorkflow.validate(entries, routines: approved, catalog: catalog)
         try Task.checkCancellation()
         let response: CodeWorkflow.Envelope = try await api.requestJSON(
-            "/code/workflow", method: .POST, payload: CodeWorkflow.Start(requestId: requestId, steps: entries))
+            CodeRoute.workflow.path, method: .POST, payload: CodeWorkflow.Start(requestId: requestId, steps: entries))
         try verify()
         guard let plan = response.workflow else { throw NetworkError.invalidResponse }
         try plan.validate(routines: approved, catalog: catalog, expected: entries)
@@ -133,7 +133,7 @@ extension CodeSessionsClient {
         try plan.validate(routines: approved, catalog: catalog)
         try Task.checkCancellation()
         let response: CodeWorkflow.Envelope = try await api.requestJSON(
-            "/code/workflow", method: .POST, payload: CodeWorkflow.Stop(cancel: plan.id))
+            CodeRoute.workflow.path, method: .POST, payload: CodeWorkflow.Stop(cancel: plan.id))
         try verify()
         guard let updated = response.workflow, updated.id == plan.id, updated.state != .running else {
             throw NetworkError.invalidResponse

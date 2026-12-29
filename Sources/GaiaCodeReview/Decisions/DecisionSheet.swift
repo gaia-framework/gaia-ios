@@ -146,7 +146,7 @@ struct DecisionSheet: View {
                             .lineLimit(3...8)
                     }
                     if !text.isEmpty && !action.accepts(body: text) {
-                        let limit = action == .draft ? 200 : action == .commit ? 500 : 4000
+                        let limit = action == .commit ? 500 : 4000
                         Text(
                             action == .draft
                                 ? "Use a single-line title up to 200 characters."

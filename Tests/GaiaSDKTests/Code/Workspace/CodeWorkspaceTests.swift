@@ -44,15 +44,15 @@ final class CodeWorkspaceTests: XCTestCase {
     }
 
     func testExpiredPairingNeverSendsBearerToken() throws {
-        let target = URL(string: "https://example.invalid/api/v1")!
+        let target = CodeTestServer.endpoint("example")
         XCTAssertThrowsError(try CodeWorkspaceClient(endpoint: target, codeToken: "sample", expiresAt: "not a date"))
         let expired = try CodeWorkspaceClient(endpoint: target, codeToken: "old", expiresAt: "2000-01-01T00:00:00.000Z")
-        XCTAssertThrowsError(try expired.api.buildRequest("/code/sessions", method: .GET,
+        XCTAssertThrowsError(try expired.api.buildRequest(CodeRoute.sessions.path, method: .GET,
             queryItems: [], body: nil, headers: [:], requiresAuth: true)) { error in
             guard case NetworkError.missingBearerToken = error else { return XCTFail("Unexpected error") }
         }
         let live = try CodeWorkspaceClient(endpoint: target, codeToken: "new", expiresAt: "2099-01-01T00:00:00Z")
-        let request = try live.api.buildRequest("/code/sessions", method: .GET,
+        let request = try live.api.buildRequest(CodeRoute.sessions.path, method: .GET,
             queryItems: [], body: nil, headers: [:], requiresAuth: true)
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer new")
     }
@@ -146,29 +146,32 @@ final class CodeWorkspaceTests: XCTestCase {
         XCTAssertFalse(catalog.allowsShell(current))
         XCTAssertFalse(catalog.allowsCommand(current))
         XCTAssertNil(CodeAction(rawValue: "restore"))
-        let client = try CodeWorkspaceClient(endpoint: URL(string: "https://agent.invalid/api/v1")!, codeToken: "synthetic")
-        do {
+        let client = try CodeWorkspaceClient(endpoint: CodeTestServer.endpoint("agent"), codeToken: "synthetic")
+        await assertCodeFailure(.invalidResponse, "Local shell should have been refused") {
             _ = try await client.openShell(in: current, capabilities: catalog)
-            XCTFail("Local shell should have been refused")
-        } catch NetworkError.invalidResponse {}
-        do {
+        }
+        await assertCodeFailure(.invalidResponse, "Local command should have been refused") {
             _ = try await client.run("pwd", in: current, capabilities: catalog, requestId: UUID())
-            XCTFail("Local command should have been refused")
-        } catch NetworkError.invalidResponse {}
+        }
     }
 
     func testEndpointRestrictionBeforePairing() throws {
-        for address in ["http://127.0.0.1:1234/api/v1", "https://server.example/api/v1", "http://localhost/api/v1"] {
+        let root = CodeTestServer.apiPath
+        for address in ["http://127.0.0.1:1234\(root)", "https://server.example\(root)", "http://localhost\(root)"] {
             let endpoint = try XCTUnwrap(URL(string: address))
             XCTAssertEqual(try CodeWorkspaceClient.checkedEndpoint(endpoint), endpoint)
         }
-        for address in ["http://server.example/api/v1", "https://a:b@server.example/api/v1",
-                        "http://127.0.0.1.example/api/v1", "https://host/api/v1?code=x",
-                        "https://host/api/v1#fragment", "https://host/other", "file:///api/v1"] {
+        let host = "host"
+        let rejected = [
+            "http://server.example\(root)", "https://a:b@server.example\(root)",
+            "http://127.0.0.1.example\(root)", "https://\(host)\(root)?code=x",
+            "https://\(host)\(root)#fragment", "https://\(host)/other", "file://\(root)"
+        ]
+        for address in rejected {
             let endpoint = try XCTUnwrap(URL(string: address))
             XCTAssertThrowsError(try CodeWorkspaceClient.checkedEndpoint(endpoint))
         }
-        XCTAssertThrowsError(try CodeWorkspaceClient(endpoint: URL(string:"https://host/api/v1")!, codeToken: ""))
+        XCTAssertThrowsError(try CodeWorkspaceClient(endpoint: CodeTestServer.endpoint("host"), codeToken: ""))
     }
 
     private func decode<T: Decodable>(_ json: String) throws -> T {
@@ -223,7 +226,7 @@ final class CodeWorkspaceTests: XCTestCase {
         XCTAssertFalse(catalog.allows(.commit, for: task))
         XCTAssertFalse(catalog.allows(.draft, for: task))
         XCTAssertFalse(mixed.allows(.push, for: task))
-        let paired = try CodeWorkspaceClient(endpoint: URL(string: "https://example.invalid/api/v1")!, codeToken: "test")
+        let paired = try CodeWorkspaceClient(endpoint: CodeTestServer.endpoint("example"), codeToken: "test")
         XCTAssertFalse(paired.sessions.allowsReview(.push, on: task, capabilities: catalog))
 
         let pushed = committed.replacingOccurrences(of: #""id":"a""#, with: #""id":"a","pushed":"def""#)
@@ -250,14 +253,12 @@ final class CodeWorkspaceTests: XCTestCase {
     func testNoRequestsWithoutAnInteractiveGrant() async throws {
         let original: CodeSession = try decode(review)
         let permissions: CodeCapabilities = try decode(#"{"enabled":true,"version":1,"canCreate":true,"canReview":true,"targets":[]}"#)
-        let client = try CodeWorkspaceClient(endpoint: URL(string:"https://example.invalid/api/v1")!, codeToken:"synthetic")
-        do {
+        let client = try CodeWorkspaceClient(endpoint: CodeTestServer.endpoint("example"), codeToken:"synthetic")
+        await assertCodeFailure(.invalidResponse, "Sent command") {
             _ = try await client.run("test", in:original, capabilities:permissions, requestId:UUID())
-            XCTFail("Sent command")
-        } catch NetworkError.invalidResponse {}
-        do {
+        }
+        await assertCodeFailure(.invalidResponse, "Sent push") {
             _ = try await client.sessions.act(.push, on:original, capabilities:permissions, requestId:UUID())
-            XCTFail("Sent push")
-        } catch NetworkError.invalidResponse {}
+        }
     }
 }

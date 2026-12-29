@@ -180,8 +180,7 @@ public struct CodeDebugger: Decodable, Sendable {
     }
 
     static func decodeCapture(_ screenshot: String?) -> Data? {
-        guard let screenshot, screenshot.hasPrefix("/9j/"), screenshot.utf8.count < 500_000 else { return nil }
-        return Data(base64Encoded: screenshot)
+        CodeCapture.decodeJPEG(screenshot, maximumEncodedBytes: 499_999)
     }
 
     public static func validPath(_ path: String) -> Bool {

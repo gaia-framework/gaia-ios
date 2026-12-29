@@ -105,7 +105,7 @@ final class CodeDebuggerCapabilitiesTests: XCTestCase {
         let body = try payload(launch, in: shell)
         XCTAssertEqual(body["path"] as? String, "index.html")
         XCTAssertEqual(body["breakpointPath"] as? String, "src/Card.tsx")
-        for blocked in ["../outside.tsx", "index.html", "/home/test.js", "src/File.cs"] {
+        for blocked in ["../outside.tsx", "index.html", CodeTestServer.absolutePath("home/test.js"), "src/File.cs"] {
             let invalid = CodeDebugger.Action.start(
                 runtime, path: "index.html", lines: [7], breakpointPath: blocked)
             XCTAssertFalse(invalid.allowed(in: shell))
@@ -134,7 +134,7 @@ final class CodeDebuggerCapabilitiesTests: XCTestCase {
         XCTAssertNil(try location("app.csproj"))
         XCTAssertNil(try location("build/app.dll"))
         XCTAssertEqual(try location("Program.cs")?.line, 12)
-        for path in ["../../lib.cs", "lib.dll", "/runtime/system.cs"] {
+        for path in ["../../lib.cs", "lib.dll", CodeTestServer.absolutePath("runtime/system.cs")] {
             let foreign = #"{"path":"\#(path)","line":7,"name":"main"}"#
             XCTAssertNil(try location("Program.cs", frame: foreign))
         }

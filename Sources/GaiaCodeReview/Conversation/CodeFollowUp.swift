@@ -176,7 +176,7 @@ struct CodeFollowUp: View {
                 guard session.permitsStopConfirmed(for: requested) else { return }
                 Task { await submit(stop: true) }
             }
-            Button("Cancel", role: .cancel) {}
+            Button("Cancel", role: .cancel) { /* SwiftUI dismisses the alert without applying changes. */ }
         } message: { requested in
             if requested.queuedPrompt?.isEmpty == false {
                 Text("Stopping also cancels the queued follow-up.")

@@ -43,28 +43,26 @@ final class CodeFilePageTests: XCTestCase {
         XCTAssertTrue(second.nodes.isEmpty)
         let allowed = try await load("unicode", query: String(repeating: "😀", count: 256))
         XCTAssertTrue(allowed.paths.isEmpty)
-        do {
+        await assertCodeFailure(.invalidURL, "Expected length limit") {
             _ = try await load("blocked", query: String(repeating: "😀", count: 257))
-            XCTFail("Expected length limit")
-        } catch NetworkError.invalidURL {}
+        }
     }
 
     func testNoCursorReuseAcrossSessionsQueriesOrCycles() async throws {
         let first = try await load()
         for (host, id, query) in [("blocked","new",""), ("blocked","task","x"), ("cycle","task","")] {
-            do {
+            await assertCodeFailure(.invalidResponse, "Expected cursor rejection") {
                 _ = try await load(host, .next, from: first, query: query, id: id)
-                XCTFail("Expected cursor rejection")
-            } catch NetworkError.invalidResponse {}
+            }
         }
         for host in ["duplicate", "empty", "oversize", "longcursor"] {
-            do { _ = try await load(host); XCTFail("Expected page rejection") }
-            catch NetworkError.invalidResponse {}
+            await assertCodeFailure(.invalidResponse, "Expected page rejection") {
+                _ = try await load(host)
+            }
         }
-        do {
+        await assertCodeFailure(.http(409), "Stale window should be invalidated") {
             _ = try await load("changed", .next, from: first)
-            XCTFail("Stale window should be invalidated")
-        } catch NetworkError.httpError(409, _) {}
+        }
     }
 
     func testCanonicalSiblingsSurviveTreeSearchAndExactRead() async throws {
@@ -88,23 +86,21 @@ final class CodeFilePageTests: XCTestCase {
 
     func testWorkspaceRejectsDuplicateBytesAndWrongUnicodeResponse() async throws {
         let workspace = try pathWorkspace()
-        do {
+        await assertCodeFailure(.invalidResponse, "Accepted a repeated path") {
             _ = try await workspace.files(id: "duplicate")
-            XCTFail("Accepted a repeated path")
-        } catch NetworkError.invalidResponse {}
+        }
         let requested = ExactPathProtocol.names[0]
         XCTAssertEqual(requested, ExactPathProtocol.names[1])
         XCTAssertFalse(requested.utf8.elementsEqual(ExactPathProtocol.names[1].utf8))
-        do {
+        await assertCodeFailure(.invalidResponse, "Accepted the wrong file with a canonically equivalent name") {
             _ = try await workspace.file(id: "mismatch", path: requested)
-            XCTFail("Accepted the wrong file with a canonically equivalent name")
-        } catch NetworkError.invalidResponse {}
+        }
     }
 
     private func pathWorkspace() throws -> CodeWorkspaceClient {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [ExactPathProtocol.self]
-        return try CodeWorkspaceClient(endpoint: URL(string: "https://paths.invalid/api/v1")!,
+        return try CodeWorkspaceClient(endpoint: CodeTestServer.endpoint("paths"),
                                        codeToken: "synthetic", expiresAt: nil,
                                        session: URLSession(configuration: config))
     }
@@ -140,12 +136,12 @@ final class CodeFilePageTests: XCTestCase {
 private final class TreeProtocol: URLProtocol {
     static let query = "C++ & 你好#?"
     static let token = "a+b/c=&% d"
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture replies synchronously. */ }
     override func startLoading() {
         let url = request.url!
-        XCTAssertEqual(url.path, "/api/v1/code/sessions/task/tree")
+        XCTAssertEqual(url.path, CodeTestServer.route("sessions/task/tree"))
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer synthetic")
         XCTAssertEqual(request.httpMethod, "GET")
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
@@ -186,8 +182,13 @@ private final class TreeProtocol: URLProtocol {
         let response = HTTPURLResponse(url: url, statusCode: host == "changed.invalid" ? 409 : 200,
                                        httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: body))
-        client?.urlProtocolDidFinishLoading(self)
+        do {
+            let data = try JSONSerialization.data(withJSONObject: body)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
     }
 }
 
@@ -197,20 +198,20 @@ private final class ExactPathProtocol: URLProtocol {
         "cafe\u{301}/r\u{E9}sum\u{E9}.txt", "cafe\u{301}/\u{301}note.txt"
     ]
 
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture replies synchronously. */ }
 
     override func startLoading() {
         let url = request.url!
         XCTAssertEqual(request.httpMethod, "GET")
         let body: [String: Any]
         switch url.path {
-        case "/api/v1/code/sessions/task/tree":
+        case CodeTestServer.route("sessions/task/tree"):
             body = ["files": Self.names]
-        case "/api/v1/code/sessions/duplicate/tree":
+        case CodeTestServer.route("sessions/duplicate/tree"):
             body = ["files": [Self.names[0], Self.names[0]]]
-        case "/api/v1/code/sessions/task/file", "/api/v1/code/sessions/mismatch/file":
+        case CodeTestServer.route("sessions/task/file"), CodeTestServer.route("sessions/mismatch/file"):
             let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
             let requested = params?.first(where: { $0.name == "path" })?.value ?? ""
             let returned = url.pathComponents.contains("mismatch") ? Self.names[1] : requested
@@ -221,7 +222,12 @@ private final class ExactPathProtocol: URLProtocol {
         }
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: body))
-        client?.urlProtocolDidFinishLoading(self)
+        do {
+            let data = try JSONSerialization.data(withJSONObject: body)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
     }
 }

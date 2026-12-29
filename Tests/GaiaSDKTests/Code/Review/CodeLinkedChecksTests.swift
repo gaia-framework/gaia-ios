@@ -55,12 +55,11 @@ final class CodeLinkedChecksTests: XCTestCase {
     }
 
     func testAssistantCannotUpdateSavedPair() async throws {
-        let api = GaiaClient(endpoint: URL(string: "https://fixture.invalid/api/v1")!) { _ in "synthetic" }
+        let api = GaiaClient(endpoint: CodeTestServer.endpoint("fixture")) { _ in "synthetic" }
         for change in [CodeProjects.Change.linkChecks(first: "a", second: "b"), .unlinkChecks, .forgetCheckBatch, .saveCheckBatch([])] {
-            do {
+            await assertCodeFailure(.invalidResponse, "Assistant accepted an unpaired change") {
                 _ = try await api.codeSessions.updateProjects(change, version: 1)
-                XCTFail("Assistant accepted an unpaired change")
-            } catch NetworkError.invalidResponse {}
+            }
         }
     }
 

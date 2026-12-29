@@ -15,13 +15,13 @@ private let paused = """
     """
 
 private final class DebugProtocol: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture replies synchronously. */ }
     override func startLoading() {
         let url = request.url!
         XCTAssertEqual(request.httpMethod, "POST")
-        XCTAssertEqual(url.path, "/api/v1/code/sessions/task/shell")
+        XCTAssertEqual(url.path, CodeTestServer.route("sessions/task/shell"))
         let reply =
             url.host == "stale.invalid" ? paused : paused.replacingOccurrences(of: "sequence\":6", with: "sequence\":7")
         client?.urlProtocol(
@@ -54,7 +54,9 @@ final class CodeDebuggerTests: XCTestCase {
         XCTAssertEqual(request["lines"] as? [Int], [3])
         XCTAssertThrowsError(try body(start, shell: legacy))
         XCTAssertThrowsError(try body(start, shell: shell()))
-        for path in ["/x.js", "../x.js", ".git/x.js", "a/.env/x.js", "src//x.js", "C:/x.js", "a\nb.js", "file.py"] {
+        let absolute = CodeTestServer.absolutePath("x.js")
+        let blocked = [absolute, "../x.js", ".git/x.js", "a/.env/x.js", "src//x.js", "C:\(absolute)", "a\nb.js", "file.py"]
+        for path in blocked {
             XCTAssertFalse(CodeDebugger.Runtime.node.supports(path), path)
         }
         for path in ["a.js", "a.cjs", "a.mjs"] { XCTAssertTrue(CodeDebugger.Runtime.node.supports(path)) }
@@ -103,9 +105,8 @@ final class CodeDebuggerTests: XCTestCase {
         }
         let result = try await workspace("ok").debug(.next, in: shell(), sessionID: "task")
         XCTAssertEqual(result.sequence, 7)
-        do {
+        await assertCodeFailure(.invalidResponse, "Accepted stale sequence") {
             _ = try await workspace("stale").debug(.next, in: shell(), sessionID: "task")
-            XCTFail("Accepted stale sequence")
-        } catch NetworkError.invalidResponse {}
+        }
     }
 }

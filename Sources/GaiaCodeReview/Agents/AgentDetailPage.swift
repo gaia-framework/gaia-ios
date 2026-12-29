@@ -153,7 +153,7 @@ struct AgentDetailPage: View {
 
     private func isRepeated(_ preview: String, in message: CodeAgentTranscript.Message?) -> Bool {
         guard let message else { return false }
-        let omitted = preview.hasSuffix("...") ? 3 : preview.hasSuffix("…") ? 1 : 0
+        let omitted = ["...", "…"].first(where: preview.hasSuffix)?.count ?? 0
         let prefix = preview.dropLast(omitted)
         let query = prefix.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard !query.isEmpty else { return false }

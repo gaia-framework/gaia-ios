@@ -93,7 +93,7 @@ public struct CodeFilePage: Sendable {
         var params = [URLQueryItem(name: "limit", value: String(limit))]
         if !query.isEmpty { params.append(URLQueryItem(name: "q", value: query)) }
         if let cursor = trail.last { params.append(URLQueryItem(name: "cursor", value: cursor)) }
-        let response: Response = try await api.requestJSON("/code/sessions/\(codeSessionSegment(id))/tree",
+        let response: Response = try await api.requestJSON("\(CodeRoute.sessions.path)/\(codeSessionSegment(id))/tree",
                                                             queryItems: params)
         try Task.checkCancellation()
         let result = try Self(id: id, query: query, trail: trail, response: response)

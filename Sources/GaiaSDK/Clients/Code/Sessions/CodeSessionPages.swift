@@ -32,7 +32,7 @@ extension CodeSessionsClient {
 
     public func page(after cursor: String? = nil) async throws -> Page {
         try verify()
-        let page: Page = try await api.requestJSON("/code/sessions",
+        let page: Page = try await api.requestJSON(CodeRoute.sessions.path,
             queryItems: cursor.map { [.init(name: "cursor", value: $0)] } ?? [])
         try verify()
         if let next = page.next, next.isEmpty || next == cursor { throw NetworkError.invalidResponse }

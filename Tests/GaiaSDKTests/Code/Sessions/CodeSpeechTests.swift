@@ -9,28 +9,27 @@ final class CodeSpeechTests: XCTestCase {
     private func paired() throws -> CodeWorkspaceClient {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [SpeechTransport.self]
-        return try CodeWorkspaceClient(endpoint: XCTUnwrap(URL(string: "https://speech.invalid/api/v1")),
+        return try CodeWorkspaceClient(endpoint: CodeTestServer.endpoint("speech"),
                                        codeToken: "voice-test-only", expiresAt: nil, session: URLSession(configuration: config))
     }
 
     func testRevokedCaptureBlocksExchangeBeforeItReachesTransport() async throws {
         let client = try paired()
-        do {
+        await assertCodeFailure(.cancelled, "A muted frame must never reach transport") {
             _ = try await client.exchangeVoice(id: "stale", sequence: 1, pcm: Data(count: 4800)) {
                 throw CancellationError()
             }
-            XCTFail("A muted frame must never reach transport")
-        } catch is CancellationError {}
+        }
     }
 
     func testLiveExchangeRespectsCaptureDeadlineAndRejectsExpiredAudio() async throws {
         let client = try paired()
         let pcm = Data(count: 4800)
         let reply = try await client.exchangeVoice(id: "call", sequence: 3, pcm: pcm,
-                                                    deadline: .now + .milliseconds(1500)) {}
+                                                    deadline: .now + .milliseconds(1500)) { try Task.checkCancellation() }
         XCTAssertTrue(reply.ready)
         do {
-            _ = try await client.exchangeVoice(id: "expired", sequence: 4, pcm: pcm, deadline: .now - .seconds(1)) {}
+            _ = try await client.exchangeVoice(id: "expired", sequence: 4, pcm: pcm, deadline: .now - .seconds(1)) { try Task.checkCancellation() }
             XCTFail("Expired samples must never reach transport")
         } catch let error as URLError {
             XCTAssertEqual(error.code, .timedOut)
@@ -82,18 +81,15 @@ final class CodeSpeechTests: XCTestCase {
 
     func testInvalidBoundariesAreRejected() async throws {
         let client = try paired()
-        do {
+        await assertCodeFailure(.invalidResponse, "Conflicting directions") {
             _ = try await client.sessions.history(id: "calendar", before: 20, start: 30)
-            XCTFail("Conflicting directions")
-        } catch NetworkError.invalidResponse {}
-        do {
+        }
+        await assertCodeFailure(.invalidResponse, "Unexpected offset") {
             _ = try await client.sessions.history(id: "calendar", before: 50)
-            XCTFail("Unexpected offset")
-        } catch NetworkError.invalidResponse {}
-        do {
+        }
+        await assertCodeFailure(.invalidResponse, "Conflicting voice cursors") {
             _ = try await client.callHistoryPage(sessionID: "paged", before: "a", after: "b")
-            XCTFail("Conflicting voice cursors")
-        } catch NetworkError.invalidResponse {}
+        }
     }
 
     func testLegacyArchiveWithoutCursorsBrowsesBothWaysAndExportsAllRows() async throws {
@@ -114,16 +110,14 @@ final class CodeSpeechTests: XCTestCase {
 
     func testVoiceArchiveRejectsOversizedInitialPageAndInclusiveCursors() async throws {
         let client = try paired()
-        do {
+        await assertCodeFailure(.invalidResponse, "The first page must respect the requested memory bound") {
             _ = try await client.callHistoryPage(sessionID: "oversized")
-            XCTFail("The first page must respect the requested memory bound")
-        } catch NetworkError.invalidResponse {}
+        }
         for earlier in [true, false] {
-            do {
+            await assertCodeFailure(.invalidResponse, "The boundary message is already on the neighboring page") {
                 _ = try await client.callHistoryPage(sessionID: "overlap", before: earlier ? "saved" : nil,
                                                      after: earlier ? nil : "saved")
-                XCTFail("The boundary message is already on the neighboring page")
-            } catch NetworkError.invalidResponse {}
+            }
         }
     }
 
@@ -145,16 +139,14 @@ final class CodeSpeechTests: XCTestCase {
     func testInvalidPacketsFailLocally() async throws {
         let client = try paired()
         for data in [Data(), Data(count: 4801), Data(count: 24_002)] {
-            do {
+            await assertCodeFailure(.invalidResponse, "Invalid audio reached the server") {
                 _ = try await client.exchangeVoice(id: "call", sequence: 7, pcm: data)
-                XCTFail("Invalid audio reached the server")
-            } catch NetworkError.invalidResponse {}
+            }
         }
         for text in [" ", String(repeating: "😀", count: 2001)] {
-            do {
+            await assertCodeFailure(.invalidResponse, "Invalid text reached the server") {
                 _ = try await client.exchangeVoice(id: "call", sequence: 7, text: text)
-                XCTFail("Invalid text reached the server")
-            } catch NetworkError.invalidResponse {}
+            }
         }
         let event = Data(#"{"type":"audio","pcm":"AQID"}"#.utf8)
         XCTAssertThrowsError(try JSONDecoder().decode(CodeSpeech.Event.self, from: event))
@@ -162,9 +154,9 @@ final class CodeSpeechTests: XCTestCase {
 }
 
 private final class SpeechTransport: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture replies synchronously. */ }
 
     override func startLoading() {
         do {
@@ -176,18 +168,18 @@ private final class SpeechTransport: URLProtocol {
             let key = url.path
             if request.httpMethod == "GET" {
                 switch key {
-                case "/api/v1/code/speech":
+                case CodeTestServer.route("speech"):
                     let model: [String: Any] = [
                         "provider": "QA", "model": "voice", "label": "Voice", "textInput": true,
                         "defaultVoice": "sample", "voices": [["id": "sample", "label": "Sample"]]
                     ]
                     result = ["tts": [model], "calls": [model]]
-                case "/api/v1/code/sessions/calendar/history":
+                case CodeTestServer.route("sessions/calendar/history"):
                     let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
                     let start = query?.first?.name == "before" ? 99_920 : 0
                     let page = (start..<(start + 40)).map { ["prompt": "Task \($0)"] }
                     result = ["historyStart": start, "historyTotal": 100_000, "history": page]
-                case "/api/v1/code/voice/history":
+                case CodeTestServer.route("voice/history"):
                     let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
                     XCTAssertTrue(query.contains(URLQueryItem(name: "limit", value: "80")))
                     let legacy = query.contains(URLQueryItem(name: "sessionId", value: "legacy"))
@@ -228,14 +220,14 @@ private final class SpeechTransport: URLProtocol {
                 }
                 XCTAssertNil(url.query)
                 switch key {
-                case "/api/v1/code/speech/read":
+                case CodeTestServer.route("speech/read"):
                     XCTAssertEqual(body["sessionId"] as? String, "calendar")
                     XCTAssertEqual(body["voice"] as? String, "sample")
                     XCTAssertEqual(body["turn"] as? Int, 0)
                     XCTAssertEqual(body["part"] as? Int, 1)
                     XCTAssertNil(body["text"])
                     result = ["audio": "AAEC", "parts": 2, "mimeType": "audio/mpeg"]
-                case "/api/v1/code/voice/start":
+                case CodeTestServer.route("voice/start"):
                     XCTAssertEqual(body["delegate"] as? Bool, true)
                     if let options = body["newTask"] as? [String: Any] {
                         XCTAssertEqual(Set(body.keys), ["model", "provider", "voice", "newTask", "delegate"])
@@ -250,7 +242,7 @@ private final class SpeechTransport: URLProtocol {
                         XCTAssertEqual(body["sessionId"] as? String, "calendar")
                     }
                     result = ["id": "call"]
-                case "/api/v1/code/voice/exchange":
+                case CodeTestServer.route("voice/exchange"):
                     if body["sequence"] as? Int == 3 {
                         XCTAssertGreaterThan(request.timeoutInterval, 0)
                         XCTAssertLessThanOrEqual(request.timeoutInterval, 1.5)
@@ -275,10 +267,10 @@ private final class SpeechTransport: URLProtocol {
                     default: throw URLError(.badServerResponse)
                     }
                     result = ["sessionId": "calendar", "ready": true, "closed": false, "events": events]
-                case "/api/v1/code/voice/stop":
+                case CodeTestServer.route("voice/stop"):
                     XCTAssertEqual(body["id"] as? String, "call")
                     result = ["closed": true]
-                case "/api/v1/code/voice/replay":
+                case CodeTestServer.route("voice/replay"):
                     XCTAssertEqual(body["id"] as? String, "saved")
                     result = ["audio": "AQID", "parts": 1, "mimeType": "audio/wav"]
                 default: throw URLError(.unsupportedURL)

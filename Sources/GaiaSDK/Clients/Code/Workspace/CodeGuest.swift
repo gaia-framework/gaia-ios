@@ -21,21 +21,25 @@ public struct CodeBrowserReport: Decodable, Sendable {
     public let url: String
     private let jpeg: String?
 
+    // Match both the raw scheme and the normalized path. A remote file host
+    // or a traversal out of the mounted checkout must never pass either test.
+    private static let checkout = URL(fileURLWithPath: "/", isDirectory: true)
+        .appendingPathComponent("work", isDirectory: true)
+
     public static func parse(_ output: String) -> Self? {
         guard output.utf8.count <= 2_000_000,
             let report = try? JSONDecoder().decode(Self.self, from: Data(output.utf8)),
             ["phone", "tablet", "desktop"].contains(report.viewport),
             report.width > 0, (report.requestedWidth ?? report.width) > 0,
             report.content >= 0, report.missingAlt >= 0,
-            report.url.hasPrefix("file:///work/"),
-            let path = URL(string: report.url)?.standardizedFileURL.path, path.hasPrefix("/work/")
+            report.url.hasPrefix(checkout.absoluteString),
+            let path = URL(string: report.url)?.standardizedFileURL.path, path.hasPrefix(checkout.path + "/")
         else { return nil }
         return report
     }
 
     public var capture: Data? {
-        guard let jpeg, jpeg.hasPrefix("/9j/"), jpeg.utf8.count <= 1_500_000 else { return nil }
-        return Data(base64Encoded: jpeg)
+        CodeCapture.decodeJPEG(jpeg, maximumEncodedBytes: 1_500_000)
     }
 }
 
@@ -58,7 +62,7 @@ extension CodeWorkspaceClient {
             requestId: requestId, version: session.version,
             extensionId: item.id, extensionRevision: item.revision, command: item.command)
         let result: CodeCommandResult = try await api.requestJSON(
-            "/code/sessions/\(codeSessionSegment(session.id))/terminal",
+            "\(CodeRoute.sessions.path)/\(codeSessionSegment(session.id))/terminal",
             method: .POST, payload: request)
         guard result.session.id == session.id, result.session.targetId == session.targetId,
             result.session.version >= session.version

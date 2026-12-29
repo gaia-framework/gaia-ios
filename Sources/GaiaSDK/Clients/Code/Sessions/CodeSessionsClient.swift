@@ -18,16 +18,20 @@ public struct CodeSessionsClient: Sendable {
         self.init(api: api, isPaired: false)
     }
 
-    init(api: GaiaClient, isPaired: Bool, prepareWrite: @escaping @Sendable () async throws -> Void = {}) {
+    init(
+        api: GaiaClient,
+        isPaired: Bool,
+        prepareWrite: @escaping @Sendable () async throws -> Void = { /* Only paired clients renew a lease. */ }
+    ) {
         self.api = api
         self.isPaired = isPaired
         self.prepareWrite = prepareWrite
-        verify = api.captureSession() ?? {}
+        verify = api.captureSession() ?? { /* Static credentials have no session to recheck. */ }
     }
 
     public func capabilities() async throws -> CodeCapabilities {
         try verify()
-        let result: CodeCapabilities = try await api.requestJSON("/code/capabilities")
+        let result: CodeCapabilities = try await api.requestJSON(CodeRoute.capabilities.path)
         try verify()
         guard Set(result.targets.map(\.id)).count == result.targets.count else { throw NetworkError.invalidResponse }
         return result
@@ -35,7 +39,7 @@ public struct CodeSessionsClient: Sendable {
 
     public func detail(id: String) async throws -> CodeSession {
         try verify()
-        let session: CodeSession = try await api.requestJSON("/code/sessions/\(codeSessionSegment(id))")
+        let session: CodeSession = try await api.requestJSON("\(CodeRoute.sessions.path)/\(codeSessionSegment(id))")
         return try checked(session, id: id)
     }
 
@@ -54,7 +58,7 @@ public struct CodeSessionsClient: Sendable {
             throw NetworkError.invalidResponse
         }
         let page: CodeSession.HistoryPage = try await api.requestJSON(
-            "/code/sessions/\(codeSessionSegment(id))/history", queryItems: [query])
+            "\(CodeRoute.sessions.path)/\(codeSessionSegment(id))/history", queryItems: [query])
         try Task.checkCancellation()
         try verify()
         try page.validate(before: before, start: start)
@@ -65,7 +69,7 @@ public struct CodeSessionsClient: Sendable {
         try verify()
         guard let id = entry.detailID else { throw NetworkError.invalidResponse }
         let result: CodeSession.Activity.Detail = try await api.requestJSON(
-            "/code/sessions/\(codeSessionSegment(sessionID))/activity/\(id.uuidString.lowercased())")
+            "\(CodeRoute.sessions.path)/\(codeSessionSegment(sessionID))/activity/\(id.uuidString.lowercased())")
         try Task.checkCancellation()
         try verify()
         return result
@@ -86,7 +90,7 @@ public struct CodeSessionsClient: Sendable {
             let version: Int
         }
         try verify()
-        let result: Result = try await api.requestJSON("/code/sessions/\(codeSessionSegment(session.id))/freshness")
+        let result: Result = try await api.requestJSON("\(CodeRoute.sessions.path)/\(codeSessionSegment(session.id))/freshness")
         try verify()
         guard result.version == session.version else { return .newerVersion }
         return result.current ? .current : .changed
@@ -95,7 +99,7 @@ public struct CodeSessionsClient: Sendable {
     public func inspect(_ target: CodeCapabilities.Target) async throws -> Checkout {
         try verify()
         guard target.local == true else { throw NetworkError.invalidResponse }
-        let result: Checkout = try await api.requestJSON("/code/repositories/status", queryItems: [
+        let result: Checkout = try await api.requestJSON(CodeRoute.repositoryStatus.path, queryItems: [
             .init(name: "target", value: target.id)
         ])
         try verify()
@@ -129,7 +133,7 @@ public struct CodeSessionsClient: Sendable {
         }
         guard isPaired, capabilities.sessionPermissions == true, capabilities.available,
               session.version > 0, session.permissions?.active == true else { throw NetworkError.invalidResponse }
-        let path = "/code/sessions/\(try codeSessionSegment(session.id))/permissions"
+        let path = "\(CodeRoute.sessions.path)/\(try codeSessionSegment(session.id))/permissions"
         let result = try await send(path, body: Revocation(permissions: .init(), version: session.version),
                                     session: session)
         guard result.version > session.version, result.permissions?.active != true,
@@ -164,7 +168,7 @@ public struct CodeSessionsClient: Sendable {
             reasoningEffort: reasoningEffort, expectedBase: expectedBase, allowDebug: allowDebug ? true : nil,
             permissions: scope, attachmentIds: ids, delegation: delegation,
             agentEdits: agentWorkspace == nil ? nil : true, agentWorkspace: agentWorkspace)
-        return try await send("/code/sessions", body: body)
+        return try await send(CodeRoute.sessions.path, body: body)
     }
 
     public func turn(
@@ -189,7 +193,7 @@ public struct CodeSessionsClient: Sendable {
             requestId: requestId, targetId: nil, prompt: prompt, version: session.version, model: model,
             reasoningEffort: reasoningEffort, allowDebug: allowDebug ? true : nil, permissions: scope,
             attachmentIds: ids)
-        return try await send("/code/sessions/\(codeSessionSegment(session.id))/turns", body: body, session: session)
+        return try await send("\(CodeRoute.sessions.path)/\(codeSessionSegment(session.id))/turns", body: body, session: session)
     }
 
     /// A question is bound to its ID. The session may advance while the user is typing.
@@ -213,7 +217,7 @@ public struct CodeSessionsClient: Sendable {
         case .skip:
             body = Reply(questionId: question.id, answer: nil, skip: true)
         }
-        let path = "/code/sessions/\(try codeSessionSegment(session.id))/answer"
+        let path = "\(CodeRoute.sessions.path)/\(try codeSessionSegment(session.id))/answer"
         return try await send(path, body: body, session: session)
     }
 
@@ -247,7 +251,7 @@ public struct CodeSessionsClient: Sendable {
                 throw NetworkError.invalidResponse
             }
         }
-        let path = "/code/sessions/\(try codeSessionSegment(session.id))/answer"
+        let path = "\(CodeRoute.sessions.path)/\(try codeSessionSegment(session.id))/answer"
         return try await send(path, body: Payload(questionId: question.id, answers: answers), session: session)
     }
 
@@ -263,7 +267,7 @@ public struct CodeSessionsClient: Sendable {
         guard capabilities.available, capabilities.toolApprovals == true, session.state == "running",
               !approval.id.isEmpty, session.approval == approval, decision == .reject || approval.reviewable
         else { throw NetworkError.invalidResponse }
-        let path = "/code/sessions/\(try codeSessionSegment(session.id))/approval"
+        let path = "\(CodeRoute.sessions.path)/\(try codeSessionSegment(session.id))/approval"
         return try await send(path, body: Payload(approvalId: approval.id, decision: decision), session: session)
     }
 
@@ -278,7 +282,7 @@ public struct CodeSessionsClient: Sendable {
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard capabilities.available, capabilities.renameSessions == true, CodeSession.acceptsTitle(name),
               !name.utf8.elementsEqual(session.title.utf8) else { throw NetworkError.invalidResponse }
-        let path = "/code/sessions/\(try codeSessionSegment(session.id))/rename"
+        let path = "\(CodeRoute.sessions.path)/\(try codeSessionSegment(session.id))/rename"
         let updated = try await send(path, body: Rename(previousTitle: session.title, title: name), session: session)
         guard updated.supersedes(session), updated.title.utf8.elementsEqual(name.utf8) else {
             throw NetworkError.invalidResponse
@@ -294,7 +298,7 @@ public struct CodeSessionsClient: Sendable {
         guard capabilities.allowsSteer(session), let attempt = session.attempt,
               !text.isEmpty, text.utf16.count <= 4000 else { throw NetworkError.invalidResponse }
         let body = Command(requestId: requestId, targetId: nil, prompt: text, version: nil, attempt: attempt)
-        let result = try await send("/code/sessions/\(codeSessionSegment(session.id))/steer", body: body, session: session)
+        let result = try await send("\(CodeRoute.sessions.path)/\(codeSessionSegment(session.id))/steer", body: body, session: session)
         guard result.supersedes(session), result.id.utf8.elementsEqual(session.id.utf8),
               result.targetId.map({ Data($0.utf8) }) == session.targetId.map({ Data($0.utf8) }),
               result.guidance(for: requestId)?.prompt.utf8.elementsEqual(text.utf8) == true
@@ -322,7 +326,7 @@ public struct CodeSessionsClient: Sendable {
                                               catalog: capabilities)
         let body = Command(requestId: requestId, targetId: nil, prompt: text, version: session.version,
                            model: model, reasoningEffort: reasoningEffort, attempt: attempt, attachmentIds: ids)
-        let result = try await send("/code/sessions/\(codeSessionSegment(session.id))/queue", body: body, session: session)
+        let result = try await send("\(CodeRoute.sessions.path)/\(codeSessionSegment(session.id))/queue", body: body, session: session)
         guard result.supersedes(session),
               result.targetId.map({ Data($0.utf8) }) == session.targetId.map({ Data($0.utf8) })
         else { throw NetworkError.invalidResponse }
@@ -339,7 +343,7 @@ public struct CodeSessionsClient: Sendable {
 
     public func stop(_ session: CodeSession, requestId: UUID) async throws -> CodeSession {
         guard session.canStop else { throw NetworkError.invalidResponse }
-        return try await send("/code/sessions/\(codeSessionSegment(session.id))/stop",
+        return try await send("\(CodeRoute.sessions.path)/\(codeSessionSegment(session.id))/stop",
                               body: Command(requestId: requestId, targetId: nil, prompt: nil,
                                             version: session.version, attempt: session.attempt),
                               session: session)
@@ -347,7 +351,7 @@ public struct CodeSessionsClient: Sendable {
 
     public func issuePairing() async throws -> CodePairing {
         try verify()
-        let pair: CodePairing = try await api.requestJSON("/code/pairings", method: .POST, payload: [String: String]())
+        let pair: CodePairing = try await api.requestJSON(CodeRoute.pairings.path, method: .POST, payload: [String: String]())
         try verify()
         return pair
     }
@@ -378,7 +382,7 @@ public struct CodeSessionsClient: Sendable {
         else { throw NetworkError.invalidResponse }
         let choice = Decision(requestId: requestId, version: session.version, revision: revision, action: action,
                               body: body, path: path, line: line)
-        return try await send("/code/sessions/\(codeSessionSegment(session.id))/actions", body: choice, session: session)
+        return try await send("\(CodeRoute.sessions.path)/\(codeSessionSegment(session.id))/actions", body: choice, session: session)
     }
 
     /// Resume an approved check using the exact server-issued idempotency key.
@@ -406,7 +410,7 @@ public struct CodeSessionsClient: Sendable {
               check.matches(session), UUID(uuidString: check.requestId) != nil, session.queuedPrompt?.isEmpty != false
         else { throw NetworkError.invalidResponse }
         let result = try await send(
-            "/code/sessions/\(codeSessionSegment(session.id))/actions",
+            "\(CodeRoute.sessions.path)/\(codeSessionSegment(session.id))/actions",
             body: LinkedCheckRequest(check), session: session)
         guard result.targetId == session.targetId else { throw NetworkError.invalidResponse }
         return result

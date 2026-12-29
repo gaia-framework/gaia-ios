@@ -22,7 +22,7 @@ public struct CodeSharedBrowserClient: Sendable {
 
     fileprivate init(workspace: CodeWorkspaceClient, sessionID: String) throws {
         self.workspace = workspace
-        path = "/code/sessions/\(try codeSessionSegment(sessionID))/browser"
+        path = "\(CodeRoute.sessions.path)/\(try codeSessionSegment(sessionID))/browser"
     }
 
     public func list() async throws -> CodeBrowserDiscovery {

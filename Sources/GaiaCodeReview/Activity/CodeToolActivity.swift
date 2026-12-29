@@ -53,9 +53,15 @@ struct CodeActivityBlock: Identifiable {
 
     var summary: String {
         // Preserve byte-distinct paths without allocating a filtered entry array for each verb.
-        var edits = Set<Data>(), reads = Set<Data>()
-        var unnamedEdits = 0, unnamedReads = 0, checks = 0, others = 0
-        var editing = false, reading = false, running = false
+        var edits = Set<Data>()
+        var reads = Set<Data>()
+        var unnamedEdits = 0
+        var unnamedReads = 0
+        var checks = 0
+        var others = 0
+        var editing = false
+        var reading = false
+        var running = false
         for entry in entries {
             switch entry.operation {
             case "edit", "create":

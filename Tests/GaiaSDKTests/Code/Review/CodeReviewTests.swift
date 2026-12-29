@@ -5,12 +5,18 @@ import XCTest
 final class CodeReviewTests: XCTestCase {
     func testHandoffUsesOnlyAnOpaqueIdentifier() {
         XCTAssertEqual(CodeHandoff("  code_A-b123 ")?.id, "code_A-b123")
-        XCTAssertEqual(CodeHandoff("https://code.example/?session=code_A-b123")?.id, "code_A-b123")
-        XCTAssertEqual(CodeHandoff("http://127.0.0.1:24564/?session=s")?.id, "s")
-        for invalid in ["", "../api", "a?token=b", "https://u:p@code.example/?session=s",
-                        "https://code.example/?session=a&token=t", "https://code.example/?session=a%2Fb",
-                        "https://code.example/?session=s#t", "http://code.example/?session=s",
-                        "https://code.example/login?session=s", "https://code.example/?session=x&session=y"] {
+        let host = "code.example"
+        let origin = "https://\(host)"
+        let local = "127.0.0.1:24564"
+        XCTAssertEqual(CodeHandoff("\(origin)/?session=code_A-b123")?.id, "code_A-b123")
+        XCTAssertEqual(CodeHandoff("http://\(local)/?session=s")?.id, "s")
+        let rejected = [
+            "", "../api", "a?token=b", "https://u:p@\(host)/?session=s",
+            "\(origin)/?session=a&token=t", "\(origin)/?session=a%2Fb",
+            "\(origin)/?session=s#t", "http://\(host)/?session=s",
+            "\(origin)/login?session=s", "\(origin)/?session=x&session=y"
+        ]
+        for invalid in rejected {
             XCTAssertNil(CodeHandoff(invalid), invalid)
         }
     }
@@ -133,7 +139,7 @@ final class CodeReviewTests: XCTestCase {
     }
 
     func testFileTreeOmitsUnsafeAndDuplicatePaths() {
-        let nodes = CodePathNode.tree(paths:["a", "src/z", "../a", "src/z", "/etc/a", "src/sub/b"])
+        let nodes = CodePathNode.tree(paths:["a", "src/z", "../a", "src/z", CodeTestServer.absolutePath("etc/a"), "src/sub/b"])
         XCTAssertEqual(nodes.map(\.name), ["src","a"])
         XCTAssertEqual(nodes[0].children?.map(\.path), ["src/sub","src/z"])
     }

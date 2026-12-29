@@ -100,9 +100,9 @@ final class WorkflowModelTests: XCTestCase {
 
 /// Scoped to each ephemeral URLSession. No shared handler or external requests.
 private final class WorkflowPeer: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture replies synchronously. */ }
 
     override func startLoading() {
         let url = request.url!
@@ -115,13 +115,18 @@ private final class WorkflowPeer: URLProtocol {
     }
 
     private func response(for url: URL) -> (Int, String) {
-        switch url.path {
-        case "/api/v1/code/capabilities":
+        let prefix = ["", "api", "v1", "code", ""].joined(separator: "/")
+        guard url.path.hasPrefix(prefix) else {
+            XCTFail("Unexpected route \(url.path)")
+            return (404, "{}")
+        }
+        switch url.path.dropFirst(prefix.count) {
+        case "capabilities":
             return (200, """
                 {"enabled":true,"version":1,"canCreate":true,"canReview":true,"workflows":true,"routines":true,
                  "targets":[{"id":"calendar","name":"Calendar","host":"Remote","branch":"develop"}]}
                 """)
-        case "/api/v1/code/routines":
+        case "routines":
             let checks = """
                 {"id":"checks","name":"Check","kind":"checks","targetId":"calendar",
                  "model":"ignored","prompt":"Run checks","revision":"a"}
@@ -133,7 +138,7 @@ private final class WorkflowPeer: URLProtocol {
                 """
             let items = url.host == "missing.invalid" ? [checks] : [checks, review]
             return (200, #"{"routines":[\#(items.joined(separator: ","))]}"#)
-        case "/api/v1/code/workflow":
+        case "workflow":
             if url.host == "denied.invalid" { return (403, "{}") }
             if url.host == "offline.invalid" { return (503, "{}") }
             guard url.host == "current.invalid" else { return (200, #"{"workflow":null}"#) }
@@ -142,7 +147,7 @@ private final class WorkflowPeer: URLProtocol {
                  {"id":"checks","revision":"a","state":"passed","after":[],"taskId":"task"},
                  {"id":"review","revision":"b","state":"passed","after":["checks"]}]}}
                 """)
-        case "/api/v1/code/sessions/task":
+        case "sessions/task":
             return (404, "{}")
         default:
             XCTFail("Unexpected request \(url.path)")

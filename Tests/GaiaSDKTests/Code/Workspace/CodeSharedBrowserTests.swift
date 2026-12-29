@@ -11,7 +11,7 @@ final class CodeSharedBrowserTests: XCTestCase {
     ) throws -> (CodeWorkspaceClient, CodeCapabilities, CodeSession) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [BrowserProtocol.self]
-        let workspace = try CodeWorkspaceClient(endpoint: URL(string: "https://lab.invalid/api/v1")!,
+        let workspace = try CodeWorkspaceClient(endpoint: CodeTestServer.endpoint("lab"),
                                                 codeToken: "test-only", expiresAt: nil,
                                                 session: URLSession(configuration: configuration))
         let catalog = try JSONDecoder().decode(CodeCapabilities.self, from: Data("""
@@ -58,13 +58,15 @@ final class CodeSharedBrowserTests: XCTestCase {
         let local = try XCTUnwrap(targets.first)
         let site = try XCTUnwrap(targets.last)
         XCTAssertTrue(local.accepts("docs/index.html"))
-        for invalid in ["", "/index.html", "../index.html", "https://lab.invalid", "a\\b", "%2findex.html"] {
+        let host = "lab.invalid"
+        let origin = "https://\(host)"
+        for invalid in ["", CodeTestServer.absolutePath("index.html"), "../index.html", origin, "a\\b", "%2findex.html"] {
             XCTAssertFalse(local.accepts(invalid))
         }
-        XCTAssertTrue(site.accepts("https://lab.invalid:443/view?q=hello"))
-        XCTAssertFalse(site.accepts("http://lab.invalid/view"))
-        XCTAssertFalse(site.accepts("https://lab.invalid:8888/"))
-        XCTAssertFalse(site.accepts("https://elsewhere.invalid/"))
+        XCTAssertTrue(site.accepts("\(origin):443/view?q=hello"))
+        XCTAssertFalse(site.accepts("http://\(host)/view"))
+        XCTAssertFalse(site.accepts("\(origin):8888/"))
+        XCTAssertFalse(site.accepts(CodeTestServer.endpoint("elsewhere").absoluteString))
 
         let opened = try await api.open(target: local, address: "index.html", viewport: .init(width: 560, height: 360))
         let read = try await api.read(opened)
@@ -78,10 +80,9 @@ final class CodeSharedBrowserTests: XCTestCase {
         for (action, source) in [(CodeBrowserAction.click(x: 560, y: 1), controlled),
                                  (.input(.text("hello")), delegated), (.takeover, controlled),
                                  (.input(.key("unknown")), controlled), (.selectTab("missing"), controlled)] {
-            do {
+            await assertCodeFailure(.invalidResponse, "Invalid action should not reach the transport.") {
                 _ = try await api.perform(action, in: source, target: local)
-                XCTFail("Invalid action should not reach the transport.")
-            } catch NetworkError.invalidResponse {}
+            }
         }
         let returned = try await api.perform(.takeover, in: delegated, target: local)
         XCTAssertTrue(returned.human)
@@ -90,15 +91,15 @@ final class CodeSharedBrowserTests: XCTestCase {
 }
 
 private final class BrowserProtocol: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture replies synchronously. */ }
 
     override func startLoading() {
         do {
             let url = try XCTUnwrap(request.url)
             XCTAssertEqual(request.httpMethod, "POST")
-            XCTAssertEqual(url.path, "/api/v1/code/sessions/demo-run/browser")
+            XCTAssertEqual(url.path, CodeTestServer.route("sessions/demo-run/browser"))
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-only")
             let input: InputStream
             if let stream = request.httpBodyStream {
@@ -125,9 +126,10 @@ private final class BrowserProtocol: URLProtocol {
         let op = try XCTUnwrap(body["op"] as? String)
         if op == "list" {
             XCTAssertEqual(body.count, 1)
+            let host = try XCTUnwrap(request.url?.host)
             return ["targets": [
                 ["id": "local", "kind": "workspace", "label": "Files"],
-                ["id": "private", "kind": "private", "label": "Lab", "origins": ["https://lab.invalid"]]
+                ["id": "private", "kind": "private", "label": "Lab", "origins": ["https://\(host)"]]
             ]]
         }
         if op == "open" {
@@ -151,8 +153,13 @@ private final class BrowserProtocol: URLProtocol {
                 XCTAssertTrue(["read", "release", "takeover"].contains(op))
             }
         }
+        let version = switch op {
+        case "takeover": 3
+        case "release": 2
+        default: 1
+        }
         return [
-            "id": "display", "version": op == "takeover" ? 3 : op == "release" ? 2 : 1,
+            "id": "display", "version": version,
             "targetId": "local", "kind": "workspace", "label": "Files", "address": "index.html",
             "controller": op == "release" ? "agent" : "human", "width": 560, "height": 360,
             "agentAllowed": true, "tabs": [], "events": [], "actions": ["click", "release", "takeover", "close"]

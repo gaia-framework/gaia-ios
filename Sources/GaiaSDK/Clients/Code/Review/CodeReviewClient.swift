@@ -148,7 +148,7 @@ public struct CodeDiscussion: Decodable, Sendable {
 public extension CodeSessionsClient {
     func diff(id: String, scope: CodeDiffScope) async throws -> CodeSession.Review {
         try verify()
-        let result: CodeSession.Review = try await api.requestJSON("/code/sessions/\(codeSessionSegment(id))/diff",
+        let result: CodeSession.Review = try await api.requestJSON("\(CodeRoute.sessions.path)/\(codeSessionSegment(id))/diff",
             queryItems: [.init(name: "scope", value: scope.rawValue)])
         try verify()
         return result
@@ -156,7 +156,7 @@ public extension CodeSessionsClient {
 
     func projects() async throws -> CodeProjects {
         try verify()
-        let result: CodeProjects = try await api.requestJSON("/code/projects")
+        let result: CodeProjects = try await api.requestJSON(CodeRoute.projects.path)
         try verify()
         return try result.validated()
     }
@@ -168,7 +168,7 @@ public extension CodeSessionsClient {
             guard isPaired else { throw NetworkError.invalidResponse }
         default: break
         }
-        let result: CodeProjects = try await api.requestJSON("/code/projects", method: .POST,
+        let result: CodeProjects = try await api.requestJSON(CodeRoute.projects.path, method: .POST,
             payload: CodeProjects.Request(change: change, version: version))
         try verify()
         guard result.version >= version else { throw NetworkError.invalidResponse }
@@ -189,7 +189,7 @@ public extension CodeSessionsClient {
 
     func discussion(id: String) async throws -> CodeDiscussion {
         try verify()
-        let result: CodeDiscussion = try await api.requestJSON("/code/sessions/\(codeSessionSegment(id))/side")
+        let result: CodeDiscussion = try await api.requestJSON("\(CodeRoute.sessions.path)/\(codeSessionSegment(id))/side")
         try verify()
         return result
     }
@@ -198,7 +198,7 @@ public extension CodeSessionsClient {
         struct Question: Encodable { let question: String; let requestId: UUID }
         try verify()
         let body = try api.encode(Question(question: question, requestId: requestId))
-        var request = try api.buildRequest("/code/sessions/\(codeSessionSegment(id))/side", method: .POST,
+        var request = try api.buildRequest("\(CodeRoute.sessions.path)/\(codeSessionSegment(id))/side", method: .POST,
             queryItems: [], body: body, headers: [:], requiresAuth: true)
         request.timeoutInterval = 180
         let (data, response) = try await api.loadData(request, verify: verify)
@@ -240,7 +240,7 @@ public extension CodeWorkspaceClient {
                    capabilities: CodeCapabilities, requestId: UUID, hunk: CodeHunk? = nil) async throws -> CodeSession {
         let mutation = try CodeStagingMutation(value, path: path, in: item, capabilities: capabilities,
                                                requestId: requestId, hunk: hunk)
-        let result: CodeSession = try await api.requestJSON("/code/sessions/\(codeSessionSegment(item.id))/actions",
+        let result: CodeSession = try await api.requestJSON("\(CodeRoute.sessions.path)/\(codeSessionSegment(item.id))/actions",
             method: .POST, payload: mutation)
         guard result.id == item.id, result.targetId == item.targetId, result.version > item.version else {
             throw NetworkError.invalidResponse

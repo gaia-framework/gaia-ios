@@ -85,7 +85,7 @@ extension CodeWorkspaceClient {
     public func previewRebase(in task: CodeSession, capabilities: CodeCapabilities) async throws -> CodeRebasePlan {
         guard capabilities.allowsRebase(task) else { throw NetworkError.invalidResponse }
         let preview: CodeRebasePreview = try await api.requestJSON(
-            "/code/sessions/\(codeSessionSegment(task.id))/rebase")
+            "\(CodeRoute.sessions.path)/\(codeSessionSegment(task.id))/rebase")
         return try CodeRebasePlan(preview, task: task)
     }
 
@@ -96,7 +96,7 @@ extension CodeWorkspaceClient {
         guard capabilities.allowsRebase(plan.task) else { throw NetworkError.invalidResponse }
         let body = try plan.request(adding: choices, apply: false, requestId: requestId)
         let next: CodeRebasePreview = try await api.requestJSON(
-            "/code/sessions/\(codeSessionSegment(plan.task.id))/rebase",
+            "\(CodeRoute.sessions.path)/\(codeSessionSegment(plan.task.id))/rebase",
             method: .POST, payload: body)
         guard next.target == body.target, next.commits == plan.preview.commits else {
             throw NetworkError.invalidResponse
@@ -110,7 +110,7 @@ extension CodeWorkspaceClient {
         guard capabilities.allowsRebase(plan.task) else { throw NetworkError.invalidResponse }
         let body = try plan.request(adding: [], apply: true, requestId: requestId)
         let result: CodeSession = try await api.requestJSON(
-            "/code/sessions/\(codeSessionSegment(plan.task.id))/rebase",
+            "\(CodeRoute.sessions.path)/\(codeSessionSegment(plan.task.id))/rebase",
             method: .POST, payload: body)
         guard result.id == plan.task.id, result.targetId == plan.task.targetId,
             result.version > plan.task.version

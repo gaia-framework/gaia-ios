@@ -46,7 +46,7 @@ final class CodeAttachmentDraftTests: XCTestCase {
     func testFailedOrCancelledImportsNeverSendASubset() async throws {
         let draft = CodeAttachmentDraft()
         let file = try CodeAttachmentFile(name: "Speech.wav", mimeType: "audio/wav", data: Data([1]))
-        let invalid = URL(fileURLWithPath: "/not-a-media-source")
+        let invalid = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         draft.choose([file.previewURL, invalid], kinds: [.audio])
         for _ in 0..<100 where draft.importing { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertNotNil(draft.error)
@@ -73,7 +73,9 @@ final class CodeAttachmentDraftTests: XCTestCase {
         do {
             _ = try await CodeMediaImporter.paste(Data("Text".utf8))
             XCTFail("A non-image clipboard must never become an image")
-        } catch CodeAttachmentError.invalidFile {}
+        } catch let error as CodeAttachmentError {
+            guard case .invalidFile = error else { throw error }
+        }
     }
 }
 #endif

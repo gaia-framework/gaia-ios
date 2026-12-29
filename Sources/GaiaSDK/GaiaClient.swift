@@ -325,7 +325,7 @@ open class GaiaClient: @unchecked Sendable {
             components.queryItems = queryItems
             // Foundation leaves '+' literal while form-style routers interpret
             // it as a space. Preserve opaque cursors and C++ paths byte-for-byte.
-            if path.hasPrefix("/code/") {
+            if path.hasPrefix(CodeRoute.prefix) {
                 components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
             }
         }

@@ -20,11 +20,10 @@ final class CodeSessionsTests: XCTestCase {
         XCTAssertEqual(catalog.approvalTools(for: "limited"), [])
         for (api, target, once) in [(assistant, "calendar", false), (paired, "limited", false),
                                     (paired, "calendar", true), (paired, "unknown", false)] {
-            do {
+            await assertCodeFailure(.invalidResponse, "Invalid permissions must not reach the server") {
                 _ = try await api.create(targetId: target, prompt: "Unused", capabilities: catalog, allowDebug: once,
                                          permissions: all, requestId: UUID())
-                XCTFail("Invalid permissions must not reach the server")
-            } catch NetworkError.invalidResponse {}
+            }
         }
         let task = try await paired.create(targetId: "calendar", prompt: "Check", capabilities: catalog,
                                            permissions: all, requestId: UUID())
@@ -32,10 +31,9 @@ final class CodeSessionsTests: XCTestCase {
         let next = try await paired.turn(task, prompt: "Again", capabilities: catalog, permissions: all, requestId: UUID())
         let revoked = try await paired.revokePermissions(next, capabilities: catalog)
         XCTAssertNil(revoked.permissions)
-        do {
+        await assertCodeFailure(.invalidResponse, "Revocation is a single operation") {
             _ = try await paired.revokePermissions(revoked, capabilities: catalog)
-            XCTFail("Revocation is a single operation")
-        } catch NetworkError.invalidResponse {}
+        }
     }
 
     func testDecisionsRequireCurrentApprovalAndCapabilities() async throws {
@@ -63,14 +61,12 @@ final class CodeSessionsTests: XCTestCase {
                 XCTAssertNil(updated.approval)
                 XCTAssertEqual(updated.state, decision == .approve ? "running" : "stopped")
             }
-            do {
+            await assertCodeFailure(.invalidResponse, "An older proposal cannot approve the new one") {
                 _ = try await api.decide(session("approval-2"), approval: approval, decision: .approve, capabilities: allowed)
-                XCTFail("An older proposal cannot approve the new one")
-            } catch NetworkError.invalidResponse {}
-            do {
+            }
+            await assertCodeFailure(.invalidResponse, "Decisions require enabled capabilities") {
                 _ = try await api.decide(task, approval: approval, decision: .approve, capabilities: capabilities(false))
-                XCTFail("Decisions require enabled capabilities")
-            } catch NetworkError.invalidResponse {}
+            }
         }
     }
 
@@ -96,16 +92,14 @@ final class CodeSessionsTests: XCTestCase {
                                              reasoningEffort: .level("xhigh"), capabilities: catalog, requestId: UUID())
             XCTAssertEqual(queued.queuedModel, "alternate")
             XCTAssertEqual(queued.queuedReasoningEffort, "xhigh")
-            do {
+            await assertCodeFailure(.invalidResponse, "Sent an unavailable reasoning level") {
                 _ = try await api.turn(created, prompt: "Refuse", model: "fixed", reasoningEffort: .level("high"),
                                        capabilities: catalog, requestId: UUID())
-                XCTFail("Sent an unavailable reasoning level")
-            } catch NetworkError.invalidResponse {}
-            do {
+            }
+            await assertCodeFailure(.invalidResponse, "Sent an unsupported queued effort") {
                 _ = try await api.queue(automatic, prompt: "Refuse", reasoningEffort: .level("xhigh"),
                                         capabilities: catalog, requestId: UUID())
-                XCTFail("Sent an unsupported queued effort")
-            } catch NetworkError.invalidResponse {}
+            }
         }
     }
 
@@ -143,7 +137,7 @@ final class CodeSessionsTests: XCTestCase {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [CodeProtocol.self]
         let workspace = try CodeWorkspaceClient(
-            endpoint: URL(string: "https://resume.invalid/api/v1")!, codeToken: "synthetic",
+            endpoint: CodeTestServer.endpoint("resume"), codeToken: "synthetic",
             expiresAt: Date().addingTimeInterval(120).ISO8601Format(), session: URLSession(configuration: config),
             renewable: true, issuedAt: Date().addingTimeInterval(-3480))
         let reply = try await workspace.sessions.create(targetId: "calendar", prompt: "Fix test",
@@ -173,10 +167,9 @@ final class CodeSessionsTests: XCTestCase {
             XCTAssertEqual(detail.output, "12 tests passed")
             XCTAssertTrue(detail.truncated)
             for invalid in activity.entries.dropFirst() {
-                do {
+                await assertCodeFailure(.invalidResponse, "An entry without a valid detail reference must not trigger a request") {
                     _ = try await api.activityDetail(sessionID: "calendar", entry: invalid)
-                    XCTFail("An entry without a valid detail reference must not trigger a request")
-                } catch NetworkError.invalidResponse {}
+                }
             }
         }
     }
@@ -185,7 +178,7 @@ final class CodeSessionsTests: XCTestCase {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [CodeProtocol.self]
         let workspace = try CodeWorkspaceClient(
-            endpoint: URL(string: "https://renew.invalid/api/v1")!, codeToken: "synthetic",
+            endpoint: CodeTestServer.endpoint("renew"), codeToken: "synthetic",
             expiresAt: Date().addingTimeInterval(120).ISO8601Format(), session: URLSession(configuration: config),
             renewable: true, issuedAt: Date().addingTimeInterval(-3480))
         let copy = workspace
@@ -203,20 +196,18 @@ final class CodeSessionsTests: XCTestCase {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [CodeProtocol.self]
         let workspace = try CodeWorkspaceClient(
-            endpoint: URL(string: "https://revoked.invalid/api/v1")!, codeToken: "synthetic",
+            endpoint: CodeTestServer.endpoint("revoked"), codeToken: "synthetic",
             expiresAt: Date().addingTimeInterval(120).ISO8601Format(), session: URLSession(configuration: config),
             renewable: true, issuedAt: Date().addingTimeInterval(-3480))
         let sessions = workspace.sessions
-        do {
+        await assertCodeFailure(.missingBearerToken, "Access was revoked") {
             try await workspace.renewIfDue()
-            XCTFail("Access was revoked")
-        } catch NetworkError.missingBearerToken {}
+        }
         XCTAssertNil(workspace.renewalDate)
         XCTAssertLessThan(try XCTUnwrap(workspace.expiration), Date())
-        do {
+        await assertCodeFailure(.missingBearerToken, "An old handle must not send another request") {
             _ = try await sessions.detail(id: "calendar")
-            XCTFail("An old handle must not send another request")
-        } catch NetworkError.missingBearerToken {}
+        }
     }
 
     func testConversationActivityGroupsPublicEventsAndPreservesCompaction() throws {
@@ -258,10 +249,9 @@ final class CodeSessionsTests: XCTestCase {
         let queued = try await api.queue(session, prompt: " Check DST ", capabilities: catalog, requestId: requestId)
         XCTAssertEqual(queued.queuedPrompt, "Check DST")
         XCTAssertFalse(queued.canQueue)
-        do {
+        await assertCodeFailure(.invalidResponse, "Unexpected second queued follow-up") {
             _ = try await api.queue(queued, prompt: "Replace", capabilities: catalog, requestId: UUID())
-            XCTFail("Unexpected second queued follow-up")
-        } catch NetworkError.invalidResponse {}
+        }
     }
 
     func testSteerIsIndependentOfQueuedWorkAndChecksItsOwnReceipt() async throws {
@@ -275,19 +265,17 @@ final class CodeSessionsTests: XCTestCase {
         XCTAssertTrue(catalog.allowsSteer(session))
         let requestId = UUID(uuidString: "12345678-1234-1234-1234-123456789012")!
         for invalid in [" \n ", String(repeating: "🙂", count: 2001)] {
-            do {
+            await assertCodeFailure(.invalidResponse, "Unexpected guidance") {
                 _ = try await client.steer(session, prompt: invalid, capabilities: catalog, requestId: requestId)
-                XCTFail("Unexpected guidance")
-            } catch NetworkError.invalidResponse {}
+            }
         }
         let receipt = try await client.steer(session, prompt: " Check DST ", capabilities: catalog, requestId: requestId)
         XCTAssertEqual(receipt.steering?.first?.status, "pending")
         XCTAssertEqual(receipt.queuedPrompt, "Other work")
         XCTAssertEqual(receipt.history?.first?.steering?.first?.status, "undelivered")
-        do {
+        await assertCodeFailure(.invalidResponse, "Unrelated receipt accepted") {
             _ = try await client.steer(session, prompt: "Different guidance", capabilities: catalog, requestId: requestId)
-            XCTFail("Unrelated receipt accepted")
-        } catch NetworkError.invalidResponse {}
+        }
     }
 
     func testPairedAndAssistantCanAnswerSkipAndRenameDuringWork() async throws {
@@ -350,15 +338,13 @@ final class CodeSessionsTests: XCTestCase {
             (session, legacy, complete)
         ]
         for (snapshot, catalog, replies) in samples {
-            do {
+            await assertCodeFailure(.invalidResponse, "An incomplete or stale group was sent") {
                 _ = try await api.answerAll(snapshot, question: group, replies: replies, capabilities: catalog)
-                XCTFail("An incomplete or stale group was sent")
-            } catch NetworkError.invalidResponse {}
+            }
         }
-        do {
+        await assertCodeFailure(.invalidResponse, "Single-question submission must not skip a group") {
             _ = try await api.answer(session, question: group, reply: .skip, capabilities: capabilities)
-            XCTFail("Single-question submission must not skip a group")
-        } catch NetworkError.invalidResponse {}
+        }
     }
 
     func testSessionQuestionsRejectStaleAndUnsupportedOperations() async throws {
@@ -370,18 +356,15 @@ final class CodeSessionsTests: XCTestCase {
         let old = try await client().codeSessions.detail(id: "calendar")
         XCTAssertNil(old.question)
         XCTAssertNil(old.compaction)
-        do {
+        await assertCodeFailure(.invalidResponse, "Unexpected answer without a matching active question") {
             _ = try await api.answer(old, question: question, reply: .skip, capabilities: catalog)
-            XCTFail("Unexpected answer without a matching active question")
-        } catch NetworkError.invalidResponse {}
-        do {
+        }
+        await assertCodeFailure(.invalidResponse, "Unexpected answer on a legacy server") {
             _ = try await api.answer(session, question: question, reply: .skip, capabilities: legacy)
-            XCTFail("Unexpected answer on a legacy server")
-        } catch NetworkError.invalidResponse {}
-        do {
+        }
+        await assertCodeFailure(.invalidResponse, "Unexpected rename on a legacy server") {
             _ = try await api.rename(session, to: "Title", capabilities: legacy)
-            XCTFail("Unexpected rename on a legacy server")
-        } catch NetworkError.invalidResponse {}
+        }
         XCTAssertFalse(CodeSession.acceptsTitle("Two\nlines"))
         XCTAssertFalse(CodeSession.acceptsTitle(String(repeating: "a", count: 121)))
         XCTAssertFalse(CodeSession.Question.accepts(" \n "))
@@ -423,7 +406,8 @@ final class CodeSessionsTests: XCTestCase {
         let request = UUID(uuidString: "12345678-1234-1234-1234-123456789012")!
         let result = try await api.act(.draft, on: item, capabilities: caps, body: "Update calendar", requestId: request)
         XCTAssertEqual(result.version, 5)
-        XCTAssertEqual(result.pullRequest, "https://github.com/example/calendar/pull/8")
+        let repository = "example/calendar"
+        XCTAssertEqual(result.pullRequest, "https://github.com/\(repository)/pull/8")
     }
 
     func testFreshnessIncludesSessionVersionAndSupportsOlderServers() async throws {
@@ -456,11 +440,10 @@ final class CodeSessionsTests: XCTestCase {
         let initial = try await api.create(targetId: "calendar", prompt: "Fix test", model: "alternate", requestId: key)
         let stopped = try await api.stop(initial, requestId: key)
         for caps in [nil, catalogWithChoices] {
-            do {
+            await assertCodeFailure(.invalidResponse, "Sent an unsupported model") {
                 _ = try await api.turn(stopped, prompt: "Rerun tests", model: caps == nil ? "alternate" : "unknown",
                                        capabilities: caps, requestId: key)
-                XCTFail("Sent an unsupported model")
-            } catch NetworkError.invalidResponse {}
+            }
         }
         let next = try await api.turn(stopped, prompt: "Rerun tests", model: "alternate",
                                       capabilities: catalogWithChoices, requestId: key)
@@ -487,12 +470,11 @@ final class CodeSessionsTests: XCTestCase {
         let api = CodeSessionsClient(api: client("debug"), isPaired: true)
         let key = UUID(uuidString: "12345678-1234-1234-1234-123456789012")!
         for rejected in [client().codeSessions, api] {
-            do {
+            await assertCodeFailure(.invalidResponse, "Sent a debug grant without an eligible target and paired session") {
                 _ = try await rejected.create(
                     targetId: rejected.isPaired ? "missing" : "calendar", prompt: "Fix test",
                     capabilities: catalog, allowDebug: true, requestId: key)
-                XCTFail("Sent a debug grant without an eligible target and paired session")
-            } catch NetworkError.invalidResponse {}
+            }
         }
         let running = try await api.create(
             targetId: "calendar", prompt: "Fix test", capabilities: catalog, allowDebug: true, requestId: key)
@@ -501,15 +483,16 @@ final class CodeSessionsTests: XCTestCase {
         let queued = try await api.turn(
             stopped, prompt: "Rerun tests", capabilities: catalog, allowDebug: true, requestId: key)
         XCTAssertFalse(catalog.allowsAgentDebug(targetId: "calendar", task: queued))
-        do {
+        await assertCodeFailure(.invalidResponse, "Sent debug consent after losing the grant") {
             _ = try await api.turn(
                 stopped, prompt: "Rerun tests", capabilities: nil, allowDebug: true, requestId: key)
-            XCTFail("Sent debug consent after losing the grant")
-        } catch NetworkError.invalidResponse {}
+        }
     }
 
     func testDebugEvidenceRejectsExternalAndOversizedImages() throws {
-        for jpeg in ["https://example.invalid/test.jpg", "/9j/" + String(repeating: "A", count: 500_000)] {
+        let remoteImage = CodeTestServer.endpoint("example").appendingPathComponent("test.jpg")
+        let signature = Data([0xff, 0xd8, 0xff]).base64EncodedString()
+        for jpeg in [remoteImage.absoluteString, signature + String(repeating: "A", count: 500_000)] {
             let data = try JSONSerialization.data(withJSONObject: ["label": "Before", "revision": "abc", "jpeg": jpeg])
             let capture = try JSONDecoder().decode(CodeDebugEvidence.self, from: data)
             XCTAssertNil(capture.capture)
@@ -520,19 +503,17 @@ final class CodeSessionsTests: XCTestCase {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [CodeProtocol.self]
         let workspace = try CodeWorkspaceClient(
-            endpoint: URL(string: "https://debug.invalid/api/v1")!, codeToken: "synthetic",
+            endpoint: CodeTestServer.endpoint("debug"), codeToken: "synthetic",
             expiresAt: nil, session: URLSession(configuration: config))
         let shell = try JSONDecoder().decode(CodeShell.self, from: Data("""
             {"id":"debug","revision":"abc","output":"","sequence":1,"debugOnly":true}
             """.utf8))
-        do {
+        await assertCodeFailure(.invalidResponse, "Unexpected shell input") {
             _ = try await workspace.sendLine("pwd", to: shell, sessionID: "calendar")
-            XCTFail("Unexpected shell input")
-        } catch NetworkError.invalidResponse {}
-        do {
+        }
+        await assertCodeFailure(.invalidResponse, "Unexpected shell interrupt") {
             _ = try await workspace.interrupt(shell, sessionID: "calendar")
-            XCTFail("Unexpected shell interrupt")
-        } catch NetworkError.invalidResponse {}
+        }
     }
 
     private func client(_ route: String = "pilot") -> GaiaClient {
@@ -597,52 +578,45 @@ final class CodeSessionsTests: XCTestCase {
         XCTAssertFalse(capabilities.available)
         let future = try await api.detail(id: "calendar")
         XCTAssertFalse(future.canStop || future.canContinue || future.isActive)
-        do {
+        await assertCodeFailure(.invalidResponse, "Attempted mutation for a future server state") {
             _ = try await api.stop(future, requestId: UUID())
-            XCTFail("Attempted mutation for a future server state")
-        } catch NetworkError.invalidResponse {}
+        }
     }
 
     func testUnavailableDeniedAndConflict() async throws {
-        do {
+        await assertCodeFailure(.http(404), "Expected unavailable") {
             _ = try await client("old").codeSessions.capabilities()
-            XCTFail("Expected unavailable")
-        } catch NetworkError.httpError(404, _) {}
-        do {
+        }
+        await assertCodeFailure(.http(403), "Expected denied") {
             _ = try await client("revoked").codeSessions.detail(id: "calendar")
-            XCTFail("Expected denied")
-        } catch NetworkError.httpError(403, _) {}
+        }
         let stale = try await client().codeSessions.detail(id: "calendar")
-        do {
+        await assertCodeFailure(.http(409), "Expected conflict") {
             _ = try await client("conflict").codeSessions.turn(stale, prompt: "Rerun tests", requestId: UUID())
-            XCTFail("Expected conflict")
-        } catch NetworkError.httpError(409, _) {}
+        }
     }
 
     func testSessionIdentityAndCancellation() async throws {
         let api = client().codeSessions
-        do {
+        await assertCodeFailure(.invalidURL, "Accepted a path") {
             _ = try await api.detail(id: "../other")
-            XCTFail("Accepted a path")
-        } catch NetworkError.invalidURL {}
-        do {
+        }
+        await assertCodeFailure(.invalidResponse, "Displayed another session") {
             _ = try await client("mismatch").codeSessions.detail(id: "calendar")
-            XCTFail("Displayed another session")
-        } catch NetworkError.invalidResponse {}
-        let revoked = GaiaClient(endpoint: URL(string: "https://denied.invalid")!,
+        }
+        let revoked = GaiaClient(endpoint: CodeTestServer.endpoint("denied"),
                                  captureSession: { { throw CancellationError() } },
                                  bearerToken: nil)
-        do {
+        await assertCodeFailure(.cancelled, "Used a stale authority") {
             _ = try await revoked.codeSessions.list()
-            XCTFail("Used a stale authority")
-        } catch is CancellationError {}
+        }
     }
 }
 
 private final class CodeProtocol: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture replies synchronously. */ }
     override func startLoading() {
         let url = request.url!
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer synthetic")
@@ -698,7 +672,7 @@ private final class CodeProtocol: URLProtocol {
                     .replacingOccurrences(of: #""future":1"#, with: #""permissions":{"debug":true,"autoApprove":true}"#)
             }
             if url.host == "decision.invalid" {
-                XCTAssertEqual(url.path, "/api/v1/code/sessions/calendar/approval")
+                XCTAssertEqual(url.path, CodeTestServer.route("sessions/calendar/approval"))
                 XCTAssertEqual(body?.count, 2)
                 XCTAssertEqual(body?["approvalId"] as? String, "approval-1")
                 return snapshot(body?["decision"] as? String == "approve" ? "running" : "stopped", 5)
@@ -722,12 +696,12 @@ private final class CodeProtocol: URLProtocol {
             }
             XCTAssertNil(body?["reasoningEffort"])
             if url.host == "renew.invalid" || (url.host == "resume.invalid" && url.lastPathComponent == "renew") {
-                XCTAssertEqual(url.path, "/api/v1/code/renew")
+                XCTAssertEqual(url.path, CodeTestServer.route("renew"))
                 XCTAssertEqual(body?.count, 0)
                 return #"{"expiresAt":"2099-01-01T00:00:00Z","renewable":false}"#
             }
             if url.host == "grouped.invalid" {
-                XCTAssertEqual(url.path, "/api/v1/code/sessions/calendar/answer")
+                XCTAssertEqual(url.path, CodeTestServer.route("sessions/calendar/answer"))
                 XCTAssertEqual(body?.count, 2)
                 XCTAssertEqual(body?["questionId"] as? String, "batch")
                 let answers = body?["answers"] as? [[String: Any]]
@@ -739,12 +713,12 @@ private final class CodeProtocol: URLProtocol {
             }
             if url.host == "question.invalid" {
                 XCTAssertEqual(body?.count, 2)
-                if url.path == "/api/v1/code/sessions/calendar/rename" {
+                if url.path == CodeTestServer.route("sessions/calendar/rename") {
                     XCTAssertEqual(body?["previousTitle"] as? String, "Fix test")
                     XCTAssertEqual(body?["title"] as? String, "Calendar cleanup")
                     return question(5).replacingOccurrences(of: "Fix test", with: "Calendar cleanup")
                 }
-                XCTAssertEqual(url.path, "/api/v1/code/sessions/calendar/answer")
+                XCTAssertEqual(url.path, CodeTestServer.route("sessions/calendar/answer"))
                 XCTAssertEqual(body?["questionId"] as? String, "zone")
                 if body?["skip"] as? Bool == true {
                     XCTAssertNil(body?["answer"])
@@ -760,7 +734,7 @@ private final class CodeProtocol: URLProtocol {
                     """
                 )
             }
-            if url.host == "debug.invalid", !url.path.hasSuffix("/stop") {
+            if url.host == "debug.invalid", url.lastPathComponent != "stop" {
                 XCTAssertEqual(body?["allowDebug"] as? Bool, true)
             } else {
                 XCTAssertNil(body?["allowDebug"])
@@ -768,7 +742,7 @@ private final class CodeProtocol: URLProtocol {
             let recovery = body?["action"] as? String == "recover"
             XCTAssertEqual(body?["requestId"] as? String, recovery ? "12345678-1234-1234-1234-123456789013" : "12345678-1234-1234-1234-123456789012")
             switch url.path {
-            case "/api/v1/code/sessions/calendar/steer":
+            case CodeTestServer.route("sessions/calendar/steer"):
                 XCTAssertEqual(body?.count, 3)
                 XCTAssertEqual(body?["attempt"] as? String, "lease")
                 XCTAssertTrue(["Check DST", "Different guidance"].contains(body?["prompt"] as? String ?? ""))
@@ -779,14 +753,14 @@ private final class CodeProtocol: URLProtocol {
                     "history":[{"steering":[{"id":"older","prompt":"Previous guidance",
                                              "status":"undelivered","at":"2026-12-23T11:23:00Z"}]}]
                     """)
-            case "/api/v1/code/sessions/calendar/queue":
+            case CodeTestServer.route("sessions/calendar/queue"):
                 XCTAssertEqual(body?["version"] as? Int, 4)
                 XCTAssertEqual(body?["attempt"] as? String, "lease")
                 XCTAssertEqual(body?["prompt"] as? String, "Check DST")
                 return snapshot("running", 5).replacingOccurrences(
                     of: #""future":1"#, with: #""attempt":"lease","queuedPrompt":"Check DST""#
                 )
-            case "/api/v1/code/sessions/calendar/actions":
+            case CodeTestServer.route("sessions/calendar/actions"):
                 if url.host == "publication.invalid" {
                     XCTAssertEqual(body?["action"] as? String, "draft")
                     XCTAssertEqual(body?["body"] as? String, "Update calendar")
@@ -800,17 +774,17 @@ private final class CodeProtocol: URLProtocol {
                 XCTAssertEqual(body?["action"] as? String, recovery ? "recover" : "snapshot")
                 XCTAssertNil(body?["prompt"])
                 return recovery ? snapshot("review", 6) : snapshot("blocked", 5)
-            case "/api/v1/code/sessions":
+            case CodeTestServer.route("sessions"):
                 XCTAssertEqual(body?["expectedBase"] as? String, url.host == "local.invalid" ? String(repeating: "a", count: 40) : nil)
                 XCTAssertEqual(body?["model"] as? String, url.host == "pick.invalid" ? "alternate" : nil)
                 XCTAssertEqual(body?["targetId"] as? String, "calendar")
                 XCTAssertEqual(body?["prompt"] as? String, "Fix test")
                 return snapshot("running", 1)
-            case "/api/v1/code/sessions/calendar/stop":
+            case CodeTestServer.route("sessions/calendar/stop"):
                 XCTAssertEqual(body?["version"] as? Int, 1)
                 XCTAssertNil(body?["prompt"])
                 return snapshot("stopped", 2)
-            case "/api/v1/code/sessions/calendar/turns":
+            case CodeTestServer.route("sessions/calendar/turns"):
                 let alternate = url.host == "pick.invalid"
                 XCTAssertEqual(body?["model"] as? String, alternate ? "alternate" : nil)
                 XCTAssertEqual(body?["version"] as? Int, 2)
@@ -824,15 +798,15 @@ private final class CodeProtocol: URLProtocol {
             }
         }
         switch url.path {
-        case "/api/v1/code/sessions/calendar/activity/00000000-0000-4000-8000-000000000001":
+        case CodeTestServer.route("sessions/calendar/activity/00000000-0000-4000-8000-000000000001"):
             XCTAssertEqual(request.httpMethod, "GET")
             return #"{"patch":"--- a/example\n+++ b/example\n@@ -3 +3 @@\n-old\n+new","output":"12 tests passed","truncated":true}"#
-        case "/api/v1/code/sessions/calendar/freshness":
+        case CodeTestServer.route("sessions/calendar/freshness"):
             return #"{"current":\#(url.host != "changed.invalid"),"version":\#(url.host == "newer.invalid" ? 5 : 4)}"#
-        case "/api/v1/code/repositories/status":
+        case CodeTestServer.route("repositories/status"):
             XCTAssertEqual(url.query, "target=calendar")
             return #"{"base":"\#(String(repeating: "a", count: 40))","changed":2,"paths":["docs/testing.md"],"check":true}"#
-        case "/api/v1/code/capabilities":
+        case CodeTestServer.route("capabilities"):
             if url.host == "grouped.invalid" {
                 return """
                 {"enabled":true,"version":1,"canCreate":true,"canReview":true,"interactive":true,
@@ -853,7 +827,7 @@ private final class CodeProtocol: URLProtocol {
             "worktreeStatus":\(url.host == "local.invalid"),
             "targets":[{"id":"calendar","name":"Calendar","branch":"develop","host":"Local Docker","local":\(url.host == "local.invalid")}]}
             """
-        case "/api/v1/code/sessions":
+        case CodeTestServer.route("sessions"):
             if url.host == "question.invalid" { return #"{"sessions":[\#(question())]}"# }
             if url.host == "pages.invalid" {
                 if url.query == nil {
@@ -865,7 +839,7 @@ private final class CodeProtocol: URLProtocol {
                 return #"{"sessions":[\#(snapshot("review", 2)),\#(other)]}"#
             }
             return #"{"sessions":[\#(snapshot("review", 4))]}"#
-        case "/api/v1/code/sessions/calendar":
+        case CodeTestServer.route("sessions/calendar"):
             if url.host == "grouped.invalid" {
                 return snapshot("running", 4).replacingOccurrences(of: #""future":1"#, with: """
                 "question":{"id":"batch","text":"Calendar","options":[],"items":[

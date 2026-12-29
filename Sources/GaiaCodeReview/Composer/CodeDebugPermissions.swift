@@ -17,7 +17,7 @@ public struct CodeDebugPermissions: View {
     public init(
         allowed: Binding<Bool>, permissions: Binding<CodeSession.Permissions> = .constant(.init()),
         sessionSupported: Bool = false, canDebug: Bool = true, tools: [String] = [],
-        compact: Bool = false, onPresent: @escaping () -> Void = {}
+        compact: Bool = false, onPresent: @escaping () -> Void = { /* A standalone picker has no host focus to clear. */ }
     ) {
         _allowed = allowed
         _permissions = permissions
@@ -30,7 +30,8 @@ public struct CodeDebugPermissions: View {
 
     private var debug: Binding<Scope> {
         Binding(get: {
-            permissions.debug ? .session : (allowed ? .turn : .off)
+            if permissions.debug { return .session }
+            return allowed ? .turn : .off
         }, set: { choice in
             permissions.debug = choice == .session
             allowed = choice == .turn

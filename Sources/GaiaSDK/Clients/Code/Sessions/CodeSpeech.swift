@@ -193,7 +193,7 @@ extension CodeWorkspaceClient {
     }
 
     public func speechCatalog() async throws -> CodeSpeech.Catalog {
-        let catalog: CodeSpeech.Catalog = try await speechRequest("/code/speech")
+        let catalog: CodeSpeech.Catalog = try await speechRequest(CodeRoute.speech.path)
         for models in [catalog.tts, catalog.calls] {
             guard Set(models.map(\.id)).count == models.count,
                   models.allSatisfy({ item in
@@ -210,7 +210,7 @@ extension CodeWorkspaceClient {
     ) async throws -> CodeSpeech.Recording {
         guard turn >= 0, part >= 0 else { throw NetworkError.invalidResponse }
         let result: CodeSpeech.Recording = try await speechRequest(
-            "/code/speech/read", payload: SpeechRequest(sessionID, choice, turn: turn, part: part))
+            CodeRoute.speechRead.path, payload: SpeechRequest(sessionID, choice, turn: turn, part: part))
         guard result.parts > part, !result.audio.isEmpty else { throw NetworkError.invalidResponse }
         return result
     }
@@ -234,7 +234,7 @@ extension CodeWorkspaceClient {
             guard !options.targetId.isEmpty, !options.model.isEmpty else { throw NetworkError.invalidResponse }
             start.newTask = options
         }
-        let result: Call = try await speechRequest("/code/voice/start", payload: start)
+        let result: Call = try await speechRequest(CodeRoute.voiceStart.path, payload: start)
         guard !result.id.isEmpty else { throw NetworkError.invalidResponse }
         return result.id
     }
@@ -242,7 +242,9 @@ extension CodeWorkspaceClient {
     public func exchangeVoice(
         id: String, sequence: Int, pcm: Data? = nil, text: String? = nil
     ) async throws -> CodeSpeech.Exchange {
-        try await exchangeVoice(id: id, sequence: sequence, pcm: pcm, text: text, beforeSending: {})
+        try await exchangeVoice(id: id, sequence: sequence, pcm: pcm, text: text) {
+            // This overload sends a frame without a separate capture guard.
+        }
     }
 
     /// Recheck local capture consent and the caller's remaining upload window
@@ -271,7 +273,7 @@ extension CodeWorkspaceClient {
 
         let frame = Request(id: id, sequence: sequence, pcm: pcm, text: text)
         var request = try api.buildRequest(
-            "/code/voice/exchange", method: .POST, queryItems: [], body: api.encode(frame),
+            CodeRoute.voiceExchange.path, method: .POST, queryItems: [], body: api.encode(frame),
             headers: [:], requiresAuth: true)
         // A hung exchange must not consume the server's entire 30-second idle
         // interval. Scope this timeout to individual Code voice packets.
@@ -295,7 +297,7 @@ extension CodeWorkspaceClient {
     public func stopCall(id: String) async throws {
         struct Receipt: Decodable { let closed: Bool }
         do {
-            let result: Receipt = try await speechRequest("/code/voice/stop", payload: ["id": id], renew: false)
+            let result: Receipt = try await speechRequest(CodeRoute.voiceStop.path, payload: ["id": id], renew: false)
             guard result.closed else { throw NetworkError.invalidResponse }
         } catch NetworkError.apiError(410, _, _), NetworkError.httpError(410, _) {
             // This call already ended. Do not retry or touch a newer call.
@@ -317,7 +319,7 @@ extension CodeWorkspaceClient {
         var query: [URLQueryItem] = [.init(name: "sessionId", value: sessionID), .init(name: "limit", value: String(limit))]
         if let before { query.append(.init(name: "before", value: before)) }
         if let after { query.append(.init(name: "after", value: after)) }
-        let result: CodeSpeech.HistoryPage = try await speechRequest("/code/voice/history", query: query)
+        let result: CodeSpeech.HistoryPage = try await speechRequest(CodeRoute.voiceHistory.path, query: query)
         // The app indexes the initial page as well as subsequent pages. A
         // repeated cursor would duplicate a row when stitching the pages.
         let paged = result.before != nil || result.after != nil
@@ -348,7 +350,7 @@ extension CodeWorkspaceClient {
 
     public func replayVoice(sessionID: String, messageID: String) async throws -> CodeSpeech.Recording {
         let result: CodeSpeech.Recording = try await speechRequest(
-            "/code/voice/replay", payload: ["sessionId": sessionID, "id": messageID])
+            CodeRoute.voiceReplay.path, payload: ["sessionId": sessionID, "id": messageID])
         guard result.parts == 1, !result.audio.isEmpty, result.mimeType == "audio/wav" else {
             throw NetworkError.invalidResponse
         }

@@ -77,13 +77,8 @@ struct PairCodeDevice: View {
                 if let address {
                     Section("1. API address") {
                         HStack(spacing: 12) {
-                            // Allow character wrapping without adding visible hyphens to a hostname.
-                            Text(verbatim: address.map(String.init).joined(separator: "\u{200B}"))
-                                .accessibilityLabel(Text(verbatim: address))
-                                .environment(\.layoutDirection, .leftToRight)
+                            pairingText(address)
                                 .font(.callout.monospaced())
-                                .fixedSize(horizontal: false, vertical: true)
-                                .privacySensitive()
                             Spacer(minLength: 0)
                             Button {
                                 copy(address, target: .address, until: .now.addingTimeInterval(300))
@@ -180,14 +175,21 @@ struct PairCodeDevice: View {
         .padding(.vertical, 4)
     }
 
+    // A system-inserted hyphen at a line break can look like part of the code or host.
+    // Only add break opportunities to the display string. VoiceOver and Copy use the original.
+    private func pairingText(_ value: String) -> some View {
+        Text(verbatim: value.map(String.init).joined(separator: "\u{200B}"))
+            .accessibilityLabel(Text(verbatim: value))
+            .environment(\.layoutDirection, .leftToRight)
+            .fixedSize(horizontal: false, vertical: true)
+            .privacySensitive()
+    }
+
     private func issued(_ pairing: CodePairing, expires: Date) -> some View {
         VStack(spacing: 14) {
-            Text(verbatim: pairing.code)
-                .environment(\.layoutDirection, .leftToRight)
-                .font(.title.monospaced().weight(.semibold))
+            pairingText(pairing.code)
+                .font(.body.monospaced().weight(.semibold))
                 .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .privacySensitive()
             HStack(spacing: 5) {
                 Image(systemName: "timer").accessibilityHidden(true)
                 Text("Expires in \(expires, style: .timer)").monospacedDigit()

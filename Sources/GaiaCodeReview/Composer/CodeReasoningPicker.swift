@@ -62,7 +62,7 @@ public struct CodeModelPicker: View {
     public init(model: Binding<String>, models: [String], choices: Binding<CodeReasoningPreferences>,
                 catalog: CodeCapabilities?, previous: CodeSession?, identifier: String, compact: Bool = false,
                 allowsKeepingCurrent: Bool = false, nameForModel: ((String) -> String)? = nil,
-                onPresent: @escaping () -> Void = {}) {
+                onPresent: @escaping () -> Void = { /* The host can clear editor focus before showing model choices. */ }) {
         _model = model
         _choices = choices
         // A follow-up can omit its model override. A handoff must select an

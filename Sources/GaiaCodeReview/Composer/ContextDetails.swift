@@ -142,7 +142,7 @@ public struct CodeContextIndicator: View {
     @State private var showingContext = false
     @Environment(\.colorSchemeContrast) private var contrast
 
-    public init(session: CodeSession, onPresent: @escaping () -> Void = {}) {
+    public init(session: CodeSession, onPresent: @escaping () -> Void = { /* A standalone view has no composer to unfocus. */ }) {
         self.session = session
         self.onPresent = onPresent
     }

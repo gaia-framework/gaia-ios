@@ -127,7 +127,8 @@ public struct SessionOrganizer: View {
 
     public init(api: CodeSessionsClient, items: [CodeSession], projects: Bool, archive: Bool, refreshID: UUID,
                 selectedID: String? = nil, showProjectSection: Bool = true,
-                catalog: CodeCapabilities? = nil, renamed: @escaping (CodeSession) -> Void = { _ in },
+                catalog: CodeCapabilities? = nil,
+                renamed: @escaping (CodeSession) -> Void = { _ in /* No parent title to update. */ },
                 select: @escaping (CodeSession) -> Void) {
         self.api = api
         self.items = items
@@ -217,7 +218,7 @@ public struct SessionOrganizer: View {
         }
         .alert(renaming == nil ? "New project" : "Rename project", isPresented: $naming) {
             TextField("Name", text: $projectName)
-            Button("Cancel", role: .cancel) {}
+            Button("Cancel", role: .cancel) { /* SwiftUI dismisses the alert without applying changes. */ }
             Button("Save") {
                 let name = projectName.trimmingCharacters(in: .whitespacesAndNewlines)
                 apply(renaming.map { .rename(id: $0.id, name: name) } ?? .create(name), version: editingVersion)
@@ -228,7 +229,7 @@ public struct SessionOrganizer: View {
             get: { namingSession != nil }, set: { if !$0 { namingSession = nil } }
         ), presenting: namingSession) { item in
             TextField("Title", text: $sessionTitle)
-            Button("Cancel", role: .cancel) {}
+            Button("Cancel", role: .cancel) { /* SwiftUI dismisses the alert without applying changes. */ }
             Button("Save") {
                 guard let catalog else { return }
                 let title = sessionTitle.trimmingCharacters(in: .whitespacesAndNewlines)

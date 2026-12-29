@@ -59,10 +59,9 @@ final class CodeQueueTests: XCTestCase {
             (try running(["attempt": NSNull()]), "Check", nil, access),
         ]
         for (session, prompt, model, capabilities) in invalid {
-            do {
+            await assertCodeFailure(.invalidResponse, "Accepted an invalid queued request") {
                 _ = try await api.queue(session, prompt: prompt, model: model, capabilities: capabilities, requestId: key)
-                XCTFail("Accepted an invalid queued request")
-            } catch NetworkError.invalidResponse {}
+            }
         }
     }
 
@@ -93,15 +92,13 @@ final class CodeQueueTests: XCTestCase {
 
     func testRejectsStaleOrUnrelatedQueueReceiptsAndPropagatesConflict() async throws {
         for route in ["stale", "wrong-target", "wrong-task", "wrong-prompt", "wrong-model"] {
-            do {
+            await assertCodeFailure(.invalidResponse, "Accepted unrelated receipt for \(route)") {
                 _ = try await client(route).queue(running(), prompt: "Verify dates", capabilities: catalog(), requestId: key)
-                XCTFail("Accepted unrelated receipt for \(route)")
-            } catch NetworkError.invalidResponse {}
+            }
         }
-        do {
+        await assertCodeFailure(.http(409), "Lost a queue conflict") {
             _ = try await client("conflict").queue(running(), prompt: "Verify dates", capabilities: catalog(), requestId: key)
-            XCTFail("Lost a queue conflict")
-        } catch NetworkError.httpError(409, _) {}
+        }
     }
 
     func testStopReceiptMustMatchTheConfirmedRun() throws {
@@ -130,9 +127,9 @@ final class CodeQueueTests: XCTestCase {
 }
 
 private final class QueueProtocol: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture replies synchronously. */ }
 
     static func session(_ changes: [String: Any]) throws -> Data {
         let fields: [String: Any] = [
@@ -149,7 +146,7 @@ private final class QueueProtocol: URLProtocol {
             let route = url.host?.components(separatedBy: ".").first
             let stop = route == "stop" || route == "legacy"
             XCTAssertNotEqual(route, "unexpected")
-            XCTAssertEqual(url.path, "/api/v1/code/sessions/task-7/" + (stop ? "stop" : "queue"))
+            XCTAssertEqual(url.path, CodeTestServer.route("sessions/task-7/") + (stop ? "stop" : "queue"))
             XCTAssertEqual(request.httpMethod, "POST")
             var expected: [String: Any] = ["requestId": "12345678-1234-1234-1234-123456789012", "version": 7]
             if route != "legacy" { expected["attempt"] = "Attempt-A" }

@@ -256,7 +256,8 @@ private struct SessionQuestion: View {
         // Eight lines of the standard macOS body font.
         let limit: CGFloat = 128
         #else
-        let limit: CGFloat = compact ? 64 : (typeSize.isAccessibilitySize ? 130 : 108)
+        let regularLimit: CGFloat = typeSize.isAccessibilitySize ? 130 : 108
+        let limit: CGFloat = compact ? 64 : regularLimit
         #endif
         return ViewThatFits(in: .vertical) {
             prompt
@@ -597,7 +598,7 @@ private struct QuestionForm: View {
         .confirmationDialog("Skip this question?", isPresented: $confirmingSkip, titleVisibility: .visible) {
             Button("Skip question", role: .destructive) { Task { await submit(.skip) } }
                 .accessibilityIdentifier("code.question.discard")
-            Button("Keep editing", role: .cancel) {}
+            Button("Keep editing", role: .cancel) { /* SwiftUI dismisses the alert without applying changes. */ }
         } message: {
             Text("Your reply will be discarded. Close the sheet instead to keep it for later.")
         }
@@ -632,7 +633,8 @@ private struct QuestionSheetSize: ViewModifier {
                 .frame(idealHeight: formHeight)
                 .presentationSizing(.form.fitted(horizontal: false, vertical: true))
         } else {
-            let short: PresentationDetent = grouped ? .height(492) : (optionCount == 0 ? .height(baseHeight) : .medium)
+            let single: PresentationDetent = optionCount == 0 ? .height(baseHeight) : .medium
+            let short: PresentationDetent = grouped ? .height(492) : single
             content.presentationDetents(needsRoom || openedInCall ? [.large] : [short, .large])
         }
     }

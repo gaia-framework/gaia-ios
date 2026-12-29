@@ -130,7 +130,7 @@ public struct CodeReviewView: View {
         refreshID: UUID? = nil, isInspector: Bool = false, reviewPresented: Bool = true, checksOnly: Bool = false,
         isCurrent: @escaping () -> Bool = { true },
         submittedTurn: CodeSession? = nil, requestChanges: (() -> Void)? = nil, showsTaskControls: Bool = true,
-        sessionChanged: @escaping (CodeSession?) -> Void = { _ in }
+        sessionChanged: @escaping (CodeSession?) -> Void = { _ in /* Standalone views have no parent list to update. */ }
     ) {
         self.api = api
         self.workspace = workspace
@@ -661,7 +661,8 @@ public struct CodePrompt: View {
         api: CodeSessionsClient, targets: [CodeCapabilities.Target], item: CodeSession?, model: String? = nil,
         models: [String] = [], catalog: CodeCapabilities? = nil,
         voiceTask: ((CodeSpeech.NewTask) -> Void)? = nil,
-        isCurrent: @escaping () -> Bool = { true }, onInteraction: @escaping () -> Void = {},
+        isCurrent: @escaping () -> Bool = { true },
+        onInteraction: @escaping () -> Void = { /* Only embedded editors need to notify a host. */ },
         done: @escaping (CodeSession?) -> Void
     ) {
         self.api = api

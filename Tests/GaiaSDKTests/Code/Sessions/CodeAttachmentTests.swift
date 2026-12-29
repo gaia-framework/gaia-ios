@@ -43,11 +43,10 @@ final class CodeAttachmentTests: XCTestCase {
         let api = client("no-upload")
         let catalog = try await api.capabilities()
         XCTAssertEqual(catalog.supportedDelegation, [.team])
-        do {
+        await assertCodeFailure(.invalidResponse, "Unadvertised delegation mode should be blocked") {
             _ = try await api.create(targetId: "calendar", prompt: "Review", capabilities: catalog,
                                      requestId: UUID(), delegation: .standard)
-            XCTFail("Unadvertised delegation mode should be blocked")
-        } catch NetworkError.invalidResponse {}
+        }
 
         let voice = CodeSpeech.NewTask(targetId: "calendar", model: "camera", delegation: .team)
         let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(voice)) as? [String: Any]
@@ -70,11 +69,10 @@ final class CodeAttachmentTests: XCTestCase {
         let catalog = try await api.capabilities()
         let file = try AttachmentProtocol.newFile()
         for model in ["legacy", "unknown"] {
-            do {
+            await assertCodeFailure(.unsupportedModel, "Unadvertised media must not be sent") {
                 _ = try await api.create(targetId: "calendar", prompt: "Describe", model: model,
                                          capabilities: catalog, requestId: UUID(), attachments: [file])
-                XCTFail("Unadvertised media must not be sent")
-            } catch CodeAttachmentError.unsupportedModel {}
+            }
         }
     }
 
@@ -114,12 +112,11 @@ final class CodeAttachmentTests: XCTestCase {
         for (target, mode, capabilities) in [
             ("local", CodeDelegation.team, catalog), ("calendar", nil, catalog), ("calendar", .team, legacy)
         ] as [(String, CodeDelegation?, CodeCapabilities)] {
-            do {
+            await assertCodeFailure(.invalidResponse, "Missing permission to edit in parallel.") {
                 _ = try await client("no-upload").create(
                     targetId: target, prompt: "Edit dates", capabilities: capabilities, requestId: UUID(),
                     delegation: mode, agentWorkspace: .isolated)
-                XCTFail("Missing permission to edit in parallel.")
-            } catch NetworkError.invalidResponse {}
+            }
         }
 
         for mode in [CodeDelegation.team, nil] {
@@ -143,16 +140,14 @@ final class CodeAttachmentTests: XCTestCase {
             XCTAssertNil(earlier.before)
         }
         for host in ["loop", "duplicate"] {
-            do {
+            await assertCodeFailure(.invalidResponse, "The server returned an invalid transcript page.") {
                 _ = try await client(host).agentTranscript(
                     sessionID: "calendar", activityID: "turn+4", agentID: "a-1", before: "page+/one")
-                XCTFail("The server returned an invalid transcript page.")
-            } catch NetworkError.invalidResponse {}
+            }
         }
-        do {
+        await assertCodeFailure(.invalidURL, "Invalid agent ID.") {
             _ = try await client("no-upload").agentTranscript(sessionID: "calendar", activityID: "run", agentID: "../a")
-            XCTFail("Invalid agent ID.")
-        } catch NetworkError.invalidURL {}
+        }
     }
 
     func testMissingAcknowledgementAndOffsetMismatchFailClosed() async throws {
@@ -160,17 +155,15 @@ final class CodeAttachmentTests: XCTestCase {
         for scenario in ["offset", "receipt"] {
             let api = client(scenario)
             let catalog = try await api.capabilities()
-            do {
+            await assertCodeFailure(.uploadFailed, "The task must not start after a bad receipt") {
                 _ = try await api.create(targetId: "calendar", prompt: "Describe", capabilities: catalog,
                                          requestId: UUID(), attachments: [file])
-                XCTFail("The task must not start after a bad receipt")
-            } catch CodeAttachmentError.uploadFailed {}
+            }
         }
 
-        do {
+        await assertCodeFailure(.invalidResponse, "A bad segment should never become playable") {
             _ = try await client("bad-history").attachment(file.metadata, sessionID: "calendar")
-            XCTFail("A bad segment should never become playable")
-        } catch NetworkError.invalidResponse {}
+        }
     }
 
     func testHistoryReadHandlesMediaPreparationWithoutResubmitting() async throws {
@@ -235,9 +228,9 @@ private final class AttachmentProtocol: URLProtocol {
         try CodeAttachmentFile(name: "Photo.png", mimeType: "image/png", data: content)
     }
 
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture replies synchronously. */ }
 
     override func startLoading() {
         do {
@@ -288,7 +281,7 @@ private final class AttachmentProtocol: URLProtocol {
             ]
         }
         XCTAssertNotEqual(url.host, "no-upload.invalid")
-        if url.path == "/api/v1/code/sessions/calendar/agents/a-1" {
+        if url.path == CodeTestServer.route("sessions/calendar/agents/a-1") {
             XCTAssertEqual(request.httpMethod, "GET")
             let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
             XCTAssertEqual(query?.first?.value, "turn+4")
@@ -309,7 +302,7 @@ private final class AttachmentProtocol: URLProtocol {
             return page
         }
         if request.httpMethod == "GET" {
-            XCTAssertTrue(url.path.hasPrefix("/api/v1/code/sessions/calendar/attachments/"))
+            XCTAssertTrue(url.path.hasPrefix(CodeTestServer.route("sessions/calendar/attachments/")))
             let item = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first
             XCTAssertEqual(item?.name, "offset")
             let start = try XCTUnwrap(item?.value.flatMap(Int.init))
@@ -348,7 +341,7 @@ private final class AttachmentProtocol: URLProtocol {
             ]
         }
         if url.lastPathComponent == "attachments" {
-            XCTAssertEqual(url.path, "/api/v1/code/attachments")
+            XCTAssertEqual(url.path, CodeTestServer.route("attachments"))
             let offset = try XCTUnwrap(body["offset"] as? Int)
             let chunk = try XCTUnwrap(Data(base64Encoded: try XCTUnwrap(body["data"] as? String)))
             let end = offset + chunk.count

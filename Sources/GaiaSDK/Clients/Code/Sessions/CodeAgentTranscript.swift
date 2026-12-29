@@ -14,7 +14,7 @@ extension CodeSessionsClient {
         if let before { query.append(.init(name: "before", value: before)) }
 
         let page: CodeAgentTranscript = try await api.requestJSON(
-            "/code/sessions/\(session)/agents/\(agent)", queryItems: query)
+            "\(CodeRoute.sessions.path)/\(session)/agents/\(agent)", queryItems: query)
         try Task.checkCancellation()
         try verify()
 

@@ -107,13 +107,18 @@ struct AgentHeading: View {
         }
     }
 
+    private var statusColor: Color {
+        if agent.status == "failed" { return .red }
+        return agent.active ? .accentColor : .secondary
+    }
+
     private var status: some View {
         HStack(spacing: 4) {
             Image(systemName: symbol)
             Text(verbatim: agent.status.capitalized)
         }
         .font(.caption.weight(.medium))
-        .foregroundStyle(agent.status == "failed" ? Color.red : agent.active ? Color.accentColor : Color.secondary)
+        .foregroundStyle(statusColor)
     }
 
     var body: some View {

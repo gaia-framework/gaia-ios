@@ -48,7 +48,7 @@ final class CodeBrowserInputTests: XCTestCase {
         for state in ["starting", "paused", "running"] {
             XCTAssertThrowsError(try body(action, lease(state: state)))
         }
-        for path in ["../index.html", "/site.html", ".git/x.js", "app.py"] {
+        for path in ["../index.html", CodeTestServer.absolutePath("site.html"), ".git/x.js", "app.py"] {
             XCTAssertThrowsError(try body(.startBrowser(path: path), ready))
         }
         let classic = try lease(state: nil, features: ["browser"])
@@ -154,7 +154,7 @@ final class CodeBrowserInputTests: XCTestCase {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [BrowserShellProtocol.self]
         let client = try CodeWorkspaceClient(
-            endpoint: URL(string: "https://browser.invalid/api/v1")!, codeToken: "synthetic",
+            endpoint: CodeTestServer.endpoint("browser"), codeToken: "synthetic",
             expiresAt: nil, session: URLSession(configuration: config))
         let caps = try JSONDecoder().decode(CodeCapabilities.self, from: Data("""
         {"enabled":true,"version":1,"canCreate":true,"canReview":true,"interactive":true,
@@ -191,9 +191,9 @@ private final class BrowserShellProtocol: URLProtocol {
     private static var attempts = 0
     static var inputCount: Int { lock.withLock { attempts } }
 
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture replies synchronously. */ }
     override func startLoading() {
         let url = request.url!
         XCTAssertEqual(request.httpMethod, "POST")

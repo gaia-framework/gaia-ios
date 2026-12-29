@@ -146,16 +146,14 @@ final class CodeAutomationTests: XCTestCase {
     }
 
     private func invalid(_ operation: () async throws -> Void) async {
-        do { try await operation(); XCTFail("Invalid operation accepted") }
-        catch NetworkError.invalidResponse {}
-        catch { XCTFail("Unexpected error \(error)") }
+        await assertCodeFailure(.invalidResponse, "Invalid operation accepted", operation: operation)
     }
 }
 
 private final class AutomationPeer: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture replies synchronously. */ }
     override func startLoading() {
         let url = request.url!
         XCTAssertNotEqual(url.host, "forbidden.invalid")
@@ -184,7 +182,7 @@ private final class AutomationPeer: URLProtocol {
         "pushed":\(pushed),"github":\(github),"commitSha":"def","routine":\(checks)}
         """
         switch (request.httpMethod, url.path) {
-        case ("GET", "/api/v1/code/capabilities"):
+        case ("GET", CodeTestServer.route("capabilities")):
             if url.host == "workflow.invalid" {
                 return """
                 {"enabled":true,"version":1,"canCreate":true,"canReview":true,"workflows":true,"routines":true,
@@ -193,7 +191,7 @@ private final class AutomationPeer: URLProtocol {
             }
             let features = url.host == "legacy.invalid" ? "" : #","ci":true,"routines":true"#
             return #"{"enabled":true,"version":1,"canCreate":true,"canReview":true,"targets":[]\#(features)}"#
-        case ("GET", "/api/v1/code/routines"):
+        case ("GET", CodeTestServer.route("routines")):
             if url.host == "workflow.invalid" {
                 return items(false).replacingOccurrences(of: #""schedule":null"#,
                     with: #""requiresPassing":"test","prerequisiteMet":false"#)
@@ -202,7 +200,7 @@ private final class AutomationPeer: URLProtocol {
             let entries = url.host?.lowercased() == "duplicateruns.invalid" ? "\(run),\(run)" : run
             let tagged = String(checks.dropLast()) + ",\"recentRuns\":[\(entries)]}"
             return items(false).replacingOccurrences(of: checks, with: tagged)
-        case (_, "/api/v1/code/workflow"):
+        case (_, CodeTestServer.route("workflow")):
             let id = "51515151-aaaa-4222-bbbb-cccccccccccc"
             var cancelled = false
             if request.httpMethod == "POST" {
@@ -225,25 +223,25 @@ private final class AutomationPeer: URLProtocol {
              {"id":"test","revision":"a","state":"running","after":[],"taskId":"task"},
              {"id":"review","revision":"b","state":"\(cancelled ? "blocked" : "waiting")","after":["test"]}]}}
             """
-        case ("GET", "/api/v1/code/sessions/task"):
+        case ("GET", CodeTestServer.route("sessions/task")):
             if url.host == "other.invalid" {
                 return task.replacingOccurrences(of: #""id":"test""#, with: #""id":"another""#)
             }
             return task
-        case ("GET", "/api/v1/code/sessions/task/ci"):
+        case ("GET", CodeTestServer.route("sessions/task/ci")):
             let sha = url.host == "wrong.invalid" ? "def" : "abc"
             return """
             {"sha":"\(sha)","state":"pending","truncated":true,"checks":[
              {"name":"Tests","status":"passed"},{"name":"Build","status":"pending"},{"name":"Lint","status":"skipped"}]}
             """
-        case ("POST", "/api/v1/code/routines"):
+        case ("POST", CodeTestServer.route("routines")):
             let data = payload(id: "test", revision: "a")
             XCTAssertEqual(Set(data.keys), ["id","revision","requestId"])
             if url.host == "changed.invalid" {
                 return task.replacingOccurrences(of: #""revision":"a""#, with: #""revision":"b""#)
             }
             return task
-        case ("POST", "/api/v1/code/schedules"):
+        case ("POST", CodeTestServer.route("schedules")):
             let data = payload(id: "review", revision: "b")
             if let cancel = data["cancel"] as? String {
                 XCTAssertEqual(cancel, "job")

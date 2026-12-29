@@ -29,7 +29,7 @@ extension CodeSessionsClient {
             throw NetworkError.invalidResponse
         }
         let result: CodeSession.Review = try await api.requestJSON(
-            "/code/sessions/\(codeSessionSegment(session.id))/diff",
+            "\(CodeRoute.sessions.path)/\(codeSessionSegment(session.id))/diff",
             queryItems: [
                 .init(name: "scope", value: "range"), .init(name: "from", value: from), .init(name: "to", value: to),
             ])
@@ -67,7 +67,7 @@ extension CodeWorkspaceClient {
             throw NetworkError.invalidResponse
         }
         let result: CodeMergePreview = try await api.requestJSON(
-            "/code/sessions/\(codeSessionSegment(session.id))/file",
+            "\(CodeRoute.sessions.path)/\(codeSessionSegment(session.id))/file",
             queryItems: [.init(name: "path", value: path), .init(name: "merge", value: "target")])
         guard result.path.utf8.elementsEqual(path.utf8), !result.revision.isEmpty, !result.mergeRevision.isEmpty,
             (0...127).contains(result.conflicts)
@@ -87,7 +87,7 @@ extension CodeWorkspaceClient {
             version: session.version, requestId: requestId, path: preview.path,
             revision: preview.revision, mergeRevision: preview.mergeRevision, content: content)
         let result: CodeSession = try await api.requestJSON(
-            "/code/sessions/\(codeSessionSegment(session.id))/file",
+            "\(CodeRoute.sessions.path)/\(codeSessionSegment(session.id))/file",
             method: .POST, payload: change)
         guard result.id == session.id, result.targetId == session.targetId, result.version > session.version else {
             throw NetworkError.invalidResponse

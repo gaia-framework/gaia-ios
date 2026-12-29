@@ -143,8 +143,14 @@ extension String {
         var start = startIndex
         for index in indices {
             let char = self[index]
-            let kind: Kind = char.isWhitespace ? .whitespace
-                : (char.isLetter || char.isNumber || char == "_") ? .word : .punctuation
+            let kind: Kind
+            if char.isWhitespace {
+                kind = .whitespace
+            } else if char.isLetter || char.isNumber || char == "_" {
+                kind = .word
+            } else {
+                kind = .punctuation
+            }
             if previous != kind, index != start {
                 result.append(self[start..<index])
                 start = index

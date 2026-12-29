@@ -206,7 +206,7 @@ extension CodeWorkspaceClient {
     public func debug(_ action: CodeDebugger.Action, in shell: CodeShell, sessionID: String) async throws -> CodeShell {
         let body = try DebugRequest(action, shell: shell)
         let result: CodeShell = try await api.requestJSON(
-            "/code/sessions/\(codeSessionSegment(sessionID))/shell",
+            "\(CodeRoute.sessions.path)/\(codeSessionSegment(sessionID))/shell",
             method: .POST, payload: body)
         guard result.id == shell.id, result.revision == shell.revision, result.sequence == shell.sequence + 1,
             result.dap == true, (shell.debugOnly == true) == (result.debugOnly == true)

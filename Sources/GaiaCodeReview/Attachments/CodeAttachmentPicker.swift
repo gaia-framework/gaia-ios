@@ -15,7 +15,7 @@ public struct CodeAttachmentPicker: View {
 
     public init(
         draft: CodeAttachmentDraft, kinds: Set<CodeAttachment.Kind>, compact: Bool = true,
-        beforePicking: @escaping () -> Void = {}
+        beforePicking: @escaping () -> Void = { /* The host can dismiss its keyboard before the system picker opens. */ }
     ) {
         self.draft = draft
         self.kinds = kinds

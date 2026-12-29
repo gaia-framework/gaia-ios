@@ -15,9 +15,9 @@ private let reviewJSON = """
     """
 
 private final class ReviewProtocol: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture replies synchronously. */ }
 
     override func startLoading() {
         let url = request.url!
@@ -28,10 +28,10 @@ private final class ReviewProtocol: URLProtocol {
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             let query = Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
             switch url.path {
-            case "/api/v1/code/sessions/task/diff":
+            case CodeTestServer.route("sessions/task/diff"):
                 XCTAssertEqual(query, ["scope": "range", "from": "point", "to": "current"])
                 reply = #"{"base":"point","revision":"current","diff":"","truncated":false,"checks":[]}"#
-            case "/api/v1/code/sessions/task/file":
+            case CodeTestServer.route("sessions/task/file"):
                 XCTAssertEqual(query, ["path": "dir/a #1.swift", "merge": "target"])
                 reply = """
                     {"path":"dir/a #1.swift","revision":"blob","base":"base","ours":"current","theirs":"next",
@@ -55,14 +55,14 @@ private final class ReviewProtocol: URLProtocol {
             XCTAssertEqual(json["version"] as? Int, 3)
             XCTAssertNotNil(json["requestId"])
             switch url.path {
-            case "/api/v1/code/sessions/task/file":
+            case CodeTestServer.route("sessions/task/file"):
                 XCTAssertEqual(json["path"] as? String, "dir/a #1.swift")
                 XCTAssertEqual(json["content"] as? String, "resolved")
                 XCTAssertEqual(json["revision"] as? String, "blob")
                 XCTAssertEqual(json["mergeRevision"] as? String, "tip")
                 XCTAssertNil(json["remove"])
                 reply = receipt
-            case "/api/v1/code/sessions/task/terminal":
+            case CodeTestServer.route("sessions/task/terminal"):
                 XCTAssertEqual(json["extensionId"] as? String, "scan")
                 XCTAssertEqual(json["extensionRevision"] as? String, "approved")
                 XCTAssertEqual(json["command"] as? String, "scan ./")
@@ -88,7 +88,7 @@ final class CodeAdvancedReviewTests: XCTestCase {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [ReviewProtocol.self]
         return try CodeWorkspaceClient(
-            endpoint: URL(string: "https://test.invalid/api/v1")!, codeToken: "synthetic",
+            endpoint: CodeTestServer.endpoint("test"), codeToken: "synthetic",
             expiresAt: nil, session: URLSession(configuration: config))
     }
 
@@ -116,10 +116,9 @@ final class CodeAdvancedReviewTests: XCTestCase {
         let result = try await api.range(in: task, from: "point", to: "current", capabilities: caps)
         XCTAssertEqual(result.base, "point")
         for to in ["point", "unrelated"] {
-            do {
+            await assertCodeFailure(.invalidResponse, "Invalid range") {
                 _ = try await api.range(in: task, from: "point", to: to, capabilities: caps)
-                XCTFail("Invalid range")
-            } catch NetworkError.invalidResponse {}
+            }
         }
         for grant in [#""interactive":true,"local":true"#, #""interactive":false"#, #""shell":true"#] {
             let other = try catalog(grant)
@@ -154,10 +153,18 @@ final class CodeAdvancedReviewTests: XCTestCase {
         let result = try await client.runExtension(item, in: task, capabilities: caps, requestId: UUID())
         XCTAssertEqual(result.output, "OK")
         let bad = try XCTUnwrap(caps.extensions?.last)
-        do {
+        await assertCodeFailure(.invalidResponse, "Wrong target") {
             _ = try await client.runExtension(bad, in: task, capabilities: caps, requestId: UUID())
-            XCTFail("Wrong target")
-        } catch NetworkError.invalidResponse {}
+        }
+    }
+
+    func testCaptureChecksTheEncodedLengthAndJPEGSignature() {
+        let image = Data([0xff, 0xd8, 0xff, 0xe0])
+        let jpeg = image.base64EncodedString()
+        XCTAssertEqual(CodeCapture.decodeJPEG(jpeg, maximumEncodedBytes: jpeg.count), image)
+        XCTAssertNil(CodeCapture.decodeJPEG(jpeg, maximumEncodedBytes: jpeg.count - 1))
+        XCTAssertNil(CodeCapture.decodeJPEG(Data([0, 0, 0]).base64EncodedString(), maximumEncodedBytes: 8))
+        XCTAssertNil(CodeCapture.decodeJPEG(jpeg + "?", maximumEncodedBytes: 16))
     }
 
     func testBrowserReportOnlyAcceptsGuestLocalEvidence() {
@@ -165,8 +172,12 @@ final class CodeAdvancedReviewTests: XCTestCase {
             #"{"title":"Demo","viewport":"tablet","width":800,"content":820,"missingAlt":3,"url":"file:///work/home.html"}"#
         XCTAssertEqual(CodeBrowserReport.parse(output)?.missingAlt, 3)
         XCTAssertNil(CodeBrowserReport.parse(output)?.requestedWidth)
-        for replacement in ["https://example.org/", "file:///work/../", "file:///else/"] {
-            XCTAssertNil(CodeBrowserReport.parse(output.replacingOccurrences(of: "file:///work/", with: replacement)))
+        let root = URL(fileURLWithPath: "/", isDirectory: true)
+        let checkout = root.appendingPathComponent("work", isDirectory: true).absoluteString
+        let outside = root.appendingPathComponent("else", isDirectory: true).absoluteString
+        let remote = CodeTestServer.endpoint("outside").absoluteString + "/"
+        for replacement in [remote, checkout + "../", outside] {
+            XCTAssertNil(CodeBrowserReport.parse(output.replacingOccurrences(of: checkout, with: replacement)))
         }
         XCTAssertNil(CodeBrowserReport.parse(output.replacingOccurrences(of: "tablet", with: "other")))
     }

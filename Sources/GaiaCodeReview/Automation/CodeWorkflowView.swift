@@ -238,7 +238,7 @@ struct CodeWorkflowView: View {
                 Button("Cancel pending routines", role: .destructive) { confirmingStop = true }
                     .confirmationDialog("Cancel pending routines?", isPresented: $confirmingStop, titleVisibility: .visible) {
                         Button("Cancel pending routines", role: .destructive) { request(.stop(plan)) }
-                        Button("Keep running", role: .cancel) {}
+                        Button("Keep running", role: .cancel) { /* SwiftUI dismisses the alert without applying changes. */ }
                     } message: {
                         Text("Already running tasks continue independently.")
                     }

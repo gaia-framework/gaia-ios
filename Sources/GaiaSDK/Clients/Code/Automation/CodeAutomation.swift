@@ -96,7 +96,7 @@ private struct RoutineRequest: Encodable {
 extension CodeSessionsClient {
     public func routines() async throws -> [CodeRoutine] {
         try verify()
-        let response: RoutineList = try await api.requestJSON("/code/routines")
+        let response: RoutineList = try await api.requestJSON(CodeRoute.routines.path)
         try verify()
         return try response.validated()
     }
@@ -116,7 +116,7 @@ extension CodeSessionsClient {
         try verify()
         guard routine.canStart else { throw NetworkError.invalidResponse }
         let body = RoutineRequest(id: routine.id, revision: routine.revision, requestId: requestId)
-        let result: CodeSession = try await api.requestJSON("/code/routines", method: .POST, payload: body)
+        let result: CodeSession = try await api.requestJSON(CodeRoute.routines.path, method: .POST, payload: body)
         guard result.targetId == routine.targetId, result.routine?.id == routine.id,
             result.routine?.kind == routine.kind, result.routine?.revision == routine.revision
         else {
@@ -145,7 +145,7 @@ extension CodeSessionsClient {
 
     private func changeSchedule(_ body: RoutineRequest) async throws -> [CodeRoutine] {
         try verify()
-        let response: RoutineList = try await api.requestJSON("/code/schedules", method: .POST, payload: body)
+        let response: RoutineList = try await api.requestJSON(CodeRoute.schedules.path, method: .POST, payload: body)
         try verify()
         return try response.validated()
     }
@@ -157,7 +157,7 @@ extension CodeSessionsClient {
         guard session.github == true, let pushed = session.pushed, !pushed.isEmpty else {
             throw NetworkError.invalidResponse
         }
-        let result: CodeHostedChecks = try await api.requestJSON("/code/sessions/\(codeSessionSegment(session.id))/ci")
+        let result: CodeHostedChecks = try await api.requestJSON("\(CodeRoute.sessions.path)/\(codeSessionSegment(session.id))/ci")
         try verify()
         guard result.sha == pushed else { throw NetworkError.invalidResponse }
         return result

@@ -69,7 +69,7 @@ extension CodeSessionsClient {
             }
             let part = UploadPart(id: item.id, name: item.name, mimeType: item.mimeType, size: item.size,
                                   offset: sent, data: bytes.base64EncodedString())
-            let receipt: UploadReceipt = try await api.requestJSON("/code/attachments", method: .POST, payload: part)
+            let receipt: UploadReceipt = try await api.requestJSON(CodeRoute.attachments.path, method: .POST, payload: part)
             try verify()
             try Task.checkCancellation()
 
@@ -83,7 +83,7 @@ extension CodeSessionsClient {
     /// Download on demand. No URL from task data is ever used as a network or filesystem path.
     public func attachment(_ item: CodeAttachment, sessionID: String) async throws -> CodeAttachmentFile {
         try item.validate()
-        let path = "/code/sessions/\(try codeSessionSegment(sessionID))/attachments/\(item.id)"
+        let path = "\(CodeRoute.sessions.path)/\(try codeSessionSegment(sessionID))/attachments/\(item.id)"
         let file = try CodeAttachmentFile(empty: item)
         let output = try FileHandle(forWritingTo: file.previewURL)
         defer { try? output.close() }

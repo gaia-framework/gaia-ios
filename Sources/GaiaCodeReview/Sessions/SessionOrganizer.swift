@@ -65,42 +65,6 @@ final class CodeOrganizationViewModel: ObservableObject {
     }
 }
 
-/// Build from the filtered session page, in page order. A project is another
-/// way to reach a pinned or recent session. Only archived rows are exclusive.
-struct SessionGroups {
-    let state: CodeProjects?
-    let assignments: [String: CodeProjects.Assignment]
-    let folders: [String: CodeProjects.Project]
-    private(set) var pinned = [CodeSession]()
-    private(set) var recent = [CodeSession]()
-    private(set) var archived = [CodeSession]()
-    private(set) var children = [String: [CodeSession]]()
-
-    init(items: [CodeSession], state: CodeProjects?, archive: Bool, showProjects: Bool) {
-        self.state = state
-        guard let state else {
-            assignments = [:]
-            folders = [:]
-            recent = items
-            return
-        }
-        // The SDK validates unique assignment and project IDs when loading.
-        assignments = Dictionary(uniqueKeysWithValues: state.items.map { ($0.sessionId, $0) })
-        folders = Dictionary(uniqueKeysWithValues: state.projects.map { ($0.id, $0) })
-        for item in items {
-            let assignment = assignments[item.id]
-            if archive && !item.isActive && assignment?.archivedVersion == item.version {
-                archived.append(item)
-                continue
-            }
-            if assignment?.pinned == true { pinned.append(item) } else { recent.append(item) }
-            if showProjects, let id = assignment?.projectId, folders[id] != nil {
-                children[id, default: []].append(item)
-            }
-        }
-    }
-}
-
 public struct SessionOrganizer: View {
     let api: CodeSessionsClient
     let items: [CodeSession]
@@ -108,6 +72,7 @@ public struct SessionOrganizer: View {
     let archive: Bool
     let selectedID: String?
     let showProjectSection: Bool
+    let mode: CodeSessionListMode
     let catalog: CodeCapabilities?
     let renamed: (CodeSession) -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -115,11 +80,9 @@ public struct SessionOrganizer: View {
     let select: (CodeSession) -> Void
     @StateObject private var model = CodeOrganizationViewModel()
     @State private var expanded = Set<String>()
-    @State private var namingSession: CodeSession?
-    @State private var sessionTitle = ""
-    @State private var projectName = ""
-    @State private var renaming: CodeProjects.Project?
-    @State private var naming = false
+    @State private var collapsed = Set<String>()
+    @State private var filter: SessionStatusFilter?
+    @Environment(\.presentCodeName) private var presentName
     @State private var removing: CodeProjects.Project?
     @State private var editingVersion = 0
     @State private var showArchived = false
@@ -127,7 +90,7 @@ public struct SessionOrganizer: View {
 
     public init(api: CodeSessionsClient, items: [CodeSession], projects: Bool, archive: Bool, refreshID: UUID,
                 selectedID: String? = nil, showProjectSection: Bool = true,
-                catalog: CodeCapabilities? = nil,
+                mode: CodeSessionListMode = .embedded, catalog: CodeCapabilities? = nil,
                 renamed: @escaping (CodeSession) -> Void = { _ in /* No parent title to update. */ },
                 select: @escaping (CodeSession) -> Void) {
         self.api = api
@@ -137,15 +100,18 @@ public struct SessionOrganizer: View {
         self.selectedID = selectedID
         self.showProjectSection = showProjectSection
         self.refreshID = refreshID
+        self.mode = mode
         self.catalog = catalog
         self.renamed = renamed
         self.select = select
     }
 
+    @State private var localName: CodeNameRequest?
+
     public var body: some View {
         Group {
             let groups = SessionGroups(items: items, state: projects ? model.state : nil,
-                                       archive: archive, showProjects: showProjectSection)
+                                       archive: archive, showProjects: showProjectSection, mode: mode)
             if let problem = model.renameFailure {
                 Label(problem, systemImage: "exclamationmark.triangle").font(.caption)
             }
@@ -153,114 +119,171 @@ public struct SessionOrganizer: View {
                 Text(problem).font(.caption)
                 Button("Reload projects") { Task { await model.load(api: api) } }
             }
-            if let state = groups.state {
-                if !groups.pinned.isEmpty || (showProjectSection && !groups.recent.isEmpty) {
-                    Section {
-                        if groups.pinned.isEmpty {
-                            Label("Choose Pin from a session’s menu.", systemImage: "pin")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            sessionRows(groups.pinned, groups: groups, group: "pin")
-                        }
-                    } header: { heading("Pinned") }
-                }
-                if showProjectSection {
-                    Section {
-                        ForEach(state.projects.filter(\.pinned) + state.projects.filter { !$0.pinned }) { project in
-                            projectGroup(project, state: state, groups: groups)
-                        }
-                        if state.projects.isEmpty {
-                            Text("No projects yet").font(.callout).foregroundStyle(.secondary)
-                        }
-                    } header: {
-                        HStack {
-                            heading("Projects", inset: false)
-                            Spacer()
-                            Button {
-                                editingVersion = state.version
-                                renaming = nil
-                                projectName = ""
-                                naming = true
-                            } label: {
-                                Image(systemName: "plus")
-                                    .font(.body.weight(.medium))
-                                    #if os(macOS)
-                                    .frame(width: 24, height: 24)
-                                    #else
-                                    .frame(minWidth: 44, minHeight: 44)
-                                    #endif
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("New project")
-                            .help("New project")
-                            .disabled(model.busy)
-                        }
-                        #if os(macOS)
-                        .padding(.top, 6)
-                        #endif
-                    }
-                }
-            }
-            // Wait for the initial organization before placing sessions. Otherwise
-            // archived and pinned items briefly appear in Recent and AppKit
-            // remeasures rows while moving them into their final sections.
             if projects && model.state == nil && model.failure == nil {
                 ProgressView("Loading projects…")
-            } else if !groups.recent.isEmpty {
-                Section {
-                    sessionRows(groups.recent, groups: groups, group: "recent")
-                } header: { heading("Recent") }
-            }
-            if !groups.archived.isEmpty {
-                Section {
-                    DisclosureGroup("Archived (\(groups.archived.count))", isExpanded: $showArchived) {
-                        sessionRows(groups.archived, groups: groups, group: "archived")
-                    }
+            } else {
+                if mode.isSidebar { statusFilters(groups) }
+                if let filter {
+                    filteredRows(groups, filter: filter)
+                } else {
+                    organizedRows(groups)
                 }
             }
         }
         .task(id: projects && phase == .active ? refreshID : nil) {
             if projects && phase == .active { await model.load(api: api) }
         }
-        .alert(renaming == nil ? "New project" : "Rename project", isPresented: $naming) {
-            TextField("Name", text: $projectName)
-            Button("Cancel", role: .cancel) { /* SwiftUI dismisses the alert without applying changes. */ }
-            Button("Save") {
-                let name = projectName.trimmingCharacters(in: .whitespacesAndNewlines)
-                apply(renaming.map { .rename(id: $0.id, name: name) } ?? .create(name), version: editingVersion)
-            }
-            .disabled(!validProjectName)
-        }
-        .alert("Rename session", isPresented: Binding(
-            get: { namingSession != nil }, set: { if !$0 { namingSession = nil } }
-        ), presenting: namingSession) { item in
-            TextField("Title", text: $sessionTitle)
-            Button("Cancel", role: .cancel) { /* SwiftUI dismisses the alert without applying changes. */ }
-            Button("Save") {
-                guard let catalog else { return }
-                let title = sessionTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                Task {
-                    if let result = await model.rename(item, title: title, api: api, catalog: catalog) {
-                        renamed(result)
-                    }
-                }
-            }
-            .disabled(!CodeSession.acceptsTitle(sessionTitle)
-                || sessionTitle.trimmingCharacters(in: .whitespacesAndNewlines) == item.title)
-        } message: { _ in
-            Text("Use up to 120 characters.")
-        }
+        .onChange(of: mode.query) { collapsed.removeAll() }
+        .modifier(CodeNameDialog(request: $localName))
         .confirmationDialog("Remove this project?", isPresented: Binding(
             get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible, presenting: removing) { project in
             Button("Remove project", role: .destructive) { apply(.remove(id: project.id), version: editingVersion) }
         } message: { project in Text("Remove \(project.name) from Code projects? The sessions are kept.") }
     }
 
-    private var validProjectName: Bool {
-        let name = projectName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !name.isEmpty && name.utf16.count <= 80 && name != renaming?.name
+    @ViewBuilder
+    private func organizedRows(_ groups: SessionGroups) -> some View {
+        if let state = groups.state {
+            if !groups.pinned.isEmpty || !groups.pinnedProjects.isEmpty || (showProjectSection && groups.query.isEmpty) {
+                Section {
+                    ForEach(groups.pinnedProjects) { projectGroup($0, state: state, groups: groups) }
+                    if groups.pinned.isEmpty && groups.pinnedProjects.isEmpty {
+                        Label("Choose Pin from a session’s menu.", systemImage: "pin")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    sessionRows(groups.pinned, groups: groups, group: "pin")
+                } header: { heading("Pinned") }
+            }
+            if showProjectSection && (groups.query.isEmpty || !groups.projects.isEmpty) {
+                projectSection(state, groups: groups)
+            }
+        }
+        if !groups.recent.isEmpty {
+            Section {
+                sessionRows(groups.recent, groups: groups, group: "recent")
+            } header: { heading("Recent") }
+        }
+        if !groups.archived.isEmpty {
+            Section {
+                DisclosureGroup("Archived (\(groups.archived.count))", isExpanded: $showArchived) {
+                    sessionRows(groups.archived, groups: groups, group: "archived")
+                }
+            }
+        }
+        if !groups.query.isEmpty && !groups.hasResults {
+            ContentUnavailableView.search(text: groups.query)
+        }
+    }
+
+    @ViewBuilder
+    private func statusFilters(_ groups: SessionGroups) -> some View {
+        if !groups.active.isEmpty || !groups.attention.isEmpty || filter != nil {
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                filterButton(.active, count: groups.active.count)
+                filterButton(.attention, count: groups.attention.count)
+            }
+            .font(.subheadline.weight(.medium))
+        }
+    }
+
+    @ViewBuilder
+    private func filterButton(_ kind: SessionStatusFilter, count: Int) -> some View {
+        if count > 0 || filter == kind {
+            Button {
+                filter = filter == kind ? nil : kind
+            } label: {
+                HStack(spacing: 5) {
+                    Text(kind == .active ? "Active" : "Needs you")
+                    Text("\(count)").monospacedDigit()
+                }
+                .foregroundStyle(filter == kind ? Color.accentColor : .primary)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(filter == kind ? Color.accentColor.opacity(0.14) : .secondary.opacity(0.09), in: Capsule())
+                #if os(iOS)
+                .frame(minHeight: 44)
+                #endif
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(kind == .active ? "sessions.active" : "sessions.attention")
+            .accessibilityAddTraits(filter == kind ? .isSelected : [])
+        }
+    }
+
+    private func filteredRows(_ groups: SessionGroups, filter: SessionStatusFilter) -> some View {
+        let rows = filter == .active ? groups.active : groups.attention
+        return Section {
+            if rows.isEmpty {
+                Text(filter == .active ? "No active sessions" : "No sessions need you")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            sessionRows(rows, groups: groups, group: "filtered")
+        } header: {
+            HStack {
+                heading("Filtered sessions", inset: false)
+                Spacer()
+                Button("Clear filter") { self.filter = nil }
+                    .buttonStyle(.borderless)
+            }
+        }
+    }
+
+    private func projectSection(_ state: CodeProjects, groups: SessionGroups) -> some View {
+        Section {
+            ForEach(groups.projects) { project in
+                projectGroup(project, state: state, groups: groups)
+            }
+            if groups.projects.isEmpty {
+                Text(groups.pinnedProjects.isEmpty ? "No projects yet" : "All projects are pinned.").font(.callout).foregroundStyle(.secondary)
+            }
+        } header: {
+            HStack {
+                heading("Projects", inset: false)
+                Spacer()
+                Button {
+                    editProject(nil, version: state.version)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.body.weight(.medium))
+                        #if os(macOS)
+                        .frame(width: 24, height: 24)
+                        #else
+                        .frame(minWidth: 44, minHeight: 44)
+                        #endif
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("New project")
+                .help("New project")
+                .disabled(model.busy)
+            }
+            #if os(macOS)
+            .padding(.top, 6)
+            #endif
+        }
+    }
+
+    private func editProject(_ project: CodeProjects.Project?, version: Int) {
+        let request = CodeNameRequest(kind: .project, initial: project?.name) { name in
+            apply(project.map { .rename(id: $0.id, name: name) } ?? .create(name), version: version)
+        }
+        (presentName ?? $localName).wrappedValue = request
+    }
+
+    private func editSession(_ item: CodeSession, catalog: CodeCapabilities) {
+        model.renameFailure = nil
+        let request = CodeNameRequest(kind: .session, initial: item.title) { title in
+            Task {
+                if let result = await model.rename(item, title: title, api: api, catalog: catalog) {
+                    renamed(result)
+                }
+            }
+        }
+        (presentName ?? $localName).wrappedValue = request
     }
 
     private func heading(_ title: LocalizedStringKey, inset: Bool = true) -> some View {
@@ -275,9 +298,17 @@ public struct SessionOrganizer: View {
 
     private func projectGroup(_ project: CodeProjects.Project, state: CodeProjects, groups: SessionGroups) -> some View {
         let children = groups.children[project.id] ?? []
+        let reveal = !groups.query.isEmpty || children.contains { $0.id == selectedID }
         return DisclosureGroup(isExpanded: Binding(
-            get: { expanded.contains(project.id) }, set: { value in
-                if value { expanded.insert(project.id) } else { expanded.remove(project.id) }
+            get: { expanded.contains(project.id) || (reveal && !collapsed.contains(project.id)) },
+            set: { value in
+                if value {
+                    expanded.insert(project.id)
+                    collapsed.remove(project.id)
+                } else {
+                    expanded.remove(project.id)
+                    collapsed.insert(project.id)
+                }
             })) {
                 if children.isEmpty {
                     Text("Choose Move to project from a session’s menu.")
@@ -321,10 +352,7 @@ public struct SessionOrganizer: View {
             apply(.pinProject(id: project.id, value: !project.pinned), version: state.version)
         }
         Button("Rename", systemImage: "pencil") {
-            editingVersion = state.version
-            renaming = project
-            projectName = project.name
-            naming = true
+            editProject(project, version: state.version)
         }
         Button("Remove", role: .destructive) {
             editingVersion = state.version
@@ -411,11 +439,9 @@ public struct SessionOrganizer: View {
 
     @ViewBuilder
     private func sessionActions(_ item: CodeSession, state: CodeProjects?, assignment: CodeProjects.Assignment?) -> some View {
-        if catalog?.renameSessions == true {
+        if let catalog, catalog.renameSessions == true {
             Button("Rename", systemImage: "pencil") {
-                model.renameFailure = nil
-                sessionTitle = item.title
-                namingSession = item
+                editSession(item, catalog: catalog)
             }
         }
         if let state {

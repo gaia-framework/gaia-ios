@@ -51,4 +51,43 @@ final class SessionGroupsTests: XCTestCase {
         XCTAssertEqual(plain.recent.map(\.id), ["archived", "other"])
         XCTAssertTrue(plain.assignments.isEmpty && plain.folders.isEmpty)
     }
+
+    func testSidebarPinsAndActiveFiltersRespectArchivedVersion() throws {
+        let rows = try [task("older"), task("archived"), task("live", state: "running"),
+                        task("blocked", state: "blocked"), task("other")]
+        let groups = try SessionGroups(items: rows, state: state(), archive: true,
+                                       showProjects: true, mode: .sidebar(search: ""))
+        XCTAssertEqual(groups.pinnedProjects.map(\.name), ["Website"])
+        XCTAssertEqual(groups.projects.map(\.name), ["Calendar"])
+        XCTAssertEqual(groups.recent.map(\.id), ["older", "live", "blocked", "other"])
+        XCTAssertEqual(groups.pinned.map(\.id), ["older"])
+        XCTAssertEqual(groups.active.map(\.id), ["live"])
+        XCTAssertEqual(groups.attention.map(\.id), ["blocked"])
+        XCTAssertEqual(groups.archived.map(\.id), ["archived"])
+    }
+
+    func testSidebarFindsProjectsAndSessionIdentifiers() throws {
+        let rows = try [task("other"), task("live", state: "running")]
+        let byName = try SessionGroups(items: rows, state: state(), archive: true,
+                                       showProjects: true, mode: .sidebar(search: " Websi "))
+        XCTAssertEqual(byName.recent.map(\.id), ["other"])
+        XCTAssertTrue(byName.projects.isEmpty)
+        XCTAssertEqual(byName.pinnedProjects.map(\.id), ["web"])
+        XCTAssertEqual(byName.children["web"]?.map(\.id), ["other"])
+        let byID = SessionGroups(items: rows, state: nil, archive: false,
+                                 showProjects: false, mode: .sidebar(search: "#LiV"))
+        XCTAssertEqual(byID.active.map(\.id), ["live"])
+        XCTAssertTrue(byID.folders.isEmpty)
+    }
+
+    func testEmptyFolderRemainsDiscoverableWithoutMatchingSessions() throws {
+        let folder = try SessionGroups(items: [], state: state(), archive: true,
+                                       showProjects: true, mode: .sidebar(search: "Calendar"))
+        XCTAssertEqual(folder.projects.map(\.id), ["app"])
+        XCTAssertTrue(folder.children.isEmpty)
+        XCTAssertTrue(folder.hasResults)
+        let missing = try SessionGroups(items: [], state: state(), archive: true,
+                                        showProjects: true, mode: .sidebar(search: "Unavailable"))
+        XCTAssertFalse(missing.hasResults)
+    }
 }

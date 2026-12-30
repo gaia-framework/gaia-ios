@@ -79,6 +79,7 @@ struct CodeSessionsView: View {
             }
             OlderSessions(api: api, items: $sessions, cursor: $nextPage).id(generation)
         }
+        .codeSessionNameDialogs()
         .listStyle(.insetGrouped)
         .scrollDismissesKeyboard(.interactively)
         .gaiaReadableListContent()

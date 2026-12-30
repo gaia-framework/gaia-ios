@@ -430,11 +430,12 @@ public struct SessionOrganizer: View {
                 if !model.busy { sessionActions(row.item, state: groups.state, assignment: assignment) }
             }
             #if os(macOS)
+            // A disclosure group clips backgrounds outside its content bounds.
+            .padding(.horizontal, 4)
             .background {
                 if row.item.id == selectedID {
                     RoundedRectangle(cornerRadius: 8)
                         .fill(Color.accentColor.opacity(0.16))
-                        .padding(.horizontal, -5)
                 }
             }
             .padding(.leading, group.hasPrefix("folder-") || group == "archived" ? 16 : 0)

@@ -4,11 +4,13 @@ import SwiftUI
 extension CodeAction {
     var title: String {
         switch self {
-        case .comment: "Add comment"
+        case .comment: "Add note"
         case .rerun: "Rerun checks"
         case .commit: "Review commit"
         case .push: "Review push"
         case .draft: "Review draft pull request"
+        case .ready: "Mark ready for review"
+        case .merge: "Review merge"
         case .snapshot: "Inspect retained changes"
         case .recover: "Verify retained checkout"
         }
@@ -21,6 +23,8 @@ extension CodeAction {
         case .commit: "checkmark.seal"
         case .push: "arrow.up.circle"
         case .draft: "arrow.triangle.pull"
+        case .ready: "person.crop.circle.badge.checkmark"
+        case .merge: "arrow.triangle.merge"
         case .snapshot: "doc.text.magnifyingglass"
         case .recover: "checkmark.shield"
         }
@@ -58,18 +62,20 @@ struct DecisionSheet: View {
         }
     }
 
-    private var needsText: Bool { action == .commit || action == .comment || action == .draft }
+    private var needsText: Bool { action == .commit || action == .comment || action == .draft || action == .merge }
 
     private var confirmTitle: String {
         switch action {
         case .draft: "Create draft on GitHub"
         case .commit: "Approve commit only"
         case .push: "Approve push"
+        case .ready: "Mark ready on GitHub"
+        case .merge: "Merge pull request on GitHub"
         default: actionTitle
         }
     }
     private var canSubmit: Bool {
-        !busy && failure == nil && action.accepts(body: needsText ? text : nil)
+        !busy && failure == nil && action.accepts(body: needsText ? text : nil, for: item)
             && api.allowsReview(action, on: item, capabilities: catalog)
             && (line.isEmpty || (Int(line) ?? 0) > 0)
     }
@@ -103,22 +109,12 @@ struct DecisionSheet: View {
                             }
                         }
                     }
-                    if let destination = item.destination, action == .push || action == .draft {
-                        LabeledContent("Destination", value: destination).textSelection(.enabled)
-                        Label(
-                            action == .draft
-                                ? "Create one draft pull request on GitHub. This will not merge the branch."
-                                : "Publish the reviewed commit to this destination once.",
-                            systemImage: "arrow.up.circle"
-                        )
-                        .font(.callout).foregroundStyle(.secondary)
+                    if action.publishes {
+                        PublicationDetails(action: action, session: item)
                     }
                     if action == .commit {
                         Label("Approves this commit only. Pushing requires a separate decision.", systemImage: "lock")
                             .font(.callout).foregroundStyle(.secondary)
-                    }
-                    if action == .push || action == .draft, let sha = item.commitSha {
-                        LabeledContent("Commit", value: sha).textSelection(.enabled)
                     }
                 } header: {
                     Text("Review")
@@ -138,12 +134,30 @@ struct DecisionSheet: View {
                         if !file.isEmpty { TextField("Line number (optional)", text: $line) }
                     }
                 }
-                if needsText {
+                if action == .merge {
+                    Section("Confirm the task branch") {
+                        Text("Enter the exact branch name to confirm this merge.")
+                        Text(verbatim: item.branch).font(.body.monospaced()).textSelection(.enabled)
+                        TextField("Task branch", text: $text)
+                            .autocorrectionDisabled()
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            #endif
+                            .accessibilityIdentifier("code.merge.branch")
+                        if !text.isEmpty && !action.accepts(body: text, for: item) {
+                            Text("The branch name doesn’t match.").foregroundStyle(.secondary)
+                        }
+                    }
+                } else if needsText {
                     if action == .draft {
                         TextField("Pull request title", text: $text)
                     } else {
-                        TextField(action == .comment ? "Comment" : "Commit message", text: $text, axis: .vertical)
+                        TextField(action == .comment ? "Review note" : "Commit message", text: $text, axis: .vertical)
                             .lineLimit(3...8)
+                        if action == .comment {
+                            Text("Saved with this task in GAIA. This won’t post to GitHub.")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
                     }
                     if !text.isEmpty && !action.accepts(body: text) {
                         let limit = action == .commit ? 500 : 4000
@@ -155,7 +169,7 @@ struct DecisionSheet: View {
                         .font(.callout).foregroundStyle(.secondary)
                     }
                 }
-                if action == .commit || action == .push || action == .draft || action == .recover,
+                if action == .commit || action.publishes || action == .recover,
                     let review = item.review
                 {
                     Section(action == .commit ? "Changes to commit" : "Reviewed changes") {
@@ -181,11 +195,12 @@ struct DecisionSheet: View {
                 } else if busy {
                     ProgressView("Waiting for confirmation…")
                 } else {
-                    Button(confirmTitle) {
+                    Button(confirmTitle, role: action == .merge ? .destructive : nil) {
                         Task { await submit() }
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(!canSubmit)
+                    .accessibilityIdentifier("code.confirm.\(action.rawValue)")
                 }
             }
             .disabled(busy)
@@ -211,6 +226,11 @@ struct DecisionSheet: View {
                 .frame(minWidth: 520, minHeight: 500)
             #endif
         }
+        #if os(iOS)
+        .presentationBackground(Color(uiColor: .systemGroupedBackground))
+        #elseif os(macOS)
+        .presentationBackground(Color(nsColor: .windowBackgroundColor))
+        #endif
     }
 
     private func submit() async {
@@ -230,7 +250,13 @@ struct DecisionSheet: View {
                 line: Int(line), requestId: requestID)
             if isCurrent() { done(result) }
         } catch NetworkError.httpError(409, _), NetworkError.apiError(409, _, _) {
-            failure = "The session changed. Refresh before deciding again."
+            if action == .merge {
+                failure = "Merge couldn’t be confirmed. Check the pull request, approvals and checks on GitHub, then refresh."
+            } else if action.publishes && item.github == true {
+                failure = "Publication couldn’t be confirmed. Check the branch and pull request on GitHub, then refresh."
+            } else {
+                failure = "The session changed. Refresh before deciding again."
+            }
         } catch {
             failure =
                 codeDenied(error)

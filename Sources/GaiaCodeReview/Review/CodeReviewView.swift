@@ -189,9 +189,6 @@ public struct CodeReviewView: View {
                         }
                     }
                 }
-                if !checksOnly, catalog.supportsHostedChecks(item), let sha = item.pushed {
-                    HostedChecksSection(api: api, item: item, sha: sha).id([item.id, sha])
-                }
                 if catalog.canReview, let review = item.review {
                     reviewSections(review, diffFirst: diffFirst)
                 }
@@ -223,7 +220,7 @@ public struct CodeReviewView: View {
             }
         }
         if catalog.canReview, let comments = item.comments, !comments.isEmpty {
-            Section("Comments") {
+            Section("Review notes") {
                 ForEach(rows(comments, group: "comment")) { row in
                     let comment = row.value
                     VStack(alignment: .leading, spacing: 5) {
@@ -239,13 +236,52 @@ public struct CodeReviewView: View {
 
     @ViewBuilder
     private func sessionActions(_ item: CodeSession) -> some View {
-        if failure == nil, let actions = availableActions?.filter({ $0 != .rerun }), !actions.isEmpty {
-            Section(item.state == "blocked" ? "Recovery" : "Review actions") {
-                ForEach(actions) { action in
-                    Button(action.title, systemImage: action.symbol) { decision = action }
-                        .buttonStyle(.bordered)
+        let actions = failure == nil ? availableActions ?? [] : []
+        let manual = actions.filter { $0 != .rerun }
+        let checks = !checksOnly && catalog.supportsHostedChecks(item)
+        if item.state == "blocked", !manual.isEmpty {
+            Section("Recovery") { decisionButtons(manual) }
+        } else if !manual.isEmpty || item.githubPullRequestURL != nil || item.commitSha != nil {
+            Section {
+                Menu {
+                    if let url = item.githubPullRequestURL {
+                        Link("View PR #\(url.lastPathComponent) on GitHub", destination: url)
+                    }
+                    if item.commitSha != nil || item.pullRequest != nil {
+                        Button("Publication details", systemImage: "info.circle") { showingPublication = true }
+                    }
+                    if !manual.isEmpty {
+                        Divider()
+                        decisionButtons(manual)
+                    }
+                } label: {
+                    Label("Git and review", systemImage: "ellipsis.circle")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("code.review.menu")
+                .sheet(isPresented: $showingPublication) {
+                    NavigationStack {
+                        Form {
+                            PublicationStatus(session: item, paired: api.isPaired)
+                        }
+                        .formStyle(.grouped)
+                        .navigationTitle("Publication details")
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { showingPublication = false }
+                            }
+                        }
+                    }
+                    #if os(macOS)
+                    .frame(minWidth: 420, minHeight: 320)
+                    #endif
                 }
             }
+        }
+        if checks, let sha = item.pushed {
+            HostedChecksSection(api: api, item: item, sha: sha, showsCommit: item.commitSha != sha)
+                .id([item.id, sha])
         }
         if workspace != nil && showsTaskControls && catalog.canCreate && failure == nil {
             if item.canStop {
@@ -268,6 +304,16 @@ public struct CodeReviewView: View {
         }
     }
 
+    @State private var showingPublication = false
+
+    private func decisionButtons(_ actions: [CodeAction]) -> some View {
+        ForEach(actions) { action in
+            Button(action.title, systemImage: action.symbol) { decision = action }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("code.review.\(action.rawValue)")
+        }
+    }
+
     private var reviewPanes: some View {
         reviewList
             .opacity(checksOnly ? 0 : 1)
@@ -287,7 +333,7 @@ public struct CodeReviewView: View {
                                 .foregroundStyle(.secondary)
                         }
                         if catalog.supportsHostedChecks(item), let sha = item.pushed {
-                            HostedChecksSection(api: api, item: item, sha: sha).id([item.id, sha])
+                            HostedChecksSection(api: api, item: item, sha: sha, showsCommit: true).id([item.id, sha])
                         }
                     }
                 }
@@ -324,10 +370,16 @@ public struct CodeReviewView: View {
             }
     }
 
+    private struct DetailUpdate: Equatable {
+        let version: Int
+        let related: [CodeSession.RelatedTask]?
+    }
+
     private var verifiedReview: some View {
         sessionContent
             .refreshable { reload = UUID() }
-            .onChange(of: failure == nil && verification == .current ? item?.version : nil, initial: true) {
+            .onChange(of: failure == nil && verification == .current
+                      ? item.map { DetailUpdate(version: $0.version, related: $0.relatedTasks) } : nil, initial: true) {
                 sessionChanged(failure == nil && verification == .current ? item : nil)
             }
             .task(id: verificationKey) {
@@ -491,10 +543,12 @@ public struct CodeReviewView: View {
                 } else {
                     LabeledContent("Model", value: item.model)
                 }
-                if let commit = item.commitSha {
+                if item.github != true, let commit = item.commitSha {
                     LabeledContent("Commit", value: commit).textSelection(.enabled)
                 }
-                if let destination = item.destination { LabeledContent("Destination", value: destination) }
+                if item.github != true || item.commitSha == nil, let destination = item.destination {
+                    LabeledContent("Destination", value: destination)
+                }
             } label: {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("\(item.repository) / \(item.branch)").font(.callout.weight(.medium))
@@ -511,13 +565,6 @@ public struct CodeReviewView: View {
                 } else {
                     CodeMessage(message)
                 }
-            }
-            if let pullRequest = item.pullRequest, !pullRequest.isEmpty {
-                LabeledContent("Draft pull request", value: pullRequest)
-                    .textSelection(.enabled)
-            } else if api.isPaired && item.github == true && item.commitSha != nil {
-                Label("Confirm GitHub publication in GAIA Assistant.", systemImage: "lock")
-                    .font(.callout).foregroundStyle(.secondary)
             }
             if item.state == "blocked", workspace == nil, item.interruptedBase != nil || item.review != nil {
                 Label(
@@ -605,8 +652,12 @@ public struct CodeReviewView: View {
                 let result = try await api.detail(id: id)
                 try Task.checkCancellation()
                 guard !stopping && !editing else { return }
-                if item?.version == result.version { failure = nil }
-                accept(result)
+                if let snapshot = item, snapshot.version == result.version, isCurrent() {
+                    failure = nil
+                    item = snapshot.updatingRelatedTasks(from: result)
+                } else {
+                    accept(result)
+                }
                 guard item?.isActive == true else { return }
                 try await Task.sleep(for: .seconds(3))
             } while !Task.isCancelled
@@ -676,6 +727,7 @@ public struct CodePrompt: View {
             initialValue: model.flatMap { choices.contains($0) ? $0 : nil }
                 ?? (item == nil ? choices.first ?? "" : ""))
         _selected = State(initialValue: targets.first?.id ?? "")
+        _workspaceChoices = State(initialValue: TaskWorkspaceSelection(target: targets.first))
         self.item = item
         _permissions = State(initialValue: item?.permissions ?? .init())
         self.isCurrent = isCurrent
@@ -683,7 +735,14 @@ public struct CodePrompt: View {
         self.done = done
     }
     @State private var selected: String
-    @State private var inspection: (id: String, checkout: CodeSessionsClient.Checkout)?
+    @State private var branchName = ""
+    @State private var workspaceChoices = TaskWorkspaceSelection()
+    private struct InspectionKey: Equatable {
+        let target: Data
+        let branch: Data
+        let retry: UUID
+    }
+    @State private var inspection: (key: InspectionKey, checkout: CodeSessionsClient.Checkout)?
     @State private var inspectionFailed = false
     @State private var retryInspection = UUID()
     private var destination: CodeCapabilities.Target? {
@@ -695,15 +754,22 @@ public struct CodePrompt: View {
     }
     private var validSelection: Bool {
         (item != nil || destination != nil) && (selectedModel.isEmpty || models.contains(selectedModel))
+            && (workspaceChoices.mode != .full || api.isPaired)
+            && (item != nil || catalog?.permits(taskWorkspace, on: selected) ?? true)
     }
     private var checkout: CodeSessionsClient.Checkout? {
-        localTarget?.id == inspection?.id ? inspection?.checkout : nil
+        localTarget != nil && inspectionKey == inspection?.key ? inspection?.checkout : nil
+    }
+    private var inspectionKey: InspectionKey {
+        let branch = workspaceChoices.base ?? localTarget?.branch ?? ""
+        return InspectionKey(target: Data(selected.utf8), branch: Data(branch.utf8), retry: retryInspection)
     }
     @State private var allowDebug = false
     @State private var permissions: CodeSession.Permissions
 
     private var sessionSupported: Bool {
         api.isPaired && item?.routine == nil && catalog?.sessionPermissions == true
+            && item?.accessMode != "read" && workspaceChoices.mode != .read
     }
 
     private var tools: [String] {
@@ -712,7 +778,8 @@ public struct CodePrompt: View {
     }
 
     private var canDebug: Bool {
-        api.isPaired && catalog?.allowsAgentDebug(targetId: item?.targetId ?? selected, task: item) == true
+        api.isPaired && workspaceChoices.mode != .read
+            && catalog?.allowsAgentDebug(targetId: item?.targetId ?? selected, task: item) == true
     }
 
     @State private var selectedModel: String
@@ -722,7 +789,7 @@ public struct CodePrompt: View {
     @State private var agentWorkspace: CodeAgentWorkspace?
 
     private var supportedDelegation: [CodeDelegation] {
-        item == nil ? catalog?.supportedDelegation ?? [] : []
+        item == nil && workspaceChoices.mode != .read ? catalog?.supportedDelegation ?? [] : []
     }
 
     private var workspaces: [CodeAgentWorkspace] {
@@ -769,13 +836,16 @@ public struct CodePrompt: View {
     }
 
     private var taskWorkspace: CodeTaskWorkspace {
-        .init(expectedBase: checkout?.base, delegation: delegation, agentWorkspace: confirmedWorkspace)
+        .init(expectedBase: checkout?.base, branchName: branchName,
+              delegation: delegation, agentWorkspace: confirmedWorkspace,
+              baseBranch: workspaceChoices.base, accessMode: workspaceChoices.mode,
+              additionalTargetIds: workspaceChoices.additional, branchChoices: workspaceChoices.branchChoices)
     }
 
     private var voiceOptions: CodeSpeech.NewTask? {
         guard api.isPaired, item == nil, !submitting, !refreshRequired, !media.occupied,
               !allowDebug, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              validSelection, !effortModel.isEmpty,
+              validSelection, !effortModel.isEmpty, workspaceChoices.mode != .full,
               localTarget == nil || checkout != nil else { return nil }
         let level: String?
         if case .level(let selected)? = effort { level = selected } else { level = nil }
@@ -799,8 +869,23 @@ public struct CodePrompt: View {
 
     private var requestForm: some View {
         formObservingCapabilities
+            .onChange(of: workspaceChoices) {
+                if workspaceChoices.mode == .read {
+                    delegation = nil
+                    agentWorkspace = nil
+                }
+                permissions = .init()
+                resetConsent()
+                failure = nil
+                onInteraction()
+            }
             .onChange(of: permissions) { requestID = UUID() }
             .onChange(of: allowDebug) { requestID = UUID() }
+            .onChange(of: branchName) {
+                requestID = UUID()
+                failure = nil
+                onInteraction()
+            }
             .onChange(of: text) {
                 requestID = UUID()
                 onInteraction()
@@ -811,6 +896,8 @@ public struct CodePrompt: View {
         formObservingSelections
             .onChange(of: destination?.id) {
                 if destination == nil { selected = "" }
+                branchName = ""
+                workspaceChoices = TaskWorkspaceSelection(target: destination)
                 agentWorkspace = nil
                 permissions = .init()
                 resetConsent()
@@ -851,7 +938,7 @@ public struct CodePrompt: View {
                 focused = item != nil || !api.isPaired || voiceTask == nil
                 #endif
             }
-            .task(id: selected + ":" + retryInspection.uuidString) { await inspect() }
+            .task(id: inspectionKey) { await inspect() }
     }
 
     private var promptForm: some View {
@@ -904,7 +991,7 @@ public struct CodePrompt: View {
                         || !validDraft)
             }
         }
-        .interactiveDismissDisabled(submitting || refreshRequired || !text.isEmpty || media.occupied)
+        .interactiveDismissDisabled(submitting || refreshRequired || !text.isEmpty || !branchName.isEmpty || media.occupied)
         #if os(macOS)
             .frame(minWidth: 460, idealWidth: item == nil ? 560 : nil,
                    minHeight: 380, idealHeight: item == nil ? 520 : nil)
@@ -913,14 +1000,28 @@ public struct CodePrompt: View {
 
     private var destinationSection: some View {
         Section("Destination") {
-            if targets.count > 1 || destination == nil {
+            if targets.count > 6 {
+                RepositoryPicker(targets: targets, selection: $selected) { focused = false }
+            } else if targets.count > 1 || destination == nil {
                 repositoryMenu
             } else if let target = destination {
                 LabeledContent("Repository", value: target.name)
             }
             if let target = destination {
-                LabeledContent("Base branch", value: target.branch)
-                LabeledContent("Host", value: target.host)
+                if let catalog, catalog.customBranches == true || target.accessModes != nil
+                    || target.baseBranches != nil || target.relatedTargetIds != nil {
+                    TaskWorkspaceSettings(api: api, target: target, catalog: catalog, githubURL: api.githubSettingsURL, paired: api.isPaired,
+                                          name: $branchName, choices: $workspaceChoices) {
+                        focused = false
+                    }
+                    .id(target.id)
+                } else {
+                    LabeledContent("Base branch", value: target.branch)
+                    LabeledContent("Host", value: target.host)
+                    if !branchName.isEmpty {
+                        Button("Clear unavailable task branch") { branchName = "" }
+                    }
+                }
                 if target.local == true {
                     checkoutDetails
                 } else if target.host.localizedCaseInsensitiveContains("managed") {
@@ -932,7 +1033,8 @@ public struct CodePrompt: View {
     }
 
     private var repositoryMenu: some View {
-        Menu {
+        TaskFormMenu(title: "Repository", value: destination?.name ?? "Choose a repository",
+                     identifier: "code.repository") {
             Picker("Repository", selection: $selected) {
                 if destination == nil { Text("Choose a repository").tag("").disabled(true) }
                 ForEach(targets) { choice in
@@ -941,17 +1043,8 @@ public struct CodePrompt: View {
                 }
             }
             .pickerStyle(.inline)
-        } label: {
-            LabeledContent("Repository") {
-                HStack {
-                    Text(verbatim: destination?.name ?? "Choose a repository")
-                        .lineLimit(2).truncationMode(.middle)
-                    Image(systemName: "chevron.up.chevron.down").font(.caption2)
-                }
-            }
         }
         .disabled(targets.isEmpty)
-        .accessibilityIdentifier("code.repository")
     }
 
     private var taskSection: some View {
@@ -1005,7 +1098,9 @@ public struct CodePrompt: View {
             }
             .disabled(voiceOptions == nil)
             .accessibilityIdentifier("voice.new")
-            if allowDebug {
+            if workspaceChoices.mode == .full {
+                Text("Full access requires a written task.").font(.callout).foregroundStyle(.secondary)
+            } else if allowDebug {
                 Text("One-turn debugging applies only to written requests.")
                     .font(.callout).foregroundStyle(.secondary)
             } else if media.occupied || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1051,9 +1146,19 @@ public struct CodePrompt: View {
 
     @ViewBuilder private var checkoutDetails: some View {
         if let checkout {
-            LabeledContent("New worktree", value: String(checkout.base.prefix(10))).monospacedDigit()
+            let startingCommit = String(checkout.base.prefix(10))
+            LabeledContent("Starting commit", value: startingCommit).monospacedDigit()
+                .accessibilityElement(children: .ignore)
+                #if os(macOS)
+                // AppKit exposes LabeledContent as an AXGroup with no separate AXValue.
+                .accessibilityLabel("Starting commit, \(startingCommit)")
+                #else
+                .accessibilityLabel("Starting commit")
+                .accessibilityValue(startingCommit)
+                #endif
+                .accessibilityIdentifier("code.task.checkout")
             if checkout.changed == 0 {
-                Label("Working tree clean", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                Label("No local changes at last check", systemImage: "checkmark.circle").foregroundStyle(.secondary)
             } else {
                 DisclosureGroup("Local changes (\(checkout.changed))") {
                     Text("These edits stay in the original folder. The task starts from the commit above.")
@@ -1063,12 +1168,14 @@ public struct CodePrompt: View {
                     if checkout.paths.count < checkout.changed { Text("Some paths omitted.") }
                 }
             }
-            Label(
-                checkout.check
-                    ? "Only approved checks run on this host. Direct shell access and restore are unavailable."
-                    : "This host does not allow checks, direct shell access or restore.",
-                systemImage: "lock"
-            ).font(.caption).foregroundStyle(.secondary)
+            if workspaceChoices.mode == .workspace {
+                Label(
+                    checkout.check
+                        ? "Only approved checks run on this host. Direct shell access and restore are unavailable."
+                        : "This host does not allow checks, direct shell access or restore.",
+                    systemImage: "lock"
+                ).font(.caption).foregroundStyle(.secondary)
+            }
         } else if inspectionFailed {
             Text("Couldn’t inspect the branch. Check that the Local Agent is connected.")
         } else {
@@ -1087,12 +1194,18 @@ public struct CodePrompt: View {
         inspection = nil
         inspectionFailed = false
         guard let target = localTarget, isCurrent() else { return }
+        if let base = workspaceChoices.base {
+            let candidate = CodeTaskWorkspace(baseBranch: base, accessMode: workspaceChoices.mode,
+                                              branchChoices: workspaceChoices.branchChoices)
+            guard catalog?.permits(candidate, on: selected) == true else { return }
+        }
+        let key = inspectionKey
         do {
-            let result = try await api.inspect(target)
-            guard !Task.isCancelled, isCurrent(), target.id == selected else { return }
-            inspection = (target.id, result)
+            let result = try await api.inspect(target, baseBranch: workspaceChoices.base)
+            guard !Task.isCancelled, isCurrent(), key == inspectionKey else { return }
+            inspection = (key, result)
         } catch {
-            if !Task.isCancelled { inspectionFailed = true }
+            if !Task.isCancelled, isCurrent(), key == inspectionKey { inspectionFailed = true }
         }
     }
 
@@ -1127,7 +1240,20 @@ public struct CodePrompt: View {
             done(result)
         } catch let problem as CodeAttachmentError {
             failure = problem.localizedDescription
+        } catch NetworkError.httpError(422, _), NetworkError.apiError(422, _, _) {
+            failure = branchName.isEmpty
+                ? "Check the task and repository settings before sending."
+                : "Check that the task branch is valid for this repository before sending."
         } catch NetworkError.httpError(409, _), NetworkError.apiError(409, _, _) {
+            if !branchName.isEmpty {
+                failure = "Check that the branch is available and the base revision is still current."
+                if localTarget != nil {
+                    inspection = nil
+                    retryInspection = UUID()
+                }
+                resetConsent()
+                return
+            }
             if localTarget != nil {
                 failure = "The checkout changed. Review the latest commit before sending."
                 inspection = nil

@@ -14,6 +14,18 @@ public struct CodeSessionsClient: Sendable {
     /// Only an Assistant credential can create or cancel schedules.
     public let isPaired: Bool
 
+    /// The Assistant owns authorization. No token, redirect, query or API prefix crosses into the browser.
+    public var githubSettingsURL: URL? {
+        guard var url = URLComponents(string: api.apiRoot),
+              let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
+              url.scheme == "https" || (url.scheme == "http" && ["localhost", "127.0.0.1", "[::1]"].contains(host))
+        else { return nil }
+        url.path = "/integrations/github"
+        url.query = nil
+        url.fragment = nil
+        return url.url
+    }
+
     public init(api: GaiaClient) {
         self.init(api: api, isPaired: false)
     }
@@ -96,12 +108,15 @@ public struct CodeSessionsClient: Sendable {
         return result.current ? .current : .changed
     }
 
-    public func inspect(_ target: CodeCapabilities.Target) async throws -> Checkout {
+    public func inspect(_ target: CodeCapabilities.Target, baseBranch: String? = nil) async throws -> Checkout {
         try verify()
         guard target.local == true else { throw NetworkError.invalidResponse }
-        let result: Checkout = try await api.requestJSON(CodeRoute.repositoryStatus.path, queryItems: [
-            .init(name: "target", value: target.id)
-        ])
+        var query = [URLQueryItem(name: "target", value: target.id)]
+        if let baseBranch, !baseBranch.utf8.elementsEqual(target.branch.utf8) {
+            guard !baseBranch.isEmpty else { throw NetworkError.invalidResponse }
+            query.append(.init(name: "baseBranch", value: baseBranch))
+        }
+        let result: Checkout = try await api.requestJSON(CodeRoute.repositoryStatus.path, queryItems: query)
         try verify()
         guard result.base.range(of: #"^[0-9a-f]{40}([0-9a-f]{24})?$"#, options: .regularExpression) != nil,
               result.changed >= result.paths.count else { throw NetworkError.invalidResponse }
@@ -147,6 +162,14 @@ public struct CodeSessionsClient: Sendable {
         workspace: CodeTaskWorkspace = .init(), capabilities: CodeCapabilities? = nil,
         requestId: UUID, attachments: [CodeAttachmentFile] = []
     ) async throws -> CodeSession {
+        if workspace.branchName != nil || workspace.baseBranch != nil || workspace.accessMode != nil
+            || workspace.additionalTargetIds != nil || capabilities?.target(id: targetId)?.accessModes != nil {
+            guard capabilities?.permits(workspace, on: targetId) == true else { throw NetworkError.invalidResponse }
+        }
+        if workspace.accessMode == .full && !isPaired { throw NetworkError.invalidResponse }
+        if workspace.accessMode == .read, options.allowDebug || options.permissions?.active == true {
+            throw NetworkError.invalidResponse
+        }
         if let delegation = workspace.delegation, capabilities?.supportedDelegation.contains(delegation) != true {
             throw NetworkError.invalidResponse
         }
@@ -165,6 +188,8 @@ public struct CodeSessionsClient: Sendable {
         let body = Command(
             requestId: requestId, targetId: targetId, prompt: prompt, version: nil, model: options.model,
             reasoningEffort: options.reasoningEffort, expectedBase: workspace.expectedBase,
+            branchName: workspace.branchName, baseBranch: workspace.baseBranch, accessMode: workspace.accessMode,
+            additionalTargetIds: workspace.additionalTargetIds,
             allowDebug: options.allowDebug ? true : nil, permissions: scope, attachmentIds: ids,
             delegation: workspace.delegation, agentEdits: workspace.agentWorkspace == nil ? nil : true,
             agentWorkspace: workspace.agentWorkspace)
@@ -192,7 +217,8 @@ public struct CodeSessionsClient: Sendable {
         let body = Command(
             requestId: requestId, targetId: nil, prompt: prompt, version: session.version, model: options.model,
             reasoningEffort: options.reasoningEffort, allowDebug: options.allowDebug ? true : nil,
-            permissions: scope, attachmentIds: ids)
+            permissions: scope, attachmentIds: ids,
+            githubHead: isPaired && options.directComposer ? session.githubChatHead : nil)
         return try await send("\(CodeRoute.sessions.path)/\(codeSessionSegment(session.id))/turns", body: body, session: session)
     }
 
@@ -361,7 +387,9 @@ public struct CodeSessionsClient: Sendable {
     public func allowsReview(_ action: CodeAction, on session: CodeSession, capabilities: CodeCapabilities) -> Bool {
         guard capabilities.allows(action, for: session) else { return false }
         if action.requiresPairing { return isPaired }
-        if isPaired && (action == .draft || (action == .push && session.github == true)) { return false }
+        if isPaired && action.publishes && session.github == true {
+            return session.githubActions?.contains(action.rawValue) == true
+        }
         return true
     }
 
@@ -377,7 +405,7 @@ public struct CodeSessionsClient: Sendable {
             let line: Int?
         }
         guard allowsReview(action, on: session, capabilities: capabilities), let revision = action.revision(for: session),
-              action.accepts(body: body),
+              action.accepts(body: body, for: session),
               (path == nil && line == nil) || (action == .comment && path?.isEmpty == false && (line ?? 1) > 0)
         else { throw NetworkError.invalidResponse }
         let choice = Decision(requestId: requestId, version: session.version, revision: revision, action: action,
@@ -444,6 +472,10 @@ public struct CodeSessionsClient: Sendable {
         var model: String? = nil
         var reasoningEffort: CodeReasoning? = nil
         var expectedBase: String? = nil
+        var branchName: String? = nil
+        var baseBranch: String? = nil
+        var accessMode: CodeTaskAccess? = nil
+        var additionalTargetIds: [String]? = nil
         var allowDebug: Bool? = nil
         var permissions: CodeSession.Permissions? = nil
         var attempt: String? = nil
@@ -451,6 +483,7 @@ public struct CodeSessionsClient: Sendable {
         var delegation: CodeDelegation? = nil
         var agentEdits: Bool? = nil
         var agentWorkspace: CodeAgentWorkspace? = nil
+        var githubHead: String? = nil
     }
 
     private func send(_ path: String, body: some Encodable, session: CodeSession? = nil) async throws -> CodeSession {
@@ -483,6 +516,12 @@ public struct CodeSessionsClient: Sendable {
     func checked(_ session: CodeSession, id: String? = nil) throws -> CodeSession {
         try verify()
         guard session.version > 0, id == nil || session.id == id else { throw NetworkError.invalidResponse }
+        if let tasks = session.relatedTasks {
+            guard tasks.count <= 16, Set(tasks.map(\.id)).count == tasks.count,
+                  tasks.allSatisfy({ $0.id != session.id && !$0.targetId.isEmpty && $0.version > 0 })
+            else { throw NetworkError.invalidResponse }
+            for task in tasks { _ = try codeSessionSegment(task.id) }
+        }
         let offset = session.firstTurnIndex
         guard offset >= 0, (session.history?.count ?? 0) <= Int.max - offset,
               session.turnCount >= offset + (session.history?.count ?? 0) else {

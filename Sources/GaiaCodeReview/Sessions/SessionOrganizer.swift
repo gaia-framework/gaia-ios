@@ -76,6 +76,9 @@ public struct SessionOrganizer: View {
     let catalog: CodeCapabilities?
     let renamed: (CodeSession) -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var width
+    #endif
     let refreshID: UUID
     let select: (CodeSession) -> Void
     @StateObject private var model = CodeOrganizationViewModel()
@@ -293,6 +296,9 @@ public struct SessionOrganizer: View {
             .foregroundStyle(.secondary)
             .padding(.top, inset ? 10 : 0)
             .accessibilityAddTraits(.isHeader)
+            #else
+            // Match the Add button’s hit area without changing Dynamic Type.
+            .frame(minHeight: mode.isSidebar ? 44 : nil)
             #endif
     }
 
@@ -386,7 +392,8 @@ public struct SessionOrganizer: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(row.item.title).font(.headline)
                             .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                        Text("\(row.item.repository) · \(row.item.branch)")
+                        Text(groups.repositoryCounts[row.item.id].map { "\($0) repositories · \(row.item.repository)" }
+                             ?? "\(row.item.repository) · \(row.item.branch)")
                             .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                             .font(.subheadline).foregroundStyle(.secondary)
                         if !group.hasPrefix("folder-"), let id = assignment?.projectId, let folder = groups.folders[id] {
@@ -431,7 +438,8 @@ public struct SessionOrganizer: View {
             }
             #if os(macOS)
             // A disclosure group clips backgrounds outside its content bounds.
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
             .background {
                 if row.item.id == selectedID {
                     RoundedRectangle(cornerRadius: 8)
@@ -440,6 +448,7 @@ public struct SessionOrganizer: View {
             }
             .padding(.leading, group.hasPrefix("folder-") || group == "archived" ? 16 : 0)
             #else
+            .padding(.leading, mode.isSidebar && width == .regular ? 6 : 0)
             .listRowBackground(
                 row.item.id == selectedID
                     ? RoundedRectangle(cornerRadius: 12).fill(Color.accentColor.opacity(0.14))

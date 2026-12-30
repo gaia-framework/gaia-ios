@@ -6,6 +6,7 @@ struct HostedChecksSection: View {
     let api: CodeSessionsClient
     let item: CodeSession
     let sha: String
+    let showsCommit: Bool
     @State private var result: CodeHostedChecks?
     @State private var refresh = UUID()
     @State private var failed = false
@@ -13,38 +14,46 @@ struct HostedChecksSection: View {
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        Section {
-            HStack {
+        Section("GitHub checks · Last push") {
+            summary
+                .task(id: phase == .active ? refresh : nil) {
+                    if phase == .active { await load() }
+                }
+            details
+        }
+    }
+
+    @ViewBuilder private var summary: some View {
+        HStack {
+            if showsCommit {
                 Text(verbatim: String(sha.prefix(10))).font(.callout.monospaced()).textSelection(.enabled)
-                Spacer()
-                if let result { badge(result.state) }
-                if loading { ProgressView().controlSize(.small) }
-                Button("Refresh hosted checks", systemImage: "arrow.clockwise") { refresh = UUID() }
-                    .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(loading)
             }
-            .task(id: phase == .active ? refresh : nil) {
-                guard phase == .active else { return }
-                await load()
-            }
-            if let current = item.commitSha, current != sha {
-                Label("Results are for the last push. The current commit hasn’t been pushed.",
-                      systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
-            }
-            if failed {
-                Text("Hosted checks unavailable. Refresh to try again.").foregroundStyle(.secondary)
-            } else if let result {
-                if !result.checks.isEmpty {
-                    DisclosureGroup("Checks (\(result.checks.count))") {
-                        ForEach(result.checks.indices, id: \.self) { index in
-                            let check = result.checks[index]
-                            LabeledContent { badge(check.status) } label: { Text(verbatim: check.name) }
-                        }
+            if let result { badge(result.state) }
+            if loading { ProgressView().controlSize(.small) }
+            Spacer()
+            Button("Refresh hosted checks", systemImage: "arrow.clockwise") { refresh = UUID() }
+                .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(loading)
+        }
+        if let current = item.commitSha, current != sha {
+            Label("Results are for the last push. The current commit hasn’t been pushed.",
+                  systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
+        }
+        if failed {
+            Text("Hosted checks unavailable. Refresh to try again.").foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var details: some View {
+        if let result {
+            if !result.checks.isEmpty {
+                DisclosureGroup("Checks (\(result.checks.count))") {
+                    ForEach(result.checks.indices, id: \.self) { index in
+                        let check = result.checks[index]
+                        LabeledContent { badge(check.status) } label: { Text(verbatim: check.name) }
                     }
-                } else { Text("No checks reported.").foregroundStyle(.secondary) }
-                if result.truncated { Text("Only some checks are shown.").font(.footnote).foregroundStyle(.secondary) }
-            }
-        } header: {
-            Text("GitHub checks · Last push")
+                }
+            } else { Text("No checks reported.").foregroundStyle(.secondary) }
+            if result.truncated { Text("Only some checks are shown.").font(.footnote).foregroundStyle(.secondary) }
         }
     }
 

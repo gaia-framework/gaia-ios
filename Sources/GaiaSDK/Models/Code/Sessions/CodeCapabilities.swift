@@ -11,6 +11,12 @@ public struct CodeCapabilities: Decodable, Sendable {
         public let autoApproveTools: [String]?
         public let interactive: Bool?
         public let local: Bool?
+        public let accessModes: [String]?
+        public let baseBranches: [String]?
+        public let relatedTargetIds: [String]?
+        public let githubRepository: String?
+        public let githubAccount: Bool?
+        public let githubAccess: String?
     }
 
     public let enabled: Bool
@@ -23,6 +29,7 @@ public struct CodeCapabilities: Decodable, Sendable {
     public let draftScope: String?
     public let interactive: Bool?
     public let actions: [String]?
+    public let customBranches: Bool?
     public let reviewScopes: Bool?
     public let projects: Bool?
     public let renameSessions: Bool?
@@ -95,6 +102,7 @@ public struct CodeCapabilities: Decodable, Sendable {
     public var available: Bool { enabled && version == 1 && (canCreate || canReview) }
 
     public func allows(_ action: CodeAction, for session: CodeSession) -> Bool {
+        if session.accessMode == "read" && action != .comment { return false }
         guard available, canReview, session.version > 0, actions?.contains(action.rawValue) == true else {
             return false
         }
@@ -105,22 +113,35 @@ public struct CodeCapabilities: Decodable, Sendable {
         }
         guard session.state == "review", session.review?.revision.isEmpty == false else { return false }
         switch action {
-        case .push, .draft, .commit:
+        case .push, .draft, .ready, .merge, .commit:
             guard let review = session.review, review.hasVerifiedChanges,
-                  session.queuedPrompt?.isEmpty != false else { return false }
+                  session.mergedSha == nil, session.queuedPrompt?.isEmpty != false else { return false }
             if action == .commit {
                 return !review.diff.isEmpty && review.files?.isEmpty != true && session.commitRevision != review.revision
             }
-            guard let sha = session.commitSha, !sha.isEmpty,
-                  session.destination?.isEmpty == false, session.commitRevision == review.revision else { return false }
-            // The action catalog spans all granted targets. A local publish
-            // grant must never imply GitHub publication for another target.
-            if session.github == true && interactive == true { return false }
-            if action == .push { return session.pushed != sha }
-            return session.github == true && session.pushed == sha && session.pullRequest == nil
+            return permitsPublication(action, for: session, revision: review.revision)
         case .rerun, .comment: return true
         case .snapshot, .recover: return false
         }
+    }
+
+    private func permitsPublication(_ action: CodeAction, for session: CodeSession, revision: String) -> Bool {
+        guard let sha = session.commitSha, !sha.isEmpty,
+              session.destination?.isEmpty == false, session.commitRevision == revision else { return false }
+        if session.github != true {
+            return action == .push && session.pushed != sha
+        }
+        // A mixed account catalog alone never grants a paired client GitHub access.
+        if let allowed = session.githubActions {
+            guard allowed.contains(action.rawValue), !session.branch.isEmpty else { return false }
+        } else if interactive == true || action == .ready || action == .merge {
+            return false
+        }
+        if action == .push { return session.pushed != sha }
+        guard session.pushed == sha else { return false }
+        if action == .draft { return session.pullRequest == nil }
+        guard session.githubPullRequestURL != nil else { return false }
+        return action == .ready ? session.pullRequestReady != true : session.pullRequestReady == true
     }
 
     /// A follow-up uses the task grant, independently of interactive shell access.
@@ -139,6 +160,7 @@ public struct CodeCapabilities: Decodable, Sendable {
     }
 
     public func allowsEditing(_ session: CodeSession) -> Bool {
+        guard session.accessMode != "read" else { return false }
         guard available, interactive == true, session.version > 0, session.state == "review" else { return false }
         // Legacy single-workspace catalogs did not return target IDs.
         guard let id = session.targetId else { return targets.isEmpty }
@@ -154,6 +176,7 @@ public struct CodeCapabilities: Decodable, Sendable {
     }
 
     public func allowsAgentDebug(targetId: String?, task: CodeSession? = nil) -> Bool {
+        guard task?.accessMode != "read" else { return false }
         guard available, canCreate, let targetId, target(id: targetId)?.agentDebug == true
         else { return false }
         guard let task else { return true }

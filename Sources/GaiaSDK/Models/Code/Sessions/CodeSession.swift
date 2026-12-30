@@ -33,12 +33,51 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
     public let review: Review?
     public let comments: [Comment]?
     public let targetId: String?
+    public let accessMode: String?
+    public let parentTaskId: String?
+    public let baseBranch: String?
     public let destination: String?
     public let commitSha: String?
     public let commitRevision: String?
     public let pullRequest: String?
     public let pushed: String?
     public let github: Bool?
+    public let githubActions: [String]?
+    public let pullRequestReady: Bool?
+    public let mergedSha: String?
+    public private(set) var relatedTasks: [RelatedTask]?
+
+    /// Discovery only. A related repository has its own session, privileges and review.
+    public struct RelatedTask: Decodable, Identifiable, Sendable, Equatable {
+        public let id: String
+        public let targetId: String
+        public let repository: String
+        public let host: String
+        public let branch: String
+        public let version: Int
+        public let state: String
+        public let needsInput: Bool
+        public let revision: String?
+        public let changedFiles: Int?
+        public let checks: [String]?
+        public let truncated: Bool?
+        public let pullRequest: String?
+        public let pullRequestReady: Bool?
+        public let mergedSha: String?
+
+        public var githubPullRequestURL: URL? { CodeSession.pullRequestURL(pullRequest) }
+    }
+
+    /// Child status can change without advancing the parent version. Never
+    /// replace the parent review or grants with a same-version receipt.
+    public func updatingRelatedTasks(from detail: Self) -> Self {
+        guard version == detail.version, id.utf8.elementsEqual(detail.id.utf8),
+              targetId.map({ Data($0.utf8) }) == detail.targetId.map({ Data($0.utf8) }) else { return self }
+        var session = self
+        session.relatedTasks = detail.relatedTasks
+        return session
+    }
+
     public let routine: Routine?
     public struct Routine: Decodable, Sendable {
         public let id: String
@@ -197,6 +236,8 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
             public let additions: Int?
             public let deletions: Int?
             public let hasDetail: Bool?
+
+            public var timestamp: Date? { Activity.date(at) }
 
             public var detailID: UUID? {
                 guard kind == "tool", hasDetail == true, let id else { return nil }

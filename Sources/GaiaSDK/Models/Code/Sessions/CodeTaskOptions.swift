@@ -5,15 +5,20 @@ public struct CodeTurnOptions: Sendable {
     public let reasoningEffort: CodeReasoning?
     public let allowDebug: Bool
     public let permissions: CodeSession.Permissions?
+    /// Set only for a foreground send in the task composer. This identifies
+    /// the reviewed snapshot, never a grant to publish.
+    public let directComposer: Bool
 
     public init(
         model: String? = nil, reasoningEffort: CodeReasoning? = nil,
-        allowDebug: Bool = false, permissions: CodeSession.Permissions? = nil
+        allowDebug: Bool = false, permissions: CodeSession.Permissions? = nil,
+        directComposer: Bool = false
     ) {
         self.model = model
         self.reasoningEffort = reasoningEffort
         self.allowDebug = allowDebug
         self.permissions = permissions
+        self.directComposer = directComposer
     }
 }
 
@@ -21,13 +26,28 @@ public struct CodeTurnOptions: Sendable {
 /// Only select an agent workspace when the user has approved delegated edits.
 public struct CodeTaskWorkspace: Sendable {
     public let expectedBase: String?
+    public let branchName: String?
+    public let baseBranch: String?
+    /// Scoped client-side validation only. Never sent on the wire.
+    let branchChoices: CodeBranches?
+    public let accessMode: CodeTaskAccess?
+    /// nil preserves the server's eligible group. [] restricts work to this repository.
+    public let additionalTargetIds: [String]?
     public let delegation: CodeDelegation?
     public let agentWorkspace: CodeAgentWorkspace?
 
     public init(
-        expectedBase: String? = nil, delegation: CodeDelegation? = nil, agentWorkspace: CodeAgentWorkspace? = nil
+        expectedBase: String? = nil, branchName: String? = nil,
+        delegation: CodeDelegation? = nil, agentWorkspace: CodeAgentWorkspace? = nil,
+        baseBranch: String? = nil, accessMode: CodeTaskAccess = .workspace, additionalTargetIds: [String]? = nil,
+        branchChoices: CodeBranches? = nil
     ) {
         self.expectedBase = expectedBase
+        self.branchName = branchName?.isEmpty == false ? branchName : nil
+        self.baseBranch = baseBranch
+        self.branchChoices = branchChoices
+        self.accessMode = accessMode == .workspace ? nil : accessMode
+        self.additionalTargetIds = additionalTargetIds
         self.delegation = delegation
         self.agentWorkspace = agentWorkspace
     }

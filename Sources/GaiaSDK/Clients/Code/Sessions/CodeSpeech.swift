@@ -81,6 +81,10 @@ public enum CodeSpeech {
         public let permissions: CodeSession.Permissions?
         public let projectId: String?
         public let expectedBase: String?
+        public let branchName: String?
+        public let baseBranch: String?
+        public let accessMode: CodeTaskAccess?
+        public let additionalTargetIds: [String]?
         public let delegation: CodeDelegation?
         public let agentEdits: Bool?
         public let agentWorkspace: CodeAgentWorkspace?
@@ -96,6 +100,10 @@ public enum CodeSpeech {
             self.permissions = permissions?.active == true ? permissions : nil
             self.projectId = projectId
             self.expectedBase = workspace.expectedBase
+            self.branchName = workspace.branchName
+            self.baseBranch = workspace.baseBranch
+            self.accessMode = workspace.accessMode
+            self.additionalTargetIds = workspace.additionalTargetIds
             self.delegation = workspace.delegation
             self.agentWorkspace = workspace.delegation == nil ? nil : workspace.agentWorkspace
             self.agentEdits = self.agentWorkspace == nil ? nil : true
@@ -231,7 +239,9 @@ extension CodeWorkspaceClient {
             guard !id.isEmpty else { throw NetworkError.invalidResponse }
             start.sessionId = id
         case .newTask(let options):
-            guard !options.targetId.isEmpty, !options.model.isEmpty else { throw NetworkError.invalidResponse }
+            guard !options.targetId.isEmpty, !options.model.isEmpty, options.accessMode != .full else {
+                throw NetworkError.invalidResponse
+            }
             start.newTask = options
         }
         let result: Call = try await speechRequest(CodeRoute.voiceStart.path, payload: start)

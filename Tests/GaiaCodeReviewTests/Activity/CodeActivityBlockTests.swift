@@ -4,6 +4,52 @@ import XCTest
 import GaiaSDK
 
 final class CodeActivityBlockTests: XCTestCase {
+    func testAnswersAndSkipsStayBetweenTheSurroundingOperationsAfterReload() throws {
+        let raw = """
+        {"clarifications":[{"question":"Zone?","answer":"Local time"},{"question":"Color?"}],
+         "activity":{"id":"turn","startedAt":"0","status":"completed","entries":[
+           {"kind":"tool","operation":"read","at":"1","text":"Read"},
+           {"kind":"clarification","id":"clarification:0","at":"2026-08-15T16:18:01.123Z","text":"Question answered"},
+           {"kind":"clarification","id":"clarification:1","at":"2026-08-15T16:18:01.123Z","text":"Question skipped"},
+           {"kind":"tool","operation":"edit","at":"2","text":"Edited"},
+           {"kind":"clarification","id":"clarification:0","at":"2","text":"Retry"},
+           {"kind":"clarification","id":"clarification:99","at":"3","text":"Unknown"}
+         ]}}
+        """
+        let turn = try JSONDecoder().decode(CodeSession.Turn.self, from: Data(raw.utf8))
+        let entries = try XCTUnwrap(turn.activity?.entries)
+        let replies = try XCTUnwrap(turn.clarifications)
+        let live = CodeActivityBlock.blocks(Array(entries.prefix(3)), clarifications: replies)
+        let blocks = CodeActivityBlock.blocks(entries, clarifications: replies)
+        XCTAssertEqual(blocks.map(\.id), ["0-1", "clarification:0", "clarification:1", "3-2"])
+        XCTAssertEqual(live.map(\.id), blocks.prefix(3).map(\.id))
+        XCTAssertEqual(blocks[1].clarification?.answer, "Local time")
+        XCTAssertEqual(blocks[1].entries.first?.at, "2026-08-15T16:18:01.123Z")
+        XCTAssertNotNil(blocks[1].resolvedAt)
+        XCTAssertNil(blocks[2].resolvedAt)
+        XCTAssertEqual(blocks[2].clarification?.question, "Color?")
+        XCTAssertNil(blocks[2].clarification?.answer)
+        XCTAssertEqual(blocks[3].summary, "Edited a file")
+    }
+
+    func testMissingMarkersPreserveRepliesOnceWithoutInventingTimes() throws {
+        let events = """
+        [{"kind":"progress","at":"2","text":"Working"},
+         {"kind":"clarification","id":"clarification:1","at":"3","text":"Question skipped"}]
+        """
+        let raw = #"[{"question":"Zone?","answer":"Local time"},{"question":"Color?"}]"#
+        let replies = try JSONDecoder().decode([CodeSession.Clarification].self, from: Data(raw.utf8))
+        let entries = try JSONDecoder().decode([CodeSession.Activity.Entry].self, from: Data(events.utf8))
+        let partial = CodeActivityBlock.blocks(entries, clarifications: replies, omitted: true)
+        XCTAssertEqual(partial.map(\.id), ["clarification:0", "0-2", "clarification:1"])
+        XCTAssertTrue(partial[0].entries.isEmpty)
+        XCTAssertNil(partial[0].resolvedAt)
+        let legacy = CodeActivityBlock.blocks([entries[0]], clarifications: replies)
+        XCTAssertEqual(legacy.map(\.id), ["0-2", "clarification:0", "clarification:1"])
+        let missing = CodeActivityBlock.blocks(entries)
+        XCTAssertEqual(missing.map(\.id), ["0-2"])
+    }
+
     func testOnlyVisibleSummariesAreNumberedAndEachRunStartsAtOne() throws {
         let events = [
             ["kind": "reasoning", "at": "1", "text": "First"],

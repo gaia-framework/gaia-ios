@@ -6,15 +6,33 @@ import SwiftUI
     import UIKit
 #endif
 
-/// Parse untrusted agent text as text only. Never run a link, fetch an
-/// attachment, evaluate HTML or execute code to display an answer.
+/// Never load attachments, evaluate HTML or open a URL to render an answer.
 struct MessageBlock: Identifiable, Sendable {
     let id: Int
     let content: AttributedString
     let source: String
     let language: String?
+    var summary: PullRequestSummary?
 
-    static func parse(_ message: String) -> [MessageBlock] {
+    /// Use the same paragraph rhythm for normal replies and tables. Preserve
+    /// soft breaks and indentation, and keep long output in one bounded view.
+    private static func paragraphs(_ text: String) -> [String] {
+        var result: [String] = []
+        var lines: [Substring] = []
+        for line in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            if !line.allSatisfy(\.isWhitespace) {
+                lines.append(line)
+            } else if !lines.isEmpty {
+                if result.count == 127 { return [text] }
+                result.append(lines.joined(separator: "\n"))
+                lines.removeAll(keepingCapacity: true)
+            }
+        }
+        if !lines.isEmpty { result.append(lines.joined(separator: "\n")) }
+        return result
+    }
+
+    static func parse(_ message: String, verified: Set<URL> = []) -> [MessageBlock] {
         var result: [MessageBlock] = []
         var start = message.startIndex
         var cursor = start
@@ -25,18 +43,27 @@ struct MessageBlock: Identifiable, Sendable {
                 ? source.trimmingCharacters(in: .newlines)
                 : String(source)
             guard !text.isEmpty else { return }
-
-            var content = AttributedString(text)
             if language == nil, !literal, text.utf8.count <= 32_768 {
-                let options = AttributedString.MarkdownParsingOptions(
-                    interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
-                if var formatted = try? AttributedString(markdown: text, options: options) {
-                    formatted.link = nil
-                    formatted.imageURL = nil
-                    content = formatted
+                for paragraph in paragraphs(text) {
+                    if Task.isCancelled { return }
+                    appendParagraph(paragraph)
+                }
+            } else {
+                result.append(MessageBlock(id: result.count, content: AttributedString(text),
+                                           source: text, language: language))
+            }
+        }
+
+        func appendParagraph(_ text: String) {
+            if !verified.isEmpty, text.contains("|") {
+                if let summary = PullRequestSummary(text, verified: verified) {
+                    result.append(MessageBlock(id: result.count, content: AttributedString(text), source: text,
+                                               language: nil, summary: summary))
+                    return
                 }
             }
-            result.append(MessageBlock(id: result.count, content: content, source: text, language: language))
+            let content = inlineText(text, verified: verified)
+            result.append(MessageBlock(id: result.count, content: content, source: text, language: nil))
         }
 
         // Slice the source directly. CRLF is a single Swift Character, so removing the
@@ -72,26 +99,57 @@ struct MessageBlock: Identifiable, Sendable {
         append(message[start...], literal: fence != nil)
         return result
     }
+
+    private static func inlineText(_ text: String, verified: Set<URL>) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
+        guard var formatted = try? AttributedString(markdown: text, options: options) else {
+            return AttributedString(text)
+        }
+        let links = formatted.runs.compactMap { run -> (Range<AttributedString.Index>, URL)? in
+            guard let url = run.link, verified.contains(url) else { return nil }
+            let label = String(formatted[run.range].characters)
+            let number = "#\(url.lastPathComponent)"
+            let repo = url.pathComponents.dropFirst().prefix(2).joined(separator: "/")
+            guard label == number || label == "\(repo) \(number)" else { return nil }
+            return (run.range, url)
+        }
+        formatted.link = nil
+        formatted.imageURL = nil
+        for (range, url) in links { formatted[range].link = url }
+        return formatted
+    }
 }
 
 /// A shared, read-only answer surface for the paired and Assistant clients.
 public struct CodeMessage: View {
     private let text: String
-    @State private var rendered: (source: String, blocks: [MessageBlock])?
+    @Environment(\.verifiedPullRequests) private var verified
+    private struct Source: Equatable {
+        let text: String
+        let verified: Set<URL>
+    }
+    @State private var rendered: (source: Source, blocks: [MessageBlock])?
 
     public init(_ text: String) {
         self.text = text
     }
 
     public var body: some View {
+        let source = Source(text: text, verified: verified)
         Group {
-            if let rendered, rendered.source == text {
+            if let rendered, rendered.source == source {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(rendered.blocks) { block in
                         if let language = block.language {
                             CodeSnippet(language: language, code: block.source)
+                        } else if let summary = block.summary {
+                            PullRequestSummaryView(summary: summary)
                         } else {
-                            Text(block.content).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                            Text(block.content)
+                                .lineSpacing(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
                         }
                     }
                 }
@@ -99,12 +157,14 @@ public struct CodeMessage: View {
                 Text(verbatim: text).textSelection(.enabled)
             }
         }
-        .task(id: text) {
-            guard rendered?.source != text else { return }
-            let task = Task.detached(priority: .userInitiated) { [text] in MessageBlock.parse(text) }
+        .task(id: source) {
+            guard rendered?.source != source else { return }
+            let task = Task.detached(priority: .userInitiated) {
+                MessageBlock.parse(source.text, verified: source.verified)
+            }
             let blocks = await withTaskCancellationHandler(operation: { await task.value }, onCancel: { task.cancel() })
             guard !Task.isCancelled else { return }
-            rendered = (text, blocks)
+            rendered = (source, blocks)
         }
     }
 }

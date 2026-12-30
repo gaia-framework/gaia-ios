@@ -13,6 +13,7 @@ public struct CodeDebugPermissions: View {
     private let compact: Bool
     private let onPresent: () -> Void
     @State private var presented = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     public init(
         allowed: Binding<Bool>, permissions: Binding<CodeSession.Permissions> = .constant(.init()),
@@ -55,13 +56,11 @@ public struct CodeDebugPermissions: View {
             presented = true
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: active ? "checkmark.shield.fill" : "shield")
                 if !compact {
-                    Text("Permissions")
-                    Spacer(minLength: 8)
-                    Text(verbatim: summary).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
-                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+                    TaskFormLabel(title: "Tool approvals", value: summary,
+                                  icon: active ? "checkmark.shield.fill" : "shield", indicator: "chevron.forward")
                 } else {
+                    Image(systemName: active ? "checkmark.shield.fill" : "shield")
                     #if os(macOS)
                     ViewThatFits(in: .horizontal) {
                         Text(verbatim: active ? summary : "Permissions").fixedSize()
@@ -81,11 +80,12 @@ public struct CodeDebugPermissions: View {
         }
         .buttonStyle(.borderless)
         .accessibilityIdentifier("code.permissions")
-        .accessibilityLabel("Permissions")
+        .accessibilityLabel(compact ? "Permissions" : "Tool approvals")
         .accessibilityValue(summary)
-        .help("Permissions · \(summary)")
+        .help(compact ? "Permissions · \(summary)" : "Tool approvals · \(summary)")
         .popover(isPresented: $presented) {
-            CodeSettingsPopover(title: "Permissions", identifier: "code.permissions.done", presented: $presented) {
+            CodeSettingsPopover(title: compact ? "Permissions" : "Tool approvals",
+                                identifier: "code.permissions.done", presented: $presented) {
                 Form {
                     if canDebug {
                         Section {
@@ -95,7 +95,7 @@ public struct CodeDebugPermissions: View {
                                     Text("This turn").tag(Scope.turn)
                                     Text("Session").tag(Scope.session)
                                 }
-                                .pickerStyle(.segmented)
+                                .approvalPickerStyle(size: typeSize)
                                 .accessibilityIdentifier("code.debugScope")
                             } else {
                                 Toggle("Allow debugging this turn", isOn: $allowed)
@@ -114,7 +114,7 @@ public struct CodeDebugPermissions: View {
                                 Text("Ask when required").tag(false)
                                 Text("Auto").tag(true)
                             }
-                            .pickerStyle(.segmented)
+                            .approvalPickerStyle(size: typeSize)
                             .accessibilityIdentifier("code.approvalMode")
                             ForEach(tools, id: \.self) { tool in
                                 Text(verbatim: tool).font(.callout.monospaced()).textSelection(.enabled)
@@ -146,6 +146,17 @@ public struct CodeDebugPermissions: View {
             .frame(idealWidth: 392, idealHeight: tools.isEmpty ? 380 : 696)
             .presentationDetents([.fraction(tools.isEmpty ? 0.56 : 0.87), .large])
             #endif
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func approvalPickerStyle(size: DynamicTypeSize) -> some View {
+        if size >= .xxLarge {
+            pickerStyle(.inline)
+        } else {
+            pickerStyle(.segmented)
         }
     }
 }

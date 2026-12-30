@@ -19,11 +19,22 @@ final class SessionGroupsTests: XCTestCase {
         """.utf8))
     }
 
-    private func task(_ id: String, state: String = "review") throws -> CodeSession {
+    private func task(_ id: String, state: String = "review", parent: String? = nil) throws -> CodeSession {
         try JSONDecoder().decode(CodeSession.self, from: Data("""
         {"id":"\(id)","title":"Example","repository":"Calendar","branch":"main","host":"QA",
-         "model":"fixture","state":"\(state)","version":2,"updatedAt":"2026-01-01T00:00:00Z"}
+         "model":"fixture","parentTaskId":\(parent.map { "\"\($0)\"" } ?? "null"),
+         "state":"\(state)","version":2,"updatedAt":"2026-01-01T00:00:00Z"}
         """.utf8))
+    }
+
+    func testDelegatedSessionsGroupOnlyUnderVisibleParentsAndRemainSearchable() throws {
+        let items = try [task("parent"), task("child", parent: "parent"),
+                         task("blocked", state: "blocked", parent: "parent"), task("orphan", parent: "missing")]
+        let grouped = SessionGroups(items: items, state: nil, archive: true, showProjects: false, mode: .sidebar(search: ""))
+        XCTAssertEqual(grouped.recent.map(\.id), ["parent", "blocked", "orphan"])
+        XCTAssertEqual(grouped.repositoryCounts["parent"], 3)
+        let found = SessionGroups(items: items, state: nil, archive: true, showProjects: false, mode: .sidebar(search: "#child"))
+        XCTAssertEqual(found.recent.map(\.id), ["child"])
     }
 
     func testProjectsKeepSessionOrderAndExcludeOnlyCurrentInactiveArchives() throws {

@@ -110,10 +110,15 @@ public struct CodeModelPicker: View {
                 query = ""
                 presented = true
             } label: {
-                HStack(spacing: 4) {
-                    selectionLabel
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.caption2.weight(.semibold))
+                Group {
+                    if compact {
+                        HStack(spacing: 4) {
+                            selectionLabel
+                            Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold))
+                        }
+                    } else {
+                        TaskFormLabel(title: "Model", value: displaySummary)
+                    }
                 }
                 .frame(minWidth: activityHitHeight, minHeight: activityHitHeight)
                 .contentShape(Rectangle())
@@ -152,32 +157,17 @@ public struct CodeModelPicker: View {
     }
 
     @ViewBuilder private var selectionLabel: some View {
-        if compact {
-            ViewThatFits(in: .horizontal) {
-                Text(verbatim: displaySummary).lineLimit(1)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(verbatim: title(model)).truncationMode(.middle)
-                    if !levels.isEmpty {
-                        Text(verbatim: selected.title).font(.caption).foregroundStyle(.secondary)
-                    }
+        ViewThatFits(in: .horizontal) {
+            Text(verbatim: displaySummary).lineLimit(1)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: title(model)).truncationMode(.middle)
+                if !levels.isEmpty {
+                    Text(verbatim: selected.title).font(.caption).foregroundStyle(.secondary)
                 }
-                .lineLimit(1)
             }
-            .font(.subheadline.weight(.medium))
-        } else {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    Text("Model").foregroundStyle(.primary)
-                    Spacer(minLength: 0)
-                    Text(verbatim: displaySummary)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Model").foregroundStyle(.primary)
-                    Text(verbatim: displaySummary).multilineTextAlignment(.leading)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
+            .lineLimit(1)
         }
+        .font(.subheadline.weight(.medium))
     }
 
     private var filteredModels: [String] {

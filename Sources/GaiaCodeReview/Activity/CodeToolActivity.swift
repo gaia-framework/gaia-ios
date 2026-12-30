@@ -11,6 +11,8 @@ struct CodeActivityBlock: Identifiable {
     typealias Entry = CodeSession.Activity.Entry
     let id: String
     private(set) var entries: [Entry]
+    private(set) var clarification: CodeSession.Clarification?
+    private(set) var resolvedAt: Date?
     private(set) var reasoningPosition: Int?
     private(set) var reasoningCount = 0
     var isTool: Bool { entries.first?.kind == "tool" }
@@ -23,7 +25,12 @@ struct CodeActivityBlock: Identifiable {
         }
     }
 
-    static func blocks(_ events: [Entry]) -> [Self] {
+    static func blocks(_ events: [Entry], clarifications: [CodeSession.Clarification] = [],
+                       omitted: Bool = false) -> [Self] {
+        // Markers refer to the entire turn, including any events outside the retained window.
+        var unplaced = Dictionary(uniqueKeysWithValues: clarifications.indices.map {
+            ("clarification:\($0)", $0)
+        })
         var blocks = [Self]()
         var adjacent = false
         var summaries = [Int]()
@@ -31,6 +38,13 @@ struct CodeActivityBlock: Identifiable {
             let tool = event.kind == "tool" && event.operation != nil
             if tool && adjacent {
                 blocks[blocks.count - 1].entries.append(event)
+            } else if event.kind == "clarification" {
+                if let id = event.id, let index = unplaced.removeValue(forKey: id) {
+                    // Multiple questions can be resolved in a single submission.
+                    let grouped = blocks.last?.clarification != nil && blocks.last?.entries.first?.at == event.at
+                    blocks.append(Self(id: id, entries: [event], clarification: clarifications[index],
+                                       resolvedAt: grouped ? nil : event.timestamp))
+                }
             } else if visible(event) {
                 let key = event.id ?? "\(offset)-\(event.at)"
                 if event.kind == "reasoning" { summaries.append(blocks.count) }
@@ -43,6 +57,14 @@ struct CodeActivityBlock: Identifiable {
         for (index, block) in summaries.enumerated() {
             blocks[block].reasoningPosition = index + 1
             blocks[block].reasoningCount = summaries.count
+        }
+        // Omitted markers precede the retained updates. With no markers on an older
+        // server, preserve the replies at the end without inventing event times.
+        if !unplaced.isEmpty {
+            let missing = unplaced.values.sorted().map { index in
+                Self(id: "clarification:\(index)", entries: [], clarification: clarifications[index])
+            }
+            blocks.insert(contentsOf: missing, at: omitted ? 0 : blocks.count)
         }
         return blocks
     }

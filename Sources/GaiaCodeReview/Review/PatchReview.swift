@@ -150,7 +150,7 @@ struct PatchReview: View {
         Picker("To", selection: Binding(get: { to }, set: { model.end = $0 })) {
             ForEach(revisions.filter { $0 != from }, id: \.self) { Text(revisionLabel($0)).tag($0) }
         }
-        Text("Read-only comparison · staging and line comments are unavailable here.")
+        Text("Read-only comparison · staging and line notes are unavailable here.")
             .font(.caption).foregroundStyle(.secondary)
     }
 
@@ -427,7 +427,7 @@ struct PatchReview: View {
             if gutters != .old, let target = line.after, file.verifiedPath,
                 catalog.allows(.comment, for: session), model.scope == .branch
             {
-                Button("Comment on line \(target)", systemImage: "plus.bubble") {
+                Button("Add note on line \(target)", systemImage: "plus.bubble") {
                     comment(CommentAnchor(path: file.path, line: target))
                 }
                 .labelStyle(.iconOnly)

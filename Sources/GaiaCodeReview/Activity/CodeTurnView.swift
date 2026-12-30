@@ -122,8 +122,10 @@ public struct CodeTurnView: View {
             }
             if let activity = turn.activity {
                 work(activity)
+            } else if turn.clarifications?.isEmpty == false {
+                DisclosureGroup("Work history") { CodeClarifications(turn: turn) }
+                    .accessibilityIdentifier("code.run.work")
             }
-            CodeClarifications(turn: turn)
             if let summary = visibleSummary {
                 VStack(alignment: .leading, spacing: 6) {
                     CodeMessage(summary)
@@ -185,10 +187,12 @@ public struct CodeTurnView: View {
     }
 
     private func work(_ activity: CodeSession.Activity) -> some View {
+        let replies = turn.clarifications ?? []
         let expanded = showingWork ?? (latest && (activity.status == "running"
-            || activity.entries.contains { $0.kind == "tool" && $0.operation != nil }))
+            || (replies.isEmpty && activity.entries.contains { $0.kind == "tool" && $0.operation != nil })))
         // A collapsed historical turn only needs its disclosure and most recent notice.
-        let canExpand = (activity.omitted ?? 0) > 0 || activity.entries.contains(where: CodeActivityBlock.visible)
+        let omitted = (activity.omitted ?? 0) > 0
+        let canExpand = omitted || !replies.isEmpty || activity.entries.contains(where: CodeActivityBlock.visible)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 if canExpand {
@@ -221,8 +225,10 @@ public struct CodeTurnView: View {
                     if let omitted = activity.omitted, omitted > 0 {
                         Text("\(omitted) earlier updates omitted").font(.caption)
                     }
-                    ForEach(CodeActivityBlock.blocks(activity.entries)) { block in
-                        if block.isTool, block.entries.first?.operation != nil {
+                    ForEach(CodeActivityBlock.blocks(activity.entries, clarifications: replies, omitted: omitted)) { block in
+                        if let item = block.clarification {
+                            CodeClarificationRow(item: item, resolvedAt: block.resolvedAt)
+                        } else if block.isTool, block.entries.first?.operation != nil {
                             CodeToolGroup(block: block, load: load, openFile: openFile, expanded: Binding(
                                 get: { expandedTools.contains(block.id) },
                                 set: { show in
@@ -269,7 +275,8 @@ public struct CodeTurnView: View {
     @ViewBuilder
     private func workLabel(_ activity: CodeSession.Activity) -> some View {
         if activity.status == "running" {
-            ProgressView().controlSize(.small)
+            // The live timer names the disclosure. AppKit otherwise exposes it as a progress indicator.
+            ProgressView().controlSize(.small).accessibilityHidden(true)
             TimelineView(.periodic(from: .now, by: 1)) { clock in
                 if let duration = elapsed(activity, now: clock.date) {
                     Text("Working for \(duration)").monospacedDigit()

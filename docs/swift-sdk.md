@@ -195,12 +195,64 @@ cursor, pass it unchanged to fetch the preceding page and prepend those
 messages in the order returned. Keep each cursor and context reading
 with the same session, activity and worker.
 
-For revision actions, check `code.allowsReview(action, on: current, capabilities: catalog)`
-on the same client that will submit the request. Ask for a new decision
-for each commit, push and draft pull request. A push requires the reviewed
-revision, destination and commit ID. Confirm GitHub pushes and `.draft`
-in Assistant. The draft must refer to the current pushed commit and its
-body supplies a single-line title of up to 200 UTF-16 code units.
+When `catalog.customBranches == true`, pass `CodeTaskWorkspace(branchName: "feature/calendar")`
+to `create` or `CodeSpeech.NewTask` to request a new task branch. For a
+Local Agent, include the inspected `expectedBase` in that workspace. Omit
+`branchName` to keep the automatic `gaia/<session-id>` name. Check
+`CodeTaskBranch.accepts(_:base:)` first. The server also checks the grant
+and branch availability.
+
+Pass the selected target’s `CodeCapabilities` to `create` and validate
+the workspace with `catalog.permits(_:on:)`. Use `target.startingBranches`
+for the approved base choices, `target.permittedAccess` for permission
+levels and `catalog.relatedTargets(for:)` for the eligible group.
+
+- Omit `baseBranch` for the host default. A local grant has one approved base.
+- `additionalTargetIds: nil` keeps the eligible group. An empty array
+  limits the task to its primary repository. Otherwise supply up to 15
+  distinct approved target IDs. Eligibility alone does not schedule work.
+- `.workspace` is omitted on the wire. For `.read`, omit debugging,
+  delegation and active session permissions. Use `.full` only after an
+  explicit warning and confirmation on an eligible paired text client.
+  Do not start a full-access task from voice.
+- `githubSettingsURL` opens Assistant’s shared GitHub settings on the
+  same origin. The URL never carries credentials or a return URL.
+
+Use `parentTaskId` to group delegated sessions when the parent is in the
+current list. Preserve independent rows for attention and search results.
+The parent snapshot’s `relatedTasks` includes per-repository status and
+optional changed file counts and check results. Read the child’s own
+detail before opening its diff or taking any action. Never reuse a
+parent’s revision, branch or GitHub permissions for another session.
+
+For a foreground message sent by the user in GAIA Code’s main task composer,
+pass `CodeTurnOptions(directComposer: true)` to `turn`. On a paired client the
+SDK includes `githubHead` only for a reviewed GitHub session whose last
+push matches the current commit, even before a pull request exists.
+The server checks the
+request, permissions and live GitHub state separately. Leave the default
+off for handoffs, voice, queued work and programmatic submissions. Keep the
+original snapshot and options on an explicit retry.
+
+For each revision action, check `code.allowsReview(action, on: current, capabilities: catalog)`
+on the same client that will submit the request. Pairing by itself does
+not allow GitHub writes. Paired clients require the action in both
+`catalog.actions` and `current.githubActions`. Managed Docker and Local
+Agent both use `act` with the current version, reviewed revision and a
+distinct request ID for each decision. Require separate user confirmation
+for each operation, showing the destination and exact commit before publishing.
+
+| Action | Confirmation body | Prerequisite |
+| --- | --- | --- |
+| `.commit` | Commit message | Verified changes with passing checks |
+| `.push` | Omit | Current reviewed commit and destination |
+| `.draft` | Single-line title, up to 200 UTF-16 code units | The reviewed commit has been pushed |
+| `.ready` | Omit | Existing draft on the pushed commit |
+| `.merge` | User-entered exact task branch name | Ready pull request and explicit merge access |
+
+Never prefill the merge confirmation or chain writes automatically. A
+successful merge returns `mergedSha`. If the result is uncertain, refresh
+the session and inspect the GitHub pull request before another decision.
 
 The separate SwiftUI package product
 `GaiaCodeReview` shares the review and decision controls across Assistant

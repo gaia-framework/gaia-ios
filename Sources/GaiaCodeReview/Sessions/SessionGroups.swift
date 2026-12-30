@@ -37,6 +37,7 @@ struct SessionGroups {
     private(set) var children = [String: [CodeSession]]()
     private(set) var active = [CodeSession]()
     private(set) var attention = [CodeSession]()
+    private(set) var repositoryCounts = [String: Int]()
 
     var hasResults: Bool {
         !recent.isEmpty || !pinned.isEmpty || !archived.isEmpty || !projects.isEmpty || !pinnedProjects.isEmpty
@@ -62,7 +63,27 @@ struct SessionGroups {
             if showProjects, let project { children[project.id, default: []].append(item) }
             if mode.isSidebar { classify(item) }
         }
+        if mode.isSidebar, query.isEmpty { groupDelegatedTasks() }
         if showProjects { organizeFolders(sidebar: mode.isSidebar) }
+    }
+
+    /// Only hide children of visible roots. Search, pinned items, projects and
+    /// status filters retain direct access, including when a parent is archived.
+    private mutating func groupDelegatedTasks() {
+        let parents = Set(recent.filter { $0.parentTaskId == nil }.map { Data($0.id.utf8) })
+        var counts = [String: Int]()
+        recent.removeAll { item in
+            guard let parent = item.parentTaskId, parents.contains(Data(parent.utf8)) else { return false }
+            counts[parent, default: 1] += 1
+            return item.question == nil && item.approval == nil && item.state != "blocked"
+                && item.state != "failed" && item.review?.checkStatus != .failed
+        }
+        for item in recent {
+            if let tasks = item.relatedTasks, !tasks.isEmpty {
+                counts[item.id] = max(counts[item.id, default: 1], 1 + tasks.count)
+            }
+        }
+        repositoryCounts = counts
     }
 
     private mutating func classify(_ item: CodeSession) {

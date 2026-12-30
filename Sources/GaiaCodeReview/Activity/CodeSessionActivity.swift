@@ -128,29 +128,48 @@ public struct CodeClarifications: View {
 
     public var body: some View {
         ForEach(entries.indices, id: \.self) { index in
-            let item = entries[index]
-            VStack(alignment: .leading, spacing: 6) {
-                Label("Question", systemImage: "questionmark.bubble")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+            CodeClarificationRow(item: entries[index], resolvedAt: nil)
+        }
+    }
+}
+
+struct CodeClarificationRow: View {
+    let item: CodeSession.Clarification
+    let resolvedAt: Date?
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "questionmark.bubble")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                if let resolvedAt {
+                    Text(resolvedAt, style: .time)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("code.question.resolvedAt")
+                }
+                // Keep VoiceOver labels separate from the selectable AppKit text.
                 Text(verbatim: item.question)
-                    .lineLimit(nil)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
                     .textSelection(.enabled)
+                    .accessibilityRepresentation { Text("Question: \(item.question)") }
                 if let answer = item.answer {
                     Text(verbatim: answer)
-                        .lineLimit(nil)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .font(.body.weight(.semibold))
                         .textSelection(.enabled)
-                        .padding(.horizontal, 12).padding(.vertical, 8)
-                        .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .accessibilityLabel(Text("You: \(answer)"))
+                        .accessibilityRepresentation { Text("You: \(answer)") }
                 } else {
                     Text("Skipped").font(.callout).foregroundStyle(.secondary)
                 }
             }
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -321,6 +340,7 @@ private struct SessionQuestion: View {
                 .frame(minWidth: 430, idealWidth: 480, minHeight: question.items == nil ? 240 : 355,
                        idealHeight: formHeight)
                 #else
+                .presentationBackground(Color(uiColor: .systemBackground))
                 .modifier(QuestionSheetSize(optionCount: question.options.count, regularWidth: windowWidth == .regular,
                                             needsRoom: needsRoom, grouped: question.items != nil, openedInCall: openedInCall))
                 #endif

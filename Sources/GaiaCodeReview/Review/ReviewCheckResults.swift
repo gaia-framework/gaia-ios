@@ -40,7 +40,7 @@ public struct ReviewCheckResults: View {
             }
             Text("Revision \(review.revision.prefix(12))").font(.caption.monospaced()).foregroundStyle(.secondary)
             if case .current(let canRerun) = context {
-                Text(guidance(canRerun)).font(.callout)
+                if let guidance = guidance(canRerun) { Text(guidance).font(.callout) }
                 if review.truncated {
                     Label(
                         "The diff is incomplete. Review the full changes before publishing.",
@@ -87,7 +87,7 @@ public struct ReviewCheckResults: View {
         }
     }
 
-    private func guidance(_ canRerun: Bool) -> String {
+    private func guidance(_ canRerun: Bool) -> String? {
         let total = review.checks.count
         switch review.checkStatus {
         case .noResults:
@@ -95,9 +95,7 @@ public struct ReviewCheckResults: View {
                 ? "No test result was recorded for this revision. Run checks to test these changes."
                 : "No test result was recorded for this revision. Ask someone with check access to run them."
         case .passed:
-            return total == 1
-                ? "One check passed for this revision. Review the diff before publishing."
-                : "All \(total) checks passed for this revision. Review the diff before publishing."
+            return nil
         case .failed:
             let failed = review.checks.filter { $0.status == "failed" }.count
             let count = total == 1 ? "The check failed." : "\(failed) of \(total) checks failed."

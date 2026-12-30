@@ -2,6 +2,7 @@
 /// Authenticated workspace requests must stay under the same versioned Code prefix.
 enum CodeRoute: String {
     case capabilities
+    case targets
     case repositoryStatus = "repositories/status"
     case sessions
     case attachments

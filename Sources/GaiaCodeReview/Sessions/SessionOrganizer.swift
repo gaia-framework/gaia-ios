@@ -299,7 +299,7 @@ public struct SessionOrganizer: View {
     private func projectGroup(_ project: CodeProjects.Project, state: CodeProjects, groups: SessionGroups) -> some View {
         let children = groups.children[project.id] ?? []
         let reveal = !groups.query.isEmpty || children.contains { $0.id == selectedID }
-        return DisclosureGroup(isExpanded: Binding(
+        let open = Binding(
             get: { expanded.contains(project.id) || (reveal && !collapsed.contains(project.id)) },
             set: { value in
                 if value {
@@ -309,33 +309,46 @@ public struct SessionOrganizer: View {
                     expanded.remove(project.id)
                     collapsed.insert(project.id)
                 }
-            })) {
-                if children.isEmpty {
-                    Text("Choose Move to project from a session’s menu.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                sessionRows(children, groups: groups, group: "folder-" + project.id)
-            } label: {
+            })
+        return DisclosureGroup(isExpanded: open) {
+            if children.isEmpty {
+                Text("Choose Move to project from a session’s menu.")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            sessionRows(children, groups: groups, group: "folder-" + project.id)
+        } label: {
+            HStack {
                 HStack {
                     Label(project.name, systemImage: project.pinned ? "pin.fill" : "folder")
                         .lineLimit(2).truncationMode(.middle)
                     Spacer()
                     Text("\(children.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         .accessibilityLabel("\(children.count) matching sessions")
-                    Menu {
-                        projectActions(project, state: state)
-                    } label: { menuIcon("ellipsis") }
-                    .menuStyle(.borderlessButton)
-                    #if os(macOS)
-                    .menuIndicator(.hidden)
-                    #endif
-                    .fixedSize().disabled(model.busy).accessibilityLabel("Manage \(project.name)")
                 }
-                .contextMenu {
-                    if !model.busy { projectActions(project, state: state) }
-                }
+                #if os(macOS)
+                .contentShape(Rectangle())
+                .onTapGesture { open.wrappedValue.toggle() }
+                #endif
+                Menu {
+                    projectActions(project, state: state)
+                } label: { menuIcon("ellipsis") }
+                .menuStyle(.borderlessButton)
+                #if os(macOS)
+                .menuIndicator(.hidden)
+                #endif
+                .fixedSize().disabled(model.busy).accessibilityLabel("Manage \(project.name)")
             }
+            .contextMenu {
+                if !model.busy { projectActions(project, state: state) }
+            }
+        }
+        #if os(macOS)
+        // AppKit otherwise reuses the disabled menu when a pin moves
+        // the folder across sections. Expansion lives in the parent.
+        .id("\(project.id)-\(state.version)-\(model.busy)")
+        #endif
     }
 
     private func menuIcon(_ symbol: String) -> some View {

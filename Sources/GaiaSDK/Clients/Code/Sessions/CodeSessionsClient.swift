@@ -20,7 +20,7 @@ public struct CodeSessionsClient: Sendable {
               let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
               url.scheme == "https" || (url.scheme == "http" && ["localhost", "127.0.0.1", "[::1]"].contains(host))
         else { return nil }
-        url.path = "/integrations/github"
+        url.path = ["", "integrations", "github"].joined(separator: "/")
         url.query = nil
         url.fragment = nil
         return url.url

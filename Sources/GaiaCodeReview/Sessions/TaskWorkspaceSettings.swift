@@ -144,7 +144,7 @@ struct TaskWorkspaceSettings: View {
                 }
             }
             .alert("Allow full access for this task?", isPresented: $confirmingFull) {
-                Button("Cancel", role: .cancel) {}
+                Button("Cancel", role: .cancel) { confirmingFull = false }
                 Button("Allow full access", role: .destructive) { choices.mode = .full }
             } message: {
                 Text(fullWarning)

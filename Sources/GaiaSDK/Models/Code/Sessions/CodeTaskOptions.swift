@@ -29,7 +29,7 @@ public struct CodeTaskWorkspace: Sendable {
     public let branchName: String?
     public let baseBranch: String?
     /// Scoped client-side validation only. Never sent on the wire.
-    let branchChoices: CodeBranches?
+    private(set) var branchChoices: CodeBranches?
     public let accessMode: CodeTaskAccess?
     /// nil preserves the server's eligible group. [] restricts work to this repository.
     public let additionalTargetIds: [String]?
@@ -39,16 +39,22 @@ public struct CodeTaskWorkspace: Sendable {
     public init(
         expectedBase: String? = nil, branchName: String? = nil,
         delegation: CodeDelegation? = nil, agentWorkspace: CodeAgentWorkspace? = nil,
-        baseBranch: String? = nil, accessMode: CodeTaskAccess = .workspace, additionalTargetIds: [String]? = nil,
-        branchChoices: CodeBranches? = nil
+        baseBranch: String? = nil, accessMode: CodeTaskAccess = .workspace, additionalTargetIds: [String]? = nil
     ) {
         self.expectedBase = expectedBase
         self.branchName = branchName?.isEmpty == false ? branchName : nil
         self.baseBranch = baseBranch
-        self.branchChoices = branchChoices
         self.accessMode = accessMode == .workspace ? nil : accessMode
         self.additionalTargetIds = additionalTargetIds
         self.delegation = delegation
         self.agentWorkspace = agentWorkspace
+    }
+
+    /// Validate the selected starting branch against a host discovery response.
+    /// The catalog is scoped to the repository and never sent with the task.
+    public func usingBranchCatalog(_ catalog: CodeBranches?) -> Self {
+        var copy = self
+        copy.branchChoices = catalog
+        return copy
     }
 }

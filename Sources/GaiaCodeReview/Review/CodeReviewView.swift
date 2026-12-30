@@ -839,7 +839,8 @@ public struct CodePrompt: View {
         .init(expectedBase: checkout?.base, branchName: branchName,
               delegation: delegation, agentWorkspace: confirmedWorkspace,
               baseBranch: workspaceChoices.base, accessMode: workspaceChoices.mode,
-              additionalTargetIds: workspaceChoices.additional, branchChoices: workspaceChoices.branchChoices)
+              additionalTargetIds: workspaceChoices.additional)
+            .usingBranchCatalog(workspaceChoices.branchChoices)
     }
 
     private var voiceOptions: CodeSpeech.NewTask? {
@@ -1195,8 +1196,8 @@ public struct CodePrompt: View {
         inspectionFailed = false
         guard let target = localTarget, isCurrent() else { return }
         if let base = workspaceChoices.base {
-            let candidate = CodeTaskWorkspace(baseBranch: base, accessMode: workspaceChoices.mode,
-                                              branchChoices: workspaceChoices.branchChoices)
+            let candidate = CodeTaskWorkspace(baseBranch: base, accessMode: workspaceChoices.mode)
+                .usingBranchCatalog(workspaceChoices.branchChoices)
             guard catalog?.permits(candidate, on: selected) == true else { return }
         }
         let key = inspectionKey

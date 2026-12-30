@@ -4,8 +4,16 @@ import XCTest
 @testable import GaiaCodeReview
 
 final class CodeMessageTests: XCTestCase {
+    private func pullRequest(_ number: Int) throws -> URL {
+        var link = URLComponents()
+        link.scheme = "https"
+        link.host = "github.com"
+        link.path = ["", "example", "calendar", "pull", String(number)].joined(separator: "/")
+        return try XCTUnwrap(link.url)
+    }
+
     func testParagraphSpacingIsIndependentOfVerifiedLinks() throws {
-        let link = try XCTUnwrap(URL(string: "https://github.com/example/calendar/pull/7"))
+        let link = try pullRequest(7)
         let reply = "First **change**.\r\nStill here.\r\n \t\r\n\r\n- [#7](\(link))\n\nDone."
         let parts = MessageBlock.parse(reply, verified: [link])
         XCTAssertEqual(parts.map(\.source), ["First **change**.\nStill here.", "- [#7](\(link))", "Done."])
@@ -20,7 +28,7 @@ final class CodeMessageTests: XCTestCase {
     }
 
     func testOnlyVerifiedPullRequestsBecomeLinksAndTables() throws {
-        let url = try XCTUnwrap(URL(string: "https://github.com/example/calendar/pull/7"))
+        let url = try pullRequest(7)
         let table = "| Repository | PR | Status |\n|---|---|---|\n| Calendar | [#7](\(url)) | Draft |"
         XCTAssertNil(MessageBlock.parse(table).first?.summary)
         XCTAssertNil(MessageBlock.parse(table.replacingOccurrences(of: "#7", with: "#8"), verified: [url]).first?.summary)

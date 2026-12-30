@@ -55,12 +55,10 @@ struct MessageBlock: Identifiable, Sendable {
         }
 
         func appendParagraph(_ text: String) {
-            if !verified.isEmpty, text.contains("|") {
-                if let summary = PullRequestSummary(text, verified: verified) {
-                    result.append(MessageBlock(id: result.count, content: AttributedString(text), source: text,
-                                               language: nil, summary: summary))
-                    return
-                }
+            if !verified.isEmpty, text.contains("|"), let summary = PullRequestSummary(text, verified: verified) {
+                result.append(MessageBlock(id: result.count, content: AttributedString(text), source: text,
+                                           language: nil, summary: summary))
+                return
             }
             let content = inlineText(text, verified: verified)
             result.append(MessageBlock(id: result.count, content: content, source: text, language: nil))

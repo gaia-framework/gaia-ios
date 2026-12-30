@@ -7,6 +7,10 @@ import XCTest
 #endif
 
 final class CodePublicationTests: XCTestCase {
+    private func pullRequest(_ number: Int, repository: String = "calendar", host: String = "github.com") -> String {
+        "https://\(host)/example/\(repository)/pull/\(number)"
+    }
+
     private let requestID = UUID(uuidString: "01020304-0102-0304-0506-123456789012")!
 
     private func client(_ scenario: String, paired: Bool = true) -> CodeSessionsClient {
@@ -87,23 +91,24 @@ final class CodePublicationTests: XCTestCase {
         _ = try await api.create(targetId: "cloud", prompt: "Inspect", workspace: options,
                                  capabilities: catalog, requestId: requestID)
         let link = try XCTUnwrap(api.githubSettingsURL)
-        XCTAssertEqual(link.path, "/integrations/github")
+        XCTAssertEqual(link.pathComponents, ["/", "integrations", "github"])
         XCTAssertNil(link.query)
         XCTAssertNil(link.fragment)
         XCTAssertNil(link.user)
     }
 
     func testGitHubSettingsRetainOnlyTrustedAssistantOrigin() throws {
-        let path = "/integrations/github"
-        for (origin, expected): (String, String?) in [
-            ("https://gaia.example.org:9443/api/v1?from=qa#source", "https://gaia.example.org:9443" + path),
-            ("http://127.0.0.1:3030/api/v1", "http://127.0.0.1:3030" + path),
-            ("http://untrusted.example.org/api/v1", nil),
-            ("https://person@gaia.example.org/api/v1", nil)
+        for (scheme, authority, trusted) in [
+            ("https", "gaia.example.org:9443", true),
+            ("http", "127.0.0.1:3030", true),
+            ("http", "untrusted.example.org", false),
+            ("https", "person@gaia.example.org", false)
         ] {
-            let url = try XCTUnwrap(URL(string: origin))
+            let origin = "\(scheme)://\(authority)"
+            let url = try XCTUnwrap(URL(string: "\(origin)/api/v1?from=qa#source"))
             let api = GaiaClient(endpoint: url, apiKey: "fixture")
-            XCTAssertEqual(api.codeSessions.githubSettingsURL?.absoluteString, expected)
+            XCTAssertEqual(api.codeSessions.githubSettingsURL?.absoluteString,
+                           trusted ? "\(origin)/integrations/github" : nil)
         }
     }
 
@@ -124,10 +129,11 @@ final class CodePublicationTests: XCTestCase {
                 expected = nil
             }
             let workspace = CodeTaskWorkspace(expectedBase: expected, branchName: "feature/calendar",
-                                              baseBranch: base, branchChoices: result)
+                                              baseBranch: base).usingBranchCatalog(result)
             XCTAssertTrue(capabilities.permits(workspace, on: target.id))
             XCTAssertFalse(capabilities.permits(workspace, on: target.id == "cloud" ? "local" : "cloud"))
-            XCTAssertFalse(capabilities.permits(.init(baseBranch: "Release/calendar", branchChoices: result), on: target.id))
+            let invalid = CodeTaskWorkspace(baseBranch: "Release/calendar").usingBranchCatalog(result)
+            XCTAssertFalse(capabilities.permits(invalid, on: target.id))
             _ = try await api.create(targetId: target.id, prompt: "Fix dates", workspace: workspace,
                                      capabilities: capabilities, requestId: requestID)
         }
@@ -183,10 +189,11 @@ final class CodePublicationTests: XCTestCase {
     }
 
     func testOnlyCanonicalGitHubPullRequestsBecomeLinks() throws {
-        let link = "https://github.com/example/calendar/pull/42"
+        let link = pullRequest(42)
         XCTAssertEqual(try task(["pullRequest": link]).githubPullRequestURL?.absoluteString, link)
-        for value in ["https://github.com.invalid/example/calendar/pull/42", "https://github.com/example/../pull/2",
-                      link + "?redirect=elsewhere", "file:///tmp/draft", link + "\n"] {
+        let localDraft = FileManager.default.temporaryDirectory.appendingPathComponent("draft").absoluteString
+        for value in [pullRequest(42, host: "github.com.invalid"), pullRequest(2, repository: ".."),
+                      link + "?redirect=elsewhere", localDraft, link + "\n"] {
             XCTAssertNil(try task(["pullRequest": value]).githubPullRequestURL)
         }
     }
@@ -195,12 +202,12 @@ final class CodePublicationTests: XCTestCase {
         let draft: [String: Any] = [
             "id": "widget", "targetId": "local", "repository": "Widget", "host": "Studio Mac",
             "branch": "feature/agenda", "version": 3, "state": "review", "needsInput": false,
-            "pullRequest": "https://github.com/example/widget/pull/27", "pullRequestReady": false
+            "pullRequest": pullRequest(27, repository: "widget"), "pullRequestReady": false
         ]
         var blocked = draft
         blocked["id"] = "calendar"
         blocked["needsInput"] = true
-        blocked["pullRequest"] = "https://github.com.invalid/example/widget/pull/27"
+        blocked["pullRequest"] = pullRequest(27, repository: "widget", host: "github.com.invalid")
         let parent = try task(["relatedTasks": [draft, blocked]])
         XCTAssertNil(parent.githubPullRequestURL)
         XCTAssertEqual(parent.relatedTasks?.first?.githubPullRequestURL?.lastPathComponent, "27")
@@ -218,7 +225,7 @@ final class CodePublicationTests: XCTestCase {
     }
 
     func testOnlyDirectComposerTurnsIdentifyTheReviewedPushWithOrWithoutAPullRequest() async throws {
-        let publication = ["pushed": "abc", "pullRequest": "https://github.com/example/calendar/pull/42"]
+        let publication = ["pushed": "abc", "pullRequest": pullRequest(42)]
         let direct = CodeTurnOptions(directComposer: true)
         let session = try task(publication)
         let prompt = "How are the checks?"
@@ -251,7 +258,7 @@ final class CodePublicationTests: XCTestCase {
             _ = try await client(action.rawValue).act(
                 action, on: session, capabilities: capabilities, body: body, requestId: requestID)
             if action == .push { changes["pushed"] = "abc" }
-            if action == .draft { changes["pullRequest"] = "https://github.com/example/calendar/pull/1" }
+            if action == .draft { changes["pullRequest"] = pullRequest(1) }
             if action == .ready { changes["pullRequestReady"] = true }
         }
         let ready = try task(changes)

@@ -228,7 +228,10 @@ struct QuestionGroupForm: View {
             }
         } else {
             QuestionFields(options: item.options, suggestion: entry.suggestion, draft: entry.draft,
-                           editing: $editing, compactEditing: compactEditing, sending: sending, needsRefresh: needsRefresh)
+                           editing: $editing, compactEditing: compactEditing, sending: sending, needsRefresh: needsRefresh) {
+                // A group is submitted together from the review step.
+                EmptyView()
+            }
             if group[item].text.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count > 4000 {
                 Text("Use up to 4,000 characters.").font(.caption).foregroundStyle(.red)
             }

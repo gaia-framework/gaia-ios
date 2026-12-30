@@ -233,6 +233,12 @@ private struct SessionQuestion: View {
         return hasReply ? "Continue your reply" : "Reply requested"
     }
 
+    private var replyNote: String {
+        if session.approval != nil { return "Answering won’t approve the action." }
+        if session.state == "review" { return "Your reply starts a follow-up." }
+        return "If the task finishes first, your reply starts a follow-up."
+    }
+
     private var questionHint: String {
         if let items = question.items {
             if preview.reviewing { return "Review and submit your answers." }
@@ -376,7 +382,8 @@ private struct SessionQuestion: View {
                 .padding()
             }
         } else {
-            QuestionForm(question: question, presented: $presented, suggestion: $suggestion, draft: $draft,
+            QuestionForm(question: question, replyNote: replyNote, presented: $presented,
+                         suggestion: $suggestion, draft: $draft,
                          sending: sending, needsRefresh: needsRefresh, problem: problem, submit: { reply in
                 await submit {
                     try await api.answer(session, question: question, reply: reply, capabilities: catalog)
@@ -447,6 +454,7 @@ private struct SessionQuestion: View {
 private struct QuestionForm: View {
     @Environment(\.codeDecisionCallBar) private var callBar
     let question: CodeSession.Question
+    let replyNote: String
     @Binding var presented: Bool
     @Binding var suggestion: String?
     @Binding var draft: String
@@ -492,7 +500,8 @@ private struct QuestionForm: View {
                                 .id(Target.problem)
                         }
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("If the task finishes first, your reply may start a follow-up.")
+                            Text(verbatim: replyNote)
+                                .accessibilityIdentifier("code.question.note")
                                 .font(.subheadline)
                                 .foregroundStyle(Color.primary.opacity(0.76))
                                 .fixedSize(horizontal: false, vertical: true)
@@ -510,7 +519,15 @@ private struct QuestionForm: View {
                 .onChange(of: editing) {
                     if editing { reader.scrollTo(Target.editor, anchor: .center) }
                 }
+                .onChange(of: suggestion) {
+                    if suggestion != nil { reader.scrollTo(Target.editor, anchor: .center) }
+                }
                 #if os(iOS)
+                .onChange(of: compactEditing) {
+                    // Restoring the choices adds rows above the reply. Keep the
+                    // editor and Send together when dismissing a landscape keyboard.
+                    if !compactEditing { reader.scrollTo(Target.editor, anchor: .center) }
+                }
                 // Rotation can shrink the editor's viewport without changing focus.
                 // Move only for a shrinking viewport, never during an ordinary swipe.
                 .onScrollGeometryChange(for: CGFloat.self) { geometry in
@@ -552,33 +569,61 @@ private struct QuestionForm: View {
                     }
                 }
                 #endif
-                ToolbarItem(placement: .confirmationAction) {
-                    if sending {
-                        ProgressView().controlSize(.small).accessibilityLabel("Updating question")
-                    } else if needsRefresh {
-                        Button("Refresh question", systemImage: "arrow.clockwise") {
-                            Task { await checkStatus() }
-                        }
-                        .accessibilityIdentifier("code.question.refresh")
-                    } else {
-                        Button("Send reply", systemImage: "arrow.up") {
-                            let reply = answer
-                            Task { await submit(.answer(reply)) }
-                        }
-                        #if os(iOS)
-                        .labelStyle(.iconOnly)
-                        #else
-                        .labelStyle(.titleOnly)
-                        #endif
-                        .buttonStyle(.borderedProminent)
-                        .help("Send reply")
-                        .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(!CodeSession.Question.accepts(answer))
-                        .accessibilityIdentifier("code.question.send")
-                    }
-                }
             }
         }
+    }
+
+    @ViewBuilder
+    private var replyAction: some View {
+        if sending {
+            ProgressView()
+                .controlSize(.small)
+                .accessibilityLabel("Updating question")
+        } else if needsRefresh {
+            Button {
+                Task { await checkStatus() }
+            } label: {
+                replyIcon("Refresh question", symbol: "arrow.clockwise", enabled: true)
+            }
+            .buttonStyle(.plain)
+            .help("Refresh question")
+            .accessibilityIdentifier("code.question.refresh")
+        } else {
+            let canSend = CodeSession.Question.accepts(answer)
+            Button {
+                let reply = answer
+                Task { await submit(.answer(reply)) }
+            } label: {
+                replyIcon("Send reply", symbol: "arrow.up", enabled: canSend)
+            }
+            .buttonStyle(.plain)
+            .help("Send reply")
+            .keyboardShortcut(.return, modifiers: .command)
+            .disabled(!canSend)
+            .accessibilityIdentifier("code.question.send")
+        }
+    }
+
+    private func replyIcon(_ title: LocalizedStringKey, symbol: String, enabled: Bool) -> some View {
+        #if os(iOS)
+        // A floating sheet can scale a 44 pt target below 44 onscreen.
+        let target: CGFloat = 48
+        let diameter: CGFloat = 36
+        #else
+        let target: CGFloat = activityHitHeight
+        let diameter: CGFloat = 28
+        #endif
+        return Label(title, systemImage: symbol)
+            .labelStyle(.iconOnly)
+            .font(.body.weight(.bold))
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+            .frame(width: target, height: target)
+            .foregroundStyle(enabled ? Color.white : Color.secondary)
+            .background {
+                Circle().fill(enabled ? Color.accentColor : Color.secondary.opacity(0.14))
+                    .frame(width: diameter, height: diameter)
+            }
+            .contentShape(Rectangle())
     }
 
     private var skipButton: some View {
@@ -606,7 +651,9 @@ private struct QuestionForm: View {
 
     private var fields: some View {
         QuestionFields(options: question.options, suggestion: $suggestion, draft: $draft, editing: $editing,
-                       compactEditing: compactEditing, sending: sending, needsRefresh: needsRefresh)
+                       compactEditing: compactEditing, sending: sending, needsRefresh: needsRefresh) {
+            replyAction.frame(minWidth: activityHitHeight, minHeight: activityHitHeight)
+        }
     }
 }
 

@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Shared choice and custom answer controls. Selecting a suggestion never
 /// destroys an in-progress free-text answer.
-struct QuestionFields: View {
+struct QuestionFields<Action: View>: View {
     let options: [String]
     @Binding var suggestion: String?
     @Binding var draft: String
@@ -10,13 +10,18 @@ struct QuestionFields: View {
     let compactEditing: Bool
     let sending: Bool
     let needsRefresh: Bool
+    @ViewBuilder let action: () -> Action
 
     var body: some View {
         // A short landscape sheet can fit the prompt and focused editor,
         // but the suggestions can push the reply behind the keyboard during
         // rotation. Hide keyboard restores every option without losing text.
         if !compactEditing && !options.isEmpty { suggestions }
-        replyEditor.id(QuestionAnchor.editor)
+        HStack(alignment: .center, spacing: 8) {
+            replyEditor
+            action()
+        }
+        .id(QuestionAnchor.editor)
     }
 
     private var suggestions: some View {

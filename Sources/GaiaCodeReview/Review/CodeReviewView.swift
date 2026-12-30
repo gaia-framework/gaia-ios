@@ -37,7 +37,7 @@ public struct CodeState: View {
         case "running": ("Running", "play.circle")
         case "failed": ("Task failed", "exclamationmark.triangle")
         case "blocked": ("Needs attention", "exclamationmark.circle")
-        case "review": ("Ready for review", "doc.text.magnifyingglass")
+        case "review": ("Completed", "checkmark.circle")
         default: (item.state.capitalized, "doc.text")
         }
     }

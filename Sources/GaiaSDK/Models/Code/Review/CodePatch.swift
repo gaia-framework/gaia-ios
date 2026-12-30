@@ -19,6 +19,14 @@ public struct CodePatch: Sendable {
         public let removals: Int
         public let verifiedPath: Bool
         public let gutters: Gutters
+
+        /// Reserve a single aligned line-number column, even across distant hunks.
+        public let numberDigits: Int
+
+        fileprivate static func digits(in lines: [Line]) -> Int {
+            let largest = lines.reduce(0) { max($0, $1.before ?? 0, $1.after ?? 0) }
+            return String(largest).count
+        }
     }
 
     public struct Line: Identifiable, Sendable {
@@ -28,6 +36,11 @@ public struct CodePatch: Sendable {
         public let before: Int?
         public let after: Int?
         public let text: String
+
+        /// Presentation only. Comments, staging and split views retain both coordinates.
+        public var unifiedNumber: Int? {
+            kind == .deletion ? before : after ?? before
+        }
     }
 
     public let files: [File]
@@ -81,7 +94,8 @@ public struct CodePatch: Sendable {
                 repositoryPath: supplied?.path,
                 previous: supplied?.previous, status: supplied?.status ?? "", lines: lines,
                 additions: lines.filter { $0.kind == .addition }.count,
-                removals: lines.filter { $0.kind == .deletion }.count, verifiedPath: supplied != nil, gutters: gutters))
+                removals: lines.filter { $0.kind == .deletion }.count, verifiedPath: supplied != nil,
+                gutters: gutters, numberDigits: File.digits(in: lines)))
             lines = []
             old = nil
             new = nil
@@ -115,7 +129,7 @@ public struct CodePatch: Sendable {
                 files.append(File(id: files.count, path: entry.path, repositoryPath: entry.path,
                     previous: entry.previous,
                     status: entry.status, lines: [], additions: 0, removals: 0,
-                    verifiedPath: false, gutters: .both))
+                    verifiedPath: false, gutters: .both, numberDigits: 1))
             }
         }
         self.files = files

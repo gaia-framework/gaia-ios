@@ -15,6 +15,25 @@ final class CodePatchPresentationTests: XCTestCase {
         return try XCTUnwrap(patch.files.first)
     }
 
+    func testUnifiedNumbersKeepSourceSpacingAndBothCoordinates() throws {
+        let patch = try file("@@ -99999,3 +4,3 @@\n keep\n-    old\n+    new\n tail")
+        XCTAssertEqual(patch.lines.map(\.unifiedNumber), [nil, 4, 100000, 5, 6])
+        XCTAssertEqual(patch.lines.map(\.before), [nil, 99999, 100000, nil, 100001])
+        XCTAssertEqual(patch.lines.map(\.after), [nil, 4, nil, 5, 6])
+        XCTAssertEqual(patch.lines[2].text, "    old")
+        XCTAssertEqual(patch.lines[3].text, "    new")
+        XCTAssertEqual(patch.numberDigits, 6)
+    }
+
+    func testUnifiedNumbersSupportSingleSidedPatches() throws {
+        let addition = try file("@@ -0,0 +1,2 @@\n+one\n+two", status: "A")
+        let deletion = try file("@@ -1,2 +0,0 @@\n-one\n-two", status: "D")
+        XCTAssertEqual(addition.lines.map(\.unifiedNumber), [nil, 1, 2])
+        XCTAssertEqual(deletion.lines.map(\.unifiedNumber), [nil, 1, 2])
+        let context = CodePatch.Line(id: 9, kind: .context, before: 22, after: nil, text: "fallback")
+        XCTAssertEqual(context.unifiedNumber, 22)
+    }
+
     private let composed = "caf\u{E9}.txt"
     private let decomposed = "cafe\u{301}.txt"
 

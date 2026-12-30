@@ -5,10 +5,10 @@ import SwiftUI
 struct CodePatchCell<Actions: View>: View {
     let cell: CodePatch.Cell
     let gutters: CodePatch.Gutters
+    let numberDigits: Int
     var wraps = true
     var split = false
     @ViewBuilder let actions: () -> Actions
-    @ScaledMetric(relativeTo: .caption) private var gutterWidth: CGFloat = 30
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -22,9 +22,11 @@ struct CodePatchCell<Actions: View>: View {
                 if typeSize.isAccessibilitySize {
                     lineLabel(line).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 } else {
-                    if gutters != .new { gutter(line.before, old: true) }
-                    if gutters != .old { gutter(line.after, old: false) }
-                    Text(mark(line.kind)).foregroundStyle(.secondary)
+                    gutter(line)
+                    Text(verbatim: mark(line.kind))
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                        .accessibilityHidden(true)
                 }
             }
             sourceText(cell)
@@ -55,12 +57,16 @@ struct CodePatchCell<Actions: View>: View {
         }
     }
 
-    private func gutter(_ number: Int?, old: Bool) -> some View {
-        Text(number.map(String.init) ?? "")
-            .frame(minWidth: gutterWidth, alignment: .trailing)
-            .foregroundStyle(.secondary)
-            .accessibilityLabel(old ? "Old line \(number ?? 0)" : "New line \(number ?? 0)")
-            .accessibilityHidden(number == nil)
+    private func gutter(_ line: CodePatch.Line) -> some View {
+        let number = split && gutters == .old ? line.before : line.unifiedNumber
+        return Text(verbatim: String(repeating: "0", count: max(2, numberDigits)))
+            .hidden()
+            .overlay(alignment: .trailing) {
+                Text(verbatim: number.map(String.init) ?? "")
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(lineLabel(line))
+            }
+            .fixedSize()
     }
 
     private func mark(_ kind: CodePatch.Line.Kind) -> String {

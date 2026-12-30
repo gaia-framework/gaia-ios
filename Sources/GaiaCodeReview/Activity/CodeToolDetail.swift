@@ -91,7 +91,9 @@ private struct OperationPatch: View {
         VStack(spacing: 0) {
             ForEach(file.displayRows(options: .init(), limit: limit)) { row in
                 if case .single(let cell) = row {
-                    CodePatchCell(cell: cell, gutters: file.gutters) { EmptyView() }
+                    CodePatchCell(cell: cell, gutters: file.gutters, numberDigits: file.numberDigits) {
+                        EmptyView()
+                    }
                 }
             }
         }

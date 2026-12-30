@@ -90,7 +90,8 @@ public struct CodeSessionActivity: View {
         }
         .frame(maxWidth: 820)
         .frame(maxWidth: .infinity)
-        .background(.bar)
+        // An empty decision bar must not tint the home indicator area.
+        .background(.bar, ignoresSafeAreaEdges: [])
     }
 
     private func shownInHistory(_ event: CodeSession.Compaction) -> Bool {

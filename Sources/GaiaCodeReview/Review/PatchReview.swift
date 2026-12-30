@@ -209,11 +209,11 @@ struct PatchReview: View {
                     }
                     .labelsHidden().pickerStyle(.menu).fixedSize()
                 }
-                if !stacked { Spacer() }
                 HStack(spacing: 12) {
                     if let files = model.patch?.files, !files.isEmpty {
-                        Text("\(files.count) \(files.count == 1 ? "file" : "files")").foregroundStyle(.secondary)
-                        if stacked { Spacer(minLength: 0) }
+                        Text("\(files.count) \(files.count == 1 ? "file" : "files")")
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("review.changeCount")
                         Button(
                             model.collapsed.isEmpty ? "Fold all" : "Expand all",
                             systemImage: model.collapsed.isEmpty ? "chevron.up.chevron.down" : "chevron.down"
@@ -229,6 +229,7 @@ struct PatchReview: View {
                     .controlSize(isInspector ? .regular : .large)
                 #endif
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             if model.scope == nil { rangeControls }
             if model.patch?.files.isEmpty == false { displayNotes }
             if let error = model.error {
@@ -401,7 +402,10 @@ struct PatchReview: View {
     private func patchCell(
         _ cell: CodePatch.Cell, file: CodePatch.File, gutters: CodePatch.Gutters, count: Int
     ) -> some View {
-        CodePatchCell(cell: cell, gutters: gutters, wraps: wraps(file), split: display.split && file.gutters == .both) {
+        CodePatchCell(
+            cell: cell, gutters: gutters, numberDigits: file.numberDigits,
+            wraps: wraps(file), split: display.split && file.gutters == .both
+        ) {
             let line = cell.line
             if !options.filtersActive, workspace != nil, let hunk = model.hunks[line.id], hunk.lastLineIndex < count {
                 let label = hunk.scope == .staged ? "Unstage hunk" : "Stage hunk"

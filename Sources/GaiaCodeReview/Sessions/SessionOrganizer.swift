@@ -154,8 +154,16 @@ public struct SessionOrganizer: View {
                 Button("Reload projects") { Task { await model.load(api: api) } }
             }
             if let state = groups.state {
-                if !groups.pinned.isEmpty {
-                    Section { sessionRows(groups.pinned, groups: groups, group: "pin") } header: { heading("Pinned") }
+                if !groups.pinned.isEmpty || (showProjectSection && !groups.recent.isEmpty) {
+                    Section {
+                        if groups.pinned.isEmpty {
+                            Label("Choose Pin from a session’s menu.", systemImage: "pin")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            sessionRows(groups.pinned, groups: groups, group: "pin")
+                        }
+                    } header: { heading("Pinned") }
                 }
                 if showProjectSection {
                     Section {
@@ -198,7 +206,7 @@ public struct SessionOrganizer: View {
             // Wait for the initial organization before placing sessions. Otherwise
             // archived and pinned items briefly appear in Recent and AppKit
             // remeasures rows while moving them into their final sections.
-            if projects && model.state == nil && model.failure == nil && !items.isEmpty {
+            if projects && model.state == nil && model.failure == nil {
                 ProgressView("Loading projects…")
             } else if !groups.recent.isEmpty {
                 Section {
@@ -271,7 +279,11 @@ public struct SessionOrganizer: View {
             get: { expanded.contains(project.id) }, set: { value in
                 if value { expanded.insert(project.id) } else { expanded.remove(project.id) }
             })) {
-                if children.isEmpty { Text("No matching sessions").foregroundStyle(.secondary) }
+                if children.isEmpty {
+                    Text("Choose Move to project from a session’s menu.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
                 sessionRows(children, groups: groups, group: "folder-" + project.id)
             } label: {
                 HStack {
@@ -282,7 +294,7 @@ public struct SessionOrganizer: View {
                         .accessibilityLabel("\(children.count) matching sessions")
                     Menu {
                         projectActions(project, state: state)
-                    } label: { Image(systemName: "ellipsis") }
+                    } label: { menuIcon("ellipsis") }
                     .menuStyle(.borderlessButton)
                     #if os(macOS)
                     .menuIndicator(.hidden)
@@ -293,6 +305,14 @@ public struct SessionOrganizer: View {
                     if !model.busy { projectActions(project, state: state) }
                 }
             }
+    }
+
+    private func menuIcon(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            #if os(iOS)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+            #endif
     }
 
     @ViewBuilder
@@ -356,7 +376,7 @@ public struct SessionOrganizer: View {
                 if groups.state != nil || catalog?.renameSessions == true {
                     Menu {
                         sessionActions(row.item, state: groups.state, assignment: assignment)
-                    } label: { Image(systemName: "ellipsis.circle") }
+                    } label: { menuIcon("ellipsis.circle") }
                     .menuStyle(.borderlessButton)
                     #if os(macOS)
                     .menuIndicator(.hidden)
@@ -405,8 +425,9 @@ public struct SessionOrganizer: View {
                     apply(.archive(session: item.id, sessionVersion: item.version, archived: !archived), version: state.version)
                 }
             }
-            Button(assignment?.pinned == true ? "Unpin" : "Pin", systemImage: "pin") {
-                apply(.pin(session: item.id, value: assignment?.pinned != true), version: state.version)
+            let pinned = assignment?.pinned == true
+            Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {
+                apply(.pin(session: item.id, value: !pinned), version: state.version)
             }
             if !state.projects.isEmpty {
                 Menu("Move to project", systemImage: "folder") {

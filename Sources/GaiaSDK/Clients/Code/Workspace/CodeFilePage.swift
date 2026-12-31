@@ -80,7 +80,7 @@ public struct CodeFilePage: Sendable {
         guard query.utf16.count <= queryLimit else { throw NetworkError.invalidURL }
         var trail: [String] = []
         if direction != .first {
-            guard let page, page.session == id, page.query.utf8.elementsEqual(query.utf8),
+            guard let page, page.session.utf8.elementsEqual(id.utf8), page.query.utf8.elementsEqual(query.utf8),
                   direction == .next ? page.hasNext : page.hasPrevious else { throw NetworkError.invalidResponse }
             if let snapshot = page.legacy {
                 return Self(snapshot: snapshot, previous: page, number: page.number + (direction == .next ? 1 : -1))

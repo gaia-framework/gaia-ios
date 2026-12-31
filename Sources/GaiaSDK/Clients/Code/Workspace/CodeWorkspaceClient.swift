@@ -198,8 +198,8 @@ public struct CodeWorkspaceClient: Sendable {
         let result: CodeSession = try await api.requestJSON(
             "\(CodeRoute.sessions.path)/\(codeSessionSegment(session.id))/file",
             method: .POST, payload: edit)
-        guard result.id == session.id, result.version >= session.version else { throw NetworkError.invalidResponse }
-        return result
+        guard result.version >= session.version else { throw NetworkError.invalidResponse }
+        return try sessions.checked(result, id: session.id)
     }
 
     /// Run one explicitly requested command. Never automatically retry after a lost receipt.
@@ -217,9 +217,10 @@ public struct CodeWorkspaceClient: Sendable {
         let result: CodeCommandResult = try await api.requestJSON(
             "\(CodeRoute.sessions.path)/\(codeSessionSegment(session.id))/terminal",
             method: .POST, payload: Command(requestId: requestId, version: session.version, command: command))
-        guard result.session.id == session.id, result.session.version >= session.version else {
+        guard result.session.version >= session.version else {
             throw NetworkError.invalidResponse
         }
+        _ = try sessions.checked(result.session, id: session.id)
         return result
     }
 }

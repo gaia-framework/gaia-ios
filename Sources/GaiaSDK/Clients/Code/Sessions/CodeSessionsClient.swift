@@ -580,7 +580,7 @@ public struct CodeSessionsClient: Sendable {
 
     func checked(_ session: CodeSession, id: String? = nil) throws -> CodeSession {
         try verify()
-        guard session.version > 0, id == nil || session.id == id else { throw NetworkError.invalidResponse }
+        guard session.version > 0, id?.utf8.elementsEqual(session.id.utf8) != false else { throw NetworkError.invalidResponse }
         if let tasks = session.relatedTasks {
             guard tasks.count <= 16, Set(tasks.map(\.id)).count == tasks.count,
                   tasks.allSatisfy({ $0.id != session.id && !$0.targetId.isEmpty && $0.version > 0 })

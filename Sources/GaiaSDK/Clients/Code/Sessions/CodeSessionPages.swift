@@ -30,7 +30,12 @@ extension CodeSessionsClient {
         }
     }
 
-    public func page(after cursor: String? = nil, origin: String? = nil) async throws -> Page {
+    /// Preserve the single-argument function reference used by sidebar refresh callbacks.
+    public func page(after cursor: String? = nil) async throws -> Page {
+        try await page(after: cursor, origin: nil)
+    }
+
+    public func page(after cursor: String? = nil, origin: String?) async throws -> Page {
         try verify()
         var query = [URLQueryItem]()
         if let origin {
@@ -48,7 +53,11 @@ extension CodeSessionsClient {
         return Page(sessions: scoped, next: page.next)
     }
 
-    public func list(origin: String? = nil) async throws -> [CodeSession] {
+    public func list() async throws -> [CodeSession] {
+        try await list(origin: nil)
+    }
+
+    public func list(origin: String?) async throws -> [CodeSession] {
         var result = SessionIndex()
         var seen = Set<String>()
         var cursor: String?

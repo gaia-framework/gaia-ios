@@ -75,8 +75,7 @@ struct SessionGroups {
         recent.removeAll { item in
             guard let parent = item.parentTaskId, parents.contains(Data(parent.utf8)) else { return false }
             counts[parent, default: 1] += 1
-            return item.question == nil && item.approval == nil && item.state != "blocked"
-                && item.state != "failed" && item.review?.checkStatus != .failed
+            return !item.needsAttention
         }
         for item in recent {
             if let tasks = item.relatedTasks, !tasks.isEmpty {
@@ -88,7 +87,7 @@ struct SessionGroups {
 
     private mutating func classify(_ item: CodeSession) {
         if item.isActive { active.append(item) }
-        if item.question != nil || item.approval != nil || item.state == "blocked" { attention.append(item) }
+        if item.needsAttention { attention.append(item) }
     }
 
     private mutating func organizeFolders(sidebar: Bool) {

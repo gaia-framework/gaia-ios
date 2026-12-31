@@ -29,7 +29,7 @@ struct ChatCodeTools: Equatable {
         }
         self.authority = authority
         canSuggest = catalog?.available == true && catalog?.canCreate == true && catalog?.chatDelegation == true
-        canManage = catalog?.available == true && catalog?.canCreate == true && catalog?.chatTasks == true
+        canManage = catalog?.canManageChatTasks == true
         if !canSuggest { suggestions = false }
         if !canManage || policy != catalog?.chatTaskPolicy { tasks = false }
         policy = catalog?.chatTaskPolicy

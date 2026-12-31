@@ -28,7 +28,9 @@ without this feature may return 404. Missing, disabled, denied and unknown
 versions leave the rest of Assistant available.
 
 In Assistant, open **More → Code** to browse sessions. **Needs attention**
-filters the loaded sessions to approvals, questions, blocks and failures.
+uses `CodeSession.needsAttention` to find pending approvals, questions, blocked
+or failed tasks and reviews with failed checks. Stopping a task clears it from
+this filter even if the server still includes the last request.
 Clear the filter to return to all tasks and workspace actions. The detail
 screen shows the host, branch, model and latest status. When permitted, review
 check output and the diff, request another change, or stop active work. Opening
@@ -37,6 +39,10 @@ the session ID to `gaia-code://session/<id>`. The native receiver must already
 be paired or ask the user to pair. If native opening fails, `CodeHandoff`
 constructs a browser fallback only from a valid HTTPS `capabilities.webOrigin`.
 Both destinations authenticate independently of Assistant.
+
+Offer task management from personal chats only when `capabilities.canManageChatTasks`
+is true. This requires a recognized confirmation policy. Draft suggestions use
+the separate `chatDelegation` capability and remain opt-in.
 
 When `capabilities.canManageRepositories` is true, offer **GitHub repositories**
 even if there are no targets. Use `code.githubRepositories(capabilities:search:page:)`

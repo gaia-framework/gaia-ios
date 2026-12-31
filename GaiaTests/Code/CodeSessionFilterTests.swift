@@ -64,6 +64,9 @@ final class ChatCodeTests: XCTestCase {
         choice.reconcile(try catalog(tasks: false), authority: authority)
         choice.tasks = true
         XCTAssertEqual(choice.enabled(for: authority), ["prepare_code_task"])
+        choice.reconcile(try catalog(policy: "unknown"), authority: authority)
+        choice.tasks = true
+        XCTAssertEqual(choice.enabled(for: authority), ["prepare_code_task"])
         choice.reconcile(nil, authority: authority)
         XCTAssertTrue(choice.enabled(for: authority).isEmpty)
     }

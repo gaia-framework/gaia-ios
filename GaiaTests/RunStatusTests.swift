@@ -225,7 +225,11 @@ final class RunStatusPresentationTests: XCTestCase {
                     let anchors = RunStatusAnchors(messages: messages, runs: [try statusRun()]) {
                         ChatContentVisibility.isVisible($0, intermediate: intermediate, reasoning: reasoning, tools: tools)
                     }
-                    let expected = intermediate ? "intermediate" : reasoning ? "reasoning" : tools ? "tool" : "answer"
+                    let expected = if intermediate {
+                        "intermediate"
+                    } else if reasoning {
+                        "reasoning"
+                    } else if tools { "tool" } else { "answer" }
                     XCTAssertEqual(Set(anchors.rows.keys), [expected])
                     XCTAssertTrue(anchors.unanchored.isEmpty)
                 }

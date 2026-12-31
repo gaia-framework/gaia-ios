@@ -6,7 +6,9 @@ public struct MCPAccount: Decodable, Identifiable, Sendable {
 }
 
 public struct MCPEndpoint: Decodable, Identifiable, Sendable {
-    public let id, label, url: String
+    public let id: String
+    public let label: String
+    public let url: String
     public let tools: [String]
 }
 
@@ -21,7 +23,8 @@ public struct MCPEndpointCatalog: Decodable, Sendable {
 }
 
 public struct MCPEndpointInput: Encodable, Sendable {
-    public let label, url: String
+    public let label: String
+    public let url: String
     public let tools: [String]
     public let token: String?
 
@@ -52,7 +55,11 @@ public struct MCPClient: Sendable {
     private struct Accounts: Decodable { let servers: [MCPAccount] }
     private struct Saved: Decodable { let id: String }
     private struct Status: Decodable { let connected: Bool }
-    private struct Completion: Encodable { let state, code, issuer: String }
+    private struct Completion: Encodable {
+        let state: String
+        let code: String
+        let issuer: String
+    }
 
     private func read<T: Decodable>(_ operation: GaiaOperation, body: Data? = nil) async throws -> T {
         let (data, _) = try await api.perform(operation, body: body)
@@ -89,7 +96,10 @@ public struct MCPClient: Sendable {
 
     /// Finishes provider consent in the Apple session that started the connection.
     public func redeemApple(id: String, state: String, receipt: String) async throws -> MCPConsentOutcome {
-        struct Input: Encodable { let state, receipt: String }
+        struct Input: Encodable {
+            let state: String
+            let receipt: String
+        }
         struct Result: Decodable { let outcome: MCPConsentOutcome }
         let response: Result = try await read(.integrationsRedeemAppleMcp(serverId: id),
             body: JSONEncoder().encode(Input(state: state, receipt: receipt)))

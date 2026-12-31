@@ -336,8 +336,14 @@ struct InsightContinuityView: View {
                         }
                     }
                 } icon: {
-                    Image(systemName: goal.state != .active ? "stop.circle" :
-                            step.done ? "checkmark.seal.fill" : "arrow.triangle.2.circlepath")
+                    let stepSymbol: String = if goal.state != .active {
+                        "stop.circle"
+                    } else if step.done {
+                        "checkmark.seal.fill"
+                    } else {
+                        "arrow.triangle.2.circlepath"
+                    }
+                    Image(systemName: stepSymbol)
                 }
                 .accessibilityElement(children: .combine)
             } else {
@@ -373,7 +379,10 @@ struct InsightContinuityView: View {
             editorInvalidated = false
             editor = .init(initial: .init(goal: goal), revision: page.revision)
         }
-        Button(goal.state == .active ? "Pause goal" : goal.state == .paused ? "Resume goal" : "Reopen goal",
+        let goalAction: LocalizedStringKey = if goal.state == .active {
+            "Pause goal"
+        } else if goal.state == .paused { "Resume goal" } else { "Reopen goal" }
+        Button(goalAction,
                systemImage: goal.state == .active ? "pause.circle" : "play.circle") {
             var draft = InsightGoalDraft(goal: goal)
             draft.state = goal.state == .active ? .paused : .active
@@ -541,7 +550,9 @@ struct InsightContinuityView: View {
             .accessibilityIdentifier("insights.suggestion.channels")
         } else if suggestion.canAccept {
             let briefing = suggestion.effect == "briefing"
-            let apply = briefing ? "Use briefing" : suggestion.question == true ? "Yes" : "Accept"
+            let apply = if briefing {
+                "Use briefing"
+            } else if suggestion.question == true { "Yes" } else { "Accept" }
             let restore = briefing ? "Undo briefing rule" : "Restore ranking"
             Button {
                 submit(.reviewSuggestion(id: suggestion.id, accept: true), revision: page.revision)
@@ -741,7 +752,7 @@ private struct InsightGoalEditor: View {
                 }
             }
             .alert("Check the public npm registry?", isPresented: $confirmRegistry) {
-                Button("Cancel", role: .cancel) {}
+                Button(dismissing: "Cancel", role: .cancel)
                 Button("Save goal") { save(draft) }
             } message: {
                 Text("Automatic npm checks send the package name and exact version to the public registry. Only enter package information you can share publicly.")

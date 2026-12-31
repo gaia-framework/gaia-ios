@@ -22,7 +22,7 @@ final class DeskLocalBackendTests: XCTestCase {
             _ = try await desk.scheduleMailBriefing(provider: .google, account: "no-access-fixture",
                                                    timeZone: "UTC", localTime: "08:00", lookbackHours: 12, weekdaysOnly: true)
             XCTFail("Expected a permission denial for an unconnected account.")
-        } catch NetworkError.apiError(403, _, _), NetworkError.httpError(403, _) {}
+        } catch NetworkError.apiError(403, _, _), NetworkError.httpError(403, _) { /* This test expects the operation to fail. */ }
         let after = try await desk.mailBriefings()
         XCTAssertEqual(before, after)
     }
@@ -41,7 +41,7 @@ final class DeskLocalBackendTests: XCTestCase {
         do {
             _ = try await phone.decide(.approve, reviewed: first)
             XCTFail("A stale version was accepted")
-        } catch DeskError.staleReview {}
+        } catch DeskError.staleReview { /* This test expects the operation to fail. */ }
         let current = try await phone.item(revised.id)
         XCTAssertEqual(current.input.body, input.body)
         let receipt = try await phone.decide(.cancel, reviewed: current)
@@ -79,7 +79,7 @@ final class DeskLocalBackendTests: XCTestCase {
         do {
             _ = try await desk.decide(.approve, reviewed: mail)
             XCTFail("A changed contact was accepted without a new review")
-        } catch NetworkError.apiError(409, _, _), NetworkError.httpError(409, _) {}
+        } catch NetworkError.apiError(409, _, _), NetworkError.httpError(409, _) { /* The server must reject the conflicting change. */ }
         _ = try await desk.decide(.cancel, reviewed: mail)
     }
 
@@ -147,7 +147,7 @@ final class DeskLocalBackendTests: XCTestCase {
         do {
             _ = try await phone.decide(.approve, reviewed: review)
             XCTFail("An approval was replayed after another device completed the review.")
-        } catch DeskError.staleReview {}
+        } catch DeskError.staleReview { /* This test expects the operation to fail. */ }
     }
 
     func testComparePrivateRevisionsWithoutChangingOriginals() async throws {

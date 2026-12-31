@@ -40,7 +40,7 @@ open class GaiaClient: @unchecked Sendable {
     public var runs: RunsClient { RunsClient(apiClient: self) }
     public var conversations: ConversationsClient { ConversationsClient(apiClient: self) }
     public var embeddings: EmbeddingsClient { EmbeddingsClient(api: self) }
-    public var computers: ComputersClient { ComputersClient(client: self, verify: captureSession() ?? {}) }
+    public var computers: ComputersClient { ComputersClient(client: self, verify: captureSession() ?? { /* Stateless clients have no session to verify. */ }) }
 
     /// Use a deployment-issued API key independently of a signed-in user.
     public convenience init(endpoint: URL, apiKey: String, session: URLSession? = nil) {
@@ -271,7 +271,7 @@ open class GaiaClient: @unchecked Sendable {
         }
     }
 
-    public func logDecodingFailure(path: String, error: Error, data: Data) {
+    public func logDecodingFailure(path: String, error: Error, data _: Data) {
         print("[APIClient] Decoding failed for \(path): \(type(of: error))")
     }
 
@@ -397,8 +397,8 @@ private struct APIErrorResponse: Decodable {
 
 final class RejectRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(
-        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
+        _: URLSession, task _: URLSessionTask, willPerformHTTPRedirection _: HTTPURLResponse,
+        newRequest _: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
     ) {
         completionHandler(nil)
     }

@@ -113,7 +113,7 @@ class AudioService: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
     
     // AVAudioPlayerDelegate method
-    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+    func audioPlayerDidFinishPlaying(_: AVAudioPlayer, successfully _: Bool) {
         stopAudio()
         DispatchQueue.main.async {
             self.isPlaying = false

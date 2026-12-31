@@ -32,7 +32,7 @@ final class VoiceConversationHistoryModel: ObservableObject {
                 var seen = Set<String>()
                 sessions = (older ? sessions + page.sessions : page.sessions).filter { seen.insert($0.sessionId).inserted }
                 nextCursor = page.nextCursor
-            } catch is CancellationError { }
+            } catch is CancellationError { /* Cancellation needs no error message. */ }
             catch { if !Task.isCancelled { self.error = "Call history is temporarily unavailable." } }
         }
     }

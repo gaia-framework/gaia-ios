@@ -6,7 +6,7 @@ import XCTest
 @testable import GaiaSDK
 
 private final class CompanionFixture: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         guard let url = request.url else { return XCTFail("Expected a URL") }
@@ -22,7 +22,7 @@ private final class CompanionFixture: URLProtocol {
         client?.urlProtocol(self, didLoad: Data(json.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
 }
 
 final class CompanionTests: XCTestCase {
@@ -77,7 +77,7 @@ final class CompanionTests: XCTestCase {
             do {
                 _ = try await api.decideCompanion(.message(run: id, personalize: false), style: .balanced)
                 XCTFail("Invalid sequence or path accepted")
-            } catch {}
+            } catch { /* This test expects the operation to fail. */ }
         }
     }
 

@@ -160,20 +160,18 @@ struct SubagentOverviewView: View {
                 if showWorkers, let selected, let board = plan.board, board.rootRunId == selected.id {
                     TeamRolesSection(board: board, workers: workers)
                 }
-                if showWorkers && workers.isEmpty {
-                    if activity.error == nil {
-                        if !activity.loadedConversationIDs.contains(selection.conversationId) {
-                            ProgressView("Loading subagents…")
-                                .frame(maxWidth: .infinity, minHeight: 120)
-                                .listRowBackground(Color.clear)
-                        } else {
-                            ContentUnavailableView(
-                                selected == nil ? "No subagents yet" : "No agents assigned", systemImage: "person.2",
-                                description: Text(
-                                    selected == nil ? "Workers delegated in this conversation appear here. Each worker keeps its assignment history."
-                                        : "Assign a ready task from Plan to start a worker."))
-                                .listRowBackground(Color.clear)
-                        }
+                if showWorkers && workers.isEmpty && activity.error == nil {
+                    if !activity.loadedConversationIDs.contains(selection.conversationId) {
+                        ProgressView("Loading subagents…")
+                            .frame(maxWidth: .infinity, minHeight: 120)
+                            .listRowBackground(Color.clear)
+                    } else {
+                        ContentUnavailableView(
+                            selected == nil ? "No subagents yet" : "No agents assigned", systemImage: "person.2",
+                            description: Text(
+                                selected == nil ? "Workers delegated in this conversation appear here. Each worker keeps its assignment history."
+                                    : "Assign a ready task from Plan to start a worker."))
+                            .listRowBackground(Color.clear)
                     }
                 }
                 ForEach(showWorkers ? workers : []) { worker in

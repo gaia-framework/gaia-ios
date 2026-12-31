@@ -6,15 +6,15 @@ struct GaiaQuickActionsEntry: TimelineEntry {
 }
 
 struct GaiaQuickActionsProvider: TimelineProvider {
-    func placeholder(in context: Context) -> GaiaQuickActionsEntry {
+    func placeholder(in _: Context) -> GaiaQuickActionsEntry {
         GaiaQuickActionsEntry(date: Date())
     }
 
-    func getSnapshot(in context: Context, completion: @escaping (GaiaQuickActionsEntry) -> Void) {
+    func getSnapshot(in _: Context, completion: @escaping (GaiaQuickActionsEntry) -> Void) {
         completion(GaiaQuickActionsEntry(date: Date()))
     }
 
-    func getTimeline(in context: Context, completion: @escaping (Timeline<GaiaQuickActionsEntry>) -> Void) {
+    func getTimeline(in _: Context, completion: @escaping (Timeline<GaiaQuickActionsEntry>) -> Void) {
         completion(Timeline(entries: [GaiaQuickActionsEntry(date: Date())], policy: .never))
     }
 }

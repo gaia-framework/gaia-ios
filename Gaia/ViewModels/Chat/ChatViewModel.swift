@@ -264,6 +264,7 @@ class ChatViewModel: ObservableObject {
             mediaAttachments.append(contentsOf: additions)
             return true
         } catch is CancellationError {
+            // Cancellation needs no error message.
         } catch {
             if isObservingChat, generation == viewGeneration, conversation == chatId { errorMessage = error.localizedDescription }
         }
@@ -293,7 +294,7 @@ class ChatViewModel: ObservableObject {
             }
             if let imageMediaService { imageCapabilities = try await imageMediaService.editingCapabilities() }
             imageDiscoveryFailed = false
-        } catch is CancellationError { }
+        } catch is CancellationError { /* Cancellation needs no error message. */ }
         catch { imageDiscoveryFailed = true }
 
         if revalidatePaintedTools { await refreshPaintedToolRegistry() }
@@ -302,7 +303,7 @@ class ChatViewModel: ObservableObject {
     func refreshPaintedToolRegistry() async {
         guard let imageToolService else { return }
         do { updateImageToolRegistry(try await imageToolService.listTools()) }
-        catch is CancellationError { }
+        catch is CancellationError { /* Cancellation needs no error message. */ }
         catch {
             imageToolRegistered = false
             paintedToolDiscoveryFailed = true
@@ -2287,7 +2288,7 @@ class ChatViewModel: ObservableObject {
         return placeholderId
     }
 
-    private func realtimeMessageId(for metadata: RealtimeTimelineMetadata, isUser: Bool) -> String {
+    private func realtimeMessageId(for metadata: RealtimeTimelineMetadata, isUser _: Bool) -> String {
         metadata.entryId ?? metadata.timelineItemId ?? UUID().uuidString
     }
 
@@ -3230,6 +3231,7 @@ class ChatViewModel: ObservableObject {
                 guard let data else { throw ErrorResponse(error: "Speech data is unavailable") }
                 audioService.playAudio(from: data)
             } catch is CancellationError {
+                // Cancellation needs no error message.
             } catch {
                 guard readAloudGeneration == expected else { return }
                 errorMessage = error.localizedDescription

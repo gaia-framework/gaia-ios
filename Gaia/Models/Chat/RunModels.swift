@@ -71,14 +71,15 @@ struct RunApprovalDecisionState {
     }
 
     mutating func reconcileResolvedTools(_ items: [MessageContentItem], runId: String) -> [String] {
-        let resolved = submittedTools.filter { key, tools in
-            key.runId == runId && !tools.isEmpty && tools.allSatisfy { tool in
-                items.contains { item in
-                    item.type == "tool_invocation" && tool.matches(item)
-                        && (item.pendingApproval == nil || item.pendingApproval?.approvalRequestId == key.approvalRequestId)
-                        && ["approved", "executing", "completed", "failed", "rejected", "denied", "cancelled"].contains(item.status ?? "")
-                }
+        func resolvedTool(_ tool: RunApprovalToolIdentity, for key: Key) -> Bool {
+            items.contains { item in
+                item.type == "tool_invocation" && tool.matches(item)
+                    && (item.pendingApproval == nil || item.pendingApproval?.approvalRequestId == key.approvalRequestId)
+                    && ["approved", "executing", "completed", "failed", "rejected", "denied", "cancelled"].contains(item.status ?? "")
             }
+        }
+        let resolved = submittedTools.filter { key, tools in
+            key.runId == runId && !tools.isEmpty && tools.allSatisfy { resolvedTool($0, for: key) }
         }.keys
         for key in resolved {
             submittedTools.removeValue(forKey: key)
@@ -94,12 +95,13 @@ struct RunApprovalDecisionState {
     }
 
     func applyingAcknowledgments(to messages: [ChatMessage]) -> [ChatMessage] {
-        messages.map { message in
+        func apply(_ item: MessageContentItem, runId: String?) -> MessageContentItem {
+            acknowledgments.reduce(item) { $1.applying(to: $0, messageRunId: runId) }
+        }
+        return messages.map { message in
             guard !message.isUser && !message.isRealtime else { return message }
             var result = message
-            result.content = message.content.map { item in
-                acknowledgments.reduce(item) { $1.applying(to: $0, messageRunId: message.runId) }
-            }
+            result.content = message.content.map { apply($0, runId: message.runId) }
             return result
         }
     }

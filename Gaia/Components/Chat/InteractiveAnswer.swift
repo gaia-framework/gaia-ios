@@ -135,15 +135,16 @@ struct InteractiveAnswer: Equatable {
     }
 
     private var independent: Bool {
-        guard version == 2 else { return false }
+        guard version == 2, let references = Self.references else { return false }
         let ids = Set(nodes.map(\.id))
+        func isLocal(_ string: String) -> Bool {
+            references.matches(in: string, range: NSRange(string.startIndex..., in: string)).allSatisfy {
+                ids.contains((string as NSString).substring(with: $0.range(at: 1)))
+            }
+        }
         return nodes.allSatisfy { node in
             let strings = [node.label, node.value] + node.items.flatMap { [$0.label, $0.value, $0.detail] }
-            return strings.allSatisfy { string in
-                Self.references.matches(in: string, range: NSRange(string.startIndex..., in: string)).allSatisfy {
-                    ids.contains((string as NSString).substring(with: $0.range(at: 1)))
-                }
-            }
+            return strings.allSatisfy(isLocal)
         }
     }
 

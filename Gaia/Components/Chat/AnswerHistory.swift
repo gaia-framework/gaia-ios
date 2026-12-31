@@ -36,7 +36,10 @@ struct MessageAnswers {
 
     init(_ message: ChatMessage) {
         guard !message.isUser, message.isAssistantRole, !message.isVoiceMessage else { return }
-        var count = 0, nodes = 0, items = 0, bytes = 0
+        var count = 0
+        var nodes = 0
+        var items = 0
+        var bytes = 0
         var previous: String?
         for item in message.content {
             let previousID = previous

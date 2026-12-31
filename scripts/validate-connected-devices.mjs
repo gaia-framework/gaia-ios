@@ -17,8 +17,8 @@ const models = ['ConnectedDeviceModels', 'DeviceRuleEffect', 'DeviceEnrollmentMo
 const project = read('gaia-ios.xcodeproj/project.pbxproj');
 const newFiles = [ 'RealtimeMediaFleetViewModel', 'DeviceRuleEffectsEditor', 'DeviceEnrollmentView', 'RealtimeMediaFleetView', 'RealtimeMediaViewer'];
 for (const name of newFiles) {
-  assert.equal((project.match(new RegExp(`/\\* ${name}\\.swift in Sources \\*/`, 'g')) ?? []).length, 2, `${name} must be compiled exactly once`);
-  assert.equal((project.match(new RegExp(`path = ${name}\\.swift;`, 'g')) ?? []).length, 1, `${name} must have a file reference`);
+  assert.equal((project.match(new RegExp(String.raw`/\* ${name}\.swift in Sources \*/`, 'g')) ?? []).length, 2, `${name} must be compiled exactly once`);
+  assert.equal((project.match(new RegExp(String.raw`path = ${name}\.swift;`, 'g')) ?? []).length, 1, `${name} must have a file reference`);
 }
 assert(project.includes('kind = exactVersion; version = 2.16.0;'));
 assert(read('Gaia/Info.plist').includes('<key>NSLocalNetworkUsageDescription</key>'), 'LAN media needs a local-network privacy description');
@@ -48,14 +48,19 @@ try {
   const viewer = read('Gaia/Views/Settings/RealtimeMediaViewer.swift');
   writeFileSync(join(temporary, 'RealtimeMediaViewerPolicy.swift'), viewer.split('@MainActor\nfinal class RealtimeMediaViewerModel')[0].replace('import SwiftUI', '').replace('import LiveKit', ''));
   writeFileSync(join(temporary, 'ObservationShim.swift'), 'protocol ObservableObject: AnyObject {}\n@propertyWrapper struct Published<Value> { var wrappedValue: Value; init(wrappedValue: Value) { self.wrappedValue = wrappedValue } }\n');
-  writeFileSync(join(temporary, 'main.swift'), `import Foundation\nimport XCTest\n${contracts}\n${stateTests}\n${fake}\n${fixtures}\nprivate func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T { try JSONDecoder().decode(type, from: Data(json.utf8)) }\nXCTMain([testCase([${methods.map(name => `("${name}", ConnectedDeviceContractTests.${name})`).join(',')}]), testCase([${stateMethods.map(name => `("${name}", asyncTest(RealtimeMediaStateTests.${name}))`).join(',')}])])\n`);
+  const contractCases = methods.map(name => `("${name}", ConnectedDeviceContractTests.${name})`);
+  const stateCases = stateMethods.map(name => `("${name}", asyncTest(RealtimeMediaStateTests.${name}))`);
+  writeFileSync(join(temporary, 'main.swift'), `import Foundation\nimport XCTest\n${contracts}\n${stateTests}\n${fake}\n${fixtures}\nprivate func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T { try JSONDecoder().decode(type, from: Data(json.utf8)) }\nXCTMain([testCase([${contractCases.join(',')}]), testCase([${stateCases.join(',')}])])\n`);
   const result = spawnSync(docker, ['run', '--rm', '--network', 'none', ...affinity, '--mount', `type=bind,source=${temporary},target=/checks,readonly`, 'swift:6.1.3-noble', 'bash', '-lc', 'swiftc /checks/*.swift -o /tmp/contracts && /tmp/contracts'], { stdio: 'inherit' });
   assert.equal(result.status, 0, 'Portable Swift contract tests failed');
   writeFileSync(join(temporary, 'ConnectedDevicesViewModel.swift'), read('Gaia/ViewModels/Settings/ConnectedDevicesViewModel.swift').replace('import Combine', ''));
   writeFileSync(join(temporary, 'ConnectedDeviceService.swift'), sdk('Clients/ConnectedDeviceService'));
+  for (const path of ['HTTPMethod', 'Models/NetworkError', 'Contract/Operations.generated']) {
+    writeFileSync(join(temporary, path.split('/').at(-1) + '.swift'), sdk(path));
+  }
+  writeFileSync(join(temporary, 'GaiaOperation.swift'), sdk('Contract/GaiaOperation').split('extension GaiaClient')[0]);
   writeFileSync(join(temporary, 'APITypecheckOnly.swift'), `import Foundation
 struct ServiceBundle { let connectedDeviceService: ConnectedDeviceService }
-enum HTTPMethod { case GET, POST, PUT, PATCH, DELETE }
 final class GaiaClient {
  var apiRoot = "https://example.invalid/v1"
  func requestJSON<R: Decodable>(_ path: String, method: HTTPMethod = .GET, queryItems: [URLQueryItem] = []) async throws -> R { fatalError("Typecheck only") }

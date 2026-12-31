@@ -215,10 +215,9 @@ struct TeamArtifactDetails: View {
                 TeamDetail(label: "Published by", value: board.assignmentLabel(
                     taskKey: artifact.taskKey, childRunId: artifact.childRunId))
                 if let task = board.tasks.first(where: { $0.key == artifact.taskKey }),
-                   let attempt = task.attempts.first(where: { $0.childRunId == artifact.childRunId }) {
-                    if let revision = attempt.revision {
-                        LabeledContent("Task revision", value: String(revision))
-                    }
+                   let attempt = task.attempts.first(where: { $0.childRunId == artifact.childRunId }),
+                   let revision = attempt.revision {
+                    LabeledContent("Task revision", value: String(revision))
                 }
                 LabeledContent("Published", value: SubagentActivity.timestamp(artifact.createdAt) ?? artifact.createdAt)
             }

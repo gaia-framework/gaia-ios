@@ -133,7 +133,9 @@ public struct DeskClient: Sendable {
                                      localTime: String, lookbackHours: Int, weekdaysOnly: Bool) async throws -> MailBriefing {
         struct Schedule: Encodable {
             let provider: DeskProvider
-            let providerAccountId, timeZone, localTime: String
+            let providerAccountId: String
+            let timeZone: String
+            let localTime: String
             let lookbackHours: Int
             let weekdaysOnly: Bool
         }
@@ -170,7 +172,12 @@ public struct DeskClient: Sendable {
                          due: Date, timeZone: String) async throws -> MailFollowUp {
         struct Payload: Encodable {
             let provider: DeskProvider
-            let providerAccountId, messageId, version, expectedEmail, dueAt, timeZone: String
+            let providerAccountId: String
+            let messageId: String
+            let version: String
+            let expectedEmail: String
+            let dueAt: String
+            let timeZone: String
         }
         guard sent.canTrackReply, let address = sent.followUpEmail, let version = sent.version,
               provider != .local, !account.isEmpty, InsightTimeZone.resolve(timeZone) != nil,

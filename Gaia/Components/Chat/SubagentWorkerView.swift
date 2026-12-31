@@ -202,7 +202,7 @@ private struct SubagentWorkerContent: View {
         .tint(.primary)
         .alert("Close this subagent?", isPresented: $showCloseConfirmation) {
             Button("Close subagent", role: .destructive) { Task { await model.close() } }
-            Button("Cancel", role: .cancel) {}
+            Button(dismissing: "Cancel", role: .cancel)
         } message: {
             Text("This subagent will no longer accept new work. Its history will remain available.")
         }

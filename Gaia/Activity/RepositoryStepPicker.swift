@@ -90,7 +90,9 @@ private enum RepositoryField: String {
         case .pin: return DependencyPins.parse(value, fullResolver: false) != nil
         case .channel: return value.range(of: #"^[a-z][a-z0-9._-]{0,39}$"#, options: .regularExpression) != nil
         case .step, .pull, .draft, .workflow, .run, .attempt:
-            let digits = self == .pull ? 9 : self == .attempt ? 4 : 15
+            let digits = if self == .pull {
+                9
+            } else if self == .attempt { 4 } else { 15 }
             guard value.count <= digits, value.first != "0", value.allSatisfy({ $0.isASCII && $0.isNumber }) else { return false }
             return self != .step || (Int(value) ?? 17) <= 16
         case .patchBranch: return PatchProposal.valid(branch: value)

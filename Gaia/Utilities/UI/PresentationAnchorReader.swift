@@ -5,13 +5,13 @@ import UIKit
 struct PresentationAnchorReader: UIViewRepresentable {
     let onResolve: (ASPresentationAnchor) -> Void
 
-    func makeUIView(context: Context) -> AnchorReaderView {
+    func makeUIView(context _: Context) -> AnchorReaderView {
         let view = AnchorReaderView()
         view.onResolve = onResolve
         return view
     }
 
-    func updateUIView(_ uiView: AnchorReaderView, context: Context) {
+    func updateUIView(_ uiView: AnchorReaderView, context _: Context) {
         uiView.onResolve = onResolve
         DispatchQueue.main.async {
             uiView.resolveAnchorIfNeeded()

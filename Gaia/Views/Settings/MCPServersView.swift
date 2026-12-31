@@ -186,7 +186,7 @@ struct MCPServersView: View {
         }
         .alert(removal?.title ?? "Confirm change", isPresented: $showRemoval, presenting: removal) { item in
             Button(item.action, role: .destructive) { remove(item) }
-            Button("Cancel", role: .cancel) { }
+            Button(dismissing: "Cancel", role: .cancel)
         } message: { item in Text(item.explanation) }
         .alert("Connection update", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK") { message = nil }

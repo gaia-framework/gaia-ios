@@ -250,7 +250,10 @@ struct WorkspaceDefaultRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            LabeledContent(service, value: isDefault ? "This account" : (hasDefault ? "Another account" : "Not set"))
+            let defaultAccount: String = if isDefault {
+                "This account"
+            } else if hasDefault { "Another account" } else { "Not set" }
+            LabeledContent(service, value: defaultAccount)
             if !isDefault {
                 Button("Use this account for \(service)", action: select)
                     .disabled(!canChange || !eligible)

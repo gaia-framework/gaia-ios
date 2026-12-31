@@ -253,8 +253,14 @@ struct AdaptiveIdentityView: View {
                     }
                     if let worker = status.worker {
                         Section("Background reflection") {
-                            LabeledContent("Worker", value: worker.status == .running ? "Running" :
-                                worker.status == .stale ? "Last update overdue" : "Unavailable")
+                            let workerStatus: String = if worker.status == .running {
+                                "Running"
+                            } else if worker.status == .stale {
+                                "Last update overdue"
+                            } else {
+                                "Unavailable"
+                            }
+                            LabeledContent("Worker", value: workerStatus)
                                 .accessibilityIdentifier("identity.worker")
                             if let seen = worker.lastSeenAt {
                                 LabeledContent("Last check-in", value: IdentityJournalEntry.displayDate(seen))
@@ -330,7 +336,14 @@ struct AdaptiveIdentityView: View {
                                 detail(change, change: change)
                             } label: {
                                 VStack(alignment: .leading, spacing: 5) {
-                                    Text(change.retired ? "Withdrawn" : (change.previousContent == nil ? "Added to profile" : "Updated"))
+                                    let changeLabel: LocalizedStringKey = if change.retired {
+                                        "Withdrawn"
+                                    } else if change.previousContent == nil {
+                                        "Added to profile"
+                                    } else {
+                                        "Updated"
+                                    }
+                                    Text(changeLabel)
                                         .font(.caption).foregroundStyle(.secondary)
                                     if let previous = change.previousContent, previous != change.content {
                                         IdentityWordingComparison(previous: previous, current: change.content)
@@ -376,7 +389,7 @@ struct AdaptiveIdentityView: View {
         }
         .alert("Reset \(name)’s entire identity journal?", isPresented: $confirmReset) {
             Button("Reset all destinations", role: .destructive) { Task { await model.reset() } }
-            Button("Cancel", role: .cancel) {}
+            Button(dismissing: "Cancel", role: .cancel)
         } message: {
             if let resetImpact {
                 Text("This forgets \(resetImpact.entries) entries across Personal and all projects for \(name). Dependent entries affected: \(resetImpact.derivedEntries). Shared lessons affected: \(resetImpact.sharedLessons).")

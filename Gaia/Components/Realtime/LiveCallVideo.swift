@@ -82,7 +82,7 @@ struct LiveCallVideo: View {
             }
         }
         .alert("Share your camera?", isPresented: $confirming) {
-            Button("Cancel", role: .cancel) {}
+            Button(dismissing: "Cancel", role: .cancel)
             if chooseCamera {
                 Button("Share back camera") { if scenePhase == .active { manager.liveSession?.shareCamera(position: .back) } }
                 Button("Share front camera") { if scenePhase == .active { manager.liveSession?.shareCamera(position: .front) } }
@@ -181,10 +181,13 @@ struct LiveCallVideo: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(user ? VoiceDetailStyle.secondaryText : Color.gaiaAccentBlue)
                         .frame(minWidth: 36, alignment: .leading)
+                    let lineLimit: Int? = if compact {
+                        2
+                    } else if typeSize.isAccessibilitySize { nil } else { 3 }
                     Text(line.text)
                         .font(compact ? .subheadline : .body)
                         .foregroundStyle(line.isPreview ? VoiceDetailStyle.secondaryText : Color.primary)
-                        .lineLimit(compact ? 2 : typeSize.isAccessibilitySize ? nil : 3)
+                        .lineLimit(lineLimit)
                         .truncationMode(.head)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -307,9 +310,9 @@ private struct LiveCameraPreview: UIViewRepresentable {
         }
     }
 
-    func makeUIView(context: Context) -> Surface { Surface() }
-    func updateUIView(_ view: Surface, context: Context) { view.show(feed) }
-    static func dismantleUIView(_ view: Surface, coordinator: ()) { view.retire() }
+    func makeUIView(context _: Context) -> Surface { Surface() }
+    func updateUIView(_ view: Surface, context _: Context) { view.show(feed) }
+    static func dismantleUIView(_ view: Surface, coordinator _: ()) { view.retire() }
 }
 
 private struct LiveCameraScreen: View {
@@ -370,7 +373,7 @@ private struct LiveCameraScreen: View {
         .preferredColorScheme(.dark)
         .interactiveDismissDisabled()
         .alert("Couldn’t change preview speed", isPresented: $rateUnavailable) {
-            Button("OK", role: .cancel) {}
+            Button(dismissing: "OK", role: .cancel)
         } message: {
             Text("The camera is still sharing at its previous speed.")
         }
@@ -559,12 +562,15 @@ private struct LiveCameraScreen: View {
     private func control(_ title: String, symbol: String, selected: Bool = false,
                          destructive: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
+            let fillColor: Color = if destructive {
+                Color.red
+            } else if selected { .white } else { .white.opacity(0.18) }
             Image(systemName: symbol)
                 .font(.title3.weight(.medium))
                 .dynamicTypeSize(...DynamicTypeSize.xLarge)
                 .foregroundStyle(selected ? .black : .white)
                 .frame(width: 52, height: 52)
-                .background(destructive ? Color.red : selected ? .white : .white.opacity(0.18), in: Circle())
+                .background(fillColor, in: Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)

@@ -50,7 +50,7 @@ struct InsightDeliveryView: View {
                     .accessibilityIdentifier("insights.acknowledge")
                     .alert("Stop alerts for this update?", isPresented: $confirmingSilence) {
                         Button("Stop alerts", role: .destructive) { respond(.acknowledge) }
-                        Button("Cancel", role: .cancel) {}
+                        Button(dismissing: "Cancel", role: .cancel)
                     } message: {
                         Text("This marks the update acknowledged across your devices. It stays in your inbox. Any scheduled task stays active.")
                     }
@@ -85,7 +85,7 @@ struct InsightDeliveryView: View {
                 .accessibilityIdentifier("insights.protect")
                 .alert("Protect this deadline?", isPresented: $confirmingProtection) {
                     Button("Protect deadline") { respond(.protect) }
-                    Button("Cancel", role: .cancel) {}
+                    Button(dismissing: "Cancel", role: .cancel)
                 } message: {
                     Text("GAIA can alert you as the deadline approaches, even if you’ve read the update. Quiet hours and alert limits still apply. This won’t create a task." + (model.deliveryHint.map { "\n\n" + $0 } ?? ""))
                 }

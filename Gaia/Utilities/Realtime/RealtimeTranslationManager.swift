@@ -300,11 +300,11 @@ final class RealtimeTranslationManager: GaiaWebSocketDelegate, ObservableObject,
         }
     }
 
-    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
+    func urlSession(_: URLSession, webSocketTask _: URLSessionWebSocketTask, didOpenWithProtocol _: String?) {
         sendConfigureIfNeeded()
     }
 
-    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
+    func urlSession(_: URLSession, webSocketTask _: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason _: Data?) {
         DispatchQueue.main.async {
             if !self.isDisconnecting {
                 self.appendEvent("WebSocket closed: \(closeCode.rawValue)")
@@ -427,7 +427,7 @@ final class RealtimeTranslationManager: GaiaWebSocketDelegate, ObservableObject,
         var data = Data()
         let littleEndianSamples = outgoingSamples.map { $0.littleEndian }
         littleEndianSamples.withUnsafeBytes { data.append(contentsOf: $0) }
-        webSocketTask?.send(.data(data)) { _ in }
+        webSocketTask?.send(.data(data)) { _ in /* Best effort; do not retry stale realtime data. */ }
     }
 
     private func playTranslatedAudio(_ data: Data) {

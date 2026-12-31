@@ -38,7 +38,13 @@ struct DesktopFrameReader {
 }
 
 struct DesktopGrant: Decodable {
-    let type, url, token, room, identity, publisherIdentity, trackName: String
+    let type: String
+    let url: String
+    let token: String
+    let room: String
+    let identity: String
+    let publisherIdentity: String
+    let trackName: String
     let frameRate: Int
     let localCursor: Bool
     func validate(rate: Int) throws {

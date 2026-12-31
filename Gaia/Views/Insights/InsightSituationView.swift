@@ -109,7 +109,7 @@ struct InsightSituationView: View {
             Button("Exclude", role: .destructive) {
                 change(pending.link, .exclude, revision: pending.revision)
             }
-            Button("Cancel", role: .cancel) {}
+            Button(dismissing: "Cancel", role: .cancel)
         } message: { pending in
             Text("“\(pending.link.title)” stays in your inbox. GAIA will leave it out of this situation until you restore it in Manage links.")
         }

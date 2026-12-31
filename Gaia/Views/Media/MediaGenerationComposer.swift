@@ -289,7 +289,14 @@ struct MediaGenerationComposer: View {
                         }
                     }
                     if generationPrompt.isEditable {
-                        TextField(mode == "cutout" ? "Subject to keep (optional)" : mode == "layers" ? "Layer instructions (optional)" : "Prompt",
+                        let promptTitle: LocalizedStringKey = if mode == "cutout" {
+                            "Subject to keep (optional)"
+                        } else if mode == "layers" {
+                            "Layer instructions (optional)"
+                        } else {
+                            "Prompt"
+                        }
+                        TextField(promptTitle,
                                   text: $prompt, axis: .vertical).lineLimit(3...8)
                     }
                 }
@@ -502,7 +509,9 @@ struct MediaGenerationComposer: View {
         if kind == .video {
             request.operation = ["edit", "extend"].contains(mode) ? mode : nil
             request.references = references.isEmpty ? nil : references.map(\.request)
-            request.aspectRatio = fixedFrameRatio ? nil : adaptive ? "adaptive" : ratio.nonempty
+            request.aspectRatio = if fixedFrameRatio {
+                nil
+            } else if adaptive { "adaptive" } else { ratio.nonempty }
             request.resolution = resolution.nonempty
             request.renderMode = renderMode.nonempty
             request.audio = caps?.outputAudio == true ? audio : nil
@@ -643,6 +652,9 @@ struct ReferencePicker: View {
 
     var body: some View {
         NavigationStack {
+            let pickerTitle: LocalizedStringKey = if audioFilter != nil {
+                "Choose audio"
+            } else if plan == nil { "Choose source image" } else { "Choose reference" }
             List {
                 ForEach(candidates) { item in
                     Button {
@@ -674,7 +686,7 @@ struct ReferencePicker: View {
                 }
             }
             .gaiaReadableListContent()
-            .navigationTitle(audioFilter != nil ? "Choose audio" : plan == nil ? "Choose source image" : "Choose reference")
+            .navigationTitle(pickerTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

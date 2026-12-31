@@ -570,7 +570,13 @@ struct TeamLibrary: View {
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 let count = team.tasks?.count ?? 0
-                                let plan = count == 0 ? "Flexible plan" : count == 1 ? "1 task" : "\(count) tasks"
+                                let plan = if count == 0 {
+                                    "Flexible plan"
+                                } else if count == 1 {
+                                    "1 task"
+                                } else {
+                                    "\(count) tasks"
+                                }
                                 Text("\(TeamStrategyPicker.title(team.strategy ?? "lead")) · \(plan) · v\(team.revision)")
                                     .font(.caption).foregroundStyle(.secondary)
                             }

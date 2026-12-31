@@ -469,7 +469,7 @@ final class InteractiveAnswerTests: XCTestCase {
 private final class ChoiceResetProtocol: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "fixture.invalid" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
     override func startLoading() {
         XCTAssertEqual(request.httpMethod, "GET")
         guard let url = request.url else { return }
@@ -483,7 +483,7 @@ private final class ChoiceResetProtocol: URLProtocol {
 private final class ChoiceConflictProtocol: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "fixture.invalid" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
     override func startLoading() {
         guard let url = request.url else { return }
         XCTAssertEqual(url.path, "/api/v1/conversations/c/messages/m/interactive-state/i")

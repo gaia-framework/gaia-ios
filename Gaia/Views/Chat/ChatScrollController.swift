@@ -136,7 +136,7 @@ struct ChatScrollControllerState: Equatable {
     @available(iOS 18.0, *)
     private mutating func applyScrollPhaseChange(
         _ newPhase: ScrollPhase,
-        hideScrollToBottomButtonDistance: CGFloat
+        hideScrollToBottomButtonDistance _: CGFloat
     ) -> ChatScrollToBottomButtonVisibilityChange {
         guard hasPerformedInitialConversationScroll,
               !isInitialConversationPositioning else {
@@ -183,7 +183,7 @@ struct ChatScrollControllerState: Equatable {
     }
 
     mutating func resolveAnimatedScrollToBottomRequest(
-        hideScrollToBottomButtonDistance: CGFloat
+        hideScrollToBottomButtonDistance _: CGFloat
     ) -> ChatScrollToBottomButtonVisibilityChange {
         if !isAwayFromBottomForSettleChecks || isNearBottom {
             return finishScrollToBottomState()

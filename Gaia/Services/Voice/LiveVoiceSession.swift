@@ -465,7 +465,11 @@ extension LiveVoiceState {
         let stream = try await activeAudio.start(muted: state.muted) { [weak self] error in
             Task { @MainActor in
                 if let self, self.current(expected, epoch) {
-                    let reason = (error as? VoiceProtocolError).map { String(describing: $0) } ?? String(describing: type(of: error))
+                    let reason = if let failure = error as? VoiceProtocolError {
+                        String(describing: failure)
+                    } else {
+                        String(describing: type(of: error))
+                    }
                     self.diagnostic("Microphone capture failed: \(reason)")
                     self.recover()
                 }
@@ -485,7 +489,11 @@ extension LiveVoiceState {
                 try await driver.sendMicrophone(stream, codec: inputCodec, startedAt: inputStartedAt, audio: activeAudio)
             } catch {
                 if current(expected, epoch), !(error is CancellationError) {
-                    let reason = (error as? VoiceProtocolError).map { String(describing: $0) } ?? String(describing: type(of: error))
+                    let reason = if let failure = error as? VoiceProtocolError {
+                        String(describing: failure)
+                    } else {
+                        String(describing: type(of: error))
+                    }
                     diagnostic("Microphone delivery failed: \(reason)")
                     recover()
                 }
@@ -812,6 +820,12 @@ extension LiveVoiceState {
             "discardedSamples": .number(Double(position.discardedSamples + discardedAudio))])
     }
 
+    private var taskResultsReady: Bool {
+        state.taskRunIds.allSatisfy { id in
+            tasks.items.contains { $0.id == id && $0.terminal && $0.result != nil }
+        }
+    }
+
     private func beginReadModels(_ expected: UUID) {
         if readTask != nil { return }
         readTask = Task {
@@ -831,7 +845,7 @@ extension LiveVoiceState {
                         await subagents.refresh(conversationId: snapshot.session.conversationId, parentRunIds: state.taskRunIds)
                         guard call == expected, !Task.isCancelled else { return }
                         tasks.setSubagentAttention(subagents.needsAttention)
-                        if !wanted, state.taskRunIds.allSatisfy({ id in tasks.items.contains { $0.id == id && $0.terminal && $0.result != nil } }),
+                        if !wanted, taskResultsReady,
                            subagents.workers.allSatisfy({ $0.state == "closed" }), subagents.error == nil,
                            snapshot.session.status == "closed", !recordings.contains(where: { $0.status == "finalizing" }) { return }
                     } catch {

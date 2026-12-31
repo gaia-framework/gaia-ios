@@ -12,7 +12,7 @@ final class AskDeskTests: XCTestCase {
         config.protocolClasses = [DeskChatTransport.self]
         let api = GaiaClient(endpoint: URL(string: "https://desk.invalid/api/v1")!,
                              session: URLSession(configuration: config)) { _ in "fixture" }
-        let credentials = OAuthCredentialState(read: { _ in nil }, write: { _, _ in true }, remove: { _ in })
+        let credentials = OAuthCredentialState(read: { _ in nil }, write: { _, _ in true }, remove: { _ in /* The fixture has no persistent credentials. */ })
         let store = AppSessionStore(credentials: credentials)
         do {
             let result = try await DeskMailChat.prepare(
@@ -117,15 +117,15 @@ private final class DeskChatDetail: ConversationPolicyServing {
         return chat
     }
 
-    func updateWorkUpdates(chatId: String, workUpdates: WorkUpdates) async throws { XCTFail("Unexpected update") }
-    func updateFresh(chatId: String, fresh: Bool) async throws { XCTFail("Unexpected update") }
-    func updateDelegation(chatId: String, delegation: DelegationSettings?) async throws { XCTFail("Unexpected update") }
+    func updateWorkUpdates(chatId _: String, workUpdates _: WorkUpdates) async throws { XCTFail("Unexpected update") }
+    func updateFresh(chatId _: String, fresh _: Bool) async throws { XCTFail("Unexpected update") }
+    func updateDelegation(chatId _: String, delegation _: DelegationSettings?) async throws { XCTFail("Unexpected update") }
 }
 
 private final class DeskChatTransport: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
 
     override func startLoading() {
         guard let url = request.url else { return XCTFail("Missing URL") }

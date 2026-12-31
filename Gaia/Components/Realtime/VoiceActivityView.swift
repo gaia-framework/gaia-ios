@@ -98,7 +98,12 @@ struct VoiceActivityView: View {
             } label: {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(item.title).font(.headline).fixedSize(horizontal: false, vertical: true)
-                    Label(item.displayStatus, systemImage: item.needsAttention ? "exclamationmark.circle" : item.recovery.status == .completed ? "checkmark.circle" : item.terminal ? "xmark.circle" : "clock")
+                    let statusSymbol: String = if item.needsAttention {
+                        "exclamationmark.circle"
+                    } else if item.recovery.status == .completed {
+                        "checkmark.circle"
+                    } else if item.terminal { "xmark.circle" } else { "clock" }
+                    Label(item.displayStatus, systemImage: statusSymbol)
                         .font(.subheadline).foregroundStyle(item.needsAttention ? VoiceDetailStyle.attention : VoiceDetailStyle.secondaryText)
                 }.padding(.vertical, 4)
             }.accessibilityIdentifier("voice.activity.task.\(item.id)")
@@ -156,7 +161,7 @@ private struct VoiceActivityDetail: View {
                                     .accessibilityIdentifier("voice.activity.sendAnswer")
                             }
                         }
-                        ChatRow(message: message(item), voiceName: "", platform: "", readAloudAction: { _, _, _ in },
+                        ChatRow(message: message(item), voiceName: "", platform: "", readAloudAction: { _, _, _ in /* Audio playback is disabled in this row. */ },
                             approvalDecisionInFlight: nil, approveAction: nil, rejectAction: nil,
                             realtimeToolApprovalDecisionAction: nil, imageService: services.mediaLibraryService,
                             audioPlaybackAllowed: !audioOpen, collapseVoiceTaskResult: false)

@@ -53,7 +53,16 @@ struct TranslationView: View {
             }
             Section {
                 HStack {
-                    Label(isSessionActive ? (translationManager.isMuted ? "Microphone muted" : translationManager.connectionStatus) : "Ready to translate", systemImage: "waveform")
+                    let microphoneStatus: String = if isSessionActive {
+                        if translationManager.isMuted {
+                            "Microphone muted"
+                        } else {
+                            translationManager.connectionStatus
+                        }
+                    } else {
+                        "Ready to translate"
+                    }
+                    Label(microphoneStatus, systemImage: "waveform")
                     Spacer()
                     if isSessionActive { Text(formattedDuration).monospacedDigit() }
                 }.font(.subheadline)
@@ -191,7 +200,14 @@ struct TranslationView: View {
             Button {
                 isSessionActive ? stopSession() : startSession()
             } label: {
-                Label(isSessionActive ? "Stop" : (typeSize.isAccessibilitySize ? "Start" : "Start Translation"), systemImage: isSessionActive ? "stop.fill" : "mic.fill")
+                let translationAction: LocalizedStringKey = if isSessionActive {
+                    "Stop"
+                } else if typeSize.isAccessibilitySize {
+                    "Start"
+                } else {
+                    "Start Translation"
+                }
+                Label(translationAction, systemImage: isSessionActive ? "stop.fill" : "mic.fill")
                     .frame(maxWidth: .infinity, minHeight: 28)
             }
             .buttonStyle(.borderedProminent)
@@ -298,9 +314,9 @@ struct TranslationView: View {
 private struct TranslationActivityViewController: UIViewControllerRepresentable {
     let items: [Any]
 
-    func makeUIViewController(context: Context) -> UIActivityViewController {
+    func makeUIViewController(context _: Context) -> UIActivityViewController {
         UIActivityViewController(activityItems: items, applicationActivities: nil)
     }
 
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+    func updateUIViewController(_: UIActivityViewController, context _: Context) { /* Configuration is fixed for this presentation. */ }
 }

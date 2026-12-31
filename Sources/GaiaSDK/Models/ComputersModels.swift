@@ -43,7 +43,8 @@ public struct ComputerResources: Decodable, Sendable {
 
 public struct ExecutionComputer: Decodable, Identifiable, Sendable {
     public struct Placement: Decodable, Sendable {
-        public let profileId, provider: String
+        public let profileId: String
+        public let provider: String
         public let profileRevision: String?
         public init(profileId: String, provider: String, profileRevision: String?) {
             self.profileId = profileId
@@ -59,13 +60,21 @@ public struct ExecutionComputer: Decodable, Identifiable, Sendable {
             self.location = location
         }
     }
-    public let id, userId, name, status: String
-    public let revision, assignmentGeneration: Int?
-    public let createdAt, updatedAt: String?
+    public let id: String
+    public let userId: String
+    public let name: String
+    public let status: String
+    public let revision: Int?
+    public let assignmentGeneration: Int?
+    public let createdAt: String?
+    public let updatedAt: String?
     public let placement: Placement
     public let resources: ComputerResources?
     public let hosted: Hosted?
-    public let defaultProfileId, executionAvailability, executionUnavailableReason, hostedCapacityLimit: String?
+    public let defaultProfileId: String?
+    public let executionAvailability: String?
+    public let executionUnavailableReason: String?
+    public let hostedCapacityLimit: String?
 
     public enum ExecutionIssue: Sendable {
         case revoked, offline, recoveryRequired
@@ -137,7 +146,9 @@ public struct ExecutionComputer: Decodable, Identifiable, Sendable {
 }
 
 public struct ComputerOffer: Decodable, Identifiable, Sendable {
-    public let id, name, location: String
+    public let id: String
+    public let name: String
+    public let location: String
     public let costEstimate: String?
     public let primary: Bool?
     public let resources: ComputerResources?
@@ -161,7 +172,8 @@ public struct ComputerOffer: Decodable, Identifiable, Sendable {
 
 public struct ComputerInventory: Decodable, Sendable {
     public var computers: [ExecutionComputer]
-    public let defaultComputerId, conversationComputerId: String?
+    public let defaultComputerId: String?
+    public let conversationComputerId: String?
     public internal(set) var nextCursor: String?
     public struct Pool: Decodable, Identifiable, Sendable {
         public let id: String
@@ -176,7 +188,8 @@ public struct ComputerInventory: Decodable, Sendable {
     public var availableProfiles: [String] { executionProfiles ?? workspacePools?.map(\.id) ?? [] }
     public let personalProfiles: [ComputerOffer]?
     public struct LegacyOffer: Decodable, Sendable {
-        public let id, location: String
+        public let id: String
+        public let location: String
         public init(id: String, location: String) {
             self.id = id
             self.location = location
@@ -211,10 +224,19 @@ public struct ComputerInventory: Decodable, Sendable {
 }
 
 public struct ComputerWorkspace: Decodable, Identifiable, Sendable {
-    public let id, status: String
-    public let computerId, conversationId, parentRunId: String?
-    public let durable, gui, storageProvisioned: Bool?
-    public let waitingForCapacitySince, recoveryReason, createdAt, startedAt, finishedAt: String?
+    public let id: String
+    public let status: String
+    public let computerId: String?
+    public let conversationId: String?
+    public let parentRunId: String?
+    public let durable: Bool?
+    public let gui: Bool?
+    public let storageProvisioned: Bool?
+    public let waitingForCapacitySince: String?
+    public let recoveryReason: String?
+    public let createdAt: String?
+    public let startedAt: String?
+    public let finishedAt: String?
     public let placement: ExecutionComputer.Placement?
     public let generation: Int?
     public var canWatch: Bool { status == "running" && durable == true && gui != false }

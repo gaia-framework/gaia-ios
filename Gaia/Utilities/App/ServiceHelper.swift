@@ -48,16 +48,11 @@ class ServiceHelper {
             throw NetworkError.missingBearerToken
         }
 
-        let apiClient = APIClient(
-            configuration: APIClientConfiguration(
-                baseURL: apiBaseUrl,
-                apiVersion: apiVersion,
-                apiKey: apiKey
-            )
-        )
-        
+        let configuration = APIClientConfiguration(baseURL: apiBaseUrl, apiVersion: apiVersion, apiKey: apiKey)
+        let apiClient = APIClient(configuration: configuration)
+
         let chatAPI = APIClient(configuration: .init(baseURL: apiBaseUrl, apiVersion: apiVersion, apiKey: ""))
-        return assemble(apiBaseUrl, apiVersion, apiKey, bearerToken, apiClient, chatAPI,
+        return assemble(configuration, bearerToken, apiClient, chatAPI,
             ConversationService(baseURL: apiBaseUrl, apiVersion: apiVersion, apiKey: apiKey, bearerToken: bearerToken),
             AssistantService(baseURL: apiBaseUrl, apiVersion: apiVersion, apiKey: apiKey, bearerToken: bearerToken))
     }
@@ -65,14 +60,18 @@ class ServiceHelper {
     #if DEBUG && targetEnvironment(simulator)
     static func continuityFixture(port: UInt16) -> ServiceBundle {
         let client = APIClient(continuityFixturePort: port)
-        return assemble(client.baseURL, "api/v1", "", "simulator-fixture", client, client,
+        let configuration = APIClientConfiguration(baseURL: client.baseURL, apiVersion: "api/v1", apiKey: "")
+        return assemble(configuration, "simulator-fixture", client, client,
                         ConversationService(continuityFixture: client), AssistantService(apiClient: client))
     }
     #endif
 
-    private static func assemble(_ apiBaseUrl: String, _ apiVersion: String, _ apiKey: String, _ bearerToken: String,
+    private static func assemble(_ configuration: APIClientConfiguration, _ bearerToken: String,
                                  _ apiClient: APIClient, _ chatAPI: APIClient,
                                  _ conversationService: ConversationService, _ assistantService: AssistantService) -> ServiceBundle {
+        let apiBaseUrl = configuration.baseURL
+        let apiVersion = configuration.apiVersion
+        let apiKey = configuration.apiKey
         let chatService = chatAPI.chat
         let authService = AuthService(baseURL: apiBaseUrl, apiVersion: apiVersion, apiKey: apiKey)
         let userService = UserService(apiClient: apiClient)

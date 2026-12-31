@@ -289,11 +289,18 @@ struct InsightsView: View {
     @ViewBuilder private func policy(_ prefs: InsightPreferences) -> some View {
         if prefs.sources.isEmpty || prefs.paused || !model.scopeGranted || prefs.categories.isEmpty {
             Section {
-                Text(prefs.paused ? "Checks and alerts are paused. Your choices are saved." :
-                        !model.scopeGranted ? "This project or assistant doesn’t have Insights access." :
-                        prefs.sources.isEmpty && model.mayOpenGoals ? "You can plan personal goals now. Choose sources to receive updates." :
-                        prefs.categories.isEmpty ? "Select at least one topic for updates to appear." :
-                        "Choose sources for GAIA to check.")
+                let explanation: LocalizedStringKey = if prefs.paused {
+                    "Checks and alerts are paused. Your choices are saved."
+                } else if !model.scopeGranted {
+                    "This project or assistant doesn’t have Insights access."
+                } else if prefs.sources.isEmpty && model.mayOpenGoals {
+                    "You can plan personal goals now. Choose sources to receive updates."
+                } else if prefs.categories.isEmpty {
+                    "Select at least one topic for updates to appear."
+                } else {
+                    "Choose sources for GAIA to check."
+                }
+                Text(explanation)
                 Button(prefs.paused ? "Review pause settings" : "Manage access") { configuring = true }
             }
         } else if model.status?.running == false {

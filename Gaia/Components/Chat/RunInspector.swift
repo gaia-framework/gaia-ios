@@ -23,11 +23,11 @@ private struct EvaluationDocument: FileDocument {
         data = try encoder.encode(sample)
     }
 
-    init(configuration: ReadConfiguration) throws {
+    init(configuration _: ReadConfiguration) throws {
         throw CocoaError(.fileReadUnsupportedScheme)
     }
 
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+    func fileWrapper(configuration _: WriteConfiguration) throws -> FileWrapper {
         FileWrapper(regularFileWithContents: data)
     }
 }
@@ -281,7 +281,7 @@ private struct RunInspectorPage: View {
                 Button(reason.title) { pending = .rate(RunFeedback(rating: .negative, reason: reason)) }
             }
             Button("Skip reason") { pending = .rate(RunFeedback(rating: .negative)) }
-            Button("Cancel", role: .cancel) {}
+            Button(dismissing: "Cancel", role: .cancel)
         }
     }
 
@@ -392,7 +392,7 @@ private struct RunInspectorPage: View {
         }.accessibilityHint("Copy to clipboard")
     }
 
-    private func actions(_ run: RunInspection) -> some View {
+    private func actions(_: RunInspection) -> some View {
         Section {
             Button("Export evaluation sample", systemImage: "square.and.arrow.up") { pending = .export }
                 .disabled(pending != nil)

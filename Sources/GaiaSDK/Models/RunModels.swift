@@ -919,9 +919,9 @@ public enum ImageResultProjection: Sendable {
         let count = images(item).count
         guard count > 0 else { return nil }
         if item.functionName == "layerize_image" { return "Editable layers" }
-        return item.functionName == "edit_image"
-            ? (count == 1 ? "Edited image" : "Edited images")
-            : (count == 1 ? "Generated image" : "Generated images")
+        return if item.functionName == "edit_image" {
+            if count == 1 { "Edited image" } else { "Edited images" }
+        } else if count == 1 { "Generated image" } else { "Generated images" }
     }
 }
 

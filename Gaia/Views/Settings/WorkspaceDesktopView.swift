@@ -232,10 +232,9 @@ final class WorkspaceDesktopModel: ObservableObject {
 
     private func accessCheckFailed(_ failure: Error) {
         close()
-        switch failure {
-        case NetworkError.apiError(409, _, "workspace_gui_binding_stale"):
+        if case NetworkError.apiError(409, _, "workspace_gui_binding_stale") = failure {
             unavailable = .replaced
-        default:
+        } else {
             error = failure.localizedDescription
             if Self.isTemporaryConnectionFailure(failure) { scheduleReconnect() }
         }
@@ -580,7 +579,10 @@ private struct DesktopVideoControls: View {
                 Button {
                     if watching { model.pause() } else { model.watch(model.preferredRate) }
                 } label: {
-                    Text(watching ? "Pause" : model.paused ? "Resume" : "Watch")
+                    let watchAction: LocalizedStringKey = if watching {
+                        "Pause"
+                    } else if model.paused { "Resume" } else { "Watch" }
+                    Text(watchAction)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }.disabled(!watching && model.busy)
                 if let message = stream.message { Text(message).foregroundStyle(.secondary) }
@@ -690,7 +692,7 @@ private struct DesktopMetalVideo: UIViewRepresentable {
         context.coordinator.setup(view)
         return view
     }
-    func updateUIView(_ view: MTKView, context: Context) { context.coordinator.subscribe(track) }
+    func updateUIView(_: MTKView, context: Context) { context.coordinator.subscribe(track) }
     static func dismantleUIView(_ view: MTKView, coordinator: Coordinator) { coordinator.subscribe(nil); view.delegate = nil }
 
     @MainActor final class Coordinator: NSObject, MTKViewDelegate {
@@ -720,7 +722,7 @@ private struct DesktopMetalVideo: UIViewRepresentable {
                 next.add(videoRenderer: receiver)
             }
         }
-        func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+        func mtkView(_: MTKView, drawableSizeWillChange _: CGSize) { /* draw(in:) reads the drawable size on each frame. */ }
         func draw(in view: MTKView) {
             guard let context, let drawable = view.currentDrawable, let command = queue?.makeCommandBuffer() else { return }
             let rect = CGRect(origin: .zero, size: view.drawableSize)
@@ -870,7 +872,8 @@ private struct DesktopPointerOverlay: UIViewRepresentable {
                 dragGestureID = UUID().uuidString
                 // The recognizer begins after a movement threshold. Recover the actual press coordinate.
                 if let view = g.view {
-                    let position = g.location(in: view), delta = g.translation(in: view)
+                    let position = g.location(in: view)
+                    let delta = g.translation(in: view)
                     first = overlay.viewport.point(CGPoint(x: position.x - delta.x, y: position.y - delta.y), in: view.bounds.size)
                 }
             }
@@ -900,7 +903,11 @@ private struct DesktopPointerOverlay: UIViewRepresentable {
             guard let view = g.view, let p = location(g) else { return }
             let t = g.translation(in: view)
             if max(abs(t.x), abs(t.y)) >= 16 {
-                scroll(p, x: abs(t.x) < 16 ? 0 : t.x < 0 ? 50 : -50, y: abs(t.y) < 16 ? 0 : t.y < 0 ? 50 : -50)
+                func scrollStep(_ delta: CGFloat) -> Double {
+                    if abs(delta) < 16 { return 0 }
+                    return delta < 0 ? 50 : -50
+                }
+                scroll(p, x: scrollStep(t.x), y: scrollStep(t.y))
                 g.setTranslation(.zero, in: view)
             }
         }

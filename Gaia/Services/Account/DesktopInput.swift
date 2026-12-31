@@ -98,7 +98,7 @@ final class DesktopInput {
                     }
                     self.replies.removeValue(forKey: id)?.resume(returning: values)
                 }
-            } catch {}
+            } catch { /* All receive failures disconnect the channel below. */ }
             if let self, self.socket === channel { self.close(); self.disconnected?() }
         }
         let response = try await exchange(["type": .string("bind"), "workspaceId": .string(workspace), "view": .object(view.fields),

@@ -24,8 +24,8 @@ import OSLog
     private var assistantIdentity = ""
     private var assistantName = ""
     private var receiverHealth = VoiceRtcReceiverHealth()
-    private var changed: (Bool) -> Void = { _ in }
-    private var failed: () -> Void = {}
+    private var changed: (Bool) -> Void = { _ in /* Ignore events until a listener is attached. */ }
+    private var failed: () -> Void = { /* Ignore events until a listener is attached. */ }
 
     func connect(_ grant: VoiceMediaGrant, changed: @escaping (Bool) -> Void, failed: @escaping () -> Void) async throws {
         try grant.validate()

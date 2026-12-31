@@ -99,7 +99,7 @@ struct InsightPreferencesView: View {
                         }
                         if includeAssignments {
                             ActivityBriefingSection(model: continuity, services: services, sources: model.sources,
-                                                    presentation: .preferences, onOpen: { _ in })
+                                                    presentation: .preferences, onOpen: { _ in /* No observer is required. */ })
                         }
                         if model.original?.enabled == true || !status.running {
                             health(status)
@@ -611,7 +611,10 @@ struct InsightPreferencesView: View {
 
     private func health(_ status: InsightsStatus) -> some View {
         Section("Service") {
-            LabeledContent("Worker", value: status.shadow ? "Evaluation only" : status.running ? "Running" : "Delayed")
+            let workerState: String = if status.shadow {
+                "Evaluation only"
+            } else if status.running { "Running" } else { "Delayed" }
+            LabeledContent("Worker", value: workerState)
             if let age = status.oldestDueSeconds {
                 LabeledContent("Oldest due check", value: Duration.seconds(age).formatted(.units(allowed: [.hours, .minutes, .seconds])))
             }

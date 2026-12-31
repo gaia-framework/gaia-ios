@@ -92,9 +92,9 @@ public struct Prompt: Codable, Identifiable, Hashable, Sendable {
 }
 
 public struct PromptTemplateParser: Sendable {
-    private static let variablePattern = try! NSRegularExpression(pattern: #"\{\{([^{}]+)\}\}"#)
-    private static let emptyVariablePattern = try! NSRegularExpression(pattern: #"\{\{\s*\}\}"#)
-    private static let validVariableNamePattern = try! NSRegularExpression(pattern: #"^[a-z0-9_]+$"#)
+    private static let variablePattern = try? NSRegularExpression(pattern: #"\{\{([^{}]+)\}\}"#)
+    private static let emptyVariablePattern = try? NSRegularExpression(pattern: #"\{\{\s*\}\}"#)
+    private static let validVariableNamePattern = try? NSRegularExpression(pattern: #"^[a-z0-9_]+$"#)
 
     public static func reconstruct(_ content: [PromptContentPiece]) -> String {
         content.map { piece in
@@ -122,7 +122,7 @@ public struct PromptTemplateParser: Sendable {
 
     public static func hasEmptyVariables(in template: String) -> Bool {
         let range = NSRange(template.startIndex..<template.endIndex, in: template)
-        return emptyVariablePattern.firstMatch(in: template, range: range) != nil
+        return emptyVariablePattern?.firstMatch(in: template, range: range) != nil
     }
 
     public static func extractVariables(from template: String) -> [String] {
@@ -190,12 +190,12 @@ public struct PromptTemplateParser: Sendable {
 
     public static func isValidVariableName(_ name: String) -> Bool {
         let range = NSRange(name.startIndex..<name.endIndex, in: name)
-        return !name.isEmpty && validVariableNamePattern.firstMatch(in: name, range: range) != nil
+        return !name.isEmpty && validVariableNamePattern?.firstMatch(in: name, range: range) != nil
     }
 
     private static func variableMatches(in template: String) -> [NSTextCheckingResult] {
         let range = NSRange(template.startIndex..<template.endIndex, in: template)
-        return variablePattern.matches(in: template, range: range)
+        return variablePattern?.matches(in: template, range: range) ?? []
     }
 
     private static func matchedVariableName(in template: String, match: NSTextCheckingResult) -> String {

@@ -275,9 +275,9 @@ private final class BriefingFixture {
 }
 
 private final class BriefingTransport: URLProtocol, @unchecked Sendable {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
     override func startLoading() {
         guard let url = request.url else { return XCTFail("Missing URL") }
         let output: String
@@ -482,9 +482,9 @@ final class InsightsLoadingTests: XCTestCase {
 }
 
 private final class InboxTransport: URLProtocol, @unchecked Sendable {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
     override func startLoading() {
         guard let url = request.url else { return XCTFail("Missing URL") }
         let output: String
@@ -534,7 +534,9 @@ private final class InboxTransport: URLProtocol, @unchecked Sendable {
         case "insights":
             let query = url.query ?? ""
             XCTAssertFalse(query.contains("ungranted"))
-            let id = query.contains("history=true") ? "history" : query.contains("after=page2") ? "second" : "first"
+            let id = if query.contains("history=true") {
+                "history"
+            } else if query.contains("after=page2") { "second" } else { "first" }
             var cards = [card(id), card("project", project: true)]
             if !query.contains("history=true") { cards.append(card("expired")) }
             output = #"{"items":[\#(cards.joined(separator: ","))],"nextCursor":"page2"}"#

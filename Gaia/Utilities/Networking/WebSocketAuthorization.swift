@@ -2,7 +2,7 @@ import GaiaSDK
 import Foundation
 
 class GaiaWebSocketDelegate: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+    func urlSession(_: URLSession, task _: URLSessionTask, willPerformHTTPRedirection _: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(ServerProfile.isSelectable ? nil : request)
     }

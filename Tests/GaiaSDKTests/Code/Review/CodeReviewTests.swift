@@ -16,10 +16,11 @@ final class CodeReviewTests: XCTestCase {
         }
         let site = "code.example"
         let origin = "https://\(site):8443"
+        let nested = try XCTUnwrap(URL(string: origin)).appendingPathComponent("nested").absoluteString
         XCTAssertEqual(link.webURL(origin: origin)?.absoluteString, "\(origin)/?session=Code_A-b123")
         XCTAssertEqual(link.webURL(origin: origin + "/"), link.webURL(origin: origin))
         for invalid in [nil, "", "http://\(site)", "https://bad@\(site)", origin + "#", origin + "?id=x",
-                        origin + "/path", "https://\(site):65536", "https://\(site):"] {
+                        nested, "https://\(site):65536", "https://\(site):"] {
             XCTAssertNil(link.webURL(origin: invalid))
         }
     }

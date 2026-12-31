@@ -19,20 +19,22 @@ final class CodeSessionsTests: XCTestCase {
          "model":"synthetic","models":["synthetic","alternate"]}
         """.utf8))
         for _ in 0..<2 {
-            _ = try await api.create(targetId: "calendar", prompt: "Fix test", options: .init(model: "alternate"),
-                                     capabilities: catalog, requestId: UUID(), chat: chat)
+            _ = try await api.create(targetId: "calendar", prompt: "Fix test",
+                                     options: .init(model: "alternate", newTaskChat: chat),
+                                     capabilities: catalog, requestId: UUID())
         }
         let paired = CodeSessionsClient(api: client("chat-code"), isPaired: true)
         await assertCodeFailure(.invalidResponse, "Paired devices cannot enumerate chat tasks") {
             _ = try await paired.list(origin: chat.origin)
         }
         await assertCodeFailure(.invalidResponse, "Paired devices cannot start chat tasks") {
-            _ = try await paired.create(targetId: "calendar", prompt: "Fix test", capabilities: catalog,
-                                        requestId: UUID(), chat: chat)
+            _ = try await paired.create(targetId: "calendar", prompt: "Fix test", options: .init(newTaskChat: chat),
+                                        capabilities: catalog, requestId: UUID())
         }
         await assertCodeFailure(.invalidResponse, "An unlisted model must not be sent") {
-            _ = try await api.create(targetId: "calendar", prompt: "Fix test", options: .init(model: "unknown"),
-                                     capabilities: catalog, requestId: UUID(), chat: chat)
+            _ = try await api.create(targetId: "calendar", prompt: "Fix test",
+                                     options: .init(model: "unknown", newTaskChat: chat),
+                                     capabilities: catalog, requestId: UUID())
         }
         XCTAssertNil(CodeChatBinding(origin: " "))
         XCTAssertNil(CodeChatBinding(origin: "chat", draftID: draft.uppercased()))

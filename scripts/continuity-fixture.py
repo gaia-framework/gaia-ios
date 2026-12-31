@@ -97,6 +97,7 @@ def team_inspection(directory):
 
 
 code_prompt = "Include midnight events in the calendar filter and add a regression test."
+code_host = "Managed Docker"
 
 
 def code_list(server, task, origin):
@@ -122,9 +123,9 @@ def code_fixture(handler, path, query):
             "routines": True, "managedRepositories": True, "canPair": True,
             "model": "Code", "models": ["Code", "Code Pro"],
             "targets": [
-                {"id": "calendar", "branch": "main", "host": "Managed Docker",
+                {"id": "calendar", "branch": "main", "host": code_host,
                  "name": "Atlas Calendar", "relatedTargetIds": ["docs"]},
-                {"id": "docs", "branch": "main", "host": "Managed Docker", "name": "Atlas Docs"},
+                {"id": "docs", "branch": "main", "host": code_host, "name": "Atlas Docs"},
             ],
         })
     if path == ["sessions"] and handler.command == "POST":
@@ -137,10 +138,15 @@ def code_fixture(handler, path, query):
             return handler.send({}, 422)
         server.started = time.monotonic()
         print("Confirmed one reviewed, single-repository task", flush=True)
+    return code_session(handler, path, query)
+
+
+def code_session(handler, path, query):
+    server = handler.server
     ready = server.started is not None and time.monotonic() - server.started >= 5
     task = {
         "id": "cb685082-aec5-4c28-b811-284cf74dabfc", "title": "Fix midnight events", "targetId": "calendar",
-        "repository": "Atlas Calendar", "branch": "main", "host": "Managed Docker", "model": "Code",
+        "repository": "Atlas Calendar", "branch": "main", "host": code_host, "model": "Code",
         "state": "review" if ready else "running", "version": 2 if ready else 1, "updatedAt": stamp(0),
     }
     if path == ["sessions"] and handler.command == "GET":

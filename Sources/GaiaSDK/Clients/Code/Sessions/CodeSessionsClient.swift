@@ -160,8 +160,9 @@ public struct CodeSessionsClient: Sendable {
     public func create(
         targetId: String, prompt: String, options: CodeTurnOptions = .init(),
         workspace: CodeTaskWorkspace = .init(), capabilities: CodeCapabilities? = nil,
-        requestId: UUID, attachments: [CodeAttachmentFile] = [], chat: CodeChatBinding? = nil
+        requestId: UUID, attachments: [CodeAttachmentFile] = []
     ) async throws -> CodeSession {
+        let chat = options.newTaskChat
         if let chat {
             guard !isPaired, let capabilities, capabilities.permits(workspace, on: targetId),
                   chat.draftID == nil || capabilities.chatDelegation == true,

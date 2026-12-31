@@ -27,17 +27,21 @@ public struct CodeTurnOptions: Sendable {
     /// Set only for a foreground send in the task composer. This identifies
     /// the reviewed snapshot, never a grant to publish.
     public let directComposer: Bool
+    /// Used only to create a repository task from one personal Assistant chat.
+    /// Follow-ups never inherit the origin or the draft's request identifier.
+    public let newTaskChat: CodeChatBinding?
 
     public init(
         model: String? = nil, reasoningEffort: CodeReasoning? = nil,
         allowDebug: Bool = false, permissions: CodeSession.Permissions? = nil,
-        directComposer: Bool = false
+        directComposer: Bool = false, newTaskChat: CodeChatBinding? = nil
     ) {
         self.model = model
         self.reasoningEffort = reasoningEffort
         self.allowDebug = allowDebug
         self.permissions = permissions
         self.directComposer = directComposer
+        self.newTaskChat = newTaskChat
     }
 }
 

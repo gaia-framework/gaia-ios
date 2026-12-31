@@ -1322,7 +1322,7 @@ public struct CodePrompt: View {
             }
             let options = CodeTurnOptions(
                 model: model, reasoningEffort: effort, allowDebug: canDebug && allowDebug,
-                permissions: sessionSupported ? permissions : nil)
+                permissions: sessionSupported ? permissions : nil, newTaskChat: chat)
             if let item, attaching, let catalog {
                 result = try await api.attach(item, targetId: selected, prompt: prompt, workspace: taskWorkspace,
                                               capabilities: catalog, requestId: requestID)
@@ -1335,7 +1335,7 @@ public struct CodePrompt: View {
             } else {
                 result = try await api.create(
                     targetId: selected, prompt: prompt, options: options, workspace: taskWorkspace,
-                    capabilities: catalog, requestId: requestID, attachments: media.files, chat: chat)
+                    capabilities: catalog, requestId: requestID, attachments: media.files)
             }
             guard isCurrent(), !Task.isCancelled else { return }
             done(result)

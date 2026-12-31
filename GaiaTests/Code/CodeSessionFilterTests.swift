@@ -98,7 +98,7 @@ final class ChatCodeTests: XCTestCase {
     private func firstChatAPI() throws -> GaiaClient {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [FirstCodeChat.self]
-        return GaiaClient(endpoint: try XCTUnwrap(URL(string: "https://chat.invalid/api/v1")),
+        return GaiaClient(endpoint: try XCTUnwrap(FirstCodeChat.endpoint),
                           session: URLSession(configuration: config)) { _ in "fixture" }
     }
 
@@ -151,11 +151,19 @@ final class ChatCodeTests: XCTestCase {
 }
 
 private final class FirstCodeChat: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    static let endpoint: URL? = {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "chat-\(UUID().uuidString.lowercased()).invalid"
+        return components.url?.appending(path: "api/v1")
+    }()
+
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() { /* Synchronous fixture. */ }
     override func startLoading() {
-        guard let url = request.url, url.path == "/api/v1/conversations", request.httpMethod == "POST",
+        guard let url = request.url, url == Self.endpoint?.appending(component: "conversations"),
+              request.httpMethod == "POST",
               let response = HTTPURLResponse(url: url, statusCode: 201, httpVersion: nil, headerFields: nil) else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return

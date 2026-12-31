@@ -166,7 +166,7 @@ import XCTest
             let file = try await service.exportRecordings("session", kind: "full_call")
             try FileManager.default.removeItem(at: file)
             XCTFail("Expected an obsolete session error")
-        } catch OAuthCredentialState.Failure.obsolete {}
+        } catch OAuthCredentialState.Failure.obsolete { /* The old session must be rejected. */ }
         XCTAssertEqual(exportFiles(), before)
     }
 
@@ -184,7 +184,16 @@ import XCTest
     func getMedia(id: String) async throws -> MediaItem {
         requests.append(id)
         if suspend { await withCheckedContinuation { continuation = $0 } }
-        let url = variant == "http" ? "http://storage.invalid/audio" : variant == "userinfo" ? "https://user:password@storage.invalid/audio" : "https://storage.invalid/audio?access=\(requests.count)"
+        var location = URLComponents()
+        location.scheme = variant == "http" ? "http" : "https"
+        location.host = "storage.invalid"
+        if variant == "userinfo" {
+            location.user = "user"
+            location.password = "password"
+        } else if variant != "http" {
+            location.queryItems = [URLQueryItem(name: "access", value: String(requests.count))]
+        }
+        let url = try XCTUnwrap(location.url).appendingPathComponent("audio").absoluteString
         let data = try JSONSerialization.data(withJSONObject: ["id": variant == "foreign" ? "other" : id,
             "type": variant == "image" ? "image" : "audio", "origin": "realtime_audio", "timestamp": "2026-10-01T00:00:00Z", "signedUrl": url])
         return try JSONDecoder().decode(MediaItem.self, from: data)
@@ -205,7 +214,7 @@ import XCTest
     let failed: (VoiceRecordingPlaybackFailure) -> Void
     var stopped = false
     init(finished: @escaping () -> Void, failed: @escaping (VoiceRecordingPlaybackFailure) -> Void) { self.finished = finished; self.failed = failed }
-    func play() {}
+    func play() { /* The test controls playback without audio output. */ }
     func stop() { stopped = true }
 }
 private final class DelayedVoiceExportProtocol: URLProtocol, @unchecked Sendable {
@@ -304,13 +313,19 @@ private final class PlaybackHTTPStatusFixture: @unchecked Sendable {
                 self.lock.lock(); let first = self.first; self.first = false; self.lock.unlock()
                 if first { requested.fulfill() }
                 let response = Data("HTTP/1.1 \(code) Denied\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
-                if !first, let probeStarted {
-                    probeStarted.fulfill()
-                    self.queue.asyncAfter(deadline: .now() + 1) {
-                        connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
-                    }
-                } else { connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() }) }
+                self.send(response, to: connection, afterProbe: first ? nil : probeStarted)
             }
+        }
+    }
+    private func send(_ response: Data, to connection: NWConnection, afterProbe probe: XCTestExpectation?) {
+        @Sendable func finish() {
+            connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
+        }
+        if let probe {
+            probe.fulfill()
+            queue.asyncAfter(deadline: .now() + 1, execute: finish)
+        } else {
+            finish()
         }
     }
     func start() { listener.start(queue: queue) }

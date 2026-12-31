@@ -1,6 +1,7 @@
 """Loopback-only, in-memory server for GaiaUITests.testContinuityAcrossChats."""
 import argparse
 import json
+import time
 from datetime import datetime, timezone, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -14,11 +15,13 @@ def stamp(minutes):
 
 
 def chat(key, title, count, age, pinned=False):
-    return dict(id=key, title=title, model="GAIA", userId="fixture", fresh=False,
-                summaryVersion=1, lastActivityAt=stamp(age), createdAt=stamp(age+2000),
-                hasUnread=key == "android", latestMessageSequence=count,
-                lastReadMessageSequence=count-3 if key == "android" else count,
-                pinRevision=int(pinned), pinnedAt=stamp(15) if pinned else None, messagePagingSupported=True)
+    return {
+        "id": key, "title": title, "model": "GAIA", "userId": "fixture", "fresh": False,
+        "summaryVersion": 1, "lastActivityAt": stamp(age), "createdAt": stamp(age+2000),
+        "hasUnread": key == "android", "latestMessageSequence": count,
+        "lastReadMessageSequence": count-3 if key == "android" else count,
+        "pinRevision": int(pinned), "pinnedAt": stamp(15) if pinned else None, "messagePagingSupported": True,
+    }
 
 
 chats = {
@@ -33,8 +36,21 @@ chats = {
 
 
 def message(key, i):
-    result = dict(id=f"{key}-{i}", sequence=i, conversationId=key, timestamp=stamp(1482),
-                  role="user" if i % 2 else "assistant", content=f"Release note {i}")
+    result = {
+        "id": f"{key}-{i}", "sequence": i, "conversationId": key, "timestamp": stamp(1482),
+        "role": "user" if i % 2 else "assistant", "content": f"Release note {i}",
+    }
+    if key == "calendar":
+        result["content"] = [
+            "Why does the calendar skip the first event of the day?",
+            "The date filter may be excluding events that start exactly at midnight. A boundary test would catch that.",
+            "Can you hand that fix off to GAIA Code?",
+            [{
+                "type": "tool_invocation", "toolId": "gaiaCodeDelegation", "status": "completed",
+                "toolInvocationId": "calendar-check", "functionName": "prepare_code_task",
+                "displayResult": {"value": {"status": "draft", "task": code_prompt, "id": "a" * 64}},
+            }, {"type": "text", "text": "I drafted the task. Review the instructions and choose a repository to start."}],
+        ][i-1]
     if key == "answer":
         result["content"] = [
             "Where did we leave yesterday’s release?",
@@ -43,8 +59,10 @@ def message(key, i):
             "We agreed to finish accessibility testing before expanding the rollout. I haven’t checked the current rollout status.",
         ][i-1]
         if i == 4:
-            result["conversationSources"] = [dict(conversationId="android", messageId="android-2317",
-                                                  title="Android release", timestamp=stamp(1482))]
+            result["conversationSources"] = [{
+                "conversationId": "android", "messageId": "android-2317",
+                "title": "Android release", "timestamp": stamp(1482),
+            }]
     if key == "android":
         result["content"] = {
             2313: "Are the release notes ready?",
@@ -68,12 +86,136 @@ def team_inspection(directory):
     conversation = page["conversationId"]
     chats[conversation] = chat(conversation, "Team inspection", 2, 1)
     return {
-        ("runs", "experience", "config"): dict(sampleRate=0, inspectionEnabled=True, conversationInspectionEnabled=True),
+        ("runs", "experience", "config"): {
+            "sampleRate": 0, "inspectionEnabled": True, "conversationInspectionEnabled": True,
+        },
         ("runs", "conversations", conversation, "inspection"): page,
         ("runs", lead["runId"], "inspection"): lead,
         ("runs", child["runId"], "inspection"): child,
         ("runs", lead["runId"], "inspection", "sample"): read("sample"),
     }
+
+
+code_prompt = "Include midnight events in the calendar filter and add a regression test."
+code_host = "Managed Docker"
+code_pro = "Code Pro"
+session_id = "cb685082-aec5-4c28-b811-284cf74dabfc"
+
+
+def code_list(server, task, origin):
+    sessions = [] if server.started is None else [{**task, "origin": "calendar", "draftId": "a" * 64}]
+    if origin:
+        # A scoped request must still reject unrelated rows from an overbroad response.
+        sessions.insert(0, {**task, "id": "unrelated", "title": "Other private chat", "origin": "other"})
+    else:
+        sessions.extend([
+            {**task, "id": "preview", "title": "Update calendar previews", "state": "running"},
+            {**task, "id": "docs", "title": "Refresh setup guide", "state": "blocked", "targetId": "docs",
+             "repository": "Atlas Docs", "branch": "guide"},
+        ])
+    return {"sessions": sessions}
+
+
+def code_fixture(handler, path, query):
+    server = handler.server
+    if path == ["capabilities"]:
+        return handler.send({
+            "enabled": True, "version": 1, "canCreate": True, "canReview": True,
+            "chatDelegation": True, "chatTasks": True, "chatTaskPolicy": "confirm", "repositoryOptional": True,
+            "routines": True, "managedRepositories": True, "canPair": True,
+            "model": "Code", "models": ["Code", code_pro], "turnModels": True,
+            "reasoningEfforts": {"Code": ["low", "high"], code_pro: ["medium", "high"]},
+            "targets": [
+                {"id": "calendar", "branch": "main", "host": code_host,
+                 "name": "Atlas Calendar", "relatedTargetIds": ["docs"]},
+                {"id": "docs", "branch": "main", "host": code_host, "name": "Atlas Docs"},
+            ],
+        })
+    if path == ["sessions"] and handler.command == "POST":
+        body = json.loads(handler.rfile.read(int(handler.headers["Content-Length"])))
+        expected = {
+            "origin": "calendar", "targetId": "calendar", "model": "Code", "prompt": code_prompt,
+            "requestId": "draft-" + "a" * 64, "additionalTargetIds": [],
+        }
+        if body != expected or server.started is not None:
+            return handler.send({}, 422)
+        server.started = time.monotonic()
+        print("Confirmed one reviewed, single-repository task", flush=True)
+    return code_session(handler, path, query)
+
+
+def follow_up(handler, action):
+    """Only the scripted requests advance this test session."""
+    server = handler.server
+    request = json.loads(handler.rfile.read(int(handler.headers["Content-Length"])))
+    if not request.pop("requestId", None):
+        return False
+    if action == "turns" and server.follow_up == 2:
+        expected = {"version": 2, "prompt": "Check the edge cases.\nRun tests.", "model": code_pro,
+                    "reasoningEffort": "high"}
+    elif action == "queue" and server.follow_up == 3:
+        expected = {"version": 3, "attempt": "test-run", "prompt": "Review the test names.",
+                    "reasoningEffort": "high"}
+    elif action == "stop" and server.follow_up == 4:
+        expected = {"version": 4, "attempt": "test-run"}
+    else:
+        return False
+    if request != expected:
+        return False
+    server.follow_up += 1
+    print("Accepted", action, "version", server.follow_up, flush=True)
+    return True
+
+
+def code_task(server, ready):
+    task = {
+        "id": session_id, "title": "Fix midnight events", "targetId": "calendar",
+        "repository": "Atlas Calendar", "branch": "main", "host": code_host, "model": "Code",
+        "state": "review" if ready else "running", "version": 2 if ready else 1, "updatedAt": stamp(0),
+    }
+    if server.follow_up > 2:
+        task.update(version=server.follow_up, model=code_pro, reasoningEffort="high", attempt="test-run",
+                    state="stopped" if server.follow_up == 5 else "running")
+        if server.follow_up == 4:
+            task["queuedPrompt"] = "Review the test names."
+    return task
+
+
+def add_review(task, server):
+    if server.follow_up == 2:
+        task["message"] = "Midnight events now appear in the calendar. The regression test passed."
+        task["review"] = {
+            "revision": "review-1", "truncated": False,
+            "checks": [{"name": "Calendar tests", "status": "passed", "output": "4 passed"}],
+            "files": [{"path": "Calendar.swift", "status": "modified"}],
+            "diff": "diff --git a/Calendar.swift b/Calendar.swift\n--- a/Calendar.swift\n"
+                    "+++ b/Calendar.swift\n@@ -1 +1 @@\n-return start > day\n+return start >= day\n",
+        }
+    task["history"] = [{"prompt": code_prompt, "model": "Code", "activity": {
+        "id": "first-run", "startedAt": stamp(1), "finishedAt": stamp(0), "status": "completed", "entries": [],
+        "context": {"at": stamp(0), "accuracy": "measured", "inputTokens": 2400, "windowTokens": 12000,
+                    "reservedOutputTokens": 2000, "usableTokens": 10000},
+    }}]
+
+
+def code_session(handler, path, query):
+    server = handler.server
+    ready = server.started is not None and time.monotonic() - server.started >= 5
+    detail = ["sessions", session_id]
+    if len(path) == 3 and path[:2] == detail and handler.command == "POST":
+        if not ready or not follow_up(handler, path[2]):
+            return handler.send({}, 422)
+        path = detail
+    task = code_task(server, ready)
+    if path == ["sessions"] and handler.command == "GET":
+        if query.get("origin") not in (None, "calendar"):
+            return handler.send({}, 403)
+        return handler.send(code_list(server, task, query.get("origin")))
+    if path not in (["sessions"], detail) or server.started is None:
+        return handler.send({}, 404)
+    if ready:
+        add_review(task, server)
+    return handler.send(task)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -91,15 +233,25 @@ class Handler(BaseHTTPRequestHandler):
         request = urlsplit(self.path)
         parts = request.path.split("/")[3:]
         q = {k: v[0] for k, v in parse_qs(request.query).items()}
+        if parts and parts[0] == "code" and self.server.chat_code:
+            return code_fixture(self, parts[1:], q)
+        if self.server.chat_code and self.command == "GET":
+            if parts == ["integrations"]:
+                return self.send({"integrations": [{"provider": "github", "enabled": True}]})
+            if parts == ["integrations", "connected"]:
+                return self.send({"integrations": [{"provider": "github", "isPrimary": True}]})
         if parts == ["conversations"]:
-            return self.send(dict(conversations=list(chats.values()), continuation={"userEvents": {"cursor": 1}}))
+            return self.send({"conversations": list(chats.values()), "continuation": {"userEvents": {"cursor": 1}}})
         inspection = self.server.inspections.get(tuple(map(unquote, parts)))
         if self.command == "GET" and inspection is not None:
             return self.send(inspection)
-        if parts[0] in ["assistants", "runs", "computers", "tools", "models"]:
+        if parts and parts[0] in ["assistants", "runs", "computers", "tools", "models"]:
             return self.send({parts[0]: []})
         if len(parts) < 2 or parts[0] != "conversations" or parts[1] not in chats:
             return self.send({}, 404)
+        return self.conversation(parts, q)
+
+    def conversation(self, parts, q):
         key = parts[1]
         selected = chats[key]
         if self.command == "DELETE":
@@ -110,20 +262,25 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 2:
             return self.send(selected)
         if self.command == "PUT" and parts[2:] == ["pin"]:
-            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            if payload.get("pinRevision") != selected["pinRevision"]:
-                return self.send({}, 409)
-            if bool(selected["pinnedAt"]) != payload["pinned"]:
-                selected["pinRevision"] += 1
-                selected["summaryVersion"] += 1
-                selected["pinnedAt"] = stamp(0) if payload["pinned"] else None
-            return self.send(selected)
+            return self.set_pin(selected)
         if self.command == "POST" and parts[2:] == ["read"]:
             print("Unexpected read receipt", key, flush=True)
             return self.send({}, 400)
         if parts[2:] != ["messages", "page"]:
             return self.send({}, 404)
-        count = selected["latestMessageSequence"]
+        return self.message_page(key, selected["latestMessageSequence"], q)
+
+    def set_pin(self, selected):
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if payload.get("pinRevision") != selected["pinRevision"]:
+            return self.send({}, 409)
+        if bool(selected["pinnedAt"]) != payload["pinned"]:
+            selected["pinRevision"] += 1
+            selected["summaryVersion"] += 1
+            selected["pinnedAt"] = stamp(0) if payload["pinned"] else None
+        return self.send(selected)
+
+    def message_page(self, key, count, q):
         limit = max(1, min(100, int(q.get("limit", "50"))))
         first = max(1, count-limit+1)
         if "aroundMessageId" in q:
@@ -140,10 +297,12 @@ class Handler(BaseHTTPRequestHandler):
         elif "after" in q:
             first = int(q["after"][1:])+1
         last = min(first+limit-1, count, int(q.get("before", f"b{count+1}")[1:])-1)
-        return self.send(dict(messages=[message(key, i) for i in range(first, last+1)],
-                              olderCursor=f"b{first}" if first > 1 else None,
-                              newerCursor=f"a{last}" if last < count else None,
-                              latestMessageSequence=count, atLatest=last == count))
+        return self.send({
+            "messages": [message(key, i) for i in range(first, last+1)],
+            "olderCursor": f"b{first}" if first > 1 else None,
+            "newerCursor": f"a{last}" if last < count else None,
+            "latestMessageSequence": count, "atLatest": last == count,
+        })
 
     do_GET = do_POST = do_PUT = do_DELETE = dispatch
 
@@ -151,10 +310,18 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--chat-code", action="store_true", help="One isolated chat-to-Code journey")
+    parser.add_argument("--follow-up", action="store_true", help="Open the reviewed task for a follow-up")
     parser.add_argument("--revoke-after-open", action="store_true")
     parser.add_argument("--team-inspection", type=Path, help="Directory with synthetic team inspection responses")
     args = parser.parse_args()
     with HTTPServer(("127.0.0.1", args.port), Handler) as server:
+        server.chat_code = args.chat_code or args.follow_up
+        server.started = time.monotonic() - 10 if args.follow_up else None
+        server.follow_up = 2
+        if server.chat_code:
+            chats.clear()
+            chats["calendar"] = chat("calendar", "Calendar filters", 4, 1)
         server.inspections = team_inspection(args.team_inspection) if args.team_inspection else {}
         server.revoke_after_open = args.revoke_after_open
         server.source_revoked = False

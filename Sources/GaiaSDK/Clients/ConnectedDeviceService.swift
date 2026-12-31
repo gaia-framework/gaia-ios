@@ -8,7 +8,7 @@ public final class ConnectedDeviceService: Sendable {
     }
 
     public func listRuntimeCatalog() async throws -> [ConnectedDeviceRuntime] {
-        let response: ConnectedDeviceRuntimeResponse = try await apiClient.requestJSON("/connected-devices/runtimes")
+        let response: ConnectedDeviceRuntimeResponse = try await apiClient.requestJSON(GaiaOperation.listDeviceRuntimes.path)
         return response.runtimes
     }
 

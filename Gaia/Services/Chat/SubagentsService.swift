@@ -15,7 +15,7 @@ protocol SubagentServing {
 }
 
 extension SubagentServing {
-    func followUpForParent(id: String, text: String, operationKey: String, parentRunId: String) async throws
+    func followUpForParent(id: String, text: String, operationKey: String, parentRunId _: String) async throws
         -> RunDTO
     {
         try await followUp(id: id, text: text, operationKey: operationKey)
@@ -24,7 +24,7 @@ extension SubagentServing {
     func approvalDecisionScope() async throws -> VoiceApprovalDecisionScope {
         throw VoiceProtocolError.incompatible
     }
-    func approvalRecovery(runId: String) async throws -> RunRecoveryResponse {
+    func approvalRecovery(runId _: String) async throws -> RunRecoveryResponse {
         throw VoiceProtocolError.incompatible
     }
 }

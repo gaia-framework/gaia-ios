@@ -71,8 +71,10 @@ struct WorkflowGraphDesigner: View {
             let narrow = sizeClass == .compact && viewport.size.width < 520
             let vertical = verticalLayout ?? (narrow || viewport.size.height > viewport.size.width)
             let plan = cache.plan(for: graph, overrides: viewingGroups, compact: vertical)
-            let nodes = plan.cards, indexed = plan.indexed
-            let origin = plan.bounds.origin, extent = plan.bounds.size
+            let nodes = plan.cards
+            let indexed = plan.indexed
+            let origin = plan.bounds.origin
+            let extent = plan.bounds.size
             let scales = WorkflowCanvasZoom(viewport: canvasSize == .zero ? viewport.size : canvasSize, extent: extent)
             let camera = WorkflowCanvasViewport(size: canvasSize, extent: extent, zoom: zoom, scroll: visibleRegion.origin)
             let visible = CGRect(origin: camera.graphPoint(at: .zero),
@@ -257,7 +259,8 @@ struct WorkflowGraphDesigner: View {
     }
 
     private func graphSummary(_ hidden: Int) -> String {
-        let steps = graph["nodes"]?.arrayValue?.count ?? 0, connections = graph["edges"]?.arrayValue?.count ?? 0
+        let steps = graph["nodes"]?.arrayValue?.count ?? 0
+        let connections = graph["edges"]?.arrayValue?.count ?? 0
         return "\(steps) step" + (steps == 1 ? "" : "s") + (hidden == 0 ? "" : " · \(hidden) hidden")
             + " · \(connections) connection" + (connections == 1 ? "" : "s")
     }
@@ -421,8 +424,11 @@ struct WorkflowGraphDesigner: View {
             for item in paths where item.wire.bounds.intersects(region) {
                 let highlighted = highlight.includes(item.wire.edge)
                 let color: Color = highlighted ? .accentColor : Color(uiColor: .secondaryLabel)
+                let strokeWidth: CGFloat = if highlighted {
+                    2.5
+                } else if overview { 0.55 } else { 1.5 }
                 context.stroke(item.line, with: .color(color),
-                    style: StrokeStyle(lineWidth: max(1, (highlighted ? 2.5 : (overview ? 0.55 : 1.5)) / zoom), lineJoin: .round))
+                    style: StrokeStyle(lineWidth: max(1, (strokeWidth) / zoom), lineJoin: .round))
                 guard zoom >= 0.16 else { continue }
                 context.fill(item.arrow, with: .color(color))
                 context.fill(item.port, with: .color(color))
@@ -432,7 +438,9 @@ struct WorkflowGraphDesigner: View {
                     let frame = card.id == dragging ? resting.offsetBy(dx: translation.width, dy: translation.height) : resting
                     guard frame.intersects(region) else { continue }
                     let path = Path(roundedRect: frame, cornerRadius: 9)
-                    let ink: Color = card.kind == "output" ? .green : (card.kind == "condition" ? .orange : .accentColor)
+                    let ink: Color = if card.kind == "output" {
+                        .green
+                    } else if card.kind == "condition" { .orange } else { .accentColor }
                     let active = card.id == selected
                     context.fill(path, with: .color(active ? .accentColor.opacity(0.18) : Color(uiColor: .systemBackground)))
                     context.stroke(path, with: .color(active ? .accentColor : Color(uiColor: .secondaryLabel)),
@@ -457,7 +465,9 @@ struct WorkflowGraphDesigner: View {
         context.fill(fit.cards, with: .color(Color(uiColor: .systemBackground)))
         context.stroke(fit.cards, with: .color(outline), lineWidth: 0.65 / zoom)
         for (kind, rail) in fit.rails {
-            let ink: Color = kind == "output" ? .green : (kind == "condition" ? .orange : .accentColor)
+            let ink: Color = if kind == "output" {
+                .green
+            } else if kind == "condition" { .orange } else { .accentColor }
             context.stroke(rail, with: .color(ink), lineWidth: 0.7 / zoom)
         }
         if let active = plan.indexed[selected] {
@@ -542,6 +552,9 @@ struct WorkflowGraphDesigner: View {
             subtitle = entry == card.id ? "Entry · \(card.kind)" : card.kind
         }
 
+        let interactionHint: LocalizedStringKey = if card.groupId != nil {
+            "Expand this group"
+        } else if connection == nil { "Select this step" } else { "Connect to this step" }
         return Button {
             choose(card)
             if movable { keyboardStep = card.id }
@@ -562,7 +575,7 @@ struct WorkflowGraphDesigner: View {
         .accessibilityLabel(card.label)
         .accessibilityIdentifier("workflow-node-" + card.id)
         .accessibilityValue(selected == card.id ? "Selected, \(card.kind)" : card.kind)
-        .accessibilityHint(card.groupId != nil ? "Expand this group" : (connection == nil ? "Select this step" : "Connect to this step"))
+        .accessibilityHint(interactionHint)
     }
 
     private func moveWithKey(_ key: KeyEquivalent, card: Card) -> KeyPress.Result {
@@ -727,12 +740,16 @@ private struct WorkflowWireDrawing {
     init(_ wire: WorkflowRenderWire) {
         self.wire = wire
         let route = wire.points
-        var line = Path(), arrow = Path(), port = Path()
+        var line = Path()
+        var arrow = Path()
+        var port = Path()
         if let start = route.first, let tip = route.last, route.count >= 2 {
             line.move(to: start)
             // Round only right-angle bends. Keep short stubs, port centers and arrow tips exact.
             for index in 1..<(route.count - 1) {
-                let a = route[index - 1], b = route[index], c = route[index + 1]
+                let a = route[index - 1]
+                let b = route[index]
+                let c = route[index + 1]
                 let incoming = CGVector(dx: b.x - a.x, dy: b.y - a.y)
                 let outgoing = CGVector(dx: c.x - b.x, dy: c.y - b.y)
                 let before = abs(incoming.dx) + abs(incoming.dy)
@@ -749,7 +766,8 @@ private struct WorkflowWireDrawing {
             line.addLine(to: tip)
             let before = route[route.count - 2]
             let length = max(1, hypot(tip.x - before.x, tip.y - before.y))
-            let dx = (tip.x - before.x) / length, dy = (tip.y - before.y) / length
+            let dx = (tip.x - before.x) / length
+            let dy = (tip.y - before.y) / length
             arrow.move(to: tip)
             arrow.addLine(to: CGPoint(x: tip.x - 8 * dx + 4 * dy, y: tip.y - 8 * dy - 4 * dx))
             arrow.addLine(to: CGPoint(x: tip.x - 8 * dx - 4 * dy, y: tip.y - 8 * dy + 4 * dx))
@@ -777,7 +795,9 @@ private final class WorkflowWireDrawingCache {
 
     func fit(_ plan: WorkflowCanvasPlan, highlight: WorkflowWireHighlight) -> WorkflowFitDrawing {
         if let fitted, fitSelection == highlight { return fitted }
-        var cards = Path(), wires = Path(), highlighted = Path()
+        var cards = Path()
+        var wires = Path()
+        var highlighted = Path()
         var rails: [String: Path] = [:]
         for (card, frame) in zip(plan.cards, plan.frames) {
             cards.addPath(Path(roundedRect: frame, cornerRadius: 9))

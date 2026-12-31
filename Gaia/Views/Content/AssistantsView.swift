@@ -68,7 +68,7 @@ struct AssistantsView: View {
                                     assistant: assistant,
                                     isEditing: false,
                                     isSelected: false,
-                                    toggleSelection: {},
+                                    toggleSelection: { /* This row does not support selection. */ },
                                     isActive: false
                                 )
                             }

@@ -712,13 +712,16 @@ struct IntegrationsView: View {
     @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var appRouter: AppRouter
 
-    init(services: ServiceBundle) {
+    private let githubOnly: Bool
+
+    init(services: ServiceBundle, githubOnly: Bool = false) {
         self.services = services
+        self.githubOnly = githubOnly
         _viewModel = StateObject(wrappedValue: IntegrationsViewModel(services: services))
     }
 
     private var providerOrder: [String] {
-        viewModel.providerOrder
+        githubOnly ? viewModel.providerOrder.filter { $0 == "github" } : viewModel.providerOrder
     }
 
     var body: some View {
@@ -741,9 +744,11 @@ struct IntegrationsView: View {
             } else if providerOrder.isEmpty {
                 Section {
                     ContentUnavailableView(
-                        "No Integrations Available",
+                        githubOnly ? "GitHub unavailable" : "No Integrations Available",
                         systemImage: "link.slash",
-                        description: Text("The backend did not return any enabled integrations for this account.")
+                        description: Text(githubOnly
+                            ? "Ask your administrator to enable the GitHub integration for this account."
+                            : "The backend did not return any enabled integrations for this account.")
                     )
                 }
             } else {
@@ -759,17 +764,19 @@ struct IntegrationsView: View {
                     providerSection(for: provider)
                 }
             }
-            Section("Tools") {
-                NavigationLink {
-                    DeskView(client: services.integrationService.apiClient)
-                } label: {
-                    WorkspaceSettingsLabel(title: "Desk", detail: "People, mail and documents", systemImage: "tray.full")
-                }
-                .accessibilityIdentifier("desk.integrations")
-                NavigationLink {
-                    MCPServersView(services: services)
-                } label: {
-                    Label("MCP servers", systemImage: "server.rack")
+            if !githubOnly {
+                Section("Tools") {
+                    NavigationLink {
+                        DeskView(client: services.integrationService.apiClient)
+                    } label: {
+                        WorkspaceSettingsLabel(title: "Desk", detail: "People, mail and documents", systemImage: "tray.full")
+                    }
+                    .accessibilityIdentifier("desk.integrations")
+                    NavigationLink {
+                        MCPServersView(services: services)
+                    } label: {
+                        Label("MCP servers", systemImage: "server.rack")
+                    }
                 }
             }
         }
@@ -777,7 +784,7 @@ struct IntegrationsView: View {
         .scrollContentBackground(.automatic)
         .gaiaReadableListContent()
         .background(Color(uiColor: .systemGroupedBackground))
-        .navigationTitle("Integrations")
+        .navigationTitle(githubOnly ? "GitHub" : "Integrations")
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await viewModel.refresh()
@@ -1484,7 +1491,7 @@ private struct FlowStack: Layout {
     var horizontalSpacing: CGFloat = 8
     var verticalSpacing: CGFloat = 8
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
         let maxWidth = proposal.width ?? .infinity
         var currentX: CGFloat = 0
         var currentRowHeight: CGFloat = 0
@@ -1512,7 +1519,7 @@ private struct FlowStack: Layout {
         return CGSize(width: proposal.width ?? maxRowWidth, height: totalHeight)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
         var point = CGPoint(x: bounds.minX, y: bounds.minY)
         var rowHeight: CGFloat = 0
 

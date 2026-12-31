@@ -79,6 +79,7 @@ struct GaiaTabShellView: View {
     }
 
     enum MoreRoute: Hashable {
+        case code(UUID)
         case projects
         case projectFolder(String)
         case projectChat(String, authority: UUID)
@@ -433,6 +434,7 @@ struct GaiaTabShellView: View {
     private var moreNavigation: some View {
         NavigationStack(path: $morePath) {
             GaiaMoreView(
+                codeAPI: services.codeAPI,
                 activityAvailable: activityAvailable,
                 needsYou: activitySummary?.needsYou ?? 0,
                 unreadNotificationCount: unreadNotificationCount,
@@ -444,6 +446,12 @@ struct GaiaTabShellView: View {
             )
             .navigationDestination(for: MoreRoute.self) { route in
                 switch route {
+                case .code(let authority):
+                    if authority == OAuthCredentialState.shared.currentAuthority {
+                        CodeSessionsView(client: services.codeAPI, authority: authority)
+                            .assistantGitHubSettings(services, authority: authority)
+                            .id(authority)
+                    }
                 case .projects:
                     projectsBrowser()
                 case .projectFolder(let id):
@@ -768,6 +776,10 @@ private struct CreateHubView: View {
 }
 
 private struct GaiaMoreView: View {
+    let codeAPI: GaiaClient
+    @Environment(\.scenePhase) private var phase
+    @State private var codeAuthority: UUID?
+    @State private var canPairCode = false
     let activityAvailable: Bool
     let needsYou: Int
     let unreadNotificationCount: Int
@@ -778,6 +790,13 @@ private struct GaiaMoreView: View {
     var body: some View {
         List {
             Section("Work") {
+                if let codeAuthority, codeAuthority == OAuthCredentialState.shared.currentAuthority {
+                    MoreRow(title: "Code", subtitle: canPairCode ? "Review tasks or pair GAIA Code" : "Track tasks and review changes",
+                            systemImage: "chevron.left.forwardslash.chevron.right", tint: Color.gaiaAccentBlue) {
+                        onOpenRoute(.code(codeAuthority))
+                    }
+                    .accessibilityIdentifier("navigation.code")
+                }
                 MoreRow(title: "Projects", subtitle: "Project chats, knowledge and memories", systemImage: "folder", tint: Color.gaiaAccentBlue) {
                     onOpenRoute(.projects)
                 }
@@ -897,6 +916,14 @@ private struct GaiaMoreView: View {
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("More")
         .gaiaLibraryTitleDisplayMode()
+        .task(id: phase) {
+            guard phase == .active else { return }
+            let authority = OAuthCredentialState.shared.currentAuthority
+            let catalog = try? await codeAPI.codeSessions.capabilities()
+            guard !Task.isCancelled, authority == OAuthCredentialState.shared.currentAuthority else { return }
+            canPairCode = catalog?.canPair == true
+            codeAuthority = catalog?.available == true ? authority : nil
+        }
     }
 }
 
@@ -925,7 +952,7 @@ private struct HubHeader: View {
     }
 }
 
-private struct HubRow: View {
+struct HubRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let title: String
     let subtitle: String
@@ -945,7 +972,7 @@ private struct HubRow: View {
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .fill(tint.opacity(0.13))
                         )
-
+                        .accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
@@ -963,6 +990,7 @@ private struct HubRow: View {
                     Image(systemName: "chevron.right")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

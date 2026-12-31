@@ -13,6 +13,15 @@ func getRootViewController() throws -> UIViewController {
     return rootViewController
 }
 
+extension Button where Label == Text {
+    /// A dismissal-only action in an alert or confirmation dialog.
+    init(dismissing title: LocalizedStringKey, role: ButtonRole? = nil) {
+        self.init(title, role: role) {
+            // SwiftUI dismisses the presentation without changing the draft.
+        }
+    }
+}
+
 // Keep reading and editing surfaces comfortable in expanded windows. The
 // outer frame preserves the full navigation/scroll container on compact widths.
 extension View {

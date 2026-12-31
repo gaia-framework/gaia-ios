@@ -111,9 +111,9 @@ final class ConversationPagingTests: XCTestCase {
 
 
 private final class PageTransport: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
     override func startLoading() {
         guard let url = request.url else { return XCTFail("Missing URL") }
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer simulator")
@@ -190,7 +190,7 @@ extension ConversationPagingTests {
         do {
             _ = try await client.setPin(chatId: "one", pinned: true, pinRevision: 1, clientMutationId: "attempt")
             XCTFail("Must surface conflict")
-        } catch NetworkError.httpError(409, _) {}
+        } catch NetworkError.httpError(409, _) { /* The server must reject the conflicting change. */ }
     }
 
     func testCursorQueryPathsScopeAndNoUnconditionalFallback() async throws {
@@ -214,7 +214,7 @@ extension ConversationPagingTests {
         do {
             _ = try await client.fetchMessagePage(chatId: "malformed")
             XCTFail("An ephemeral ID cannot serve as a paging anchor")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         let legacy = try await client.fetchMessages(chatId: "legacy")
         XCTAssertEqual(legacy.first?.content.first?.text, "Legacy")
     }

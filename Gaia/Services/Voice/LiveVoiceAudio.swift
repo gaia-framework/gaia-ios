@@ -287,17 +287,21 @@ final class LiveVoiceAudio: @unchecked Sendable {
         }
         let identity = lock.withLock { generation }
         return try await LivePlaybackAdmission.submit {
-            lock.withLock {
-                guard generation == identity else { return .invalidated }
-                guard queued + pcm.count / 2 <= LivePlaybackAdmission.maximumSamples else { return .busy }
-                if let firstPlayback, queuedAt == nil {
-                    queuedAt = ProcessInfo.processInfo.systemUptime
-                    firstPlayback(.queued)
-                }
-                queued += pcm.count / 2
-                queue.async { [weak self] in self?.schedule(pcm, identity: identity) }
-                return .accepted
+            admit(pcm, identity: identity)
+        }
+    }
+
+    private func admit(_ pcm: Data, identity: UUID) -> LivePlaybackAdmission {
+        lock.withLock {
+            guard generation == identity else { return .invalidated }
+            guard queued + pcm.count / 2 <= LivePlaybackAdmission.maximumSamples else { return .busy }
+            if let firstPlayback, queuedAt == nil {
+                queuedAt = ProcessInfo.processInfo.systemUptime
+                firstPlayback(.queued)
             }
+            queued += pcm.count / 2
+            queue.async { [weak self] in self?.schedule(pcm, identity: identity) }
+            return .accepted
         }
     }
 

@@ -607,7 +607,14 @@ private struct FleetOverviewPanel: View {
                                 icon: "exclamationmark.triangle", tint: .orange, action: onOpenDevices)
                         }
                         Divider().padding(.leading, 52)
-                        overviewRow(rules.isEmpty ? "No automations yet" : activeRules == 0 ? "All rules paused" : "\(activeRules) rules active",
+                        let automationSummary: String = if rules.isEmpty {
+                            "No automations yet"
+                        } else if activeRules == 0 {
+                            "All rules paused"
+                        } else {
+                            "\(activeRules) rules active"
+                        }
+                        overviewRow(automationSummary,
                             detail: rules.isEmpty ? "Create a rule for device events" : "\(rules.count) configured · \(rules.count - activeRules) paused",
                             icon: "slider.horizontal.3", tint: .mint, action: onOpenRules)
                     }.background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
@@ -1209,7 +1216,7 @@ private struct KeyboardDismissTapView: UIViewRepresentable {
         uiView.installRecognizerIfNeeded()
     }
 
-    static func dismantleUIView(_ uiView: CaptureView, coordinator: Coordinator) {
+    static func dismantleUIView(_ uiView: CaptureView, coordinator _: Coordinator) {
         uiView.removeRecognizer()
     }
 
@@ -1228,7 +1235,7 @@ private struct KeyboardDismissTapView: UIViewRepresentable {
             onTap()
         }
 
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        func gestureRecognizer(_: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             guard let touchedView = touch.view else {
                 return true
             }
@@ -1236,7 +1243,7 @@ private struct KeyboardDismissTapView: UIViewRepresentable {
             return !touchedView.isKeyboardDismissIgnoredControl
         }
 
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        func gestureRecognizer(_: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith _: UIGestureRecognizer) -> Bool {
             true
         }
     }

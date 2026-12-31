@@ -79,7 +79,7 @@ final class RealtimeMediaFleetViewModel: ObservableObject {
             }
             restored = true
             if errorIsRefresh { clearError() }
-        } catch is CancellationError { }
+        } catch is CancellationError { /* Cancellation needs no error message. */ }
         catch {
             guard current == generation, revision == operationRevision, !Task.isCancelled else { return }
             guard self.error == nil || errorIsRefresh else { return }

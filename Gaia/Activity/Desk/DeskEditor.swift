@@ -185,7 +185,7 @@ struct DeskEditor: View {
             }
             .alert("Discard your edits?", isPresented: $discarding) {
                 Button("Discard edits", role: .destructive) { dismiss() }
-                Button("Keep editing", role: .cancel) {}
+                Button(dismissing: "Keep editing", role: .cancel)
             }
             .alert("Couldn’t prepare review", isPresented: Binding(
                 get: { error != nil }, set: { if !$0 { error = nil } }
@@ -226,7 +226,7 @@ struct DeskEditor: View {
                     get: { pendingAccount != nil }, set: { if !$0 { pendingAccount = nil } }
                 ), presenting: pendingAccount) { selection in
                     Button("Switch accounts", role: .destructive) { selectAccount(selection) }
-                    Button("Keep editing", role: .cancel) {}
+                    Button(dismissing: "Keep editing", role: .cancel)
                 } message: { _ in
                     Text("This clears account-specific selections and private contact details from this form. Saved items stay unchanged.")
                 }

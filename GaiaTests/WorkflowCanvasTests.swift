@@ -100,7 +100,8 @@ final class WorkflowCanvasTests: XCTestCase {
         let data = Data(#"{"entry":"a","nodes":[{"id":"a"},{"id":"b"}],"edges":[{"from":"a","to":"b"}]}"#.utf8)
         let graph = try JSONDecoder().decode([String: JSONValue].self, from: data)
         let points = WorkflowCanvasGeometry.positions(graph, vertical: true)
-        let a = try XCTUnwrap(points["a"]), b = try XCTUnwrap(points["b"])
+        let a = try XCTUnwrap(points["a"])
+        let b = try XCTUnwrap(points["b"])
         XCTAssertEqual(a.x, b.x)
         XCTAssertLessThan(a.y, b.y)
         let size = CGSize(width: 100, height: 60)
@@ -229,7 +230,9 @@ final class WorkflowCanvasTests: XCTestCase {
     }
 
     func testFullRegionalRenderPlanCachesAllRoutesDuringNavigation() {
-        var nodes: [JSONValue] = [], edges: [JSONValue] = [], layout: [String: JSONValue] = [:]
+        var nodes: [JSONValue] = []
+        var edges: [JSONValue] = []
+        var layout: [String: JSONValue] = [:]
         func node(_ id: String, _ kind: String, _ x: Double, _ y: Double) {
             nodes.append(.object(["id": .string(id), "kind": .string(kind), "label": .string(id)]))
             layout[id] = .object(["x": .number(x), "y": .number(y)])

@@ -93,11 +93,10 @@ open class ConversationsClient: @unchecked Sendable {
     }
 
     public func updateChatInstructions(chatId: String, instructions: String) async throws {
-        _ = try await apiClient.request(
-            "/conversations/\(chatId)/instructions",
-            method: .PUT,
-            body: try apiClient.encode(UpdateConversationInstructionsRequest(instructions: instructions)),
-            headers: noCacheHeaders()
+        _ = try await apiClient.perform(
+            .updateConversation(conversationId: chatId),
+            headers: noCacheHeaders(),
+            body: apiClient.encode(UpdateConversationInstructionsRequest(instructions: instructions))
         )
     }
 

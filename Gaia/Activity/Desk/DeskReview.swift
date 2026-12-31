@@ -127,7 +127,7 @@ struct DeskReview: View {
                     submit(.approve, reviewed: reviewed)
                 }
                 .accessibilityIdentifier("desk.confirm")
-                Button("Go back", role: .cancel) {}
+                Button(dismissing: "Go back", role: .cancel)
             } message: { reviewed in
                 Text(verbatim: reviewed.message)
             }
@@ -143,7 +143,7 @@ struct DeskReview: View {
                 }
             }
             .alert("Couldn’t export this document", isPresented: $downloadFailed) {
-                Button("OK") {}
+                Button(dismissing: "OK")
             }
     }
 
@@ -615,15 +615,17 @@ private struct DeskExport: FileDocument {
 
     init(input: DeskInput, data: Data) {
         self.data = data
-        let suffix = input.format == .docx ? "docx" : input.format == .markdown ? "md" : "txt"
+        let suffix = if input.format == .docx {
+            "docx"
+        } else if input.format == .markdown { "md" } else { "txt" }
         type = UTType(filenameExtension: suffix) ?? .data
         let name = GoogleDownloadLink.safeFileName(input.title)
         filename = name.lowercased().hasSuffix("." + suffix) ? name : name + "." + suffix
     }
 
-    init(configuration: ReadConfiguration) throws { throw CocoaError(.fileReadUnsupportedScheme) }
+    init(configuration _: ReadConfiguration) throws { throw CocoaError(.fileReadUnsupportedScheme) }
 
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+    func fileWrapper(configuration _: WriteConfiguration) throws -> FileWrapper {
         FileWrapper(regularFileWithContents: data)
     }
 }

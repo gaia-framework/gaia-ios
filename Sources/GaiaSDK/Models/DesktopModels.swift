@@ -32,7 +32,8 @@ public struct DesktopAuthority: Decodable, Sendable {
                 self.currentView = currentView
             }
         }
-        public let revision, epoch: Int
+        public let revision: Int
+        public let epoch: Int
         public let controller: Controller
         public let pendingInput: [String: JSONValue]?
         public init(revision: Int, epoch: Int, controller: Controller, pendingInput: [String: JSONValue]?) {
@@ -44,7 +45,8 @@ public struct DesktopAuthority: Decodable, Sendable {
 
         public var owned: Bool { controller.kind == "human" && controller.currentView == true }
     }
-    public let workspaceId, parentRunId: String
+    public let workspaceId: String
+    public let parentRunId: String
     public let generation: Int
     public let control: Control?
 
@@ -58,15 +60,19 @@ public struct DesktopAuthority: Decodable, Sendable {
 
 public struct DesktopPerformance: Decodable, Sendable {
     public struct Usage: Decodable, Sendable {
-        public let cpuMillis, memoryBytes: Double
+        public let cpuMillis: Double
+        public let memoryBytes: Double
     }
     public let supports60: Bool
-    public let orderedPointer, interactiveDrag, hoverGesture: Bool?
+    public let orderedPointer: Bool?
+    public let interactiveDrag: Bool?
+    public let hoverGesture: Bool?
     public let usage: Usage?
 }
 
 public struct DesktopReceipt: Decodable, Sendable {
-    public let commandId, action: String
+    public let commandId: String
+    public let action: String
     public let success: Bool
     public let controlRevision: Int?
 
@@ -79,5 +85,6 @@ public struct DesktopReceipt: Decodable, Sendable {
 }
 
 public struct DesktopScreenshot: Decodable, Sendable {
-    public let image, mimeType: String
+    public let image: String
+    public let mimeType: String
 }

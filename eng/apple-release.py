@@ -11,7 +11,7 @@ NUMBER = r"(?:0|[1-9][0-9]*)"
 VERSION = rf"{NUMBER}\.{NUMBER}\.{NUMBER}"
 SDK_VERSION = "SDK_VERSION"
 APP_VERSION = "Gaia/Configs/AppVersion.xcconfig"
-PACKAGE_INPUTS = ("Package.swift", "Sources/GaiaSDK", "SDK_VERSION")
+PACKAGE_INPUTS = ("Package.swift", "Sources", "SDK_VERSION")
 
 
 def git(*args):
@@ -90,7 +90,11 @@ def plan_sdk(version, stable, run_number):
 
     if stable:
         return target
-    if not re.fullmatch(r"[1-9][0-9]*", run_number):
+    return candidate_tag(target, tags, run_number)
+
+
+def candidate_tag(target, tags, run_number):
+    if not re.fullmatch(r"[1-9]\d*", run_number, re.ASCII):
         raise ValueError("Expected a positive workflow run number for the RC.")
     candidate = f"{target}-rc.{run_number}"
     # A UI-only change after the last RC doesn't need another SDK candidate.
@@ -130,6 +134,15 @@ def platform_version(branch, sha, source=None, head=None):
         return info["SemVer"]
 
 
+def validate_release_tags(sdk_tag, apple_tag, sha):
+    # Check all names before either release flow can claim a tag.
+    for tag in [sdk_tag, apple_tag]:
+        if tag and git("tag", "-l", tag) and commit("refs/tags/" + tag) != sha:
+            raise ValueError(f"Tag {tag} already belongs to another commit.")
+    if sdk_tag and git("tag", "-l", "v" + sdk_tag) and commit("refs/tags/v" + sdk_tag) != sha:
+        raise ValueError(f"SwiftPM also recognizes v{sdk_tag}. Choose an unused SDK version.")
+
+
 def plan(args):
     branch = args.branch
     stable = branch in ("main", "master")
@@ -154,12 +167,7 @@ def plan(args):
         raise ValueError(f"GitVersion calculated {version}, expected {target} on {branch}.")
     sdk, app = versions()
     sdk_tag = plan_sdk(sdk, stable, args.run_number)
-    # Check all names before either release flow can claim a tag.
-    for tag in [sdk_tag, "apple-v" + version if stable else ""]:
-        if tag and git("tag", "-l", tag) and commit("refs/tags/" + tag) != sha:
-            raise ValueError(f"Tag {tag} already belongs to another commit.")
-    if sdk_tag and git("tag", "-l", "v" + sdk_tag) and commit("refs/tags/v" + sdk_tag) != sha:
-        raise ValueError(f"SwiftPM also recognizes v{sdk_tag}. Choose an unused SDK version.")
+    validate_release_tags(sdk_tag, "apple-v" + version if stable else "", sha)
     result = {"platform_version": version, "app_version": app, "sdk_version": sdk, "sdk_tag": sdk_tag}
     if stable:
         result.update(component_changes(sdk, app))

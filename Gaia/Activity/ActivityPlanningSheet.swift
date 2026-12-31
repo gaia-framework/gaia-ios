@@ -197,7 +197,7 @@ struct ActivityPlanningSheet: View {
                     .accessibilityIdentifier("activity.planning.done")
                     .confirmationDialog("Discard unsaved changes?", isPresented: $confirmDismissal, titleVisibility: .visible) {
                         Button("Discard edits", role: .destructive) { proceed(discardIntent) }
-                        Button("Keep editing", role: .cancel) {}
+                        Button(dismissing: "Keep editing", role: .cancel)
                     } message: {
                         Text("Only your unsaved edits will be lost.")
                     }
@@ -721,7 +721,13 @@ private extension ActivityPlanningSheet {
                     }
                 }
                 let stepsLabel = routine.steps.count == 1 ? "1 step" : "\(routine.steps.count) steps"
-                let usage = routine.uses == 0 ? "Never used" : routine.uses == 1 ? "Used once" : "Used \(routine.uses) times"
+                let usage = if routine.uses == 0 {
+                    "Never used"
+                } else if routine.uses == 1 {
+                    "Used once"
+                } else {
+                    "Used \(routine.uses) times"
+                }
                 DisclosureGroup(stepsLabel + " · " + usage) {
                     ForEach(Array(routine.steps.enumerated()), id: \.offset) { index, step in
                         Text(verbatim: "\(index + 1). " + step)

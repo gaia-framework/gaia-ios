@@ -3,8 +3,25 @@ import GaiaSDK
 import XCTest
 
 private final class BackendFixture: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    private func chatUpdateBody() throws -> [String: String] {
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+        var data = request.httpBody ?? Data()
+        if let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var buffer = [UInt8](repeating: 0, count: 256)
+            while true {
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                if count <= 0 { break }
+                data.append(contentsOf: buffer.prefix(count))
+            }
+        }
+        return try JSONDecoder().decode([String: String].self, from: data)
+    }
+
     override func startLoading() {
         guard let url = request.url else { return XCTFail("Missing fixture URL") }
         let status: Int
@@ -12,20 +29,17 @@ private final class BackendFixture: URLProtocol {
         let watcher = #"{"id":"watch-42","name":"Workbench","instruction":"Report a cold reading","status":"active","observe":{"kind":"device_event","eventType":"sensor.temperature.reading","streamKey":"bench"},"repeat":"ongoing"}"#
         switch (request.httpMethod, request.value(forHTTPHeaderField: "Authorization"), url.path) {
         case ("PATCH", "Bearer fixture", "/api/v1/conversations/model-fixture/model"):
-            XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
-            var data = request.httpBody ?? Data()
-            if let stream = request.httpBodyStream {
-                stream.open()
-                defer { stream.close() }
-                var buffer = [UInt8](repeating: 0, count: 256)
-                while true {
-                    let count = stream.read(&buffer, maxLength: buffer.count)
-                    if count <= 0 { break }
-                    data.append(contentsOf: buffer.prefix(count))
-                }
-            }
-            XCTAssertEqual(try? JSONDecoder().decode([String: String].self, from: data), ["model": "provider/chosen"])
+            XCTAssertEqual(try chatUpdateBody(), ["model": "provider/chosen"])
             (status, body) = (200, #"{"message":"Conversation model updated successfully"}"#)
+        case ("PUT", "Bearer fixture", _) where ["notes?#", "clear"].contains(url.lastPathComponent):
+            XCTAssertEqual(url.pathComponents, ["/", "api", "v1", "conversations", url.lastPathComponent])
+            XCTAssertNil(url.query)
+            XCTAssertNil(url.fragment)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-cache, no-store, max-age=0")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Pragma"), "no-cache")
+            let expected = url.lastPathComponent == "clear" ? "" : "Use short lines.\nKeep café."
+            XCTAssertEqual(try chatUpdateBody(), ["instructions": expected])
+            (status, body) = (200, #"{"message":"Conversation updated successfully"}"#)
         case ("POST", "Bearer fixture", "/api/v1/embeddings"):
             (status, body) = (201, #"{"embeddings":[{"id":"v","text":"hello","embedding":[0.1],"dimension":1.5,"createdAt":"2026-11-29T00:00:00Z","updatedAt":"2026-11-29T00:00:00Z"}]}"#)
         case ("POST", "Bearer fixture", "/api/v1/embeddings/search"):
@@ -97,13 +111,13 @@ private final class BackendFixture: URLProtocol {
         client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
 }
 
 final class GaiaSDKTests: XCTestCase {
     private let endpoint = URL(string: "https://gaia.example/api/v1")!
 
-    private func client(verify: @escaping @Sendable () throws -> Void = {}) -> GaiaClient {
+    private func client(verify: @escaping @Sendable () throws -> Void = { /* This fixture does not observe the callback. */ }) -> GaiaClient {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [BackendFixture.self]
         return GaiaClient(
@@ -143,6 +157,19 @@ final class GaiaSDKTests: XCTestCase {
         try await client().conversations.updateChatModel(chatId: "model-fixture", model: "provider/chosen")
     }
 
+    func testUpdatingChatInstructionsOnlySendsInstructionsAndAllowsClearing() async throws {
+        let chats = client().conversations
+        try await chats.updateChatInstructions(chatId: "notes?#", instructions: "Use short lines.\nKeep café.")
+        try await chats.updateChatInstructions(chatId: "clear", instructions: "")
+    }
+
+    func testUpdatingChatInstructionsRejectsPathSegments() async throws {
+        do {
+            try await client().conversations.updateChatInstructions(chatId: "first/second", instructions: "No change")
+            XCTFail("An identifier must stay within the requested conversation.")
+        } catch NetworkError.invalidURL { /* The SDK must reject a multi-segment ID before sending. */ }
+    }
+
     func testContractCredentialAlternatives() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [BackendFixture.self]
@@ -154,12 +181,12 @@ final class GaiaSDKTests: XCTestCase {
         do {
             _ = try await keyOnly.perform(.authCreateIdentityLinkToken)
             XCTFail("Hosted linking requires a human session")
-        } catch NetworkError.missingBearerToken {}
+        } catch NetworkError.missingBearerToken { /* Unauthenticated requests must fail. */ }
         let signedOut = GaiaClient(endpoint: endpoint, apiKey: "fixture-key", bearerToken: { _ in nil })
         do {
             _ = try await signedOut.perform(.listProjects)
             XCTFail("A signed-out user session must not fall back to a configured API key")
-        } catch NetworkError.missingBearerToken {}
+        } catch NetworkError.missingBearerToken { /* Unauthenticated requests must fail. */ }
     }
 
     func testAggregatedInventoryAndPersonalComputer() async throws {
@@ -218,7 +245,7 @@ final class GaiaSDKTests: XCTestCase {
         do {
             _ = try await client(verify: { throw Obsolete() }).projects.list()
             XCTFail("Discard the previous session's data")
-        } catch is Obsolete {}
+        } catch is Obsolete { /* This test expects the operation to fail. */ }
     }
 
     func testAccountAccessDesktopAndSpeechClientsUseSelectedDeployment() async throws {
@@ -239,7 +266,7 @@ final class GaiaSDKTests: XCTestCase {
         do {
             _ = try await client().projects.memories(project)
             XCTFail("Expected repeated cursor to end pagination")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
     }
 
     func testInvalidRouteDoesNotAskForCredentials() {

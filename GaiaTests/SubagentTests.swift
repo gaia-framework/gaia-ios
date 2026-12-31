@@ -213,7 +213,7 @@ final class SubagentContractTests: ConfiguredServerTestCase {
                 List {
                     Section { TeamViewPicker(selection: .constant(tab)) }
                     TeamPlanSections(plan: plan, group: bound, tab: tab, owner: owner,
-                                     services: services, audioPlaybackAllowed: false, showActivity: {}, action: .constant(nil))
+                                     services: services, audioPlaybackAllowed: false, showActivity: { /* This fixture does not observe the callback. */ }, action: .constant(nil))
                         .id(bound.id)
                 }.gaiaReadableListContent().navigationTitle("Agent Team").navigationBarTitleDisplayMode(.inline)
             }
@@ -240,7 +240,7 @@ final class SubagentContractTests: ConfiguredServerTestCase {
                 .gaiaReadableListContent().navigationTitle("Chat Settings").navigationBarTitleDisplayMode(.inline)
         })))
         views.append(("Roles", AnyView(TeamPresetEditor(clients: clients,
-            draft: TeamDraft(preset: catalog.presets.first, catalog: catalog)) { _ in })))
+            draft: TeamDraft(preset: catalog.presets.first, catalog: catalog)) { _ in /* This fixture does not observe the callback. */ })))
         views.append(("Fallbacks", AnyView(NavigationStack {
             TeamFallbackEditor(selection: .constant(["vendor/a"]), teams: service.teams)
         })))
@@ -255,9 +255,9 @@ final class SubagentContractTests: ConfiguredServerTestCase {
             TeamWorkspace(board: snapshot, services: services, audioPlaybackAllowed: false)
         })))
         views.append(("Dependencies", AnyView(TeamActionSheet(
-            action: TeamAction(board: snapshot, kind: .task(snapshot.tasks.last)), clients: clients) { _ in })))
+            action: TeamAction(board: snapshot, kind: .task(snapshot.tasks.last)), clients: clients) { _ in /* This fixture does not observe the callback. */ })))
         views.append(("Review", AnyView(TeamActionSheet(
-            action: TeamAction(board: snapshot, kind: .review(original, .accept)), clients: clients) { _ in })))
+            action: TeamAction(board: snapshot, kind: .review(original, .accept)), clients: clients) { _ in /* This fixture does not observe the callback. */ })))
         for (tab, view) in views {
             let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
             let previous = scene.windows.first { $0.isKeyWindow }
@@ -485,7 +485,7 @@ final class SubagentContractTests: ConfiguredServerTestCase {
         XCTAssertNotEqual(next.accountComponent, first.accountComponent)
         XCTAssertEqual(reads, 2)
         credentials.clear()
-        do { _ = try await api.approvalDecisionScope(); XCTFail("A logged-out cache must not authorize decision storage") } catch { }
+        do { _ = try await api.approvalDecisionScope(); XCTFail("A logged-out cache must not authorize decision storage") } catch { /* This test expects the operation to fail. */ }
         XCTAssertEqual(reads, 2)
     }
     @MainActor
@@ -660,7 +660,7 @@ final class SubagentContractTests: ConfiguredServerTestCase {
                 _ = try await service.spawn(parentRunId: "parent",
                     request: SpawnSubagentRequest(name: name, task: "Inspect"), operationKey: "spawn-key")
                 XCTFail("An invalid name must not be admitted")
-            } catch SubagentRequestError.invalidName { }
+            } catch SubagentRequestError.invalidName { /* This test expects the operation to fail. */ }
         }
         XCTAssertEqual(requests, 0)
     }
@@ -681,8 +681,8 @@ final class SubagentContractTests: ConfiguredServerTestCase {
     func testInvalidLimitAndMissingOperationKeyFailBeforeTransport() async {
         let api = subagentTestClient()
         let service = SubagentsService(apiClient: api, runs: RunsService(apiClient: api))
-        do { _ = try await service.list(parentRunId: "parent", limit: 101); XCTFail("Expected bounded page") } catch { }
-        do { _ = try await service.followUp(id: "child", text: "Continue", operationKey: ""); XCTFail("Expected operation key") } catch { }
+        do { _ = try await service.list(parentRunId: "parent", limit: 101); XCTFail("Expected bounded page") } catch { /* This test expects the operation to fail. */ }
+        do { _ = try await service.followUp(id: "child", text: "Continue", operationKey: ""); XCTFail("Expected operation key") } catch { /* This test expects the operation to fail. */ }
     }
 }
 
@@ -1793,7 +1793,7 @@ final class SubagentApprovalPresentationTests: XCTestCase {
         XCTAssertTrue(model.error?.contains("Current work changed") == true)
         model.stopObserving()
     }
-    func testLateParentDiscoveryCannotRestoreResetScope() async {
+    func testLateParentDiscoveryCannotRestoreResetScope() async throws {
         let service = SubagentTestService()
         let model = SubagentActivityModel(service: service)
         let requested = expectation(description: "Parent discovery started before reset")
@@ -1814,7 +1814,7 @@ final class SubagentApprovalPresentationTests: XCTestCase {
         defer { continuation.finish(); pending.cancel() }
         await fulfillment(of: [requested], timeout: 2)
         model.reset()
-        let parent = try! JSONDecoder().decode(RunDTO.self, from: Data(#"{"id":"parent","conversationId":"chat","status":"completed"}"#.utf8))
+        let parent = try JSONDecoder().decode(RunDTO.self, from: Data(#"{"id":"parent","conversationId":"chat","status":"completed"}"#.utf8))
         continuation.yield([SubagentActivity(parent: parent, workers: [service.worker])])
         continuation.finish()
         await fulfillment(of: [completed], timeout: 2)
@@ -1962,7 +1962,7 @@ private final class SubagentPolicyFixture: ConversationPolicyServing, AssistantP
     var failChat = false
     var throwAfterWrite = false
     var failReadAfterWrite = false
-    func fetchChat(chatId: String) async throws -> Chat {
+    func fetchChat(chatId _: String) async throws -> Chat {
         if failChat { throw URLError(.notConnectedToInternet) }
         return chat
     }
@@ -2005,36 +2005,36 @@ private final class SubagentTestService: SubagentServing, VoiceRunReviewServing 
     var decisions: [String] = []
     var failDecision = false
     func approvalRecovery(runId: String) async throws -> RunRecoveryResponse { try await getRunRecovery(runId) }
-    func getRunRecovery(_ runId: String) async throws -> RunRecoveryResponse {
+    func getRunRecovery(_: String) async throws -> RunRecoveryResponse {
         guard let recovery else { throw URLError(.notConnectedToInternet) }
         return recovery
     }
-    func getRunResult(_ runId: String) async throws -> RunResultResponse { throw URLError(.notConnectedToInternet) }
-    func approveRunApproval(_ runId: String, approvalRequestId: String) async throws {
+    func getRunResult(_: String) async throws -> RunResultResponse { throw URLError(.notConnectedToInternet) }
+    func approveRunApproval(_: String, approvalRequestId _: String) async throws {
         decisions.append("approving"); if failDecision { throw VoiceProtocolError.uncertainCommand }
     }
-    func rejectRunApproval(_ runId: String, approvalRequestId: String) async throws {
+    func rejectRunApproval(_: String, approvalRequestId _: String) async throws {
         decisions.append("rejecting"); if failDecision { throw VoiceProtocolError.uncertainCommand }
     }
-    func cancelRun(_ runId: String) async throws { }
+    func cancelRun(_: String) async throws { /* The fake has no running task to cancel. */ }
     var readActivities: (() async throws -> [SubagentActivity])?
     var readActivity: ((String) async throws -> SubagentActivity)?
-    func listActivities(conversationId: String) async throws -> [SubagentActivity] { try await readActivities?() ?? [] }
-    func activity(conversationId: String, parentRunId: String) async throws -> SubagentActivity {
+    func listActivities(conversationId _: String) async throws -> [SubagentActivity] { try await readActivities?() ?? [] }
+    func activity(conversationId _: String, parentRunId: String) async throws -> SubagentActivity {
         if let readActivity { return try await readActivity(parentRunId) }
         throw URLError(.notConnectedToInternet)
     }
     var beforeDetail: (() async throws -> Void)?
-    func detail(id: String) async throws -> SubagentDetail {
+    func detail(id _: String) async throws -> SubagentDetail {
         try await beforeDetail?()
         if failDetail { throw URLError(.notConnectedToInternet) }
         return SubagentDetail(worker: worker, runs: [], messages: messages, recovery: recovery)
     }
-    func followUp(id: String, text: String, operationKey: String) async throws -> RunDTO {
+    func followUp(id _: String, text _: String, operationKey: String) async throws -> RunDTO {
         requestedParents.append(nil)
         return try result(operationKey: operationKey)
     }
-    func followUpForParent(id: String, text: String, operationKey: String, parentRunId: String) async throws -> RunDTO {
+    func followUpForParent(id _: String, text _: String, operationKey: String, parentRunId: String) async throws -> RunDTO {
         requestedParents.append(parentRunId)
         return try result(operationKey: operationKey)
     }
@@ -2044,7 +2044,7 @@ private final class SubagentTestService: SubagentServing, VoiceRunReviewServing 
         if failFollowUp { throw URLError(.networkConnectionLost) }
         return try JSONDecoder().decode(RunDTO.self, from: runData(id: "followup"))
     }
-    func close(id: String) async throws -> Subagent {
+    func close(id _: String) async throws -> Subagent {
         Subagent(id: "child", parentRunId: "parent", rootRunId: "parent", conversationId: "child-chat", state: "closed", revision: 2)
     }
 }
@@ -2062,7 +2062,7 @@ private func subagentTestClient() -> APIClient {
 }
 private final class SubagentTestURLProtocol: URLProtocol, @unchecked Sendable {
     static var handler: ((URLRequest) throws -> (Int, Data))?
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         do {
@@ -2072,7 +2072,7 @@ private final class SubagentTestURLProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocolDidFinishLoading(self)
         } catch { client?.urlProtocol(self, didFailWithError: error) }
     }
-    override func stopLoading() { }
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
 }
 
 #if canImport(UIKit)

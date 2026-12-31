@@ -7,8 +7,8 @@ import AVKit
 /// A separate ephemeral session prevents GAIA credentials, cookies and disk cache reuse.
 enum SourceIconLoader {
     private final class NoRedirects: NSObject, URLSessionTaskDelegate {
-        func urlSession(_ session: URLSession, task: URLSessionTask,
-                        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+        func urlSession(_: URLSession, task _: URLSessionTask,
+                        willPerformHTTPRedirection _: HTTPURLResponse, newRequest _: URLRequest,
                         completionHandler: @escaping (URLRequest?) -> Void) {
             completionHandler(nil)
         }
@@ -164,7 +164,11 @@ private struct MessageSourceLink: View {
         let title = source.displayTitle
         // A grouped page without a headline already uses the domain as its title.
         let path = url.path(percentEncoded: true)
-        let location = source.title == nil ? (path == "/" ? "" : path) : host
+        let location = if source.title == nil {
+            if path == "/" { "" } else { path }
+        } else {
+            host
+        }
         let metadata = location.isEmpty ? kind : "\(location) · \(kind)"
         Link(destination: url) {
             HStack(alignment: .top, spacing: 12) {
@@ -415,8 +419,7 @@ struct ChatRow: View {
                     }
                     if !message.message.isEmpty {
                         Markdown(message.message)
-                            .markdownImageProvider(CustomImageProvider { url in
-                            })
+                            .markdownImageProvider(CustomImageProvider())
                             .padding(10)
                             .foregroundColor(.primary)
                             .background(userBubbleColor)
@@ -626,8 +629,7 @@ struct ChatRow: View {
             if message.voiceSessionId == nil || message.voice?.kind == "task_result" { savedAudio(item) }
         default:
             let text = Markdown(item.text ?? "")
-                .markdownImageProvider(CustomImageProvider { url in
-                })
+                .markdownImageProvider(CustomImageProvider())
                 .padding(.horizontal, 10)
                 .padding(.top, followsParentProgress(at: index) ? 0 : 10)
                 .foregroundColor(.primary)
@@ -968,8 +970,7 @@ struct ChatRow: View {
 
             if isExpanded {
                 Markdown(text)
-                    .markdownImageProvider(CustomImageProvider { url in
-                    })
+                    .markdownImageProvider(CustomImageProvider())
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .padding(.leading, 16)
@@ -993,8 +994,7 @@ struct ChatRow: View {
     private func intermediateMessageView(text: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Markdown(text)
-                .markdownImageProvider(CustomImageProvider { url in
-                })
+                .markdownImageProvider(CustomImageProvider())
                 .font(.callout)
                 .foregroundStyle(.primary.opacity(0.88))
                 .fixedSize(horizontal: false, vertical: true)
@@ -1108,6 +1108,14 @@ private struct ToolInvocationContentView: View {
 
     private var friendlyToolTitle: String? {
         switch item.functionName {
+        case "prepare_code_task": "Draft coding task"
+        case "list_code_targets": "Find repositories"
+        case "list_code_tasks": "Find coding tasks"
+        case "start_code_task", "start_code_task_automatic": "Start coding task"
+        case "continue_code_task", "continue_code_task_automatic": "Continue coding task"
+        case "stop_code_task", "stop_code_task_automatic": "Stop coding task"
+        case "get_code_task_status": "Check coding progress"
+        case "get_code_task_results": "Read coding results"
         case "microsoft_calendar_respond": "Outlook invitation response"
         case "google_calendar_respond": "Google Calendar invitation response"
         case "prepare_desk_mail": "Prepare email"
@@ -1151,7 +1159,7 @@ private struct ToolInvocationContentView: View {
                 ToolInvocationHeading(title: friendlyToolTitle ?? item.functionName ?? item.toolId ?? "Tool", isExpanded: isExpanded) {
                     Text(statusLabel)
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(statusColor)
+                        .foregroundStyle(Color.primary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
                         .background(
@@ -1456,7 +1464,7 @@ private struct ToolInvocationPreviewSection: View {
 #if DEBUG
 /// Only the explicitly launched offline acceptance surface installs this protocol.
 private final class SourceIconFixtureProtocol: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
@@ -1476,7 +1484,7 @@ private final class SourceIconFixtureProtocol: URLProtocol {
         client?.urlProtocolDidFinishLoading(self)
     }
 
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
 }
 
 /// Offline acceptance of the production ChatRow and Sources sheet. No auth or services.
@@ -1516,9 +1524,16 @@ struct WebSourcesAcceptanceView: View {
                 source("unsafe-control", "https://example.com/\nunsafe", "UNSAFE CONTROL", false)
             ]
         }
+        let visibleEntries: [MessageWebSource] = if scenario == "Explicit clear" {
+            []
+        } else if scenario == "Unsafe only" {
+            entries.filter { $0.safeURL == nil }
+        } else {
+            entries
+        }
         let sources: MessageWebSources? = scenario == "Legacy" ? nil : MessageWebSources(
             version: 1,
-            entries: scenario == "Explicit clear" ? [] : scenario == "Unsafe only" ? entries.filter { $0.safeURL == nil } : entries
+            entries: visibleEntries
         )
         return ChatMessage(
             id: "native-sources-\(scenario)",
@@ -1555,7 +1570,7 @@ struct WebSourcesAcceptanceView: View {
                         message: message, voiceName: "", platform: "",
                         readAloudAction: { _, _, _ in readAloudCount += 1 },
                         approvalDecisionInFlight: nil, approveAction: nil, rejectAction: nil,
-                        realtimeToolApprovalDecisionAction: nil, stopReadAloud: {}
+                        realtimeToolApprovalDecisionAction: nil, stopReadAloud: { /* Audio playback is disabled in this row. */ }
                     )
                     .id(scenario)
                     Text("Read Aloud requests: \(readAloudCount)")

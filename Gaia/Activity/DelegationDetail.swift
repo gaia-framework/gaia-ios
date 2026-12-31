@@ -522,8 +522,8 @@ struct PrivatePatchReview: View {
         let bytes: Data
 
         init(_ patch: String) { bytes = Data(patch.utf8) }
-        init(configuration: ReadConfiguration) throws { throw CocoaError(.fileReadUnsupportedScheme) }
-        func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        init(configuration _: ReadConfiguration) throws { throw CocoaError(.fileReadUnsupportedScheme) }
+        func fileWrapper(configuration _: WriteConfiguration) throws -> FileWrapper {
             FileWrapper(regularFileWithContents: bytes)
         }
     }

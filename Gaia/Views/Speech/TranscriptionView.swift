@@ -27,7 +27,11 @@ struct TranscriptionView: View {
     private var choices: [TranscriptionModel] { model.capabilities?.models(for: mode) ?? [] }
     private var selected: TranscriptionModel? { choices.first { $0.id == modelID } }
     private var locked: Bool { model.active || model.recording }
-    private var transcript: String { mode == "file" ? model.result.text : (resultTab == "final" ? model.finalText : model.partialText) }
+    private var transcript: String {
+        if mode == "file" {
+            model.result.text
+        } else if resultTab == "final" { model.finalText } else { model.partialText }
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -228,7 +232,16 @@ struct TranscriptionView: View {
                     Text("Finalized").tag("final"); Text("In Progress").tag("partial")
                 }.pickerStyle(.segmented)
             }
-            Text(transcript.isEmpty ? (model.status == "Completed" ? "No speech detected." : "Your transcript will appear here.") : transcript)
+            let displayedText: String = if transcript.isEmpty {
+                if model.status == "Completed" {
+                    "No speech detected."
+                } else {
+                    "Your transcript will appear here."
+                }
+            } else {
+                transcript
+            }
+            Text(displayedText)
                 .foregroundStyle(transcript.isEmpty ? .secondary : .primary)
                 .textSelection(.enabled).frame(maxWidth: .infinity, minHeight: 90, alignment: .topLeading)
             if mode == "file", let languages = model.result.languages, !languages.isEmpty {
@@ -284,7 +297,14 @@ struct TranscriptionView: View {
                 } else { ProgressView(model.status == "Finalizing" ? "Finishing transcript…" : model.status + "…") }
                 Button("Cancel", role: .destructive) { model.cancel() }.buttonStyle(.bordered)
             } else if !model.recording {
-                Button(typeSize.isAccessibilitySize ? (mode == "file" ? "Transcribe" : "Start") : (mode == "file" ? "Transcribe Audio" : "Start Transcribing"), systemImage: mode == "file" ? "text.badge.plus" : "mic.fill") {
+                let transcribeAction: LocalizedStringKey = if typeSize.isAccessibilitySize {
+                    if mode == "file" { "Transcribe" } else { "Start" }
+                } else if mode == "file" {
+                    "Transcribe Audio"
+                } else {
+                    "Start Transcribing"
+                }
+                Button(transcribeAction, systemImage: mode == "file" ? "text.badge.plus" : "mic.fill") {
                     guard let selected, validateOptions(selected) else { return }
                     if mode == "file" { model.transcribe(model: selected, options: options(selected), stream: stream && !requiresCompletedFile(selected)) }
                     else { model.startLive(options: options(selected), replay: source == "replay", model: selected) }
@@ -326,7 +346,15 @@ struct TranscriptionView: View {
         do {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("transcript-\(UUID().uuidString).\(json ? "json" : "txt")")
             let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = json ? (mode == "file" ? try encoder.encode(model.result) : try encoder.encode(model.items)) : Data(transcript.utf8)
+            let data: Data = if json {
+                if mode == "file" {
+                    try encoder.encode(model.result)
+                } else {
+                    try encoder.encode(model.items)
+                }
+            } else {
+                Data(transcript.utf8)
+            }
             try data.write(to: url, options: .atomic); export = url
         } catch { model.error = error.localizedDescription }
     }
@@ -334,8 +362,8 @@ struct TranscriptionView: View {
 private struct TranscriptExport: Identifiable { let url: URL; var id: URL { url } }
 private struct SpeechShareSheet: UIViewControllerRepresentable {
     let url: URL
-    func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: [url], applicationActivities: nil) }
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+    func makeUIViewController(context _: Context) -> UIActivityViewController { UIActivityViewController(activityItems: [url], applicationActivities: nil) }
+    func updateUIViewController(_: UIActivityViewController, context _: Context) { /* Configuration is fixed for this presentation. */ }
 }
 
 private func transcriptAnnotation(speaker: String?, start: Double?, end: Double?) -> String {

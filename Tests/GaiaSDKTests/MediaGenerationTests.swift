@@ -2,9 +2,9 @@ import XCTest
 @testable import GaiaSDK
 
 private final class LibraryTransport: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
     override func startLoading() {
         do {
             let url = try XCTUnwrap(request.url)

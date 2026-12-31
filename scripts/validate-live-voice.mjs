@@ -21,8 +21,9 @@ const project = read('gaia-ios.xcodeproj/project.pbxproj');
 for (const file of files) {
   const name = file.split('/').at(-1);
   assert.equal(project.split(`/* ${name} in Sources */`).length - 1, 2, `${name} is in the application target`);
-  const prefix = name === 'VoiceModels.swift' ? sdk('Models/VoiceModels') :
-    name === 'VoiceAudioFrame.swift' ? sdk('Models/VoiceProtocolError') : '';
+  let prefix = '';
+  if (name === 'VoiceModels.swift') prefix = sdk('Models/VoiceModels');
+  if (name === 'VoiceAudioFrame.swift') prefix = sdk('Models/VoiceProtocolError');
   writeFileSync(join(directory, name), prefix + '\n' + read(file));
 }
 const runModels = sdk('Models/RunModels');
@@ -31,13 +32,21 @@ writeFileSync(join(directory, 'SharedModels.swift'), runModels.slice(0, runModel
 const session = read('Gaia/Services/Voice/LiveVoiceSession.swift');
 const policy = session.slice(session.indexOf('protocol VoiceConversationServing'), session.indexOf('@MainActor'))
   .replace('extension ConversationService: VoiceConversationServing {}', '');
-const conversationModels = sdk('Models/Chat') + sdk('Models/SubagentModels').split('struct Subagent:')[0] +
+// Compile the real delegation policy contract in both portable modules.
+const assistantPolicy = read('Gaia/Services/Content/AssistantService.swift').split('final class AssistantService:')[0];
+const conversationModels = sdk('Models/Chat') + sdk('Models/Assistant') + assistantPolicy +
+  sdk('Models/SubagentModels').split('struct Subagent:')[0] +
   runModels.slice(runModels.indexOf('struct ToolReference:'), runModels.indexOf('struct RunContentItem:'));
 writeFileSync(join(directory, 'VoiceConversation.swift'), 'import Foundation\n' + policy + conversationModels);
 writeFileSync(join(directory, 'NetworkError.swift'), sdk('Models/NetworkError'));
 const tests = read('GaiaTests/LiveVoiceTests.swift').replace('@testable import Gaia', '');
-const methods = [...tests.matchAll(/    func (test\w+)\(/g)].map(match => match[1]);
-writeFileSync(join(directory, 'main.swift'), tests + `\nXCTMain([testCase([${methods.map(name => tests.includes(`func ${name}() async`) ? `("${name}", asyncTest(LiveVoiceTests.${name}))` : `("${name}", LiveVoiceTests.${name})`).join(',')}])])\n`);
+const methods = [...tests.matchAll(/ {4}func (test\w+)\(/g)].map(match => match[1]);
+const liveCases = methods.map(name => {
+  const method = `LiveVoiceTests.${name}`;
+  const reference = tests.includes(`func ${name}() async`) ? `asyncTest(${method})` : method;
+  return `("${name}", ${reference})`;
+});
+writeFileSync(join(directory, 'main.swift'), tests + `\nXCTMain([testCase([${liveCases.join(',')}])])\n`);
 const result = spawnSync(docker, ['run', '--rm', '--network', 'none', ...affinity, '--mount',
   `type=bind,source=${directory},target=/checks,readonly`, 'swift:6.1.3-noble', 'bash', '-lc',
   'swiftc -swift-version 5 /checks/*.swift -o /tmp/live-tests && /tmp/live-tests'], { stdio: 'inherit' });
@@ -70,6 +79,8 @@ writeFileSync(join(coordination, 'RunStatusPresentation.swift'),
   runModels.slice(runModels.indexOf('struct RunExecutionPause:'), runModels.indexOf('struct RunExecutionSettings:')));
 
 const camera = read('Gaia/Services/Voice/LiveCamera.swift');
+const inspection = sdk('Models/RunInspection');
+const audio = read('Gaia/Services/Voice/LiveVoiceAudio.swift');
 const grant = camera.slice(camera.indexOf('final class LiveCameraGrant'), camera.indexOf('enum LiveCameraFailure'));
 writeFileSync(join(coordination, 'PlatformShims.swift'), `import Foundation
 import FoundationNetworking
@@ -146,9 +157,36 @@ final class AVAudioSession {
  func requestRecordPermission(_ result: @escaping (Bool) -> Void) { result(true) }
 }
 
-struct ServiceBundle { let voiceService: VoiceService; let conversationService: ConversationService; let authService: AuthService; let runsService: RunsService; let subagentsService: PortableSubagentsService }
-final class RunsService {}
-final class PortableSubagentsService {}
+struct ServiceBundle {
+ let voiceService: VoiceService
+ let conversationService: ConversationService
+ let authService: AuthService
+ let runsService: RunsService
+ let subagentsService: PortableSubagentsService
+ let assistantService = PortableAssistantService()
+}
+struct PortableAssistantService: AssistantPolicyServing {
+ func getAssistant(id: String) async throws -> Assistant { throw VoiceProtocolError.notReady }
+}
+// Compile the real playback events and SDK metrics without an audio device or telemetry transport.
+${inspection.slice(inspection.indexOf('struct RunExperienceSample:'), inspection.indexOf('struct RunEvaluationSample:'))}
+struct RunAccountScope {}
+@MainActor final class RunExperienceReporter {
+ func discover() async -> Bool { false }
+ func sample() -> RunAccountScope? { nil }
+ func count(_ stage: RunExperienceSample.Stage, _ outcome: RunExperienceCoverage.Outcome, scope: RunAccountScope) {}
+ func record(_ stage: RunExperienceSample.Stage, since start: TimeInterval, scope: RunAccountScope, now: TimeInterval) {}
+}
+final class RunsService {
+ @MainActor lazy var experienceReporter = RunExperienceReporter()
+}
+final class PortableSubagentsService {
+ struct Teams {
+  struct Catalog { let enabled: Bool }
+  func catalog() async throws -> Catalog { Catalog(enabled: false) }
+ }
+ let teams = Teams()
+}
 @MainActor final class SubagentActivityModel {
  init(service: PortableSubagentsService) {}
  struct Worker { let state: String }
@@ -214,6 +252,8 @@ struct LiveAudioPosition { let playedSamples: Int; let queuedSamples: Int; let d
  @discardableResult func stop() -> Task<Void, Never> { Task {} }
 }
 final class LiveVoiceAudio {
+ ${audio.slice(audio.indexOf('enum PlaybackMeasurement:'), audio.indexOf('private var firstPlayback:'))}
+ init(firstPlayback: (@Sendable (PlaybackMeasurement) -> Void)? = nil) {}
  func authorizedInput(_ packet: LiveAudioPacket) -> Data? { packet.chunk.pcm }
  func start(muted: Bool, onFailure: @escaping @Sendable (Error) -> Void) async throws -> AsyncStream<LiveAudioPacket> { AsyncStream { $0.finish() } }
  func setMuted(_ value: Bool) {}

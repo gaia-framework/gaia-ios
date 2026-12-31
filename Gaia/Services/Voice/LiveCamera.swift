@@ -240,12 +240,13 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
             let feed = LiveCameraFeed(session: capture, device: device, preferred: rate, grant: grant)
             rotation = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
             output.setSampleBufferDelegate(self, queue: Self.queue)
-            tokens = [AVCaptureSession.wasInterruptedNotification, AVCaptureSession.runtimeErrorNotification].map { name in
+            func observe(_ name: Notification.Name) -> NSObjectProtocol {
                 NotificationCenter.default.addObserver(forName: name, object: capture, queue: nil) { _ in
                     grant.revoke()
                     receive(.failure(.interrupted))
                 }
             }
+            tokens = [observe(AVCaptureSession.wasInterruptedNotification), observe(AVCaptureSession.runtimeErrorNotification)]
             self.grant = grant
             self.receive = receive
             if let fps = grant.streamFps { encoder = LiveCameraH264(fps: fps, context: context) }
@@ -283,7 +284,7 @@ final class LiveCameraCapture: NSObject, LiveCameraSource, AVCaptureVideoDataOut
         }
     }
 
-    func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
+    func captureOutput(_: AVCaptureOutput, didOutput sample: CMSampleBuffer, from _: AVCaptureConnection) {
         let now = DispatchTime.now().uptimeNanoseconds
         guard let grant, let receive, let buffer = CMSampleBufferGetImageBuffer(sample),
               let region = grant.begin(at: now) else { return }

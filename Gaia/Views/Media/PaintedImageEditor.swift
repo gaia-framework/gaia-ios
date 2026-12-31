@@ -50,7 +50,9 @@ struct PaintedSelectionControls: View {
 
     @ViewBuilder private func selectionActions(editorID: String) -> some View {
         let multipleImages = chat.savedImageReferences.count + chat.selectedImages.count > 1
-        let title: LocalizedStringKey = chat.paintedDraft != nil ? "Edit selection" : (multipleImages ? "Select area on first image" : "Select area")
+        let title: LocalizedStringKey = if chat.paintedDraft != nil {
+            "Edit selection"
+        } else if multipleImages { "Select area on first image" } else { "Select area" }
         Button {
             showingEditor = true
         } label: {
@@ -95,7 +97,8 @@ enum PaintedMaskRaster {
     }
 
     static func png(strokes: [PaintedStroke], size: CGSize, pixelLimit: Int) throws -> Data {
-        let width = Int(size.width), height = Int(size.height)
+        let width = Int(size.width)
+        let height = Int(size.height)
         guard width > 0, height > 0, width <= pixelLimit / height,
               let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
                   space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { throw NativeImageError.oversized }
@@ -226,7 +229,7 @@ struct PaintedImageEditor: View {
                         Button("Discard Changes", role: .destructive) {
                             dismiss()
                         }
-                        Button("Keep Editing", role: .cancel) {}
+                        Button(dismissing: "Keep Editing", role: .cancel)
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -373,7 +376,9 @@ struct PaintedImageEditor: View {
         guard !saving else { return }
         saving = true
         error = nil
-        let submitted = strokes, dimensions = size, pixelLimit = limits?.maxInputPixels ?? 16_822_272
+        let submitted = strokes
+        let dimensions = size
+        let pixelLimit = limits?.maxInputPixels ?? 16_822_272
         saveTask = Task {
             defer { saving = false }
             do {
@@ -434,8 +439,8 @@ private struct PaintedImageSurface: UIViewRepresentable {
     let strokeUndoManager: UndoManager?
     let onStroke: (PaintedStroke) -> Void
 
-    func makeUIView(context: Context) -> PaintScrollView { PaintScrollView(image: image) }
-    func updateUIView(_ view: PaintScrollView, context: Context) {
+    func makeUIView(context _: Context) -> PaintScrollView { PaintScrollView(image: image) }
+    func updateUIView(_ view: PaintScrollView, context _: Context) {
         view.strokeUndoManager = strokeUndoManager
         view.canvas.strokes = strokes
         view.canvas.diameter = diameter
@@ -482,7 +487,7 @@ private final class PaintScrollView: UIScrollView, UIScrollViewDelegate {
         showsHorizontalScrollIndicator = false; showsVerticalScrollIndicator = false
         contentInsetAdjustmentBehavior = .never
     }
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    required init?(coder _: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func requestZoom(_ request: PaintZoomRequest) {
         guard request.revision != zoomRequest.revision else { return }
@@ -526,7 +531,8 @@ private final class PaintScrollView: UIScrollView, UIScrollViewDelegate {
             if oldZoom > 1 { setZoomScale(oldZoom, animated: false) }
         }
         let insets = centeringInsets
-        let left = insets.left, top = insets.top
+        let left = insets.left
+        let top = insets.top
         if contentInset != insets { contentInset = insets }
         var offset = CGPoint(x: left > 0 ? -left : contentOffset.x, y: top > 0 ? -top : contentOffset.y)
         if let center = resizedCenter {
@@ -542,11 +548,11 @@ private final class PaintScrollView: UIScrollView, UIScrollViewDelegate {
         return UIEdgeInsets(top: top, left: left, bottom: top, right: left)
     }
 
-    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+    func scrollViewDidEndZooming(_: UIScrollView, with _: UIView?, atScale _: CGFloat) {
         setNeedsLayout()
     }
 
-    func viewForZooming(in scrollView: UIScrollView) -> UIView? { artwork }
+    func viewForZooming(in _: UIScrollView) -> UIView? { artwork }
 }
 
 private final class PaintOverlay: UIView {
@@ -569,7 +575,7 @@ private final class PaintOverlay: UIView {
         tap.require(toFail: drag)
         addGestureRecognizer(drag); addGestureRecognizer(tap)
     }
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    required init?(coder _: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private func point(_ location: CGPoint) -> CGPoint {
         CGPoint(x: min(1, max(0, location.x / max(bounds.width, 1))), y: min(1, max(0, location.y / max(bounds.height, 1))))
@@ -594,7 +600,7 @@ private final class PaintOverlay: UIView {
         }
         setNeedsDisplay()
     }
-    override func draw(_ rect: CGRect) {
+    override func draw(_: CGRect) {
         guard let context = UIGraphicsGetCurrentContext() else { return }
         context.setAlpha(0.55)
         context.beginTransparencyLayer(auxiliaryInfo: nil)

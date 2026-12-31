@@ -15,7 +15,7 @@ open class MediaClient: @unchecked Sendable {
     }
 
     public func uploadVideo(_ upload: PreparedVideoUpload) async throws -> MediaItem {
-        defer { withExtendedLifetime(upload) {} }
+        defer { withExtendedLifetime(upload) { /* Keep the resource alive through this point. */ } }
         let data = try await apiClient.upload("/media/videos", file: upload.fileURL,
                                               contentType: "multipart/form-data; boundary=" + upload.boundary)
         let video = try apiClient.decode(MediaItem.self, from: data)
@@ -29,7 +29,7 @@ open class MediaClient: @unchecked Sendable {
     public func uploadMedia(
         _ upload: PreparedMediaUpload,
         partBytes: Int,
-        progress: @Sendable (PreparedMediaUpload.Progress) async -> Void = { _ in }
+        progress: @Sendable (PreparedMediaUpload.Progress) async -> Void = { _ in /* Progress reporting is optional. */ }
     ) async throws -> MediaItem {
         try await upload.send(using: apiClient, partBytes: partBytes, progress: progress)
     }

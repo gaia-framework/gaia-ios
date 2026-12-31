@@ -21,7 +21,7 @@ final class OAuthCredentialState: @unchecked Sendable {
     private var signIn = UUID()
 
     init(read: @escaping (String) -> String?, write: @escaping (String, String) -> Bool,
-         remove: @escaping (String) -> Void, changed: @escaping () -> Void = {}) {
+         remove: @escaping (String) -> Void, changed: @escaping () -> Void = { /* The fixture has no persistent credentials. */ }) {
         self.read = read; self.write = write; self.remove = remove; self.changed = changed
     }
     var currentAuthority: UUID { locked { authority } }

@@ -4,7 +4,7 @@ import Foundation
 final class ModelService {
     private let catalog: ModelsClient
 
-    init(baseURL: String, apiVersion: String, apiKey: String, bearerToken: String) {
+    init(baseURL: String, apiVersion: String, apiKey _: String, bearerToken _: String) {
         catalog = APIClient(configuration: .init(baseURL: baseURL, apiVersion: apiVersion, apiKey: "")).models
     }
 

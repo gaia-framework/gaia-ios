@@ -54,7 +54,7 @@ final class ActivityTests: XCTestCase {
         do {
             _ = try await anonymous.activity.summary()
             XCTFail("Expected an owner session")
-        } catch NetworkError.missingBearerToken {}
+        } catch NetworkError.missingBearerToken { /* Unauthenticated requests must fail. */ }
         XCTAssertThrowsError(try GaiaOperation.getDelegation(id: "../users"))
         XCTAssertEqual(try GaiaOperation.commandDelegation(id: "1").access, .bearer)
         let api = GaiaClient(endpoint: endpoint, apiKey: "test", session: session) { _ in "fixture" }.activity
@@ -77,16 +77,16 @@ final class ActivityTests: XCTestCase {
         do {
             _ = try await api.decide(.approve, on: started, requestID: UUID())
             XCTFail("A server without an approval offer must not receive an approval")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         do {
             _ = try await api.decide(.check, on: started, requestID: ActivityTransport.requestID)
             XCTFail("A revision conflict requires revalidation")
         } catch NetworkError.httpError(statusCode: 409, message: _),
-                NetworkError.apiError(statusCode: 409, message: _, code: _) {}
+                NetworkError.apiError(statusCode: 409, message: _, code: _) { /* The server must reject the conflicting change. */ }
         do {
             _ = try await api.detail("wrong")
             XCTFail("Expected response ID validation")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
     }
 
     func testUnknownCapabilitiesAndFutureStatesAreReadOnly() throws {
@@ -113,7 +113,7 @@ final class ActivityTests: XCTestCase {
         do {
             _ = try await api.setLimits(ownerDailyLimit: 21, contextAllowed: true, policy: access)
             XCTFail("The deployment ceiling cannot be raised.")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         let lowered = try await api.setLimits(ownerDailyLimit: 0, contextAllowed: false, policy: access)
         XCTAssertEqual(lowered.effectiveDailyLimit, 0)
         XCTAssertFalse(lowered.context)
@@ -386,7 +386,7 @@ final class ActivityTests: XCTestCase {
         do {
             _ = try await api.discuss(review, question: "What is waiting?", regularChatConfirmed: false, streaming: false)
             XCTFail("Starting a regular chat requires explicit consent")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         let question = "Use get_delegation for this assignment ID. Reply with just its first step verbatim."
         let run = try await api.discuss(review, question: question, regularChatConfirmed: true, streaming: false)
         let deadline = Date().addingTimeInterval(75)
@@ -435,7 +435,7 @@ final class ActivityTests: XCTestCase {
             _ = try await api.decide(.confirm, on: started, requestID: UUID())
             XCTFail("Concurrent change should invalidate stale decisions")
         } catch NetworkError.httpError(statusCode: 409, message: _),
-                NetworkError.apiError(statusCode: 409, message: _, code: _) {}
+                NetworkError.apiError(statusCode: 409, message: _, code: _) { /* The server must reject the conflicting change. */ }
         let resumed = try await api.decide(.resume, on: paused, requestID: UUID())
         let list = try await api.list()
         XCTAssertTrue(list.items.contains { $0.sourceId == resumed.id && $0.needsYou })
@@ -453,7 +453,7 @@ final class ActivityTests: XCTestCase {
                     _ = try await api.claim(code: code)
                     XCTFail("A consumed or revoked handoff must fail")
                 } catch NetworkError.httpError(statusCode: 404, message: _),
-                        NetworkError.apiError(statusCode: 404, message: _, code: _) {}
+                        NetworkError.apiError(statusCode: 404, message: _, code: _) { /* A missing resource is expected here. */ }
             }
         }
         let progress = try await api.decide(.confirm, on: resumed, requestID: UUID())
@@ -486,7 +486,7 @@ private final class ActivityTransport: URLProtocol {
     static let requestID = UUID()
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "activity.test" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
 
     static func payload(status: String, revision: Int, actions: [String]) -> Data {
         let value: [String: Any] = [

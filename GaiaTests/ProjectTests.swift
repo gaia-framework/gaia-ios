@@ -261,7 +261,7 @@ final class ProjectMarinTests: XCTestCase {
 final class ProjectRegressionTests: ConfiguredServerTestCase {
     override var fixtureHost: String { "projects.invalid" }
     private func credentials() -> OAuthCredentialState {
-        OAuthCredentialState(read: { _ in nil }, write: { _, _ in true }, remove: { _ in })
+        OAuthCredentialState(read: { _ in nil }, write: { _, _ in true }, remove: { _ in /* The fixture has no persistent credentials. */ })
     }
 
     private func service(credentials: OAuthCredentialState) -> ProjectsService {
@@ -298,7 +298,7 @@ final class ProjectRegressionTests: ConfiguredServerTestCase {
                 do {
                     _ = try await document ? service.documents(project) : service.memories(project)
                     XCTFail("Previous-account pages must be discarded")
-                } catch is CancellationError { }
+                } catch is CancellationError { /* Cancellation is the expected outcome. */ }
                 XCTAssertEqual(requests, 1, "Do not fetch another page with the new account")
             }
         }
@@ -380,7 +380,7 @@ final class ProjectRegressionTests: ConfiguredServerTestCase {
         XCTAssertFalse(session.allowsSourceLink(to: chat.id))
     }
 
-    private func conversationClient(onBearerLookup: @escaping @Sendable () -> Void = {}) -> ConversationsClient {
+    private func conversationClient(onBearerLookup: @escaping @Sendable () -> Void = { /* This fixture does not observe the callback. */ }) -> ConversationsClient {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [ProjectResponseProtocol.self]
         addTeardownBlock { @MainActor in ProjectResponseProtocol.receive = nil }
@@ -787,7 +787,7 @@ final class ProjectRegressionTests: ConfiguredServerTestCase {
         do {
             _ = try await store.hydrateConversation("chat", using: service, authority: authority)
             XCTFail("A cleared session must reject in-flight detail even if credentials have not changed yet")
-        } catch is CancellationError { }
+        } catch is CancellationError { /* Cancellation is the expected outcome. */ }
         XCTAssertTrue(store.conversations.isEmpty)
     }
 
@@ -799,7 +799,7 @@ final class ProjectRegressionTests: ConfiguredServerTestCase {
         do {
             _ = try await store.hydrateConversation("chat", using: service, authority: credentials.snapshot().authority)
             XCTFail("A detail response must not restore a deleted conversation")
-        } catch is CancellationError { }
+        } catch is CancellationError { /* Cancellation is the expected outcome. */ }
         XCTAssertTrue(store.conversations.isEmpty)
         store.applyConversationList([service.chat])
         XCTAssertTrue(store.conversations.isEmpty, "An older list must not restore the deleted row")
@@ -849,7 +849,7 @@ final class ProjectRegressionTests: ConfiguredServerTestCase {
         do {
             _ = try await store.hydrateConversation("chat", using: service, authority: credentials.snapshot().authority)
             XCTFail("Previous-account conversation must be discarded")
-        } catch is CancellationError { }
+        } catch is CancellationError { /* Cancellation is the expected outcome. */ }
         XCTAssertTrue(store.conversations.isEmpty)
     }
 
@@ -871,10 +871,10 @@ final class ProjectRegressionTests: ConfiguredServerTestCase {
 
 private final class ProjectResponseProtocol: URLProtocol {
     @MainActor static var receive: ((ProjectResponseProtocol) -> Void)?
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() { Task { @MainActor in Self.receive?(self) } }
-    override func stopLoading() { }
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
 
     func respond(_ json: String, status: Int = 200) {
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status,
@@ -888,12 +888,12 @@ private final class ProjectConversationFixture: ConversationPolicyServing {
     var chat = Chat(id: "chat", title: "Project chat", model: "project-model", summaryVersion: 1, assistantId: "project-assistant")
     var beforeResponse: (() -> Void)?
     var failure: Error?
-    func fetchChat(chatId: String) async throws -> Chat {
+    func fetchChat(chatId _: String) async throws -> Chat {
         beforeResponse?()
         if let failure { throw failure }
         return chat
     }
-    func updateWorkUpdates(chatId: String, workUpdates: WorkUpdates) async throws {}
-    func updateFresh(chatId: String, fresh: Bool) async throws {}
-    func updateDelegation(chatId: String, delegation: DelegationSettings?) async throws { }
+    func updateWorkUpdates(chatId _: String, workUpdates _: WorkUpdates) async throws { /* The fake only supplies conversation reads. */ }
+    func updateFresh(chatId _: String, fresh _: Bool) async throws { /* The fake only supplies conversation reads. */ }
+    func updateDelegation(chatId _: String, delegation _: DelegationSettings?) async throws { /* The fake only supplies conversation reads. */ }
 }

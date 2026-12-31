@@ -11,11 +11,12 @@ enum GoogleDownloadLink {
         var label: String { provider == "google" ? "Download Google file" : "Download Microsoft file" }
     }
 
-    private static let markdownLinks = try! NSRegularExpression(pattern: #"(?<!!)\[[^\]\r\n]*\]\(([^\s)]+)\)"#)
+    private static let markdownLinks = try? NSRegularExpression(pattern: #"(?<!!)\[[^\]\r\n]*\]\(([^\s)]+)\)"#)
 
     /// Markdown already supplies an action. Add actions only for whole, otherwise unlinked references.
     static func unlinkedReferences(in text: String) -> [Reference] {
         var seen = Set<String>()
+        guard let markdownLinks else { return [] }
         for match in markdownLinks.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
             guard let range = Range(match.range, in: text), let targetRange = Range(match.range(at: 1), in: text) else {
                 continue

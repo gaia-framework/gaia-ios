@@ -67,6 +67,17 @@ class ReleaseRehearsal(unittest.TestCase):
         self.git("tag", "v" + sdk, "HEAD^1")
         self.assertIn("SwiftPM also recognizes", self.plan("main", *arguments, succeeds=False))
 
+    def test_review_product_change_requires_new_sdk_version(self):
+        sdk = (self.repo / "SDK_VERSION").read_text().strip()
+        self.git("tag", sdk)
+        self.git("switch", "-qc", "release/1.1.0")
+        review = self.repo / "Sources/GaiaCodeReview/Review/Review.swift"
+        review.parent.mkdir(parents=True)
+        review.write_text("// Changed review product\n")
+        self.git("add", "Sources")
+        self.git("commit", "-qm", "Update the shared review UI")
+        self.assertIn("Bump SDK_VERSION", self.plan("release/1.1.0", succeeds=False))
+
     def test_candidate_stable_retry_and_version_bump(self):
         self.git("switch", "-qc", "release/1.1.0")
         self.git("commit", "--allow-empty", "-qm", "Prepare release")

@@ -631,7 +631,10 @@ struct TeamAction: Identifiable {
 
     var confirmation: String {
         switch kind {
-        case .task(let task): board == nil ? "Start" : task == nil ? "Add" : "Save"
+        case .task(let task):
+            if board == nil {
+                "Start"
+            } else if task == nil { "Add" } else { "Save" }
         case .assign: "Assign"
         case .review(_, .accept): "Accept"
         case .review(_, .revise): "Request"
@@ -647,7 +650,10 @@ struct TeamAction: Identifiable {
 
     var title: String {
         switch kind {
-        case .task(let task): board == nil ? "Start plan" : task == nil ? "Add task" : "Edit task"
+        case .task(let task):
+            if board == nil {
+                "Start plan"
+            } else if task == nil { "Add task" } else { "Edit task" }
         case .assign: "Assign task"
         case .review(_, .accept): "Accept result"
         case .review(_, .revise): "Request changes"

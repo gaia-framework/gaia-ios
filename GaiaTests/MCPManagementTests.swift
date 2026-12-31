@@ -105,7 +105,7 @@ private final class MCPReloadTransport: URLProtocol {
         acceptsReads = enabled
     }
 
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         guard let url = request.url else { return XCTFail("Missing fixture URL") }
@@ -119,7 +119,7 @@ private final class MCPReloadTransport: URLProtocol {
         client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
 }
 
 extension MCPManagementTests {
@@ -136,7 +136,7 @@ extension MCPManagementTests {
         XCTAssertTrue(model.readFailed)
         XCTAssertNil(model.snapshot)
         do { try await model.change { _ in XCTFail("Stale action was allowed") }; XCTFail("Expected stale action to fail") }
-        catch is CancellationError {}
+        catch is CancellationError { /* Cancellation is the expected outcome. */ }
         MCPReloadTransport.allowReads(true)
         await model.refresh()
         XCTAssertNotNil(model.snapshot)

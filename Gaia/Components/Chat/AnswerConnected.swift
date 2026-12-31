@@ -211,7 +211,13 @@ private struct AnswerPanel: View {
     }
 
     var body: some View {
-        let name = node.kind == .image ? "images" : node.kind == .approvals ? "pending approvals" : node.kind.rawValue
+        let name = if node.kind == .image {
+            "images"
+        } else if node.kind == .approvals {
+            "pending approvals"
+        } else {
+            node.kind.rawValue
+        }
         let visible = matches
         let open = phase != .closed
         VStack(alignment: .leading, spacing: 10) {
@@ -307,7 +313,10 @@ private struct AnswerPanel: View {
                 let result = try await services.workflowsService.listPage(cursor: next)
                 following = result.nextCursor
                 page = result.workflows.map {
-                    Row(title: $0.name, detail: $0.status == "archived" ? "Archived" : ($0.publishedVersion == nil ? "Draft" : "Published"),
+                    let statusText: String = if $0.status == "archived" {
+                        "Archived"
+                    } else if $0.publishedVersion == nil { "Draft" } else { "Published" }
+                    return Row(title: $0.name, detail: statusText,
                         destination: .workflow($0.id))
                 }
             case .approvals:

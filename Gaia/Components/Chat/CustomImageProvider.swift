@@ -2,8 +2,6 @@ import SwiftUI
 import MarkdownUI
 
 struct CustomImageProvider: ImageProvider {
-    let action: (URL) -> Void
-
     func makeImage(url: URL?) -> some View {
         AsyncImage(url: url) { phase in
             switch phase {

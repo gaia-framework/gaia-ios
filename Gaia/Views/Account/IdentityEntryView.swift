@@ -211,13 +211,13 @@ struct IdentityEntryView: View {
         }
         .confirmationDialog("Retire this entry?", isPresented: $confirmRetire, titleVisibility: .visible) {
             Button("Retire entry") { Task { await update(retired: true) } }
-            Button("Cancel", role: .cancel) {}
+            Button(dismissing: "Cancel", role: .cancel)
         } message: {
             Text("\(destination) · \(entry.content)\n\nThis entry stays in the journal. GAIA stops using it as an active memory, and tendencies that depended on it can change.")
         }
         .confirmationDialog("Share this lesson with GAIA?", isPresented: $confirmShare, titleVisibility: .visible) {
             Button("Share with GAIA") { Task { await share() } }
-            Button("Cancel", role: .cancel) {}
+            Button(dismissing: "Cancel", role: .cancel)
         } message: {
             Text("\(destination)\n\n\(entry.content)")
         }
@@ -229,7 +229,7 @@ struct IdentityEntryView: View {
         }
         .alert("Forget this entry?", isPresented: $confirmForget) {
             Button("Forget entry", role: .destructive) { Task { await forget() } }
-            Button("Cancel", role: .cancel) {}
+            Button(dismissing: "Cancel", role: .cancel)
         } message: {
             if let removalImpact {
                 Text("\(destination) · \(entry.content)\n\nEntries removed: \(removalImpact.entries). Dependent entries affected: \(removalImpact.derivedEntries). Shared lessons affected: \(removalImpact.sharedLessons).")

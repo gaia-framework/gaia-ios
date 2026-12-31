@@ -64,7 +64,8 @@ final class ComputersService: ComputersClient, @unchecked Sendable {
     }
 
     struct DeletedRecord: Identifiable {
-        let id, owner: String
+        let id: String
+        let owner: String
         let operation: Operation
     }
 

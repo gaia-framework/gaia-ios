@@ -26,7 +26,7 @@ enum JWTUtility {
  }
 }
 `);
-const names=[...test.matchAll(/    func (test\w+)\(/g)].map(match=>match[1]);
+const names=[...test.matchAll(/ {4}func (test\w+)\(/g)].map(match=>match[1]);
 writeFileSync(join(directory,'main.swift'),test+'\nXCTMain([testCase(['+names.map(name=>'("'+name+'", OAuthCredentialStateTests.'+name+')').join(',')+'])])\n');
 const result=spawnSync(docker,['run','--rm','--network','none','--mount','type=bind,source='+directory+',target=/checks,readonly','swift:6.1.3-noble','bash','-lc','swiftc -swift-version 5 /checks/*.swift -o /tmp/auth-tests && /tmp/auth-tests'],{stdio:'inherit'});
 assert.equal(result.status,0);console.log('Portable credential authority checks passed. Apple Keychain and socket renewal require native validation.');

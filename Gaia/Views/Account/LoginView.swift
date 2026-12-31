@@ -45,7 +45,7 @@ struct LoginView: View {
             }
         }
         .alert("Sign-in unavailable", isPresented: $viewModel.showAlert) {
-            Button("OK", role: .cancel) {}
+            Button(dismissing: "OK", role: .cancel)
         } message: {
             Text(viewModel.errorMessage ?? "GAIA sign-in could not be completed.")
         }
@@ -271,7 +271,7 @@ private struct ServerConnectionForm: View {
                     self.error = error.localizedDescription
                 }
                 candidate = nil
-            } catch {}
+            } catch { /* A cancelled lookup must not replace the current server choice. */ }
         }
     }
 }

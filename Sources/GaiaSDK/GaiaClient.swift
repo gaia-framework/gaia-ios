@@ -16,6 +16,7 @@ open class GaiaClient: @unchecked Sendable {
     public var users: UsersClient { UsersClient(apiClient: self) }
     public var assistants: AssistantsClient { AssistantsClient(apiClient: self) }
     public var agentTeams: AgentTeamsClient { AgentTeamsClient(api: self) }
+    public var codeSessions: CodeSessionsClient { CodeSessionsClient(api: self) }
     public var subagents: SubagentsClient { SubagentsClient(apiClient: self) }
     public var integrations: IntegrationsClient { IntegrationsClient(apiClient: self) }
     public var models: ModelsClient { ModelsClient(api: self) }
@@ -39,7 +40,7 @@ open class GaiaClient: @unchecked Sendable {
     public var runs: RunsClient { RunsClient(apiClient: self) }
     public var conversations: ConversationsClient { ConversationsClient(apiClient: self) }
     public var embeddings: EmbeddingsClient { EmbeddingsClient(api: self) }
-    public var computers: ComputersClient { ComputersClient(client: self, verify: captureSession() ?? {}) }
+    public var computers: ComputersClient { ComputersClient(client: self, verify: captureSession() ?? { /* Stateless clients have no session to verify. */ }) }
 
     /// Use a deployment-issued API key independently of a signed-in user.
     public convenience init(endpoint: URL, apiKey: String, session: URLSession? = nil) {
@@ -270,7 +271,7 @@ open class GaiaClient: @unchecked Sendable {
         }
     }
 
-    public func logDecodingFailure(path: String, error: Error, data: Data) {
+    public func logDecodingFailure(path: String, error: Error, data _: Data) {
         print("[APIClient] Decoding failed for \(path): \(type(of: error))")
     }
 
@@ -322,6 +323,11 @@ open class GaiaClient: @unchecked Sendable {
 
         if !queryItems.isEmpty {
             components.queryItems = queryItems
+            // Foundation leaves '+' literal while form-style routers interpret
+            // it as a space. Preserve opaque cursors and C++ paths byte-for-byte.
+            if path.hasPrefix(CodeRoute.prefix) {
+                components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            }
         }
 
         guard let url = components.url else {
@@ -391,8 +397,8 @@ private struct APIErrorResponse: Decodable {
 
 final class RejectRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(
-        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
+        _: URLSession, task _: URLSessionTask, willPerformHTTPRedirection _: HTTPURLResponse,
+        newRequest _: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
     ) {
         completionHandler(nil)
     }

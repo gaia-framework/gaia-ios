@@ -28,7 +28,13 @@ struct ToolApprovalCard: View {
     }
 
     private var rejectLabel: String {
-        decisionInFlight == .rejecting ? "Rejecting…" : (singleWorkspaceCall?.isInvitationResponse == true ? "Skip request" : "Reject")
+        if decisionInFlight == .rejecting {
+            "Rejecting…"
+        } else if singleWorkspaceCall?.isInvitationResponse == true {
+            "Skip request"
+        } else {
+            "Reject"
+        }
     }
 
     var body: some View {
@@ -234,9 +240,7 @@ private struct GatedToolCallCardView: View {
                                 .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.leading)
                                 .lineLimit(isExpanded ? nil : 3)
-                        }
 
-                        if !toolCall.requiresFullIntegrationPreview {
                             HStack(spacing: 8) {
                                 if argumentCount > 0 {
                                     Label("\(argumentCount) arg\(argumentCount == 1 ? "" : "s")", systemImage: "slider.horizontal.3")
@@ -613,7 +617,7 @@ struct ApprovalAdaptiveRow: Layout {
         return (vertical, widths, sizes)
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
         guard subviews.count == 2 else { return .zero }
         let idealWidth = subviews.map { $0.sizeThatFits(.unspecified).width }.reduce(0, +) + spacing
         let proposedWidth = proposal.width.flatMap { $0.isFinite ? $0 : nil }
@@ -623,7 +627,7 @@ struct ApprovalAdaptiveRow: Layout {
         return CGSize(width: width, height: height)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
         guard subviews.count == 2 else { return }
         let result = arrangement(width: bounds.width, subviews: subviews)
         for index in 0..<2 {

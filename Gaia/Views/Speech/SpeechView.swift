@@ -629,10 +629,8 @@ struct SpeechView: View {
             settingsManager.selectedVoicePlatform = availableProviders[0]
         }
 
-        if resetVoiceIfNeeded || selectedVoice == nil {
-            if let firstVoice = providerVoices.first {
-                settingsManager.selectedVoice = firstVoice.name
-            }
+        if resetVoiceIfNeeded || selectedVoice == nil, let firstVoice = providerVoices.first {
+            settingsManager.selectedVoice = firstVoice.name
         }
 
         if let selectedLanguage, !availableLanguages.contains(selectedLanguage) {
@@ -739,9 +737,9 @@ struct SpeechView: View {
 private struct ActivityViewController: UIViewControllerRepresentable {
     let items: [Any]
 
-    func makeUIViewController(context: Context) -> UIActivityViewController {
+    func makeUIViewController(context _: Context) -> UIActivityViewController {
         UIActivityViewController(activityItems: items, applicationActivities: nil)
     }
 
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+    func updateUIViewController(_: UIActivityViewController, context _: Context) { /* Configuration is fixed for this presentation. */ }
 }

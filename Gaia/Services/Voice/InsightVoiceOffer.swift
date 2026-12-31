@@ -107,7 +107,7 @@ private final class PrivateInsightSpeech: NSObject, InsightSpeechOutput, AVSpeec
         speech.speak(phrase)
     }
 
-    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+    nonisolated func speechSynthesizer(_: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         let id = ObjectIdentifier(utterance)
         Task { @MainActor [weak self] in
             guard let self, let current, id == ObjectIdentifier(current) else { return }

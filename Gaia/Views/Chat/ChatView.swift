@@ -34,7 +34,8 @@ struct ChatView: View {
     @State private var answerHistory = AnswerHistory()
     @StateObject private var subagentActivity: SubagentActivityModel
     private struct ChatDesktop: Identifiable, Equatable {
-        let id, parent: String
+        let id: String
+        let parent: String
         var generation: Int?
     }
     @State private var selectedDesktop: ChatDesktop?
@@ -61,6 +62,7 @@ struct ChatView: View {
     @State private var conversationInspectionEnabled = false
     @State private var childSheetPresented = false
     @State private var isShowingChatSettings = false
+    @State private var showingCode = false
     @State private var showReadAloudVoiceSelection = false
     @State private var pendingReadAloudMessage: ChatMessage?
     @State private var isShowingPhotoPicker = false
@@ -215,7 +217,7 @@ struct ChatView: View {
 
     private var chatContentObscured: Bool {
         inspection != nil || deskSelection != nil || isShowingCamera || isShowingPhotoPicker || isShowingChatSettings ||
-        isShowingInlineVoiceOptions || showLiveDetails || showCallHistory || sharingIntegrationDownload ||
+        isShowingInlineVoiceOptions || showingCode || showLiveDetails || showCallHistory || sharingIntegrationDownload ||
         showReadAloudVoiceSelection || selectedDesktop != nil || selectedSubagentParent != nil || voiceHistory != nil
     }
 
@@ -615,6 +617,12 @@ struct ChatView: View {
             .accessibilityLabel("Voice options")
 
             Menu {
+                if viewModel.allowsChatCode && draftAssistant == nil {
+                    Button("Coding tasks", systemImage: "chevron.left.forwardslash.chevron.right") {
+                        showingCode = true
+                    }
+                    .accessibilityIdentifier("chat.code.options")
+                }
                 Button("Desk · People, mail and files", systemImage: "tray.full") {
                     deskSelection = DeskSelection()
                 }
@@ -883,8 +891,11 @@ struct ChatView: View {
             guard runStatusContext.cancellingRunId != id, runStatusContext.reconnectingRunId != id else { return nil }
             let tool = viewModel.messages.last(where: { $0.runId == id && !$0.isUser })?.content
                 .contains { $0.type == "tool_invocation" && $0.status == "running" } == true
+            let activity: CompanionDirection.Activity = if viewModel.pendingApproval?.status == .pending {
+                .approval
+            } else if tool { .tool } else { .working }
             return CompanionWork(id: id, conversation: conversation,
-                                 activity: viewModel.pendingApproval?.status == .pending ? .approval : tool ? .tool : .working)
+                                 activity: activity)
         }
         if viewModel.isStartingRun {
             return CompanionWork(id: "", conversation: viewModel.currentChatId ?? "", activity: .working)
@@ -1059,6 +1070,11 @@ struct ChatView: View {
             // of text or a tool approval while reading an earlier exchange.
             if showsHistoryAction {
                 historyAction(proxy: proxy)
+            }
+            if viewModel.allowsChatCode && draftAssistant == nil {
+                ChatCodeView(chat: viewModel, services: services, showingOptions: $showingCode,
+                             authority: OAuthCredentialState.shared.currentAuthority)
+                    .id(ChatCodeScope(authority: OAuthCredentialState.shared.currentAuthority, origin: viewModel.currentChatId))
             }
             if let error = viewModel.delegationPolicyError {
                 Text(error).font(.footnote).foregroundStyle(.red)
@@ -2244,11 +2260,11 @@ private struct GoogleDownloadShareSheet: UIViewControllerRepresentable {
     let export: GoogleDownloadExport
     let completion: () -> Void
 
-    func makeUIViewController(context: Context) -> UIActivityViewController {
+    func makeUIViewController(context _: Context) -> UIActivityViewController {
         let controller = UIActivityViewController(activityItems: [export.url], applicationActivities: nil)
         controller.completionWithItemsHandler = { _, _, _, _ in completion() }
         return controller
     }
 
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+    func updateUIViewController(_: UIActivityViewController, context _: Context) { /* Configuration is fixed for this presentation. */ }
 }

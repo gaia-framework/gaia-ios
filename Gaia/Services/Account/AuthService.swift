@@ -391,7 +391,7 @@ private final class OAuthPresentationContextProvider: NSObject, ASWebAuthenticat
         self.anchor = anchor
     }
 
-    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+    func presentationAnchor(for _: ASWebAuthenticationSession) -> ASPresentationAnchor {
         anchor
     }
 }

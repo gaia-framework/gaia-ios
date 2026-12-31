@@ -50,7 +50,11 @@ struct AgentTeamSettings: View {
     @State private var error: String?
 
     private var mode: Binding<String> {
-        Binding(get: { value.usesTeam ? "team" : value.enabled ? "standard" : "off" }, set: { mode in
+        Binding(get: {
+            if value.usesTeam {
+                "team"
+            } else if value.enabled { "standard" } else { "off" }
+        }, set: { mode in
             if mode == "team", value.usesTeam { return }
             value = DelegationSettings(enabled: mode != "off", mode: mode == "team" ? "team" : nil)
         })
@@ -84,6 +88,9 @@ struct AgentTeamSettings: View {
         if loading && catalog == nil {
             ProgressView("Checking delegation…")
         } else if catalog?.enabled == true || value.usesTeam {
+            let modeDescription: LocalizedStringKey = if value.usesTeam {
+                "Agent Teams"
+            } else if value.enabled { "Subagents" } else { "Off" }
             Picker("Agent delegation", selection: mode) {
                 Text("Off").tag("off")
                 Text("Subagents").tag("standard")
@@ -91,7 +98,7 @@ struct AgentTeamSettings: View {
             }
             .pickerStyle(.menu)
             .accessibilityIdentifier(controlID)
-            .accessibilityValue(value.usesTeam ? "Agent Teams" : value.enabled ? "Subagents" : "Off")
+            .accessibilityValue(modeDescription)
         } else {
             Toggle("Allow subagents", isOn: Binding(
                 get: { value.enabled }, set: { value = DelegationSettings(enabled: $0) }))
@@ -135,7 +142,7 @@ struct AgentTeamSettings: View {
                     get: { deletion != nil }, set: { if !$0 { deletion = nil } }
                 ), titleVisibility: .visible, presenting: deletion) { preset in
                     Button("Delete \(preset.name)", role: .destructive) { Task { await remove(preset) } }
-                    Button("Cancel", role: .cancel) {}
+                    Button(dismissing: "Cancel", role: .cancel)
                 } message: { _ in
                     Text("Chats using this team may need a new selection. Existing plans remain available.")
                 }

@@ -180,7 +180,7 @@ struct InsightReliabilityView: View {
             .accessibilityIdentifier("insights.auto.reminders")
             .alert("Allow automatic reminders?", isPresented: $confirmingReminders) {
                 Button("Allow when I save") { if eligible { rules.autoReminders = true } }
-                Button("Cancel", role: .cancel) {}
+                Button(dismissing: "Cancel", role: .cancel)
             } message: {
                 Text("After you save, GAIA can schedule tasks without another prompt for new Personal commitments learned from eligible chats with a confirmed date and time. Existing tasks remain if you turn this off.")
             }

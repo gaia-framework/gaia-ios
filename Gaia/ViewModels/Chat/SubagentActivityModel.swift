@@ -163,8 +163,9 @@ struct SubagentDiscoveryScope: Equatable {
                         catch is CancellationError { throw CancellationError() }
                         catch {
                             if observedAuthorization == authorization,
-                                let prior = activities.first(where: { $0.id == focus && $0.parent.conversationId == conversationId }) {
-                                if !discovered.contains(where: { $0.id == focus }) { discovered.append(prior) }
+                               let prior = activities.first(where: { $0.id == focus && $0.parent.conversationId == conversationId }),
+                               !discovered.contains(where: { $0.id == focus }) {
+                                discovered.append(prior)
                             }
                             failure = error.localizedDescription
                         }
@@ -461,7 +462,7 @@ final class SubagentOperationStore {
             do {
                 _ = try await runService.continueRunFromRecovery(snapshot: recovery, handlers: handlers)
                 if generation == expected, !Task.isCancelled { await refresh() }
-            } catch is CancellationError {} catch {
+            } catch is CancellationError { /* Cancellation needs no error message. */ } catch {
                 if generation == expected, !Task.isCancelled {
                     self.error = "Activity updates disconnected. Refresh to reconnect."
                 }

@@ -90,21 +90,21 @@ final class ActivityContinuityTests: XCTestCase {
             do {
                 _ = try await api.updateContinuity(action, on: edited)
                 XCTFail("A stale, disabled or out-of-scope change was sent.")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         }
         for input in [["p2": "bad"], ["p100": "2027-02-30T12:00:00Z"], ["p1": "extra\nline"],
                       ["p1": String(repeating: "a", count: 161)]] {
             do {
                 _ = try await api.updateContinuity(.plan(.routine(id: saved.id, inputs: input)), on: state)
                 XCTFail("Invalid input reached a plan.")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         }
         let older = try await api.continuity()
         XCTAssertNil(older.briefing.planning)
         do {
             _ = try await api.updateContinuity(.planning(try XCTUnwrap(initial.briefing.planning)), on: older)
             XCTFail("Planning reached a server without planning controls.")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
     }
 
     func testInvalidInputsAndPartialBriefingNeverSendChanges() async throws {
@@ -112,7 +112,7 @@ final class ActivityContinuityTests: XCTestCase {
         do {
             _ = try await api.continuity(in: .init(projectId: "not-an-id"))
             XCTFail("Expected a validated scope")
-        } catch NetworkError.invalidResponse {}
+        } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         let state = try await api.continuity()
         XCTAssertEqual(state.briefing.partial, ["task"])
         let invalid: [ActivityContinuityAction] = [
@@ -127,7 +127,7 @@ final class ActivityContinuityTests: XCTestCase {
             do {
                 _ = try await api.updateContinuity(action, on: state)
                 XCTFail("Invalid change was accepted")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         }
     }
 
@@ -158,11 +158,11 @@ final class ActivityContinuityTests: XCTestCase {
             do {
                 _ = try await api.updateContinuity(.plan(.replan(value)), on: initial)
                 XCTFail("The assignment was ineligible for this plan.")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
             do {
                 _ = try await api.updateContinuity(.saveRoutine(from: value, title: "Check"), on: initial)
                 XCTFail("The assignment was ineligible for this routine.")
-            } catch NetworkError.invalidResponse {}
+            } catch NetworkError.invalidResponse { /* The malformed response must be rejected. */ }
         }
     }
 
@@ -181,7 +181,7 @@ final class ActivityContinuityTests: XCTestCase {
             _ = try await api.updateContinuity(.discard(planId: draft.id), on: preview)
             XCTFail("A stale draft was accepted")
         } catch NetworkError.httpError(statusCode: 409, message: _),
-                NetworkError.apiError(statusCode: 409, message: _, code: _) {}
+                NetworkError.apiError(statusCode: 409, message: _, code: _) { /* The server must reject the conflicting change. */ }
     }
 
     /// Mutate only a dedicated local owner. All steps are private manual confirmations.
@@ -202,7 +202,7 @@ final class ActivityContinuityTests: XCTestCase {
             _ = try await api.updateContinuity(.settings(alerts: .inbox, learning: false), on: initial)
             XCTFail("Settings changed with a stale revision")
         } catch NetworkError.httpError(statusCode: 409, message: _),
-                NetworkError.apiError(statusCode: 409, message: _, code: _) {}
+                NetworkError.apiError(statusCode: 409, message: _, code: _) { /* The server must reject the conflicting change. */ }
 
         if var options = snapshot.briefing.planning {
             options.suggestPlans.toggle()
@@ -301,7 +301,7 @@ private final class ContinuityTransport: URLProtocol {
     static let goal = UUID().uuidString
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "continuity.test" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture owns no transport to cancel. */ }
 
     override func startLoading() {
         guard let url = request.url else { return }

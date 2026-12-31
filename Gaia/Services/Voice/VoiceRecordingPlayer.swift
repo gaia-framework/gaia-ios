@@ -97,6 +97,7 @@ enum VoiceRecordingPlaybackFailure { case expiredAccess, unavailable }
                 }
                 notice = "The recording is still preparing. Try again shortly."
             } catch is CancellationError {
+                // Cancellation needs no error message.
             } catch {
                 if generation == expected { self.error = "The original recording is unavailable. Open call recordings to refresh or export saved audio." }
             }

@@ -3,16 +3,18 @@ import SwiftUI
 import UIKit
 
 struct MessageInput: View {
+    static let horizontalInset: CGFloat = 16
+
     @ObservedObject var viewModel: ChatViewModel
     @Binding var isShowingPhotoPicker: Bool
     @Binding var isShowingCamera: Bool
     
     let services: ServiceBundle
     var instructions: String?
-    var onVoiceCall: () -> Void = {}
+    var onVoiceCall: () -> Void = { /* No observer is required. */ }
     var voiceInput: ((String, [String], [String]) async throws -> Void)? = nil
     var voiceOnly = false
-    var onPresentSheet: () -> Void = {}
+    var onPresentSheet: () -> Void = { /* No observer is required. */ }
     @State private var voiceInputPending = false
     @State private var voiceInputError: String?
     @State private var voiceInputTask: Task<Void, Never>?
@@ -66,7 +68,11 @@ struct MessageInput: View {
         shouldUseExternalAttachmentButton ? 60 : 0
     }
     private var containerLeadingPadding: CGFloat {
-        shouldUseExternalAttachmentButton ? 12 : 16
+        shouldUseExternalAttachmentButton ? 12 : Self.horizontalInset
+    }
+    private var accessoryLeadingInset: CGFloat {
+        // The rows above the composer span the plus button, even while typing.
+        Self.horizontalInset - containerLeadingPadding
     }
     private var shouldShowAssistantControls: Bool {
         viewModel.currentChatId == nil
@@ -155,10 +161,10 @@ struct MessageInput: View {
                     InteractiveReplyToggle(isOn: request, chat: viewModel)
                     if shouldShowAssistantControls && !chooseAssistantInMenu { assistantAccessoryRow }
                 }
-                .padding(.leading, composerLeadingInset)
+                .padding(.leading, accessoryLeadingInset)
             } else if shouldShowAssistantControls && !chooseAssistantInMenu {
                 assistantAccessoryRow
-                    .padding(.leading, composerLeadingInset)
+                    .padding(.leading, accessoryLeadingInset)
             }
 
             ZStack(alignment: shouldUseExternalAttachmentButton ? .bottomLeading : .leading) {
@@ -171,7 +177,7 @@ struct MessageInput: View {
             }
         }
             .padding(.leading, containerLeadingPadding)
-            .padding(.trailing, 16)
+            .padding(.trailing, Self.horizontalInset)
             .padding(.bottom, 12)
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
                 withAnimation(.snappy(duration: 0.18, extraBounce: 0)) {
@@ -423,6 +429,15 @@ struct MessageInput: View {
                 .accessibilityLabel("Voice options")
                 .disabled(isAwaitingApproval)
 
+                let primaryActionLabel: LocalizedStringKey = if composerRunId == nil {
+                    if viewModel.isStartingRun {
+                        "Sending message"
+                    } else {
+                        "Send message"
+                    }
+                } else {
+                    "Stop response"
+                }
                 Button(action: handlePrimaryAction) {
                     ZStack {
                         Circle()
@@ -443,7 +458,7 @@ struct MessageInput: View {
                 }
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
-                .accessibilityLabel(composerRunId == nil ? (viewModel.isStartingRun ? "Sending message" : "Send message") : "Stop response")
+                .accessibilityLabel(primaryActionLabel)
                 .accessibilityIdentifier(composerRunId == nil ? "chat.composer.send" : "chat.composer.stop")
                 .disabled(((composerRunId == nil) && !canSendMessage) || viewModel.isStartingRun || isAwaitingApproval || voiceInputPending)
             }
@@ -499,9 +514,7 @@ struct MessageInput: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-            }
 
-            if showsClearAction {
                 Button {
                     viewModel.clearDraftAssistant(defaultModel: settingsManager.selectedModel)
                 } label: {

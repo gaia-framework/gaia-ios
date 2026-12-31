@@ -196,23 +196,25 @@ enum SubagentChatHistory {
                     && $0.conversationId == worker.conversationId
             }
         }
+        let contentIds = Set(messages.flatMap { $0.content.compactMap(\.contentItemId) })
+        func expand(_ item: MessageContentItem, in message: ChatMessage) -> [MessageContentItem] {
+            guard item.type == "tool_invocation", item.functionName == "subagent_report",
+                  item.status == "completed", item.pendingApproval == nil,
+                  let value = item.displayResult?.objectValue?["value"]?.objectValue,
+                  let report = reports.first(where: {
+                      value["id"]?.stringValue == $0.id && value["childRunId"]?.stringValue == $0.childRunId
+                          && value["parentRunId"]?.stringValue == $0.parentRunId
+                          && value["subagentId"]?.stringValue == $0.subagentId
+                          && (message.runId == nil || message.runId == $0.childRunId)
+                  }), seen.insert(report.id).inserted else { return [item] }
+            let marker = "subagent-progress-" + report.id
+            if contentIds.contains(marker) { return [item] }
+            return [item, MessageContentItem(type: "text", text: report.message, url: nil, contentItemId: marker)]
+        }
         return messages.map { message in
             guard !message.isUser else { return message }
             var result = message
-            result.content = message.content.flatMap { item -> [MessageContentItem] in
-                guard item.type == "tool_invocation", item.functionName == "subagent_report",
-                      item.status == "completed", item.pendingApproval == nil,
-                      let value = item.displayResult?.objectValue?["value"]?.objectValue,
-                      let report = reports.first(where: {
-                          value["id"]?.stringValue == $0.id && value["childRunId"]?.stringValue == $0.childRunId
-                              && value["parentRunId"]?.stringValue == $0.parentRunId
-                              && value["subagentId"]?.stringValue == $0.subagentId
-                              && (message.runId == nil || message.runId == $0.childRunId)
-                      }), seen.insert(report.id).inserted else { return [item] }
-                let marker = "subagent-progress-" + report.id
-                if messages.contains(where: { $0.content.contains(where: { $0.contentItemId == marker }) }) { return [item] }
-                return [item, MessageContentItem(type: "text", text: report.message, url: nil, contentItemId: marker)]
-            }
+            result.content = message.content.flatMap { expand($0, in: message) }
             return result
         }
     }

@@ -6,7 +6,7 @@ protocol AssistantPolicyServing {
 }
 
 final class AssistantService: AssistantsClient, AssistantPolicyServing, @unchecked Sendable {
-    init(baseURL: String, apiVersion: String, apiKey: String, bearerToken: String?) {
+    init(baseURL: String, apiVersion: String, apiKey: String, bearerToken _: String?) {
         super.init(apiClient: APIClient(
             configuration: APIClientConfiguration(
                 baseURL: baseURL,

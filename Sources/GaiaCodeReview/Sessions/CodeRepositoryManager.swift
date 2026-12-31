@@ -79,8 +79,13 @@ private struct CodeRepositoryManager: View {
                     if source.connected { availableRepositories(source) }
                 }
                 if loading { ProgressView("Loading repositories…") }
-                if let url = api.githubSettingsURL {
-                    Section {
+                Section {
+                    #if os(macOS)
+                    if issue == nil {
+                        reloadButton.keyboardShortcut("r", modifiers: .command)
+                    }
+                    #endif
+                    if let url = api.githubSettingsURL {
                         Link(destination: url) {
                             Label(source?.connected == false ? "Connect GitHub" : "Manage GitHub connection",
                                   systemImage: "arrow.up.right.square")
@@ -103,11 +108,11 @@ private struct CodeRepositoryManager: View {
                     Button("Done") { dismiss() }.disabled(writing)
                         .accessibilityIdentifier("code.repositories.done")
                 }
+                #if os(iOS)
                 ToolbarItem(placement: .navigation) {
-                    Button("Reload", systemImage: "arrow.clockwise") { reload() }
-                        .disabled(loading || writing)
-                        .accessibilityIdentifier("code.repositories.reload")
+                    reloadButton.labelStyle(.iconOnly)
                 }
+                #endif
             }
             .overlay {
                 if writing {
@@ -130,6 +135,12 @@ private struct CodeRepositoryManager: View {
                              primaryButton: action, secondaryButton: .cancel())
             }
         }
+    }
+
+    private var reloadButton: some View {
+        Button("Reload repositories", systemImage: "arrow.clockwise") { reload() }
+            .disabled(loading || writing)
+            .accessibilityIdentifier("code.repositories.reload")
     }
 
     private func importedRepositories(_ source: CodeGitHubRepositories) -> some View {

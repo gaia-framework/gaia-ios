@@ -67,7 +67,7 @@ struct ChatCodeView: View {
             && (catalog?.targets.isEmpty == false || catalog?.canManageRepositories == true)
     }
     private var offersTools: Bool {
-        catalog?.canCreate == true && (catalog?.chatDelegation == true || catalog?.chatTasks == true)
+        catalog?.canCreate == true && (catalog?.chatDelegation == true || catalog?.canManageChatTasks == true)
     }
     private struct Refresh: Equatable {
         let phase: ScenePhase
@@ -299,7 +299,7 @@ struct ChatCodeView: View {
                     }
                     .accessibilityIdentifier("chat.code.suggest")
                 }
-                if catalog.chatTasks == true {
+                if catalog.canManageChatTasks {
                     Toggle(isOn: $chat.codeTools.tasks) {
                         Text("Manage tasks from chat")
                         Text("Find repositories, check results, and start, continue or stop tasks.")
@@ -308,7 +308,7 @@ struct ChatCodeView: View {
                     .accessibilityIdentifier("chat.code.manage")
                 }
             } header: { Text("While this chat is open").foregroundStyle(Color.primary) } footer: {
-                if catalog.chatTasks == true {
+                if catalog.canManageChatTasks {
                     if catalog.chatTaskPolicy == "confirm" {
                         Text("You confirm before work starts, continues or stops. Publishing needs separate permission.")
                             .foregroundStyle(Color.primary.opacity(0.72))

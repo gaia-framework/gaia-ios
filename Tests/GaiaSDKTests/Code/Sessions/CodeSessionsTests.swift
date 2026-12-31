@@ -639,7 +639,8 @@ final class CodeSessionsTests: XCTestCase {
     }
 
     func testOlderSessionsDeduplicatesAndPreservesLatestVersion() async throws {
-        let sessions = try await client("pages").codeSessions.list()
+        let list: () async throws -> [CodeSession] = client("pages").codeSessions.list
+        let sessions = try await list()
         XCTAssertEqual(sessions.map(\.id), ["calendar", "archive"])
         XCTAssertEqual(sessions.first?.version, 4)
     }
@@ -647,7 +648,8 @@ final class CodeSessionsTests: XCTestCase {
     func testAppendingOverlappingPagesUpdatesInPlaceAndPreservesOrder() async throws {
         let api = client("pages").codeSessions
         let first = try await api.page()
-        let second = try await api.page(after: first.next)
+        let page: (String?) async throws -> CodeSessionsClient.Page = api.page(after:)
+        let second = try await page(first.next)
         let merged = first.appending(to: second.sessions + second.sessions)
         XCTAssertEqual(merged.map(\.id), ["calendar", "archive"])
         XCTAssertEqual(merged.map(\.version), [4, 3])
@@ -692,6 +694,19 @@ final class CodeSessionsTests: XCTestCase {
         await assertCodeFailure(.cancelled, "Used a stale authority") {
             _ = try await revoked.codeSessions.list()
         }
+    }
+
+    func testCanonicalUnicodeEquivalenceDoesNotReplaceAnOpaqueSession() throws {
+        func session(_ id: String, version: Int) throws -> CodeSession {
+            try JSONDecoder().decode(CodeSession.self, from: Data("""
+            {"id":"\(id)","title":"Fix","repository":"Calendar","branch":"main","host":"QA",
+             "model":"fixture","state":"review","version":\(version),"updatedAt":"2026-01-01T00:00:00Z"}
+            """.utf8))
+        }
+        let current = try session("caf\u{e9}", version: 1)
+        let unrelated = try session("cafe\u{301}", version: 2)
+        XCTAssertFalse(unrelated.supersedes(current))
+        XCTAssertThrowsError(try client().codeSessions.checked(unrelated, id: current.id))
     }
 }
 

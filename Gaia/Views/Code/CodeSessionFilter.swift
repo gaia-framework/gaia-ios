@@ -13,8 +13,7 @@ enum CodeSessionFilter: String, CaseIterable {
         case .all:
             true
         case .attention:
-            item.state == "failed" || item.state == "blocked" ||
-                (item.state != "stopped" && item.state != "stopping" && (item.approval != nil || item.question != nil))
+            item.needsAttention
         case .active:
             item.isActive
         case .review:

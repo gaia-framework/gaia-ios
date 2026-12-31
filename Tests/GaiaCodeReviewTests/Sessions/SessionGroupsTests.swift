@@ -48,6 +48,23 @@ final class SessionGroupsTests: XCTestCase {
         XCTAssertEqual(groups.children["web"]?.map(\.id), ["other"])
     }
 
+    func testFailedChecksAndFailedTasksStayVisibleWhileOldApprovalsDoNotDemandAction() throws {
+        func child(_ state: String, _ details: String) throws -> CodeSession {
+            try JSONDecoder().decode(CodeSession.self, from: Data("""
+            {"id":"\(state)","title":"Fix","repository":"Calendar","branch":"main","host":"QA",
+             "model":"fixture","parentTaskId":"parent","state":"\(state)","version":2,
+             "updatedAt":"2026-01-01T00:00:00Z",\(details)}
+            """.utf8))
+        }
+        let approval = #""approval":{"id":"a","summary":"Read file","createdAt":"now","tools":[]}"#
+        let failed = #""review":{"revision":"r","diff":"","truncated":false,"checks":[{"name":"Test","status":"failed"}]}"#
+        let rows = try [task("parent"), task("failed", state: "failed", parent: "parent"), child("review", failed),
+                        child("stopping", approval), child("stopped", approval), child("running", approval)]
+        let groups = SessionGroups(items: rows, state: nil, archive: true, showProjects: false, mode: .sidebar(search: ""))
+        XCTAssertEqual(groups.attention.map(\.id), ["failed", "review", "running"])
+        XCTAssertEqual(groups.recent.map(\.id), ["parent", "failed", "review", "running"])
+    }
+
     func testSearchKeepsFolderLabelsAndHonorsPermissions() throws {
         let list = try [task("archived"), task("other")]
         let search = try SessionGroups(items: list, state: state(), archive: false, showProjects: false)

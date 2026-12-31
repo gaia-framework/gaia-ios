@@ -374,6 +374,12 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
 
     public var canStop: Bool { version > 0 && (state == "running" || state == "queued") }
     public var isActive: Bool { canStop || state == "stopping" }
+    /// Stopped runs may still carry their last question or approval in a summary.
+    public var needsAttention: Bool {
+        guard state != "stopped", state != "stopping" else { return false }
+        return state == "failed" || state == "blocked" || approval != nil || question != nil
+            || (state == "review" && review?.checkStatus == .failed)
+    }
     public var canContinue: Bool { version > 0 && ["review", "failed", "stopped"].contains(state) }
 
     /// A new activity event can advance the version while the confirmation
@@ -403,6 +409,6 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
 
     /// Apply only to a detail fetched for the same session and authority.
     public func supersedes(_ previous: CodeSession) -> Bool {
-        id == previous.id && version > previous.version
+        id.utf8.elementsEqual(previous.id.utf8) && version > previous.version
     }
 }

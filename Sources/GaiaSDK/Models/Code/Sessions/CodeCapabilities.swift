@@ -25,6 +25,10 @@ public struct CodeCapabilities: Decodable, Sendable {
     public let chatDelegation: Bool?
     public let chatTasks: Bool?
     public let chatTaskPolicy: String?
+    /// Unknown or missing consent policies cannot authorize task management.
+    public var canManageChatTasks: Bool {
+        available && canCreate && chatTasks == true && (chatTaskPolicy == "confirm" || chatTaskPolicy == "automatic")
+    }
     public let repositoryOptional: Bool?
     public let managedRepositories: Bool?
     public let webOrigin: String?

@@ -242,6 +242,13 @@ Local Agent, include the inspected `expectedBase` in that workspace. Omit
 `CodeTaskBranch.accepts(_:base:)` first. The server also checks the grant
 and branch availability.
 
+`GaiaCodeReview.CodePrompt` inspects local repositories automatically when
+the target or starting branch changes. **More settings** beside **Host**
+shows the starting commit, clean status and **Refresh checkout**. Local
+changes, disabled checks and inspection failures remain visible when
+settings are closed. A local base conflict opens settings and triggers a
+fresh inspection before the person can retry.
+
 Pass the selected target’s `CodeCapabilities` to `create` and validate
 the workspace with `catalog.permits(_:on:)`. Use `target.startingBranches`
 for the approved base choices, `target.permittedAccess` for permission

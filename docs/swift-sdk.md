@@ -12,6 +12,479 @@ On servers with Watchers enabled, use `gaia.watchers.list()` to load the current
 
 In the app, open a completed watcher and choose **Watch again** to review its settings. **Create watcher** starts a separate watcher with a quiet first check. The completed watcher retains its history.
 
+## Code
+
+The [Code clients](../Sources/GaiaSDK/Clients/Code) group session APIs, workspace
+operations, review, attachments and automation. Their [models](../Sources/GaiaSDK/Models/Code)
+carry the same wire format for Assistant and GAIA Code. Use the matching
+[client tests](../Tests/GaiaSDKTests/Code) for request examples. The separate
+[review package](../Sources/GaiaCodeReview) groups SwiftUI views and state by feature
+with [focused tests](../Tests/GaiaCodeReviewTests). The Assistant's
+[Code screens](../Gaia/Views/Code) host the session list and one-time pairing sheet.
+
+Use `let code = gaia.codeSessions` after signing in. Check
+`try await code.capabilities().available` before showing navigation. A server
+without this feature may return 404. Missing, disabled, denied and unknown
+versions leave the rest of Assistant available.
+
+In Assistant, open **More → Code** to browse sessions. **Needs attention**
+filters the loaded sessions to approvals, questions, blocks and failures.
+Clear the filter to return to all tasks and workspace actions. The detail
+screen shows the host, branch, model and latest status. When permitted, review
+check output and the diff, request another change, or stop active work. Opening
+a session only reads it. The **Open in GAIA Code** button passes just
+the session ID to `gaia-code://session/<id>`. The native receiver must already
+be paired or ask the user to pair. If native opening fails, `CodeHandoff`
+constructs a browser fallback only from a valid HTTPS `capabilities.webOrigin`.
+Both destinations authenticate independently of Assistant.
+
+When `capabilities.canManageRepositories` is true, offer **GitHub repositories**
+even if there are no targets. Use `code.githubRepositories(capabilities:search:page:)`
+for the signed-in person's imports and one page of available repositories.
+Search by owner or name with up to 100 characters. Pages start at 1.
+If GitHub is disconnected, link to `code.githubSettingsURL` in Assistant.
+Removal remains possible without reconnecting.
+
+After confirmation, pass a row from that response to
+`code.manageGitHubRepository(_:repository:in:capabilities:)`. Adding pins the
+GitHub repository ID and copies the repository and its Git branch history to
+the GAIA server for Managed Docker. The default branch is the initial choice
+for new tasks.
+Refresh and removal pin the target ID and current revision. Refresh changes
+the starting source for future tasks. Removal makes sessions for that import
+unavailable and leaves GitHub untouched. Reload capabilities and the list
+with the same signed-in client. Require a separate choice of repository and
+permissions before starting work. See the [request tests](../Tests/GaiaSDKTests/Code/Review/ManagedRepositoryTests.swift).
+
+When `capabilities.allowsChat` is true, call `startChat` with a prompt,
+capabilities and a fresh request ID. This sends `chatOnly: true` without
+granting repository access. Use `turn` to continue the conversation.
+When the person chooses a permitted target, `attach` sends one versioned
+follow-up with a target ID and workspace settings. Verify the local base
+before attaching a Local Agent checkout. A `suggestedTargetId` is a hint
+only. Adopt the returned session with the same ID and retained history.
+Use a new session to work in a different repository. On older deployments,
+start tasks with a server-configured target from the first message.
+When more than one model appears in `capabilities.selectableModels`, the
+new session form preselects `capabilities.model` and accepts a different
+choice. Pass its identifier in `options.model`. Omitting it uses the server default.
+For a follow-up, use `catalog.selectableTurnModels`. It is empty unless
+the deployment advertises `turnModels` and at least two distinct choices.
+Pass the selected model and catalog to `turn`. Without an override, the
+session keeps its current model. Display the model returned by the server
+and use `Turn.model` when available for historical turns.
+
+Check `catalog.reasoningLevels(for:)` using the exact model ID. Only offer
+the returned levels. For a model that supports reasoning, pass
+`reasoningEffort: .level(value)` on create, follow-up or queue. Use
+`.automatic` to reset an explicit setting and omit the field to preserve it
+when continuing with the same model.
+
+### Migrating a Code pilot client
+
+The unreleased pilot SDK now groups related arguments. For `create` and
+`turn`, move `model`, `reasoningEffort`, `allowDebug` and `permissions` into
+`CodeTurnOptions`. For `create` and `CodeSpeech.NewTask`, move `expectedBase`,
+`delegation` and `agentWorkspace` into `CodeTaskWorkspace`. The server payload
+and the `queue` method are unchanged. Keep the same options and request ID
+when retrying an uncertain submission.
+
+```swift
+let options = CodeTurnOptions(model: selectedModel, reasoningEffort: .automatic)
+let workspace = CodeTaskWorkspace(expectedBase: inspectedBase)
+let task = try await code.create(
+    targetId: target.id, prompt: prompt, options: options,
+    workspace: workspace, capabilities: catalog, requestId: requestID
+)
+```
+
+A voice task still requires an explicit coding model. Pass any confirmed
+session permissions directly to `CodeSpeech.NewTask`. A single-turn debug
+approval applies only to that text turn.
+
+### Activity and context
+
+Use the ordered `Turn.activity.entries` to display public summaries, tool
+activity and progress in sequence. Load a command result or patch only
+after opening it. `Activity.latestContext` reports the most recent usable
+sample, excluding samples from before compaction. Its percentage is
+relative to the input budget after reserving output. Keep estimates
+labelled and cumulative run totals separate. The Code composer shows only
+the ring. Its accessibility value and the details popover include the
+percentage. With no usable sample the control stays hidden.
+
+### Session permissions
+
+Show session-wide controls only for paired clients when
+`catalog.sessionPermissions == true`. For a direct request, offer a single
+debug turn through `allowDebug` or a session grant through
+`CodeSession.Permissions.debug`. Only enable Auto when
+`catalog.approvalTools(for:)` returns eligible tools for the target.
+Show the exact list before a decision. The `code_workspace` tool includes
+edits and checks in this task's checkout.
+
+Pass both permission flags with each direct submission that uses an active
+grant. A queue entry cannot expand permissions. Use
+`revokePermissions(_:capabilities:)` with the current version to withdraw
+both flags immediately. A pending proposal requires its own explicit
+`decide` action. After a lost reply or conflict, fetch the task again before
+another decision. Publishing has a separate approval path.
+
+### Organizing sessions
+
+When the server advertises `projects`, the shared native session list also
+supports Code projects, pinned projects and pinned sessions. These are independent
+of personal Assistant projects. Submit the latest organization version with
+each change. On a conflict, reload the list before deciding whether to retry.
+Use `page(after:)` with an opaque cursor to read older sessions incrementally,
+or `list()` to follow all pages and merge repeated IDs. The archive decision
+uses both organization and session versions. Only the matching session revision
+is removed from Recent, pinned and project lists.
+
+A paired client with `linkedChecks == true` can save two reviews using
+`updateProjects(.linkChecks(first:second:), version:)`. Check the ordered
+`linkedChecks` in the receipt against both reviewed snapshots before
+calling `rerunLinkedCheck(_:on:capabilities:)` independently for each.
+Keep the server-issued request IDs intact. To resume after an interruption,
+read `projects()` again and reload pending sessions. Only rerun checks whose
+session ID, version and revision still match. `.unlinkChecks` removes the
+saved pair with the current organization version. Without this capability,
+the ordinary `.rerun` action remains available when advertised.
+
+For groups of 2–8 tasks, a paired client also checks `checkBatches == true`.
+Read the latest details, build a `CodeProjects.CheckReview` for each approved
+review, then call `updateProjects(.saveCheckBatch(reviews), version:)`.
+Recheck the ordered `checkBatch` receipts before each pair of submissions.
+Only pass unchanged receipts to `rerunBatchCheck(_:on:capabilities:)`. An
+accepted request is separate from a passing check. Read each task again
+for the result. `.forgetCheckBatch` clears only the group.
+
+Paired deployments advertising `supportsWorkflows` let you combine approved
+routines. Load `workflow(catalog:)` first. Construct 2–8 distinct
+`CodeWorkflow.Selection` values, with prerequisite routines first and
+additional earlier IDs in `after`. The SDK includes mandatory prerequisites
+even when their previous checks passed. Call `startWorkflow(_:catalog:requestId:)`
+once per approved plan. Preserve the request ID for a retry and inspect the
+current workflow if a response is lost. Open a listed task using
+`openWorkflowTask(_:)`. Use `cancelWorkflow(_:catalog:)` to stop pending
+steps while allowing running tasks to finish.
+
+**Open shared session** accepts an opaque ID or a Code web link. The app
+extracts only the ID from the link, looks up that session with the current
+account, and leaves the server address unchanged. The recipient still needs
+independent access. Share only with people who should know this identifier.
+Target rows include the branch and host so identical repositories on a
+managed host and a Local Agent remain distinct. Only targets already
+authorized in the server catalog are offered. When `target.local == true`,
+use `inspect(_:)` to show the exact commit and local paths excluded from the
+new worktree. Supply the returned `base` in `workspace.expectedBase`.
+After a conflict, inspect again before authorizing the retry.
+
+When `catalog.verifiesWorktree(session)` is true, both Apple interfaces
+check `freshness(of:)` on focus and every 30 seconds in an open review.
+Offline reviews remain readable. If files changed, rerun checks and review
+the new revision before committing. A change in session version triggers
+a fresh read. The server still authorizes each action independently.
+
+Use `code.diff(id:scope:)` when `reviewScopes` is available during review.
+`CodePatch` groups the resulting unified diff by file and reports old and
+new line numbers from each hunk. A previous turn may lack a saved comparison.
+The native review defaults to the branch diff and anchors new comments only
+to current lines of verified paths in that comparison. In GAIA Code, paired
+interactive users can stage or unstage when permitted. A commit decision still
+covers the entire reviewed change. A separate read-only discussion is available
+when `sideChat` is enabled.
+
+Open **Diff display** to switch between inline and side-by-side review,
+wrap inline changes, highlight changed words, or hide import lines and
+whitespace-only edits. Narrow views and accessibility text sizes use inline
+review. New and deleted files always use one line-number column.
+Filters affect only the display. Totals and commits include every change.
+Clear both line filters before staging or unstaging a file or hunk.
+
+For a custom review, pass `CodePatch.DisplayOptions` to
+`file.displayRows(options:limit:)`. The limit counts original patch lines
+before filtering or alignment. Anchor comments to the original line’s
+`after` value on the new side of the branch diff, never to a visible row
+index. Highlights are ranges in the original line text.
+
+```swift
+let sessions = try await code.list()
+if let first = sessions.first {
+    let current = try await code.detail(id: first.id)
+    print(current.state, current.version)
+}
+```
+
+`create`, `turn` and `stop` take a UUID per user decision. Keep the same UUID and
+original payload for uncertain retries. On HTTP 409 refetch the session and
+ask the user to review again. Do not automatically reapply the command.
+Only compare snapshots for the same session and account. Discard all
+session state and handles when changing accounts or deployments.
+
+Use `agentTranscript(sessionID:activityID:agentID:before:)` on
+`CodeSessionsClient` to read an individual worker's public messages.
+Omit `before` for the latest page. If the response supplies a `before`
+cursor, pass it unchanged to fetch the preceding page and prepend those
+messages in the order returned. Keep each cursor and context reading
+with the same session, activity and worker.
+
+When `catalog.customBranches == true`, pass `CodeTaskWorkspace(branchName: "feature/calendar")`
+to `create` or `CodeSpeech.NewTask` to request a new task branch. For a
+Local Agent, include the inspected `expectedBase` in that workspace. Omit
+`branchName` to keep the automatic `gaia/<session-id>` name. Check
+`CodeTaskBranch.accepts(_:base:)` first. The server also checks the grant
+and branch availability.
+
+Pass the selected target’s `CodeCapabilities` to `create` and validate
+the workspace with `catalog.permits(_:on:)`. Use `target.startingBranches`
+for the approved base choices, `target.permittedAccess` for permission
+levels and `catalog.relatedTargets(for:)` for the eligible group.
+
+- Omit `baseBranch` for the host default. A local grant has one approved base.
+- `additionalTargetIds: nil` keeps the eligible group. An empty array
+  limits the task to its primary repository. Otherwise supply up to 15
+  distinct approved target IDs. Eligibility alone does not schedule work.
+- `.workspace` is omitted on the wire. For `.read`, omit debugging,
+  delegation and active session permissions. Use `.full` only after an
+  explicit warning and confirmation on an eligible paired text client.
+  Do not start a full-access task from voice.
+- `githubSettingsURL` opens Assistant’s shared GitHub settings on the
+  same origin. The URL never carries credentials or a return URL.
+
+Use `parentTaskId` to group delegated sessions when the parent is in the
+current list. Preserve independent rows for attention and search results.
+The parent snapshot’s `relatedTasks` includes per-repository status and
+optional changed file counts and check results. Read the child’s own
+detail before opening its diff or taking any action. Never reuse a
+parent’s revision, branch or GitHub permissions for another session.
+
+For a foreground message sent by the user in GAIA Code’s main task composer,
+pass `CodeTurnOptions(directComposer: true)` to `turn`. On a paired client the
+SDK includes `githubHead` only for a reviewed GitHub session whose last
+push matches the current commit, even before a pull request exists.
+The server checks the
+request, permissions and live GitHub state separately. Leave the default
+off for handoffs, voice, queued work and programmatic submissions. Keep the
+original snapshot and options on an explicit retry.
+
+For each revision action, check `code.allowsReview(action, on: current, capabilities: catalog)`
+on the same client that will submit the request. Pairing by itself does
+not allow GitHub writes. Paired clients require the action in both
+`catalog.actions` and `current.githubActions`. Managed Docker and Local
+Agent both use `act` with the current version, reviewed revision and a
+distinct request ID for each decision. Require separate user confirmation
+for each operation, showing the destination and exact commit before publishing.
+
+| Action | Confirmation body | Prerequisite |
+| --- | --- | --- |
+| `.commit` | Commit message | Verified changes with passing checks |
+| `.push` | Omit | Current reviewed commit and destination |
+| `.draft` | Single-line title, up to 200 UTF-16 code units | The reviewed commit has been pushed |
+| `.ready` | Omit | Existing draft on the pushed commit |
+| `.merge` | User-entered exact task branch name | Ready pull request and explicit merge access |
+
+Never prefill the merge confirmation or chain writes automatically. A
+successful merge returns `mergedSha`. If the result is uncertain, refresh
+the session and inspect the GitHub pull request before another decision.
+
+The separate SwiftUI package product
+`GaiaCodeReview` shares the review and decision controls across Assistant
+and GAIA Code while leaving the transport in `GaiaSDK`.
+
+When `catalog.supportsRoutines`, call `routines()` to read the approved
+definitions. Show the exact target, host, branch, instructions and model
+before calling `start(_:requestId:)`. Checks-only routines skip inference.
+The server receives only the selected ID, revision and request ID. Review
+the resulting session before authorizing any publication.
+
+When `recentRuns` is present, display at most five past tasks and their
+saved check status. Open an entry using `openRun(id:of:)`. It loads the
+task with current permissions and verifies the routine identity again.
+Opening an entry starts no new runs and leaves its schedule untouched.
+
+For paired Code staging, construct `CodePatch` from the current scoped
+comparison. `stageableHunks(scope:in:capabilities:)` maps header line IDs
+to eligible ranges. Pass a confirmed range as the `hunk` argument of
+`setStaged` with the same session, file and direction. Never substitute a
+whole-file request when a range is refused. Changes to the reviewed
+revision or index require a fresh comparison. Commit approval covers the
+full reviewed changes.
+
+Staging requires review and editing access to this task’s target, a
+current revision, and no queued follow-up. The staging receipt must
+advance the task version and match the original task and target. If a
+receipt is missing or inconsistent, refresh the review before retrying.
+
+Assistant can also create a schedule using `CodeRoutine.Bounds` with
+60–10,080 minutes between runs and 1–30 runs. Canceling a schedule
+leaves active work running. Paired clients can inspect schedules and
+start a single run. After an uncertain response, reload before retrying.
+
+`CodeRoutine.requiresPassing` identifies a prerequisite checks routine.
+When present, `prerequisiteMet` must be true for `canStart`. Reload
+`routines()` after checks finish. Never infer permission from history.
+
+For a paired interactive managed review, check `allowsManagedReview(_:)`
+and the advertised capability before enabling an operation.
+
+- `revisions(in:)` returns the task’s distinct saved revisions. Call
+  `range(in:from:to:capabilities:)` for a read-only comparison. Both
+  returned endpoints must match. Regular named diff scopes are unchanged.
+- `extensions(for:)` filters recipes by repository. Review the image and
+  command, then submit the original item to `runExtension`. Accept only
+  inert reports through `CodeBrowserReport.parse(_:)`. Never load a URL
+  from output or treat the title as markup.
+- `mergePreview(path:in:capabilities:)` returns base, current, incoming and
+  auto-merged text. Preserve the preview and task while editing.
+  `CodeMergeConflict(in: draft)` compares the first complete diff3 block.
+  Apply the chosen side using `resolving(_:in:)` on the latest draft, then
+  parse again for the next conflict. The choice is local and refuses a
+  stale draft. Resolve incomplete or ambiguous markers manually. Check
+  `canSave(_:)` and require confirmation before `saveMerge`. It sends the
+  file revision and configured source tip with the task version. Refresh
+  after a conflict or unknown receipt. Never downgrade to an ordinary
+  save or automatically replay a write.
+
+- If `allowsRebase(_:)` is true, call `previewRebase(in:capabilities:)`
+  and review the original base, task head and configured target tip.
+  Send one choice per outstanding conflict to `resolveRebase`. The
+  returned `CodeRebasePlan` includes choices from earlier rounds. After
+  confirmation, pass exactly that ready plan to `applyRebase`. Refresh
+  after a conflict or uncertain response before deciding again.
+- Require a paired client and `allowsAgentDebug(targetId:task:)` before
+  requesting one-turn debugger access. Only pass `allowDebug: true` to
+  `create` or `turn` after explicit consent to share isolated variables,
+  output and screenshots. Omit the flag for queued requests. Display
+  `debugEvidence` with the revision recorded for each capture.
+- Use `CodeShell.debugAdapters` to discover the host’s DAP runtimes, file
+  extensions, launch modes and optional features. A legacy lease offering
+  `dap: true` without an adapter list supports Node.js and Python. An
+  explicit empty catalog offers no launches. Check `action.allowed(in:)`
+  before sending `debug(_:in:sessionID:)` through a paired workspace.
+  A local lease requires `debugOnly: true`. It never accepts shell input
+  or interrupts.
+- Launch with the advertised runtime, a repository-relative path, up to
+  64 distinct breakpoint lines and an optional mode of `run` or `test`.
+  Supply a separate relative `breakpointPath` for an HTML entry or .NET
+  project when the first stop belongs to a different source file.
+  `pausedLocation` identifies the selected source frame. A snapshot with
+  no frames or selected frame ID can use the reported line in a source
+  entry. Project files and assemblies are never treated as source.
+  No toolchain or guest browser ships with the Swift package.
+- For per-file breakpoints supply one condition string per line, using
+  empty strings for unconditional stops. Only single-variable comparisons
+  are accepted. Watches toggle simple dotted property paths.
+- Read frames, thread IDs, variable references, exceptions and watches
+  from the latest shell snapshot. Discard expired IDs. A browser click
+  uses 1280 × 720 guest coordinates while the program is running.
+  Validate and bound the decoded JPEG before display.
+- Consume each lease sequence once. Reconnect after a lost receipt and
+  inspect the latest state before deciding whether to repeat an action.
+  Terminal text never establishes debugger state.
+
+Use `catalog.supportsHostedChecks(task)` before `hostedChecks(for:)`.
+The SDK rejects results for a different SHA. The GitHub section in
+the review shows checks for the last pushed commit, independently of
+the local checkout. While the section is visible and the app is active,
+pending results refresh every 30 seconds.
+
+For large repositories the paired workspace’s `filesPage` method requests
+250 paths at a time. Search is case insensitive on the whole path. A query
+can contain up to 512 UTF-16 code units. The SDK holds an opaque cursor
+trail and rejects moving a cursor between sessions or queries. On a stale
+cursor (HTTP 409), refresh from the first page. A legacy server can still
+return its entire tree. In that case the SDK filters locally and slices the
+snapshot into pages. The original `files(id:)` call remains unpaged.
+
+When `catalog.canPair == true`, **More → Code → Workspace → Pair GAIA Code** shows
+the API address. Choose **Create pairing code** to issue a one-time code.
+On the web, use **Code → Devices → Pair GAIA Code**. Review linked clients
+under **Code → Devices → Paired sessions**.
+The Assistant hides the code when it becomes inactive. Copying the code
+keeps it on this device and sets the clipboard item to expire with the code.
+Never give an Assistant token to the dedicated app. The standalone app
+accepts the issuing HTTPS API endpoint ending in `/api/v1` and the one-time code.
+HTTP is permitted only for loopback development. The exchange uses a fresh anonymous transport.
+Renewable access is checked before a write. An inactive client also checks
+the lease on return. Expired credentials stop authorizing new requests. Use a fresh pairing
+code and re-open the session after signing in again. Copy unsaved edits
+before closing an expired file editor. No pending request is replayed.
+
+Blocked tasks can support two distinct recovery decisions in the paired
+client. When `catalog.allows(.snapshot, for: task)`, inspect retained
+changes using `task.interruptedBase`. A returned review remains blocked.
+After inspecting it, separately authorize `.recover` against its reviewed
+revision. Rerun checks before committing. Neither step reruns the previous
+model turn or shell. Assistant users can share an opaque ID to resume on
+paired GAIA Code.
+
+```swift
+let workspace = try await CodeWorkspaceClient.pair(endpoint: endpoint, code: pairingCode)
+let catalog = try await workspace.sessions.capabilities()
+let task = try await workspace.sessions.detail(id: chosenSession)
+if catalog.allowsEditing(task) {
+    let page = try await workspace.filesPage(id: task.id)
+    if page.hasNext {
+        let next = try await workspace.filesPage(id: task.id, moving: .next, from: page)
+        // Keep the current page and pass it back with .previous to navigate back.
+    }
+    let matches = try await workspace.filesPage(id: task.id, query: "src/")
+    // Use the same query when changing pages. Open the selected path separately.
+}
+// When the user explicitly disconnects this window
+try await workspace.logout()
+```
+
+In the standalone app, editing requires a current review, a session version
+and the original file digest. Check `catalog.allowsCommand(task)` before
+showing the single-command panel. A target marked `local: true` can still
+offer file edits and approved checks through `rerun`. Arbitrary commands
+on the originating device and checkpoint restores remain unavailable.
+An explicit interactive shell grant can expose a temporary sandbox copy.
+
+For targets where `catalog.allowsShell(task)` is true,
+`openShell(in:capabilities:)` opens or reattaches to an isolated snapshot
+for the current credential. Each `readShell` result replaces the output
+buffer. Use the latest sequence for line input or interrupt. A lost receipt
+leaves the outcome uncertain. Reconnect and verify the latest server state
+before sending more input. `closeShell` discards shell changes.
+
+### Paired Code speech
+
+Use `CodeWorkspaceClient.speechCatalog()` on the paired credential and
+select separate `CodeSpeech.Model` entries for read-aloud and calls.
+Use `choice(voice:)` to resolve an advertised voice. Empty lists or a
+missing speech route leave ordinary Code sessions available.
+
+A session can carry only the most recent turns. Use `firstTurnIndex`
+and `turnCount` for absolute positions. Page toward the beginning with
+`history(id:before:)` and toward the end with `history(id:start:)`. The
+former boundary is exclusive and the latter is inclusive.
+
+For saved answers, `readAnswer` takes an absolute zero-based history turn and part.
+Play each returned part in order. To replay a saved assistant clip, use
+`callHistoryPage` and `replayVoice` with its exact session and message IDs.
+Each page contains up to 80 messages in chronological order. Pass either
+returned cursor to load a neighboring page. Older hosts transfer the entire
+archive on each request, so the SDK selects the requested page locally.
+Use `callHistory` for exports that need all messages.
+The optional `callId` groups saved lines by conversation. The optional
+`kind` distinguishes a coding receipt (`status`) from speech (`speech`).
+Older messages may omit both fields. Preserve arrival order for lines with
+identical server timestamps and keep separate calls distinct.
+
+After explicit disclosure and microphone permission, use
+`startCall(destination:choice:)` with an existing session or
+`CodeSpeech.NewTask`. A new local checkout requires the inspected
+`expectedBase`. Voice calls can submit work under session permissions.
+The server records transcripts and assistant audio on the task. Send
+only one `exchangeVoice` at a time, starting at sequence zero. Wait for
+`ready` before sending 24 kHz mono PCM16 or text. Offer text only on
+models with `textInput == true`. Retain the assigned `sessionId` to
+open the submitted task while the call continues. Stop capture on interruption or
+dismissal and close the call using `stopCall`.
+
 ## Agent Teams
 
 Use `try await gaia.agentTeams.catalog()` before offering team mode. Set

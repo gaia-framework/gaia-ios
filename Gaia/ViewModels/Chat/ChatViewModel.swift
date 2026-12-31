@@ -16,6 +16,22 @@ enum RunApprovalDecisionInFlight: String {
 class ChatViewModel: ObservableObject {
     @Published var messages: [ChatMessage] = []
     @Published var composerText = ""
+    @Published var codeTools = ChatCodeTools()
+
+    var allowsChatCode: Bool {
+        isPersonalChat && (chatId == nil || observedModel?.projectId == nil)
+    }
+
+    /// Keep the same short preview in the sidebar, without ending in half a word.
+    nonisolated static func initialTitle(_ message: String) -> String {
+        let preview = message.prefix(21)
+        guard preview.count > 20 else { return message }
+        let prefix = preview.prefix(19)
+        if !preview[prefix.endIndex].isWhitespace, let space = prefix.lastIndex(where: \.isWhitespace) {
+            return prefix[..<space].trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+        }
+        return prefix.trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+    }
 
     private var isPersonalChat: Bool {
         guard currentAssistantContextId == nil else { return false }
@@ -1358,6 +1374,7 @@ class ChatViewModel: ObservableObject {
         let runWorkspaceId = retainedWorkspaceId
         let runModel = selectedModel
         var runTools = currentAssistantContextId == nil ? imageSafeTools(settings.selectedToolNames) : []
+        if allowsChatCode { runTools += codeTools.enabled(for: authority) }
         let interactiveAccount = answerScope()
         let mode = settings.answerMode(for: interactiveAccount)
         let requested = mode == .onRequest && interactiveAccount != nil && requestedAccount == interactiveAccount
@@ -1368,7 +1385,7 @@ class ChatViewModel: ObservableObject {
         let savedImages = savedImageReferences
         let initialChatID = chatId
         let waitForReceipt = selection != nil || !clipIDs.isEmpty || (interactive && requested)
-        let title = userMessage.isEmpty ? (clips.first?.kind.title ?? "Image attachment") : String(userMessage.prefix(20))
+        let title = userMessage.isEmpty ? (clips.first?.kind.title ?? "Image attachment") : Self.initialTitle(userMessage)
         submittedCompanionConsent = nil
         isStartingRun = true
         reasoningText = ""
@@ -1522,6 +1539,8 @@ class ChatViewModel: ObservableObject {
                     || selectedModel != runModel || !supportsInteractiveAnswers) {
                     runTools.removeAll { $0 == "present_ui" }
                 }
+                let allowedCode = allowsChatCode ? codeTools.enabled(for: OAuthCredentialState.shared.currentAuthority) : []
+                runTools.removeAll { ChatCodeTools.names.contains($0) && !allowedCode.contains($0) }
                 runExperience.beginSend()
                 let streamResponse = try await runsService?.sendMessageWithRunStream(
                     message: userMessage,
@@ -3235,6 +3254,7 @@ class ChatViewModel: ObservableObject {
         let id: String
         let model: String
         let assistantId: String?
+        let projectId: String?
         let version: Int?
         let fresh: Bool?
 
@@ -3242,6 +3262,7 @@ class ChatViewModel: ObservableObject {
             id = chat.id
             model = chat.model
             assistantId = chat.assistantId
+            projectId = chat.projectId
             version = chat.summaryVersion
             fresh = chat.fresh
         }

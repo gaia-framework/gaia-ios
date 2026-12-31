@@ -32,11 +32,11 @@ final class ContextualPlanningUITests: XCTestCase {
         target.tap()
     }
 
-    private func reveal(_ target: XCUIElement) {
+    private func reveal(_ target: XCUIElement, in container: XCUIElement? = nil) {
         _ = target.waitForExistence(timeout: 3)
         for _ in 0..<5 {
             if target.exists && target.isHittable { break }
-            app.swipeUp()
+            (container ?? app).swipeUp()
         }
         XCTAssertTrue(target.exists && target.isHittable, target.description)
     }
@@ -120,14 +120,26 @@ final class ContextualPlanningUITests: XCTestCase {
         let assignment = element("activity.assignment")
         XCTAssertTrue(assignment.waitForExistence(timeout: 6))
         XCTAssertTrue(assignment.label.contains("Review release notes"))
-        let plan = element("activity.reviewDraft")
-        reveal(plan)
+        let activity = app.collectionViews.firstMatch
+        reveal(activity.buttons["activity.reviewDraft"].firstMatch, in: activity)
         capture("Activity after retry")
         XCTAssertFalse(retry.exists)
-        tap(element("activity.plan"))
-        XCTAssertTrue(element("activity.planning.lines").waitForExistence(timeout: 4))
+
+        // Bring the last planning row into view so Plan isn't at the bottom
+        // edge. On iPad, scroll the Activity list, not the detail pane.
+        let routines = activity.buttons["activity.routines"].firstMatch
+        reveal(routines, in: activity)
+        let plan = activity.buttons["activity.plan"].firstMatch
+        XCTAssertTrue(plan.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        XCTAssertTrue(plan.isEnabled)
+        plan.tap()
+
+        let sheet = app.navigationBars["Plan next steps"].firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.textViews["activity.planning.lines"].firstMatch.waitForExistence(timeout: 4))
         tap(element("activity.planning.done"))
-        reveal(element("activity.routines"))
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(routines.isHittable)
         XCTAssertTrue(server.posts.isEmpty)
     }
 

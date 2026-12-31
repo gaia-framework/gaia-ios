@@ -3,6 +3,8 @@ import SwiftUI
 import UIKit
 
 struct MessageInput: View {
+    static let horizontalInset: CGFloat = 16
+
     @ObservedObject var viewModel: ChatViewModel
     @Binding var isShowingPhotoPicker: Bool
     @Binding var isShowingCamera: Bool
@@ -66,7 +68,11 @@ struct MessageInput: View {
         shouldUseExternalAttachmentButton ? 60 : 0
     }
     private var containerLeadingPadding: CGFloat {
-        shouldUseExternalAttachmentButton ? 12 : 16
+        shouldUseExternalAttachmentButton ? 12 : Self.horizontalInset
+    }
+    private var accessoryLeadingInset: CGFloat {
+        // The rows above the composer span the plus button, even while typing.
+        Self.horizontalInset - containerLeadingPadding
     }
     private var shouldShowAssistantControls: Bool {
         viewModel.currentChatId == nil
@@ -155,10 +161,10 @@ struct MessageInput: View {
                     InteractiveReplyToggle(isOn: request, chat: viewModel)
                     if shouldShowAssistantControls && !chooseAssistantInMenu { assistantAccessoryRow }
                 }
-                .padding(.leading, composerLeadingInset)
+                .padding(.leading, accessoryLeadingInset)
             } else if shouldShowAssistantControls && !chooseAssistantInMenu {
                 assistantAccessoryRow
-                    .padding(.leading, composerLeadingInset)
+                    .padding(.leading, accessoryLeadingInset)
             }
 
             ZStack(alignment: shouldUseExternalAttachmentButton ? .bottomLeading : .leading) {
@@ -171,7 +177,7 @@ struct MessageInput: View {
             }
         }
             .padding(.leading, containerLeadingPadding)
-            .padding(.trailing, 16)
+            .padding(.trailing, Self.horizontalInset)
             .padding(.bottom, 12)
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
                 withAnimation(.snappy(duration: 0.18, extraBounce: 0)) {

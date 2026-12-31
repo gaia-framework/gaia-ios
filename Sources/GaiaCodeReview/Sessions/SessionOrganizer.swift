@@ -393,7 +393,7 @@ public struct SessionOrganizer: View {
                         Text(row.item.title).font(.headline)
                             .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                         Text(groups.repositoryCounts[row.item.id].map { "\($0) repositories · \(row.item.repository)" }
-                             ?? "\(row.item.repository) · \(row.item.branch)")
+                             ?? (row.item.isChat ? "Chat · No repository" : "\(row.item.repository) · \(row.item.branch)"))
                             .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                             .font(.subheadline).foregroundStyle(.secondary)
                         if !group.hasPrefix("folder-"), let id = assignment?.projectId, let folder = groups.folders[id] {

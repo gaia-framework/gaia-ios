@@ -5,6 +5,31 @@ import Foundation
 public struct CodeHandoff: Equatable, Sendable {
     public let id: String
 
+    private static let scheme = "gaia-code"
+
+    public init?(nativeURL url: URL) {
+        let prefix = "\(Self.scheme)://session/"
+        guard url.absoluteString.hasPrefix(prefix) else { return nil }
+        let value = String(url.absoluteString.dropFirst(prefix.count))
+        guard Self.validID(value) else { return nil }
+        id = value
+    }
+
+    public var nativeURL: URL? { URL(string: "\(Self.scheme)://session/\(id)") }
+
+    /// Only use the deployment's configured Code site. The destination authenticates separately.
+    public func webURL(origin: String?) -> URL? {
+        guard let origin, origin.utf8.count <= 2048, !origin.contains("\\"),
+              var url = URLComponents(string: origin), url.scheme == "https",
+              let host = url.host, !host.isEmpty, url.percentEncodedHost == host,
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+              ["", "/"].contains(url.percentEncodedPath), (1...65535).contains(url.port ?? 443),
+              !origin.hasSuffix(":"), !origin.hasSuffix(":/") else { return nil }
+        url.path = "/"
+        url.queryItems = [URLQueryItem(name: "session", value: id)]
+        return url.url
+    }
+
     public init?(_ input: String) {
         let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if Self.validID(value) { id = value; return }

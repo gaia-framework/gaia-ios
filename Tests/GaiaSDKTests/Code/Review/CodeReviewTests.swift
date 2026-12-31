@@ -3,6 +3,27 @@ import XCTest
 @testable import GaiaSDK
 
 final class CodeReviewTests: XCTestCase {
+    func testNativeHandoffCarriesOneOpaqueSessionID() throws {
+        let scheme = "gaia-code"
+        let link = try XCTUnwrap(CodeHandoff("Code_A-b123"))
+        let native = try XCTUnwrap(link.nativeURL)
+        XCTAssertEqual(native.absoluteString, "\(scheme)://session/Code_A-b123")
+        XCTAssertEqual(CodeHandoff(nativeURL: native), link)
+        for path in ["session/", "person@session/abc", "session:5000/abc", "session/abc?q=x",
+                     "session/abc#", "session/abc/", "session/%41", "session/../id", "other/id",
+                     "session/..", "session/" + String(repeating: "a", count: 129)] {
+            XCTAssertNil(CodeHandoff(nativeURL: try XCTUnwrap(URL(string: "\(scheme)://\(path)"))), path)
+        }
+        let site = "code.example"
+        let origin = "https://\(site):8443"
+        XCTAssertEqual(link.webURL(origin: origin)?.absoluteString, "\(origin)/?session=Code_A-b123")
+        XCTAssertEqual(link.webURL(origin: origin + "/"), link.webURL(origin: origin))
+        for invalid in [nil, "", "http://\(site)", "https://bad@\(site)", origin + "#", origin + "?id=x",
+                        origin + "/path", "https://\(site):65536", "https://\(site):"] {
+            XCTAssertNil(link.webURL(origin: invalid))
+        }
+    }
+
     func testHandoffUsesOnlyAnOpaqueIdentifier() {
         XCTAssertEqual(CodeHandoff("  code_A-b123 ")?.id, "code_A-b123")
         let host = "code.example"

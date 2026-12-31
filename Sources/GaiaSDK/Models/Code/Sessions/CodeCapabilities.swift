@@ -22,6 +22,12 @@ public struct CodeCapabilities: Decodable, Sendable {
     public let enabled: Bool
     public let version: Int
     public let canCreate: Bool
+    public let repositoryOptional: Bool?
+    public let managedRepositories: Bool?
+    public let webOrigin: String?
+    public var allowsChat: Bool { available && canCreate && repositoryOptional == true }
+    public var canManageRepositories: Bool { available && canCreate && managedRepositories == true }
+    public var canStartSession: Bool { canCreate && (allowsChat || !targets.isEmpty || canManageRepositories) }
     public let canReview: Bool
     public let targets: [Target]
     public let canPair: Bool?

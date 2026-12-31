@@ -33,6 +33,9 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
     public let review: Review?
     public let comments: [Comment]?
     public let targetId: String?
+    public let chatOnly: Bool?
+    public let suggestedTargetId: String?
+    public var isChat: Bool { chatOnly == true && targetId == "@chat" }
     public let accessMode: String?
     public let parentTaskId: String?
     public let baseBranch: String?

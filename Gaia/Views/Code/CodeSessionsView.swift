@@ -33,7 +33,7 @@ struct CodeSessionsView: View {
     }
 
     private var canStart: Bool {
-        catalog?.canCreate == true && catalog?.targets.isEmpty == false
+        catalog?.canStartSession == true
     }
 
     var body: some View {
@@ -132,6 +132,11 @@ struct CodeSessionsView: View {
                 .id(id)
             }
         }
+        .onCodeRepositoriesChanged { updated in
+            guard authority == OAuthCredentialState.shared.currentAuthority else { return }
+            catalog = updated
+            Task { await refresh() }
+        }
     }
 
     private func actions(_ catalog: CodeCapabilities) -> some View {
@@ -141,7 +146,7 @@ struct CodeSessionsView: View {
                     Label {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("New task").font(.headline).foregroundStyle(Color.primary)
-                            Text("Choose a repository and describe the task.")
+                            Text(catalog.allowsChat ? "Start a chat or choose a repository." : "Choose a repository and describe the task.")
                                 .font(.subheadline)
                                 .foregroundStyle(Color.primary.opacity(0.72))
                                 .fixedSize(horizontal: false, vertical: true)
@@ -154,6 +159,7 @@ struct CodeSessionsView: View {
                 .accessibilityIdentifier("code.create")
             }
             CodeRoutinesButton(api: api, catalog: catalog, onRun: showNewSession)
+            CodeRepositoryButton(api: api, catalog: catalog)
             OpenSharedSession(api: api) { item in
                 guard authority == OAuthCredentialState.shared.currentAuthority else { return }
                 selected = item.id

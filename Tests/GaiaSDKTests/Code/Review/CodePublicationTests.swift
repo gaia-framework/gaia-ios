@@ -34,6 +34,40 @@ final class CodePublicationTests: XCTestCase {
         try JSONDecoder().decode(CodeSession.self, from: PublicationProtocol.session(fields))
     }
 
+    func testChatAndExplicitAttachmentHaveDistinctContracts() async throws {
+        let caps = try JSONDecoder().decode(CodeCapabilities.self, from: Data("""
+            {"enabled":true,"version":1,"canCreate":true,"canReview":true,"repositoryOptional":true,
+             "targets":[{"id":"cloud","name":"Calendar","branch":"main","host":"Managed Docker","accessModes":["workspace","read"]},
+                        {"id":"local","name":"Calendar","branch":"main","host":"Studio","local":true}]}
+            """.utf8))
+        XCTAssertTrue(caps.allowsChat)
+        let create = client("chat-only")
+        let chat = try await create.startChat(prompt: "Plan", capabilities: caps, requestId: requestID)
+        XCTAssertTrue(chat.isChat)
+        XCTAssertNil(chat.review)
+        XCTAssertFalse(caps.allowsEditing(chat))
+        let next = try await client("chat-follow").turn(chat, prompt: "Explain", capabilities: caps, requestId: requestID)
+        XCTAssertTrue(next.isChat)
+        XCTAssertEqual(next.suggestedTargetId, "cloud")
+        let bound = try await client("chat-attach").attach(next, targetId: "cloud", prompt: "Implement",
+            workspace: .init(accessMode: .read), capabilities: caps, requestId: requestID)
+        XCTAssertFalse(bound.isChat)
+        XCTAssertEqual(bound.targetId, "cloud")
+        XCTAssertEqual(bound.id, chat.id)
+        let blocked = client("unexpected")
+        do {
+            _ = try await blocked.startChat(prompt: "Plan", capabilities: catalog(), requestId: requestID)
+            XCTFail("Older hosts require a repository")
+        } catch NetworkError.invalidResponse { /* No network request. */ }
+        for (item, target) in [(next, "unapproved"), (next, "local"), (bound, "cloud")] {
+            do {
+                _ = try await blocked.attach(item, targetId: target, prompt: "Implement", workspace: .init(),
+                                             capabilities: caps, requestId: requestID)
+                XCTFail("Never attach unapproved targets, skip local inspection or replace a binding")
+            } catch NetworkError.invalidResponse { /* No network request. */ }
+        }
+    }
+
     func testBranchNameIsOptionalAndCannotBeARevisionOrTheBase() throws {
         XCTAssertNil(CodeTaskWorkspace(branchName: "").branchName)
         for name in ["gaia/user-42", "feature/calendar.2", "topic_1", String(repeating: "x", count: 128)] {
@@ -307,6 +341,10 @@ private final class PublicationProtocol: URLProtocol {
                 return
             }
             XCTAssertEqual(request.httpMethod, "POST")
+            if scenario.hasPrefix("chat-") {
+                try sendChatFixture(url, scenario: scenario)
+                return
+            }
             var expected: [String: Any] = ["requestId": "01020304-0102-0304-0506-123456789012"]
             if scenario.hasPrefix("branches-") {
                 XCTAssertEqual(url.path, CodeTestServer.route("sessions"))
@@ -351,6 +389,35 @@ private final class PublicationProtocol: URLProtocol {
         } catch {
             client?.urlProtocol(self, didFailWithError: error)
         }
+    }
+
+    private func sendChatFixture(_ url: URL, scenario: String) throws {
+        let creating = scenario == "chat-only"
+        XCTAssertEqual(url.path, CodeTestServer.route(creating ? "sessions" : "sessions/task-7/turns"))
+        var expected: [String: Any] = ["requestId": "01020304-0102-0304-0506-123456789012"]
+        var fields: [String: Any] = ["targetId": "@chat", "repository": "Chat", "branch": "", "host": "GAIA",
+                                     "chatOnly": true, "review": NSNull(), "github": false]
+        switch scenario {
+        case "chat-only":
+            expected["chatOnly"] = true
+            expected["prompt"] = "Plan"
+        case "chat-follow":
+            expected["prompt"] = "Explain"
+            expected["version"] = 7
+            fields["version"] = 8
+            fields["suggestedTargetId"] = "cloud"
+        default:
+            expected["targetId"] = "cloud"
+            expected["prompt"] = "Implement"
+            expected["version"] = 8
+            expected["accessMode"] = "read"
+            fields = ["version": 9, "chatOnly": false]
+        }
+        XCTAssertEqual(try requestBody(), expected as NSDictionary)
+        let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: try Self.session(fields))
+        client?.urlProtocolDidFinishLoading(self)
     }
 
     private func sendBranchFixture(_ url: URL, scenario: String) throws {

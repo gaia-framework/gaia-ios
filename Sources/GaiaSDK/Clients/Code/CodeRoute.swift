@@ -4,6 +4,7 @@ enum CodeRoute: String {
     case capabilities
     case targets
     case repositoryStatus = "repositories/status"
+    case githubRepositories = "github/repositories"
     case sessions
     case attachments
     case projects

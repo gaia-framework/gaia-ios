@@ -196,11 +196,54 @@ public struct CodeSessionsClient: Sendable {
         return try await send(CodeRoute.sessions.path, body: body)
     }
 
+    /// Text-only sessions carry no repository, delegation or device grant.
+    public func startChat(prompt: String, options: CodeTurnOptions = .init(),
+                          capabilities: CodeCapabilities, requestId: UUID) async throws -> CodeSession {
+        guard capabilities.allowsChat, !options.allowDebug, options.permissions == nil,
+              !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              options.model.map(capabilities.selectableModels.contains) ?? true else {
+            throw NetworkError.invalidResponse
+        }
+        try check(options.reasoningEffort, model: options.model ?? capabilities.model, capabilities: capabilities)
+        let body = Command(requestId: requestId, targetId: nil, prompt: prompt, version: nil, chatOnly: true,
+                           model: options.model, reasoningEffort: options.reasoningEffort)
+        let result = try await send(CodeRoute.sessions.path, body: body)
+        guard result.isChat else { throw NetworkError.invalidResponse }
+        return result
+    }
+
+    /// Binding a chat is a deliberate, versioned transition. A subsequent turn cannot retarget it.
+    public func attach(_ session: CodeSession, targetId: String, prompt: String,
+                       workspace: CodeTaskWorkspace, capabilities: CodeCapabilities,
+                       requestId: UUID) async throws -> CodeSession {
+        guard session.isChat, session.canContinue, capabilities.allowsChat,
+              let target = capabilities.target(id: targetId), targetId != "@chat",
+              capabilities.permits(workspace, on: targetId), workspace.accessMode != .full || isPaired,
+              workspace.agentWorkspace == nil, workspace.delegation == nil,
+              target.local != true || workspace.expectedBase?.isEmpty == false,
+              !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw NetworkError.invalidResponse
+        }
+        let body = Command(requestId: requestId, targetId: targetId, prompt: prompt, version: session.version,
+                           expectedBase: workspace.expectedBase, branchName: workspace.branchName,
+                           baseBranch: workspace.baseBranch, accessMode: workspace.accessMode,
+                           additionalTargetIds: workspace.additionalTargetIds)
+        let result = try await send("\(CodeRoute.sessions.path)/\(codeSessionSegment(session.id))/turns",
+                                    body: body, session: session)
+        guard result.version > session.version, result.chatOnly != true,
+              result.targetId?.utf8.elementsEqual(targetId.utf8) == true else { throw NetworkError.invalidResponse }
+        return result
+    }
+
     public func turn(
         _ session: CodeSession, prompt: String, options: CodeTurnOptions = .init(),
         capabilities: CodeCapabilities? = nil, requestId: UUID, attachments: [CodeAttachmentFile] = []
     ) async throws -> CodeSession {
         guard session.canContinue else { throw NetworkError.invalidResponse }
+        if session.chatOnly == true {
+            guard session.isChat, capabilities?.allowsChat == true, attachments.isEmpty,
+                  !options.allowDebug, options.permissions?.active != true else { throw NetworkError.invalidResponse }
+        }
         if let selected = options.model, capabilities?.selectableTurnModels.contains(selected) != true {
             throw NetworkError.invalidResponse
         }
@@ -218,8 +261,10 @@ public struct CodeSessionsClient: Sendable {
             requestId: requestId, targetId: nil, prompt: prompt, version: session.version, model: options.model,
             reasoningEffort: options.reasoningEffort, allowDebug: options.allowDebug ? true : nil,
             permissions: scope, attachmentIds: ids,
-            githubHead: isPaired && options.directComposer ? session.githubChatHead : nil)
-        return try await send("\(CodeRoute.sessions.path)/\(codeSessionSegment(session.id))/turns", body: body, session: session)
+            githubHead: !session.isChat && isPaired && options.directComposer ? session.githubChatHead : nil)
+        let result = try await send("\(CodeRoute.sessions.path)/\(codeSessionSegment(session.id))/turns", body: body, session: session)
+        guard session.isChat == result.isChat else { throw NetworkError.invalidResponse }
+        return result
     }
 
     /// A question is bound to its ID. The session may advance while the user is typing.
@@ -469,6 +514,7 @@ public struct CodeSessionsClient: Sendable {
         let targetId: String?
         let prompt: String?
         let version: Int?
+        var chatOnly: Bool? = nil
         var model: String? = nil
         var reasoningEffort: CodeReasoning? = nil
         var expectedBase: String? = nil

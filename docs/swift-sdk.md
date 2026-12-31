@@ -30,7 +30,37 @@ versions leave the rest of Assistant available.
 In Assistant, open **More → Code** to browse a session. The detail
 screen shows the host, branch, model and latest status. When permitted, review
 check output and the diff, request another change, or stop active work. Opening
-a session only reads it. Sessions on this pilot use server-configured targets.
+a session only reads it. The **Open in GAIA Code** button passes just
+the session ID to `gaia-code://session/<id>`. The native receiver must already
+be paired or ask the user to pair. If native opening fails, `CodeHandoff`
+constructs a browser fallback only from a valid HTTPS `capabilities.webOrigin`.
+Both destinations authenticate independently of Assistant.
+
+When `capabilities.canManageRepositories` is true, offer **GitHub repositories**
+even if there are no targets. Use `code.githubRepositories(capabilities:search:page:)`
+for the signed-in person's imports and one page of available repositories.
+Search by owner or name with up to 100 characters. Pages start at 1.
+If GitHub is disconnected, link to `code.githubSettingsURL` in Assistant.
+Removal remains possible without reconnecting.
+
+After confirmation, pass a row from that response to
+`code.manageGitHubRepository(_:repository:in:capabilities:)`. Adding pins the
+GitHub repository ID and imports the default branch for Managed Docker.
+Refresh and removal pin the target ID and current revision. Refresh changes
+the starting source for future tasks. Removal makes sessions for that import
+unavailable and leaves GitHub untouched. Reload capabilities and the list
+with the same signed-in client. Require a separate choice of repository and
+permissions before starting work. See the [request tests](../Tests/GaiaSDKTests/Code/Review/ManagedRepositoryTests.swift).
+
+When `capabilities.allowsChat` is true, call `startChat` with a prompt,
+capabilities and a fresh request ID. This sends `chatOnly: true` without
+granting repository access. Use `turn` to continue the conversation.
+When the person chooses a permitted target, `attach` sends one versioned
+follow-up with a target ID and workspace settings. Verify the local base
+before attaching a Local Agent checkout. A `suggestedTargetId` is a hint
+only. Adopt the returned session with the same ID and retained history.
+Use a new session to work in a different repository. On older deployments,
+start tasks with a server-configured target from the first message.
 When more than one model appears in `capabilities.selectableModels`, the
 new session form preselects `capabilities.model` and accepts a different
 choice. Pass its identifier in `options.model`. Omitting it uses the server default.

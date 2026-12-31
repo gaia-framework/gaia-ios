@@ -156,18 +156,13 @@ public struct CodeModelPicker: View {
         }
     }
 
-    @ViewBuilder private var selectionLabel: some View {
-        ViewThatFits(in: .horizontal) {
-            Text(verbatim: displaySummary).lineLimit(1)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(verbatim: title(model)).truncationMode(.middle)
-                if !levels.isEmpty {
-                    Text(verbatim: selected.title).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .lineLimit(1)
-        }
-        .font(.subheadline.weight(.medium))
+    private var selectionLabel: some View {
+        Text(verbatim: displaySummary)
+            .font(.subheadline.weight(.medium))
+            .multilineTextAlignment(.leading)
+            .lineLimit(2)
+            .truncationMode(.middle)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private var filteredModels: [String] {

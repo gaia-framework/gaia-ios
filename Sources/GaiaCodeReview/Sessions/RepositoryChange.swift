@@ -23,7 +23,7 @@ struct RepositoryChange: Identifiable {
     var message: String {
         switch action {
         case .add:
-            "GAIA will copy \(entry.branch) from GitHub to the server for Managed Docker tasks. This doesn’t start a task."
+            "The GAIA server will store a copy of this repository and its Git branch history. New tasks start from \(entry.branch) by default. Importing doesn’t start a task."
         case .refresh:
             "Update the server’s copy from GitHub for new tasks. Existing sessions keep their current checkout."
         case .remove:

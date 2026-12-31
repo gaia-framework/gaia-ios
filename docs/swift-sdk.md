@@ -45,7 +45,9 @@ Removal remains possible without reconnecting.
 
 After confirmation, pass a row from that response to
 `code.manageGitHubRepository(_:repository:in:capabilities:)`. Adding pins the
-GitHub repository ID and imports the default branch for Managed Docker.
+GitHub repository ID and copies the repository and its Git branch history to
+the GAIA server for Managed Docker. The default branch is the initial choice
+for new tasks.
 Refresh and removal pin the target ID and current revision. Refresh changes
 the starting source for future tasks. Removal makes sessions for that import
 unavailable and leaves GitHub untouched. Reload capabilities and the list

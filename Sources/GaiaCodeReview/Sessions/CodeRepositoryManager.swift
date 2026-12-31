@@ -170,7 +170,7 @@ private struct CodeRepositoryManager: View {
         } footer: {
             if source.connected {
                 Text(source.imported.isEmpty
-                     ? "Import the default branch to work on a repository in Managed Docker."
+                     ? "Importing copies the repository and its Git branch history to the GAIA server."
                      : "Refresh a repository to update its source for new tasks.")
             }
         }

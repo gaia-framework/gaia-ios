@@ -235,21 +235,26 @@ class Handler(BaseHTTPRequestHandler):
         q = {k: v[0] for k, v in parse_qs(request.query).items()}
         if parts and parts[0] == "code" and self.server.chat_code:
             return code_fixture(self, parts[1:], q)
-        if self.server.chat_code and self.command == "GET":
-            if parts == ["integrations"]:
-                return self.send({"integrations": [{"provider": "github", "enabled": True}]})
-            if parts == ["integrations", "connected"]:
-                return self.send({"integrations": [{"provider": "github", "isPrimary": True}]})
         if parts == ["conversations"]:
             return self.send({"conversations": list(chats.values()), "continuation": {"userEvents": {"cursor": 1}}})
-        inspection = self.server.inspections.get(tuple(map(unquote, parts)))
-        if self.command == "GET" and inspection is not None:
+        inspection = self.inspection(parts)
+        if inspection is not None:
             return self.send(inspection)
         if parts and parts[0] in ["assistants", "runs", "computers", "tools", "models"]:
             return self.send({parts[0]: []})
         if len(parts) < 2 or parts[0] != "conversations" or parts[1] not in chats:
             return self.send({}, 404)
         return self.conversation(parts, q)
+
+    def inspection(self, parts):
+        if self.command != "GET":
+            return None
+        if self.server.chat_code:
+            if parts == ["integrations"]:
+                return {"integrations": [{"provider": "github", "enabled": True}]}
+            if parts == ["integrations", "connected"]:
+                return {"integrations": [{"provider": "github", "isPrimary": True}]}
+        return self.server.inspections.get(tuple(map(unquote, parts)))
 
     def conversation(self, parts, q):
         key = parts[1]

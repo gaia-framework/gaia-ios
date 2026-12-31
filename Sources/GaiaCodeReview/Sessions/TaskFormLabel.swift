@@ -78,7 +78,7 @@ struct TaskFormLabel: View {
             if let icon { Image(systemName: icon).font(.callout) }
             Text(verbatim: value)
         }
-        .foregroundStyle(warning ? Color.orange : Color.secondary)
+        .foregroundStyle(warning ? Color.orange : Color.primary.opacity(0.72))
     }
 
     private var disclosure: some View {

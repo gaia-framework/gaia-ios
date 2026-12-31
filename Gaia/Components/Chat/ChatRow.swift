@@ -1159,7 +1159,7 @@ private struct ToolInvocationContentView: View {
                 ToolInvocationHeading(title: friendlyToolTitle ?? item.functionName ?? item.toolId ?? "Tool", isExpanded: isExpanded) {
                     Text(statusLabel)
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(statusColor)
+                        .foregroundStyle(Color.primary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
                         .background(

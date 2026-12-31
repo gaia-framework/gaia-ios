@@ -1070,8 +1070,8 @@ public struct CodePrompt: View {
     private var destinationSection: some View {
         Section("Destination") {
             if chat != nil {
-                Text("Choose one repository. Code receives the task and any files you add. Your chat history stays in Assistant.")
-                    .font(.callout).foregroundStyle(.secondary)
+                Text("Code receives your task and attached files. Chat history stays in Assistant.")
+                    .font(.callout).foregroundStyle(Color.primary.opacity(0.72))
             }
             if targets.isEmpty, catalog?.canManageRepositories == true {
                 LabeledContent("Repository", value: chatSelected && !requiresAttachment ? "None · Chat only" : "None connected")
@@ -1090,7 +1090,7 @@ public struct CodePrompt: View {
             if chatSelected {
                 Text(requiresAttachment ? "Select a repository and send a message to connect this chat."
                      : "Ask a question without giving access to files or commands. You can choose a repository later.")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(Color.primary.opacity(0.72))
                 if let suggestion = item?.suggestedTargetId, let target = catalog?.target(id: suggestion) {
                     Button("Choose \(target.name) · \(target.host)") { selected = target.id }
                         .accessibilityIdentifier("code.repository.suggestion")
@@ -1119,7 +1119,7 @@ public struct CodePrompt: View {
                     checkoutDetails
                 } else if target.host.localizedCaseInsensitiveContains("managed") {
                     Text("GAIA runs this task in a separate checkout on the server. Your local files stay unchanged.")
-                        .font(.callout).foregroundStyle(.secondary)
+                        .font(.callout).foregroundStyle(Color.primary.opacity(0.72))
                 }
             }
         }

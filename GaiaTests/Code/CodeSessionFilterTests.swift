@@ -3,6 +3,13 @@ import XCTest
 @testable import Gaia
 
 final class ChatCodeTests: XCTestCase {
+    func testInitialChatTitleEndsAtAWordBoundary() {
+        XCTAssertEqual(ChatViewModel.initialTitle("Use GAIA Code in Calendar Kiosk"), "Use GAIA Code in…")
+        XCTAssertEqual(ChatViewModel.initialTitle("Use GAIA Code today please"), "Use GAIA Code today…")
+        XCTAssertEqual(ChatViewModel.initialTitle("Short message"), "Short message")
+        XCTAssertEqual(ChatViewModel.initialTitle(String(repeating: "📆", count: 21)), String(repeating: "📆", count: 19) + "…")
+    }
+
     private let sharedTools: Set<String> = ["list_code_targets", "list_code_tasks",
                                             "get_code_task_status", "get_code_task_results"]
     private let confirmTools: Set<String> = ["start_code_task", "continue_code_task", "stop_code_task"]

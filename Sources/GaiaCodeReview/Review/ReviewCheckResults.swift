@@ -38,7 +38,7 @@ public struct ReviewCheckResults: View {
             } else {
                 status.font(.headline)
             }
-            Text("Revision \(review.revision.prefix(12))").font(.caption.monospaced()).foregroundStyle(.secondary)
+            Text("Revision \(review.revision.prefix(12))").font(.caption.monospaced()).foregroundStyle(Color.primary.opacity(0.72))
             if case .current(let canRerun) = context {
                 if let guidance = guidance(canRerun) { Text(guidance).font(.callout) }
                 if review.truncated {
@@ -79,11 +79,17 @@ public struct ReviewCheckResults: View {
         case .noResults:
             Label("No check results", systemImage: "minus.circle").foregroundStyle(.secondary)
         case .passed:
-            Label("Checks passed", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            checkLabel("Checks passed", icon: "checkmark.circle.fill", color: .green)
         case .failed:
-            Label("Checks failed", systemImage: "xmark.circle.fill").foregroundStyle(.red)
+            checkLabel("Checks failed", icon: "xmark.circle.fill", color: .red)
         case .incomplete:
-            Label("Checks incomplete", systemImage: "questionmark.circle.fill").foregroundStyle(.orange)
+            checkLabel("Checks incomplete", icon: "questionmark.circle.fill", color: .orange)
+        }
+    }
+
+    private func checkLabel(_ title: LocalizedStringKey, icon: String, color: Color) -> some View {
+        Label { Text(title).foregroundStyle(Color.primary) } icon: {
+            Image(systemName: icon).foregroundStyle(color)
         }
     }
 

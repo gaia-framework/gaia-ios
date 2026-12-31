@@ -14,11 +14,15 @@ When your server offers music generation, open **Media Library → Create music*
 
 Open **More → Code** to start a task, open a shared session or review recent work. The **Workspace** section groups available routines, GitHub repositories and device pairing. **Needs attention** filters loaded sessions to pending decisions, blocks and failures.
 
-In a saved personal chat, tap **Delegate a coding task** above the composer. Choose one repository, check the model and instructions, then tap **Start**. The card tracks progress while you chat. Tap it to see the diff and checks, answer questions, stop a running task or request changes. Reopening the conversation restores its tasks. Use the sliders beside the card or **Conversation options → Coding tasks** to switch tasks, open Code or manage the existing Assistant GitHub connection.
+In a saved personal chat, tap **New coding task** above the composer. Choose one repository, check the model and instructions, then tap **Start**. The card tracks progress while you chat. Tap it to see the diff and checks, answer questions, stop a running task or request changes. Reopening the conversation restores its tasks. Use the sliders beside the card or **Conversation options → Coding tasks** to switch tasks, open Code or manage the existing Assistant GitHub connection.
+
+In a session, use the follow-up field below the review to request another change. Expand the editor to write a longer prompt, then tap **Done** to keep editing inline. When available, choose a model and reasoning effort before sending. While a task runs, you can queue one follow-up. Stopping the current task also cancels its queued follow-up.
 
 In a new personal chat, tap **Use GAIA Code in this chat** before your first message. When the server offers them, two controls apply while this chat is open. **Suggest tasks for review** lets GAIA draft a request that you review before starting. **Manage tasks from chat** separately allows GAIA to list repositories, start work, check progress, retrieve results, continue or stop tasks on request. Both start off. The panel shows whether you have to confirm each change. A policy change turns management off until you enable it again. Projects and custom Assistants do not inherit these tools.
 
 For a simulator check, run `python3 scripts/continuity-fixture.py --chat-code` and pass its loopback port to the test runner as `GAIA_CHAT_CODE_UI_PORT`. Run `GaiaUITests.testChatCodeHandoff` once per fixture. The in-memory fixture accepts one reviewed request, simulates a completed diff and checks restoration after relaunch. `GaiaUITests.testCodeOverview` checks the full-screen list, action sizes and filters.
+
+Run `python3 scripts/continuity-fixture.py --follow-up` for a separate reviewed task. Pass the port as `GAIA_CODE_FOLLOW_UP_UI_PORT` and run `GaiaUITests.testCodeFollowUp` once per fixture. It checks the test output, draft retention, model selection, follow-up request, queue and stop confirmation.
 
 ## Agent Teams
 

@@ -103,13 +103,36 @@ final class GaiaUITests: XCTestCase {
         tap(app.buttons["chat.code.card"])
         let control = app.switches["chat.code.manage"].firstMatch
         XCTAssertTrue(control.waitForExistence(timeout: 6))
+        let example = app.descendants(matching: .any)["chat.code.example"].firstMatch
+        XCTAssertFalse(example.exists)
         // SwiftUI exposes the entire form row as a switch. Tap the actual control.
         control.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
             .withOffset(CGVector(dx: -29, dy: 0)).tap()
+        XCTAssertTrue(example.waitForExistence(timeout: 5))
+        XCTAssertTrue(example.label.contains("run the tests"))
         capture("09-opt-in")
         tap(app.buttons["Done"])
-        waitForCard("GAIA Code tools enabled")
+        waitForCard("GAIA Code tasks enabled")
+        let assistant = app.buttons["Choose Assistant"].firstMatch
+        func checkRowAlignment() {
+            XCTAssertTrue(assistant.waitForExistence(timeout: 5))
+            let card = app.buttons["chat.code.card"].frame
+            XCTAssertEqual(assistant.frame.minX, card.minX, accuracy: 1)
+            XCTAssertEqual(assistant.frame.maxX, card.maxX, accuracy: 1)
+        }
+        checkRowAlignment()
         capture("10-first-message")
+        let composer = app.descendants(matching: .any)["chat.composer"].firstMatch
+        tap(composer)
+        composer.typeText("Use GAIA Code in Calendar.\nSet Monday as the week start.\nRun the tests.")
+        let expand = app.buttons["Expand composer"]
+        XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        checkRowAlignment()
+        capture("10-multiline")
+        tap(expand)
+        tap(app.navigationBars["Compose"].buttons["Done"])
+        checkRowAlignment()
+        XCTAssertTrue((composer.value as? String)?.contains("Run the tests.") == true)
         app.terminate()
         app.launch()
         tap(button("Calendar filters"))
@@ -145,6 +168,7 @@ final class GaiaUITests: XCTestCase {
         tap(app.buttons["chat.code.settings"])
         XCTAssertTrue(app.switches["chat.code.suggest"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.switches["chat.code.manage"].exists)
+        XCTAssertFalse(example.exists)
         capture("06-tools")
         tap(app.buttons["chat.code.github"])
         XCTAssertTrue(app.staticTexts["1 linked"].waitForExistence(timeout: 8))
@@ -177,6 +201,96 @@ final class GaiaUITests: XCTestCase {
         tap(app.buttons["code.create"])
         XCTAssertTrue(app.buttons["code.repository"].waitForExistence(timeout: 5))
         capture("12-new-task")
+    }
+
+    @MainActor
+    func testCodeFollowUp() throws {
+        guard let port = ProcessInfo.processInfo.environment["GAIA_CODE_FOLLOW_UP_UI_PORT"],
+              let number = UInt16(port), number > 0 else {
+            throw XCTSkip("Start scripts/continuity-fixture.py --follow-up on loopback.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--continuity-acceptance", "-showToolInvocations", "NO"]
+        app.launchEnvironment["GAIA_CONTINUITY_UI_PORT"] = port
+        app.launch()
+        defer { app.terminate() }
+        func capture(_ name: String) {
+            let image = XCTAttachment(screenshot: app.screenshot())
+            image.name = name
+            image.lifetime = .keepAlways
+            add(image)
+        }
+        func tap(_ element: XCUIElement) {
+            XCTAssertTrue(element.waitForExistence(timeout: 10))
+            if !element.isHittable { app.swipeUp() }
+            element.tap()
+        }
+        func containing(_ label: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", label)).firstMatch
+        }
+        func control(_ name: String) -> XCUIElement { app.buttons["code.followup.\(name)"].firstMatch }
+        let field = app.descendants(matching: .any)["code.followup.draft"].firstMatch
+        let send = control("send")
+        tap(containing("Calendar filters"))
+        tap(app.buttons["chat.code.card"])
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        for action in [control("model"), control("expand"), send] {
+            XCTAssertGreaterThanOrEqual(action.frame.height, 44)
+            XCTAssertGreaterThanOrEqual(action.frame.width, 44)
+        }
+        XCTAssertFalse(send.isEnabled)
+        capture("14-ready")
+        let checks = containing("Calendar tests")
+        // SwiftUI can expose the disclosure as hittable underneath a safe-area inset.
+        if checks.frame.maxY > field.frame.minY - 44 {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.57))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -220)),
+                        withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        tap(checks)
+        XCTAssertTrue(app.staticTexts["4 passed"].waitForExistence(timeout: 6))
+        capture("15-checks")
+        tap(control("model"))
+        tap(containing("Code Pro"))
+        tap(app.buttons["High"].firstMatch)
+        capture("16-model")
+        tap(app.buttons["code.model.done"].firstMatch)
+        tap(field)
+        field.typeText("Check the edge cases.")
+        XCTAssertTrue(send.isEnabled)
+        capture("17-typing")
+        tap(control("expand"))
+        let editor = app.descendants(matching: .any)["code.followup.editor"].firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 6))
+        XCTAssertEqual(editor.value as? String, "Check the edge cases.")
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.96)).tap()
+        capture("18-keyboard")
+        editor.typeText("\nRun tests.")
+        capture("18-expanded")
+        tap(control("collapse"))
+        XCTAssertTrue(field.waitForExistence(timeout: 6))
+        XCTAssertEqual(field.value as? String, "Check the edge cases.\nRun tests.")
+        capture("19-draft")
+        tap(send)
+        let stop = control("stop")
+        XCTAssertTrue(stop.waitForExistence(timeout: 8))
+        XCTAssertFalse(send.isEnabled)
+        tap(field)
+        field.typeText("Review the test names.")
+        capture("20-queue")
+        tap(send)
+        XCTAssertTrue(app.staticTexts["Review the test names."].waitForExistence(timeout: 8))
+        capture("21-queued")
+        tap(stop)
+        let alert = app.alerts.firstMatch
+        tap(alert.buttons["Cancel"])
+        XCTAssertTrue(stop.isHittable)
+        tap(stop)
+        tap(alert.buttons["Stop both"])
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        XCTAssertFalse(stop.exists)
+        XCTAssertFalse(send.isEnabled)
+        capture("22-stopped")
     }
 
     @MainActor

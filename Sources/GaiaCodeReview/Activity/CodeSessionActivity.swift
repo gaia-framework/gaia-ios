@@ -54,6 +54,9 @@ public struct CodeSessionActivity: View {
     }
 
     private var ending: Bool { session.state == "stopping" || session.state == "stopped" }
+    private var showsFollowUp: Bool {
+        followUp != nil && catalog.canCreate && (session.canStop || session.canContinue)
+    }
 
     public var body: some View {
         VStack(spacing: 0) {
@@ -81,8 +84,7 @@ public struct CodeSessionActivity: View {
                 // Preserve an answer draft as work continues, but never reuse it for a new question.
                 .id([session.id, question.id])
             }
-            if let followUp, catalog.canCreate, session.canStop || session.canContinue {
-                Divider()
+            if let followUp, showsFollowUp {
                 CodeFollowUp(api: api, session: session, catalog: catalog, isCurrent: isCurrent,
                              refresh: refresh, model: followUp)
                     .id(session.id)
@@ -90,8 +92,18 @@ public struct CodeSessionActivity: View {
         }
         .frame(maxWidth: 820)
         .frame(maxWidth: .infinity)
-        // An empty decision bar must not tint the home indicator area.
-        .background(.bar, ignoresSafeAreaEdges: [])
+        .background {
+            // Only the visible composer covers the diff under the home indicator.
+            #if os(iOS)
+            if showsFollowUp {
+                Color(uiColor: .systemGroupedBackground).ignoresSafeArea(edges: .bottom)
+            } else {
+                Rectangle().fill(.bar)
+            }
+            #else
+            Rectangle().fill(.bar)
+            #endif
+        }
     }
 
     private func shownInHistory(_ event: CodeSession.Compaction) -> Bool {

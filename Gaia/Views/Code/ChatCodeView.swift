@@ -80,12 +80,14 @@ struct ChatCodeView: View {
         VStack(spacing: 0) {
             if current, catalog != nil, chat.currentChatId != nil || offersTools {
                 shortcut
-                    .padding(.horizontal)
+                    .padding(.horizontal, MessageInput.horizontalInset)
                     .privacySensitive()
             }
         }
         .sheet(isPresented: $showingOptions, onDismiss: closed) {
             panel
+                .presentationSizing(.page)
+                .tint(Color.gaiaAccentBlue)
                 .assistantGitHubSettings(services, authority: authority)
                 .onCodeRepositoriesChanged { if current { apply($0) } }
                 .privacySensitive()
@@ -119,9 +121,7 @@ struct ChatCodeView: View {
                         if confirming {
                             ProgressView("Linking task…").progressViewStyle(.circular)
                         } else if chat.currentChatId == nil {
-                            Text(chat.codeTools.enabled(for: authority).isEmpty
-                                 ? "Use GAIA Code in this chat" : "GAIA Code tools enabled")
-                                .fontWeight(.medium)
+                            Text(welcomeTitle).fontWeight(.medium)
                         } else if let pending {
                             Text("Review coding task").fontWeight(.semibold)
                             Text(verbatim: pending.text).font(.footnote)
@@ -132,9 +132,11 @@ struct ChatCodeView: View {
                                 CodeState(item: active).layoutPriority(1)
                                 if !typeSize.isAccessibilitySize {
                                     Text("·").accessibilityHidden(true)
-                                    Text(verbatim: active.repository)
-                                        .font(.footnote).foregroundStyle(Color.primary.opacity(0.72))
-                                        .lineLimit(1).truncationMode(.middle)
+                                    ViewThatFits(in: .horizontal) {
+                                        Text(verbatim: "\(active.repository) · \(active.host)").fixedSize()
+                                        Text(verbatim: active.repository).lineLimit(1).truncationMode(.middle)
+                                    }
+                                    .font(.footnote).foregroundStyle(Color.primary.opacity(0.72))
                                 }
                                 if sessions.count > 1 {
                                     Text("+\(sessions.count - 1)").font(.caption.bold()).layoutPriority(1)
@@ -142,7 +144,7 @@ struct ChatCodeView: View {
                                 }
                             }
                         } else {
-                            Text(canCompose ? "Delegate a coding task" : "Coding tasks").fontWeight(.medium)
+                            Text(canCompose ? "New coding task" : "Coding tasks").fontWeight(.medium)
                         }
                     }
                     Spacer(minLength: 0)
@@ -151,6 +153,7 @@ struct ChatCodeView: View {
                 }
                 .multilineTextAlignment(.leading)
                 .padding(.leading, 12).padding(.vertical, 6)
+                .padding(.trailing, chat.currentChatId == nil ? 12 : 0)
                 .frame(minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -168,8 +171,12 @@ struct ChatCodeView: View {
                 .accessibilityIdentifier("chat.code.settings")
             }
         }
-        .padding(.trailing, chat.currentChatId == nil ? 12 : 0)
         .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var welcomeTitle: LocalizedStringKey {
+        if chat.codeTools.enabled(for: authority).isEmpty { return "Use GAIA Code in this chat" }
+        return chat.codeTools.tasks ? "GAIA Code tasks enabled" : "GAIA Code drafts enabled"
     }
 
     private var shortcutHint: String {
@@ -229,7 +236,6 @@ struct ChatCodeView: View {
                         ProgressView("Loading Code…")
                     }
                 }
-                .tint(Color.gaiaAccentBlue)
                 .listSectionSpacing(.compact)
                 .navigationTitle("Coding tasks")
                 .navigationBarTitleDisplayMode(.inline)
@@ -250,7 +256,7 @@ struct ChatCodeView: View {
     }
 
     @ViewBuilder private func taskList(_ catalog: CodeCapabilities) -> some View {
-        Section("This conversation") {
+        Section {
             if chat.currentChatId == nil && !offersTools {
                 Text("Send a message to link a coding task to this chat.")
             } else if !catalog.canCreate {
@@ -277,6 +283,8 @@ struct ChatCodeView: View {
                 .buttonStyle(.plain)
                 .accessibilityHint("Open this coding task")
             }
+        } header: {
+            Text("This conversation").foregroundStyle(Color.primary)
         }
     }
 
@@ -286,7 +294,7 @@ struct ChatCodeView: View {
                 if catalog.chatDelegation == true {
                     Toggle(isOn: $chat.codeTools.suggestions) {
                         Text("Suggest tasks for review")
-                        Text("GAIA drafts the task. You choose a repository and start it.")
+                        Text("You choose a repository and start each draft.")
                             .foregroundStyle(Color.primary.opacity(0.72))
                     }
                     .accessibilityIdentifier("chat.code.suggest")
@@ -294,12 +302,12 @@ struct ChatCodeView: View {
                 if catalog.chatTasks == true {
                     Toggle(isOn: $chat.codeTools.tasks) {
                         Text("Manage tasks from chat")
-                        Text("List repositories, check results and ask GAIA to start, continue or stop work.")
+                        Text("Find repositories, check results, and start, continue or stop tasks.")
                             .foregroundStyle(Color.primary.opacity(0.72))
                     }
                     .accessibilityIdentifier("chat.code.manage")
                 }
-            } header: { Text("While this chat is open") } footer: {
+            } header: { Text("While this chat is open").foregroundStyle(Color.primary) } footer: {
                 if catalog.chatTasks == true {
                     if catalog.chatTaskPolicy == "confirm" {
                         Text("You confirm before work starts, continues or stops. Publishing needs separate permission.")
@@ -308,6 +316,24 @@ struct ChatCodeView: View {
                         Text("Tasks may run without confirmation. Publishing needs separate permission.")
                             .fontWeight(.semibold).foregroundStyle(Color.primary)
                     }
+                }
+            }
+            if chat.currentChatId == nil, !catalog.targets.isEmpty,
+               !chat.codeTools.enabled(for: authority).isEmpty {
+                Section {
+                    Label {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Try in your first message").font(.subheadline.weight(.semibold))
+                            Text(chat.codeTools.tasks
+                                 ? "“Use GAIA Code to run the tests in my calendar repository.”"
+                                 : "“Draft a coding task to test my calendar filters.”")
+                                .font(.subheadline).foregroundStyle(Color.primary.opacity(0.72))
+                        }
+                    } icon: {
+                        Image(systemName: "bubble.left").foregroundStyle(Color.gaiaAccentBlue)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("chat.code.example")
                 }
             }
         }

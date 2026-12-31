@@ -22,6 +22,17 @@ class ChatViewModel: ObservableObject {
         isPersonalChat && (chatId == nil || observedModel?.projectId == nil)
     }
 
+    /// Keep the same short preview in the sidebar, without ending in half a word.
+    nonisolated static func initialTitle(_ message: String) -> String {
+        let preview = message.prefix(21)
+        guard preview.count > 20 else { return message }
+        let prefix = preview.prefix(19)
+        if !preview[prefix.endIndex].isWhitespace, let space = prefix.lastIndex(where: \.isWhitespace) {
+            return prefix[..<space].trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+        }
+        return prefix.trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+    }
+
     private var isPersonalChat: Bool {
         guard currentAssistantContextId == nil else { return false }
         // A chat opened by ID can be missing from the local conversation summaries.
@@ -1374,7 +1385,7 @@ class ChatViewModel: ObservableObject {
         let savedImages = savedImageReferences
         let initialChatID = chatId
         let waitForReceipt = selection != nil || !clipIDs.isEmpty || (interactive && requested)
-        let title = userMessage.isEmpty ? (clips.first?.kind.title ?? "Image attachment") : String(userMessage.prefix(20))
+        let title = userMessage.isEmpty ? (clips.first?.kind.title ?? "Image attachment") : Self.initialTitle(userMessage)
         submittedCompanionConsent = nil
         isStartingRun = true
         reasoningText = ""

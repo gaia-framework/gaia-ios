@@ -121,7 +121,8 @@ def code_fixture(handler, path, query):
             "enabled": True, "version": 1, "canCreate": True, "canReview": True,
             "chatDelegation": True, "chatTasks": True, "chatTaskPolicy": "confirm", "repositoryOptional": True,
             "routines": True, "managedRepositories": True, "canPair": True,
-            "model": "Code", "models": ["Code", "Code Pro"],
+            "model": "Code", "models": ["Code", "Code Pro"], "turnModels": True,
+            "reasoningEfforts": {"Code": ["low", "high"], "Code Pro": ["medium", "high"]},
             "targets": [
                 {"id": "calendar", "branch": "main", "host": code_host,
                  "name": "Atlas Calendar", "relatedTargetIds": ["docs"]},
@@ -141,6 +142,29 @@ def code_fixture(handler, path, query):
     return code_session(handler, path, query)
 
 
+def follow_up(handler, action):
+    """Only the scripted requests advance this test session."""
+    server = handler.server
+    request = json.loads(handler.rfile.read(int(handler.headers["Content-Length"])))
+    if not request.pop("requestId", None):
+        return False
+    if action == "turns" and server.follow_up == 2:
+        expected = {"version": 2, "prompt": "Check the edge cases.\nRun tests.", "model": "Code Pro",
+                    "reasoningEffort": "high"}
+    elif action == "queue" and server.follow_up == 3:
+        expected = {"version": 3, "attempt": "test-run", "prompt": "Review the test names.",
+                    "reasoningEffort": "high"}
+    elif action == "stop" and server.follow_up == 4:
+        expected = {"version": 4, "attempt": "test-run"}
+    else:
+        return False
+    if request != expected:
+        return False
+    server.follow_up += 1
+    print("Accepted", action, "version", server.follow_up, flush=True)
+    return True
+
+
 def code_session(handler, path, query):
     server = handler.server
     ready = server.started is not None and time.monotonic() - server.started >= 5
@@ -149,13 +173,22 @@ def code_session(handler, path, query):
         "repository": "Atlas Calendar", "branch": "main", "host": code_host, "model": "Code",
         "state": "review" if ready else "running", "version": 2 if ready else 1, "updatedAt": stamp(0),
     }
+    if len(path) == 3 and path[:2] == ["sessions", task["id"]] and handler.command == "POST":
+        if not ready or not follow_up(handler, path[2]):
+            return handler.send({}, 422)
+        path = path[:2]
+    if server.follow_up > 2:
+        task.update(version=server.follow_up, model="Code Pro", reasoningEffort="high", attempt="test-run",
+                    state="stopped" if server.follow_up == 5 else "running")
+        if server.follow_up == 4:
+            task["queuedPrompt"] = "Review the test names."
     if path == ["sessions"] and handler.command == "GET":
         if query.get("origin") not in (None, "calendar"):
             return handler.send({}, 403)
         return handler.send(code_list(server, task, query.get("origin")))
     if path not in (["sessions"], ["sessions", task["id"]]) or server.started is None:
         return handler.send({}, 404)
-    if ready:
+    if ready and server.follow_up == 2:
         task["message"] = "Midnight events now appear in the calendar. The regression test passed."
         task["review"] = {
             "revision": "review-1", "truncated": False,
@@ -164,6 +197,12 @@ def code_session(handler, path, query):
             "diff": "diff --git a/Calendar.swift b/Calendar.swift\n--- a/Calendar.swift\n"
                     "+++ b/Calendar.swift\n@@ -1 +1 @@\n-return start > day\n+return start >= day\n",
         }
+    if ready:
+        task["history"] = [{"prompt": code_prompt, "model": "Code", "activity": {
+            "id": "first-run", "startedAt": stamp(1), "finishedAt": stamp(0), "status": "completed", "entries": [],
+            "context": {"at": stamp(0), "accuracy": "measured", "inputTokens": 2400, "windowTokens": 12000,
+                        "reservedOutputTokens": 2000, "usableTokens": 10000},
+        }}]
     return handler.send(task)
 
 
@@ -260,13 +299,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--chat-code", action="store_true", help="One isolated chat-to-Code journey")
+    parser.add_argument("--follow-up", action="store_true", help="Open the reviewed task for a follow-up")
     parser.add_argument("--revoke-after-open", action="store_true")
     parser.add_argument("--team-inspection", type=Path, help="Directory with synthetic team inspection responses")
     args = parser.parse_args()
     with HTTPServer(("127.0.0.1", args.port), Handler) as server:
-        server.chat_code = args.chat_code
-        server.started = None
-        if args.chat_code:
+        server.chat_code = args.chat_code or args.follow_up
+        server.started = time.monotonic() - 10 if args.follow_up else None
+        server.follow_up = 2
+        if server.chat_code:
             chats.clear()
             chats["calendar"] = chat("calendar", "Calendar filters", 4, 1)
         server.inspections = team_inspection(args.team_inspection) if args.team_inspection else {}

@@ -786,6 +786,7 @@ public struct CodePrompt: View {
     @State private var selected: String
     @State private var branchName = ""
     @State private var workspaceChoices = TaskWorkspaceSelection()
+    @State private var workspaceExpanded = false
     private struct InspectionKey: Equatable {
         let target: Data
         let branch: Data
@@ -793,6 +794,7 @@ public struct CodePrompt: View {
     }
     @State private var inspection: (key: InspectionKey, checkout: CodeSessionsClient.Checkout)?
     @State private var inspectionFailed = false
+    @State private var checkoutWarning: String?
     @State private var retryInspection = UUID()
     private var chatAvailable: Bool {
         chat == nil && catalog?.allowsChat == true && (item == nil || item?.isChat == true)
@@ -944,7 +946,12 @@ public struct CodePrompt: View {
             .onChange(of: branchName) {
                 requestID = UUID()
                 failure = nil
+                checkoutWarning = nil
                 onInteraction()
+            }
+            .onChange(of: workspaceChoices.base) { checkoutWarning = nil }
+            .onChange(of: checkoutWarning) {
+                if checkoutWarning != nil { focused = false }
             }
             .onChange(of: text) {
                 requestID = UUID()
@@ -957,6 +964,8 @@ public struct CodePrompt: View {
             .onChange(of: destination?.id) {
                 if destination == nil { selected = "" }
                 branchName = ""
+                workspaceExpanded = false
+                checkoutWarning = nil
                 workspaceChoices = TaskWorkspaceSelection(target: destination)
                 delegation = nil
                 agentWorkspace = nil
@@ -1104,13 +1113,17 @@ public struct CodePrompt: View {
                     || target.baseBranches != nil || target.relatedTargetIds != nil {
                     TaskWorkspaceSettings(api: api, target: target, catalog: catalog, githubURL: api.githubSettingsURL, paired: api.isPaired,
                                           singleRepository: chat != nil,
-                                          name: $branchName, choices: $workspaceChoices) {
+                                          name: $branchName, choices: $workspaceChoices, expanded: $workspaceExpanded) {
                         focused = false
                     }
                     .id(target.id)
                 } else {
                     LabeledContent("Base branch", value: target.branch)
-                    LabeledContent("Host", value: target.host)
+                    if target.local == true {
+                        TaskWorkspaceHost(target: target, expanded: $workspaceExpanded) { focused = false }
+                    } else {
+                        LabeledContent("Host", value: target.host)
+                    }
                     if !branchName.isEmpty {
                         Button("Clear unavailable task branch") { branchName = "" }
                     }
@@ -1241,30 +1254,36 @@ public struct CodePrompt: View {
     }
 
     @ViewBuilder private var checkoutDetails: some View {
+        if let checkoutWarning {
+            Label(checkoutWarning, systemImage: "exclamationmark.triangle").font(.callout)
+        }
         if let checkout {
             let startingCommit = String(checkout.base.prefix(10))
-            LabeledContent("Starting commit", value: startingCommit).monospacedDigit()
-                .accessibilityElement(children: .ignore)
-                #if os(macOS)
-                // AppKit exposes LabeledContent as an AXGroup with no separate AXValue.
-                .accessibilityLabel("Starting commit, \(startingCommit)")
-                #else
-                .accessibilityLabel("Starting commit")
-                .accessibilityValue(startingCommit)
-                #endif
-                .accessibilityIdentifier("code.task.checkout")
-            if checkout.changed == 0 {
-                Label("No local changes at last check", systemImage: "checkmark.circle").foregroundStyle(.secondary)
-            } else {
+            if workspaceExpanded {
+                LabeledContent("Starting commit", value: startingCommit).monospacedDigit()
+                    .accessibilityElement(children: .ignore)
+                    #if os(macOS)
+                    // AppKit exposes LabeledContent as an AXGroup with no separate AXValue.
+                    .accessibilityLabel("Starting commit, \(startingCommit)")
+                    #else
+                    .accessibilityLabel("Starting commit")
+                    .accessibilityValue(startingCommit)
+                    #endif
+                    .accessibilityIdentifier("code.task.checkout")
+                if checkout.changed == 0 {
+                    Label("No local changes at last check", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                }
+            }
+            if checkout.changed > 0 {
                 DisclosureGroup("Local changes (\(checkout.changed))") {
-                    Text("These edits stay in the original folder. The task starts from the commit above.")
+                    Text("These edits stay in the original folder. The task starts from commit \(startingCommit).")
                     ForEach(checkout.paths.indices, id: \.self) { index in
                         Text(verbatim: checkout.paths[index]).font(.caption.monospaced())
                     }
                     if checkout.paths.count < checkout.changed { Text("Some paths omitted.") }
                 }
             }
-            if workspaceChoices.mode == .workspace {
+            if workspaceChoices.mode == .workspace && (workspaceExpanded || !checkout.check) {
                 Label(
                     checkout.check
                         ? "Only approved checks run on this host. Direct shell access and restore are unavailable."
@@ -1277,7 +1296,7 @@ public struct CodePrompt: View {
         } else {
             ProgressView("Checking local repository…")
         }
-        if checkout != nil || inspectionFailed {
+        if (workspaceExpanded && checkout != nil) || inspectionFailed {
             Button("Refresh checkout", systemImage: "arrow.clockwise") {
                 inspection = nil
                 retryInspection = UUID()
@@ -1310,6 +1329,7 @@ public struct CodePrompt: View {
               validDraft else { return }
         submitting = true
         failure = nil
+        checkoutWarning = nil
         defer { submitting = false }
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
@@ -1346,19 +1366,17 @@ public struct CodePrompt: View {
                 ? "Check the task and repository settings before sending."
                 : "Check that the task branch is valid for this repository before sending."
         } catch NetworkError.httpError(409, _), NetworkError.apiError(409, _, _) {
-            if !branchName.isEmpty {
-                failure = "Check that the branch is available and the base revision is still current."
-                if localTarget != nil {
-                    inspection = nil
-                    retryInspection = UUID()
-                }
-                resetConsent()
-                return
-            }
+            let branchWarning = "Check that the branch is available and the base revision is still current."
             if localTarget != nil {
-                failure = "The checkout changed. Review the latest commit before sending."
+                checkoutWarning = branchName.isEmpty
+                    ? "The checkout changed. Review the latest commit before sending."
+                    : branchWarning
+                workspaceExpanded = true
                 inspection = nil
                 retryInspection = UUID()
+                resetConsent()
+            } else if !branchName.isEmpty {
+                failure = branchWarning
                 resetConsent()
             } else {
                 refreshRequired = true

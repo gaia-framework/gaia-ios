@@ -27,7 +27,9 @@ Use `let code = gaia.codeSessions` after signing in. Check
 without this feature may return 404. Missing, disabled, denied and unknown
 versions leave the rest of Assistant available.
 
-In Assistant, open **More → Code** to browse a session. The detail
+In Assistant, open **More → Code** to browse sessions. **Needs attention**
+filters the loaded sessions to approvals, questions, blocks and failures.
+Clear the filter to return to all tasks and workspace actions. The detail
 screen shows the host, branch, model and latest status. When permitted, review
 check output and the diff, request another change, or stop active work. Opening
 a session only reads it. The **Open in GAIA Code** button passes just
@@ -395,7 +397,7 @@ cursor (HTTP 409), refresh from the first page. A legacy server can still
 return its entire tree. In that case the SDK filters locally and slices the
 snapshot into pages. The original `files(id:)` call remains unpaged.
 
-When `catalog.canPair == true`, **More → Code → Pair app** shows
+When `catalog.canPair == true`, **More → Code → Workspace → Pair GAIA Code** shows
 the API address. Choose **Create pairing code** to issue a one-time code.
 On the web, use **Code → Devices → Pair GAIA Code**. Review linked clients
 under **Code → Devices → Paired sessions**.

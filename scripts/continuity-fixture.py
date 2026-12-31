@@ -1,6 +1,7 @@
 """Loopback-only, in-memory server for GaiaUITests.testContinuityAcrossChats."""
 import argparse
 import json
+import time
 from datetime import datetime, timezone, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -35,6 +36,16 @@ chats = {
 def message(key, i):
     result = dict(id=f"{key}-{i}", sequence=i, conversationId=key, timestamp=stamp(1482),
                   role="user" if i % 2 else "assistant", content=f"Release note {i}")
+    if key == "calendar":
+        result["content"] = [
+            "Why does the calendar skip the first event of the day?",
+            "The date filter may be excluding events that start exactly at midnight. A boundary test would catch that.",
+            "Can you hand that fix off to GAIA Code?",
+            [dict(type="tool_invocation", toolId="gaiaCodeDelegation", status="completed",
+                  toolInvocationId="calendar-check", functionName="prepare_code_task",
+                  displayResult=dict(value=dict(status="draft", task=code_prompt, id="a" * 64))),
+             dict(type="text", text="I drafted the task. Review the instructions and choose a repository to start.")],
+        ][i-1]
     if key == "answer":
         result["content"] = [
             "Where did we leave yesterday’s release?",
@@ -76,6 +87,57 @@ def team_inspection(directory):
     }
 
 
+code_prompt = "Include midnight events in the calendar filter and add a regression test."
+
+
+def code_fixture(handler, path, query):
+    server = handler.server
+    if path == ["capabilities"]:
+        return handler.send(dict(enabled=True, version=1, canCreate=True, canReview=True,
+                                 chatDelegation=True, chatTasks=True, chatTaskPolicy="confirm", repositoryOptional=True,
+                                 routines=True, managedRepositories=True, canPair=True,
+                                 model="Code", models=["Code", "Code Pro"],
+                                 targets=[dict(id="calendar", branch="main", host="Managed Docker",
+                                               name="Atlas Calendar", relatedTargetIds=["docs"]),
+                                          dict(id="docs", branch="main", host="Managed Docker", name="Atlas Docs")]))
+    if path == ["sessions"] and handler.command == "POST":
+        body = json.loads(handler.rfile.read(int(handler.headers["Content-Length"])))
+        expected = dict(origin="calendar", targetId="calendar", model="Code", prompt=code_prompt,
+                        requestId="draft-" + "a" * 64, additionalTargetIds=[])
+        if body != expected or server.started is not None:
+            return handler.send({}, 422)
+        server.started = time.monotonic()
+        print("Confirmed one reviewed, single-repository task", flush=True)
+    ready = server.started is not None and time.monotonic() - server.started >= 5
+    task = dict(id="cb685082-aec5-4c28-b811-284cf74dabfc", title="Fix midnight events", targetId="calendar",
+                repository="Atlas Calendar", branch="main", host="Managed Docker", model="Code",
+                state="review" if ready else "running", version=2 if ready else 1, updatedAt=stamp(0))
+    if path == ["sessions"] and handler.command == "GET":
+        if query.get("origin") not in (None, "calendar"):
+            return handler.send({}, 403)
+        sessions = [] if server.started is None else [dict(task, origin="calendar", draftId="a" * 64)]
+        if query.get("origin"):
+            # Verify that a client filters an overbroad list even if the server failed to scope it.
+            sessions.insert(0, dict(task, id="unrelated", title="Other private chat", origin="other"))
+        else:
+            sessions.extend([
+                dict(task, id="preview", title="Update calendar previews", state="running"),
+                dict(task, id="docs", title="Refresh setup guide", state="blocked", targetId="docs",
+                     repository="Atlas Docs", branch="guide"),
+            ])
+        return handler.send(dict(sessions=sessions))
+    if path not in (["sessions"], ["sessions", task["id"]]) or server.started is None:
+        return handler.send({}, 404)
+    if ready:
+        task["message"] = "Midnight events now appear in the calendar. The regression test passed."
+        task["review"] = dict(revision="review-1", truncated=False,
+                              checks=[dict(name="Calendar tests", status="passed", output="4 passed")],
+                              files=[dict(path="Calendar.swift", status="modified")],
+                              diff="diff --git a/Calendar.swift b/Calendar.swift\n--- a/Calendar.swift\n"
+                                   "+++ b/Calendar.swift\n@@ -1 +1 @@\n-return start > day\n+return start >= day\n")
+    return handler.send(task)
+
+
 class Handler(BaseHTTPRequestHandler):
     def send(self, body, status=200):
         data = json.dumps(body, ensure_ascii=False).encode()
@@ -91,6 +153,13 @@ class Handler(BaseHTTPRequestHandler):
         request = urlsplit(self.path)
         parts = request.path.split("/")[3:]
         q = {k: v[0] for k, v in parse_qs(request.query).items()}
+        if parts[0] == "code" and self.server.chat_code:
+            return code_fixture(self, parts[1:], q)
+        if self.server.chat_code and self.command == "GET":
+            if parts == ["integrations"]:
+                return self.send(dict(integrations=[dict(provider="github", enabled=True)]))
+            if parts == ["integrations", "connected"]:
+                return self.send(dict(integrations=[dict(provider="github", isPrimary=True)]))
         if parts == ["conversations"]:
             return self.send(dict(conversations=list(chats.values()), continuation={"userEvents": {"cursor": 1}}))
         inspection = self.server.inspections.get(tuple(map(unquote, parts)))
@@ -151,10 +220,16 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--chat-code", action="store_true", help="One isolated chat-to-Code journey")
     parser.add_argument("--revoke-after-open", action="store_true")
     parser.add_argument("--team-inspection", type=Path, help="Directory with synthetic team inspection responses")
     args = parser.parse_args()
     with HTTPServer(("127.0.0.1", args.port), Handler) as server:
+        server.chat_code = args.chat_code
+        server.started = None
+        if args.chat_code:
+            chats.clear()
+            chats["calendar"] = chat("calendar", "Calendar filters", 4, 1)
         server.inspections = team_inspection(args.team_inspection) if args.team_inspection else {}
         server.revoke_after_open = args.revoke_after_open
         server.source_revoked = False

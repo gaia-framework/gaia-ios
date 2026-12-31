@@ -3,12 +3,36 @@ import SwiftUI
 
 extension EnvironmentValues {
     @Entry var codeRepositoryUpdates: (@MainActor (CodeCapabilities) -> Void)?
+    @Entry var githubIntegration: (@MainActor () -> AnyView)?
 }
 
 extension View {
+    /// Assistant hosts can use their existing signed-in integration instead of a web link.
+    public func codeGitHubSettings<Settings: View>(@ViewBuilder _ content: @escaping @MainActor () -> Settings) -> some View {
+        environment(\.githubIntegration, { AnyView(content()) })
+    }
+
     /// Refresh the host's repository picker and invalidate removed grants, including in open sheets.
     public func onCodeRepositoriesChanged(_ update: @escaping @MainActor (CodeCapabilities) -> Void) -> some View {
         environment(\.codeRepositoryUpdates, update)
+    }
+}
+
+struct CodeGitHubConnection: View {
+    let url: URL
+    var connected = true
+    var onReturn: (() -> Void)?
+    @Environment(\.githubIntegration) private var integration
+    @State private var showing = false
+
+    var body: some View {
+        let title = connected ? "Manage GitHub connection" : "Connect GitHub"
+        if let integration {
+            Button(title, systemImage: "link") { showing = true }
+                .sheet(isPresented: $showing, onDismiss: onReturn) { integration() }
+        } else {
+            Link(destination: url) { Label(title, systemImage: "arrow.up.right.square") }
+        }
     }
 }
 
@@ -86,10 +110,7 @@ private struct CodeRepositoryManager: View {
                     }
                     #endif
                     if let url = api.githubSettingsURL {
-                        Link(destination: url) {
-                            Label(source?.connected == false ? "Connect GitHub" : "Manage GitHub connection",
-                                  systemImage: "arrow.up.right.square")
-                        }
+                        CodeGitHubConnection(url: url, connected: source?.connected != false, onReturn: reload)
                         .accessibilityIdentifier("code.repositories.connection")
                     }
                 }

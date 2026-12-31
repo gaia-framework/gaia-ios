@@ -168,7 +168,10 @@ class SettingsManager: ObservableObject {
     }
 
     static func ordinaryTool(_ name: String) -> Bool {
-        !["present_ui", "interactiveAnswers"].contains(name.trimmingCharacters(in: .whitespacesAndNewlines))
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Chat-bound repository tools require a separate, scoped opt-in.
+        return !["present_ui", "interactiveAnswers", "gaiaCodeDelegation", "gaiaCodeChat"].contains(name)
+            && !ChatCodeTools.names.contains(name)
     }
 
     static func ordinaryTools(_ tools: [ToolInfo]) -> [ToolInfo] {

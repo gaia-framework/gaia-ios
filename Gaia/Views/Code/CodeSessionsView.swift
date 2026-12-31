@@ -47,8 +47,11 @@ struct CodeSessionsView: View {
             if let catalog {
                 let matches = filter.apply(to: sessions, search: search)
                 let showProjects = !searching && filter == .all
-                if !searching { actions(catalog) }
-                if filter != .all { activeFilter(count: matches.count) }
+                if showProjects {
+                    actions(catalog)
+                } else if filter != .all {
+                    activeFilter(count: matches.count)
+                }
                 if !matches.isEmpty || (catalog.projects == true && showProjects) {
                     SessionOrganizer(
                         api: api, items: matches, projects: catalog.projects == true,
@@ -65,7 +68,9 @@ struct CodeSessionsView: View {
                     Section {
                         if showProjects {
                             GaiaListEmptyState(title: "No sessions yet", icon: "chevron.left.forwardslash.chevron.right",
-                                               description: "Coding tasks you can access will appear here.")
+                                               description: canStart
+                                                ? "Start a task or open a shared session to see it here."
+                                                : "Sessions shared with you will appear here.")
                         } else {
                             GaiaListEmptyState(title: "No matching sessions", icon: "magnifyingglass",
                                                description: emptyHint)
@@ -82,18 +87,12 @@ struct CodeSessionsView: View {
         .codeSessionNameDialogs()
         .listStyle(.insetGrouped)
         .scrollDismissesKeyboard(.interactively)
-        .gaiaReadableListContent()
+        .gaiaReadableListContent(maxWidth: 720)
         .navigationTitle("Code")
         .gaiaLibraryTitleDisplayMode()
         .toolbar {
             if catalog != nil, !sessions.isEmpty || filter != .all {
                 filterMenu
-            }
-            if catalog?.canPair == true {
-                Button("Pair app") { pairing = true }
-                    .accessibilityLabel("Pair GAIA Code")
-                    .accessibilityHint("Shows the API address and lets you create a one-time code")
-                    .accessibilityIdentifier("code.pair")
             }
         }
         .sheet(isPresented: $pairing) {
@@ -139,31 +138,52 @@ struct CodeSessionsView: View {
         }
     }
 
+    @ViewBuilder
     private func actions(_ catalog: CodeCapabilities) -> some View {
         Section {
             if canStart {
-                Button { creating = true } label: {
-                    Label {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("New task").font(.headline).foregroundStyle(Color.primary)
-                            Text(catalog.allowsChat ? "Start a chat or choose a repository." : "Choose a repository and describe the task.")
-                                .font(.subheadline)
-                                .foregroundStyle(Color.primary.opacity(0.72))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(.vertical, 4)
-                    } icon: {
-                        Image(systemName: "plus.circle.fill").font(.title2)
-                    }
-                }
+                HubRow(title: "New task",
+                       subtitle: catalog.allowsChat ? "Chat or work in a repository" : "Choose a repository",
+                       systemImage: "plus", tint: .gaiaAccentBlue) { creating = true }
                 .accessibilityIdentifier("code.create")
+            } else if catalog.canCreate {
+                Label("Ask your administrator to connect a repository or Local Agent to start a task.",
+                      systemImage: "info.circle")
+                    .font(.subheadline)
             }
-            CodeRoutinesButton(api: api, catalog: catalog, onRun: showNewSession)
-            CodeRepositoryButton(api: api, catalog: catalog)
             OpenSharedSession(api: api) { item in
                 guard authority == OAuthCredentialState.shared.currentAuthority else { return }
                 selected = item.id
             }
+            .buttonStyle(CodeActionButton())
+        }
+        .listRowInsets(EdgeInsets(top: 5, leading: 20, bottom: 5, trailing: 20))
+        if catalog.supportsRoutines || catalog.canManageRepositories || catalog.canPair == true {
+            Section {
+                CodeRoutinesButton(api: api, catalog: catalog, onRun: showNewSession)
+                CodeRepositoryButton(api: api, catalog: catalog)
+                if catalog.canPair == true {
+                    Button("Pair GAIA Code", systemImage: "desktopcomputer") { pairing = true }
+                        .accessibilityHint("Shows the API address and lets you create a one-time code")
+                        .accessibilityIdentifier("code.pair")
+                }
+            } header: {
+                Text("Workspace").font(.headline).foregroundStyle(Color.primary)
+            }
+            .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 4, trailing: 20))
+            .buttonStyle(CodeActionButton())
+            .listSectionSpacing(.compact)
+        }
+        let waiting = CodeSessionFilter.attention.apply(to: sessions, search: "")
+        if !waiting.isEmpty {
+            Section {
+                GaiaDisclosureButton("Needs attention", icon: "exclamationmark.circle",
+                                     count: waiting.count) { filter = .attention }
+                    .tint(Color.gaiaAccentAmber)
+                    .accessibilityHint("Filters the loaded sessions to show requests and problems")
+                    .accessibilityIdentifier("code.attention")
+            }
+            .listSectionSpacing(.compact)
         }
     }
 
@@ -179,7 +199,8 @@ struct CodeSessionsView: View {
         Menu {
             Picker("Filter sessions", selection: $filter) {
                 ForEach(CodeSessionFilter.allCases, id: \.self) { option in
-                    Text(option.rawValue).tag(option)
+                    let count = option.apply(to: sessions, search: search).count
+                    Text("\(option.rawValue) (\(count))").tag(option)
                 }
             }
         } label: {
@@ -199,8 +220,9 @@ struct CodeSessionsView: View {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(Color.primary)
                     Spacer()
-                    Image(systemName: "xmark.circle.fill")
+                    Image(systemName: "xmark.circle.fill").accessibilityHidden(true)
                 }
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .accessibilityLabel("Remove filter, \(filter.rawValue)")
@@ -250,3 +272,35 @@ struct CodeSessionsView: View {
 }
 
 private let codeUnavailable = "Code is unavailable or you no longer have access."
+
+/// The shared Code controls open sheets. Give them the same affordance as
+/// Assistant's other navigation rows without changing their sheet ownership.
+struct CodeActionButton: ButtonStyle {
+    var iconWidth: CGFloat = 38
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.labelStyle(CodeActionLabel(iconWidth: iconWidth))
+            .opacity(configuration.isPressed ? 0.6 : 1)
+    }
+}
+
+private struct CodeActionLabel: LabelStyle {
+    let iconWidth: CGFloat
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 14) {
+            if !typeSize.isAccessibilitySize {
+                configuration.icon.foregroundStyle(Color.gaiaAccentBlue)
+                    .frame(width: iconWidth).accessibilityHidden(true)
+            }
+            configuration.title.foregroundStyle(Color.primary)
+                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
+                .foregroundStyle(.tertiary).accessibilityHidden(true)
+        }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+    }
+}

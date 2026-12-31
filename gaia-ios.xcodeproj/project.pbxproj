@@ -168,6 +168,8 @@
 		5BA000012FB0000100000001 /* GaiaTabShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BA000022FB0000100000002 /* GaiaTabShellView.swift */; };
 		C0DE01230104000000000001 /* CodeSessionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE01230104000000000002 /* CodeSessionsView.swift */; };
 		C0DE012301040000F1170001 /* CodeSessionFilter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE012301040000F1170002 /* CodeSessionFilter.swift */; };
+		C0DE012301040000C0DA0003 /* ChatCodeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE012301040000C0DA0004 /* ChatCodeView.swift */; };
+		C0DE012301040000C0DA0001 /* ChatCodeTask.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE012301040000C0DA0002 /* ChatCodeTask.swift */; };
 		5BF000052FC0000100000005 /* MemoryManagementViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BF000062FC0000100000006 /* MemoryManagementViewModel.swift */; };
 		AD0123091200000000000005 /* AdaptiveIdentityViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD0123091200000000000006 /* AdaptiveIdentityViewModel.swift */; };
 		5BF000072FC0000100000007 /* MemoryManagementView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BF000082FC0000100000008 /* MemoryManagementView.swift */; };
@@ -623,6 +625,8 @@
 		5BA000022FB0000100000002 /* GaiaTabShellView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GaiaTabShellView.swift; sourceTree = "<group>"; };
 		C0DE01230104000000000002 /* CodeSessionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeSessionsView.swift; sourceTree = "<group>"; };
 		C0DE012301040000F1170002 /* CodeSessionFilter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeSessionFilter.swift; sourceTree = "<group>"; };
+		C0DE012301040000C0DA0004 /* ChatCodeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatCodeView.swift; sourceTree = "<group>"; };
+		C0DE012301040000C0DA0002 /* ChatCodeTask.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatCodeTask.swift; sourceTree = "<group>"; };
 		5BF000062FC0000100000006 /* MemoryManagementViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryManagementViewModel.swift; sourceTree = "<group>"; };
 		AD0123091200000000000006 /* AdaptiveIdentityViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveIdentityViewModel.swift; sourceTree = "<group>"; };
 		5BF000082FC0000100000008 /* MemoryManagementView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryManagementView.swift; sourceTree = "<group>"; };
@@ -1477,6 +1481,8 @@
 			children = (
 				C0DE01230104000000000002 /* CodeSessionsView.swift */,
 				C0DE012301040000F1170002 /* CodeSessionFilter.swift */,
+				C0DE012301040000C0DA0004 /* ChatCodeView.swift */,
+				C0DE012301040000C0DA0002 /* ChatCodeTask.swift */,
 				C0DE01230104000000000004 /* PairCodeDevice.swift */,
 			);
 			path = Code;
@@ -1815,6 +1821,8 @@
 				5BA000012FB0000100000001 /* GaiaTabShellView.swift in Sources */,
 				C0DE01230104000000000001 /* CodeSessionsView.swift in Sources */,
 				C0DE012301040000F1170001 /* CodeSessionFilter.swift in Sources */,
+				C0DE012301040000C0DA0003 /* ChatCodeView.swift in Sources */,
+				C0DE012301040000C0DA0001 /* ChatCodeTask.swift in Sources */,
 				C0DE01230104000000000003 /* PairCodeDevice.swift in Sources */,
 				ADEC12061213000000000001 /* InsightsViewModel.swift in Sources */,
 				ADEC12061213000000000003 /* InsightPreferencesModel.swift in Sources */,

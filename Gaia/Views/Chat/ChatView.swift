@@ -61,6 +61,7 @@ struct ChatView: View {
     @State private var conversationInspectionEnabled = false
     @State private var childSheetPresented = false
     @State private var isShowingChatSettings = false
+    @State private var showingCode = false
     @State private var showReadAloudVoiceSelection = false
     @State private var pendingReadAloudMessage: ChatMessage?
     @State private var isShowingPhotoPicker = false
@@ -215,7 +216,7 @@ struct ChatView: View {
 
     private var chatContentObscured: Bool {
         inspection != nil || deskSelection != nil || isShowingCamera || isShowingPhotoPicker || isShowingChatSettings ||
-        isShowingInlineVoiceOptions || showLiveDetails || showCallHistory || sharingIntegrationDownload ||
+        isShowingInlineVoiceOptions || showingCode || showLiveDetails || showCallHistory || sharingIntegrationDownload ||
         showReadAloudVoiceSelection || selectedDesktop != nil || selectedSubagentParent != nil || voiceHistory != nil
     }
 
@@ -615,6 +616,12 @@ struct ChatView: View {
             .accessibilityLabel("Voice options")
 
             Menu {
+                if viewModel.allowsChatCode && draftAssistant == nil {
+                    Button("Coding tasks", systemImage: "chevron.left.forwardslash.chevron.right") {
+                        showingCode = true
+                    }
+                    .accessibilityIdentifier("chat.code.options")
+                }
                 Button("Desk · People, mail and files", systemImage: "tray.full") {
                     deskSelection = DeskSelection()
                 }
@@ -1059,6 +1066,11 @@ struct ChatView: View {
             // of text or a tool approval while reading an earlier exchange.
             if showsHistoryAction {
                 historyAction(proxy: proxy)
+            }
+            if viewModel.allowsChatCode && draftAssistant == nil {
+                ChatCodeView(chat: viewModel, services: services, showingOptions: $showingCode,
+                             authority: OAuthCredentialState.shared.currentAuthority)
+                    .id(ChatCodeScope(authority: OAuthCredentialState.shared.currentAuthority, origin: viewModel.currentChatId))
             }
             if let error = viewModel.delegationPolicyError {
                 Text(error).font(.footnote).foregroundStyle(.red)

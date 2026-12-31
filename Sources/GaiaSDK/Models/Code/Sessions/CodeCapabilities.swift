@@ -22,6 +22,9 @@ public struct CodeCapabilities: Decodable, Sendable {
     public let enabled: Bool
     public let version: Int
     public let canCreate: Bool
+    public let chatDelegation: Bool?
+    public let chatTasks: Bool?
+    public let chatTaskPolicy: String?
     public let repositoryOptional: Bool?
     public let managedRepositories: Bool?
     public let webOrigin: String?

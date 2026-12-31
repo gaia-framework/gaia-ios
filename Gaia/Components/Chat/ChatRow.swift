@@ -1108,6 +1108,14 @@ private struct ToolInvocationContentView: View {
 
     private var friendlyToolTitle: String? {
         switch item.functionName {
+        case "prepare_code_task": "Draft coding task"
+        case "list_code_targets": "Find repositories"
+        case "list_code_tasks": "Find coding tasks"
+        case "start_code_task", "start_code_task_automatic": "Start coding task"
+        case "continue_code_task", "continue_code_task_automatic": "Continue coding task"
+        case "stop_code_task", "stop_code_task_automatic": "Stop coding task"
+        case "get_code_task_status": "Check coding progress"
+        case "get_code_task_results": "Read coding results"
         case "microsoft_calendar_respond": "Outlook invitation response"
         case "google_calendar_respond": "Google Calendar invitation response"
         case "prepare_desk_mail": "Prepare email"

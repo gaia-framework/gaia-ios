@@ -65,6 +65,52 @@ final class CodeOrganizationViewModel: ObservableObject {
     }
 }
 
+#if os(iOS)
+/// Same task identity and status on the Code page and in the conversation sheet.
+public struct CodeSessionSummary: View {
+    let item: CodeSession
+    let project: String?
+    @Environment(\.dynamicTypeSize) private var size
+
+    public init(item: CodeSession, project: String? = nil) {
+        self.item = item
+        self.project = project
+    }
+
+    public var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                identity.fixedSize(horizontal: true, vertical: true)
+                Spacer(minLength: 0)
+                CodeState(item: item).fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                identity
+                CodeState(item: item)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .multilineTextAlignment(.leading)
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    private var identity: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: item.title).font(.headline).foregroundStyle(Color.primary)
+                .lineLimit(size.isAccessibilitySize ? nil : 2)
+            Text(verbatim: item.isChat ? "Chat · No repository" : "\(item.repository) · \(item.branch)")
+                .lineLimit(size.isAccessibilitySize ? nil : 2).truncationMode(.middle)
+                .font(.subheadline).foregroundStyle(Color.primary.opacity(0.72))
+            if let project {
+                Label(project, systemImage: "folder").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+#endif
+
 public struct SessionOrganizer: View {
     let api: CodeSessionsClient
     let items: [CodeSession]
@@ -147,7 +193,8 @@ public struct SessionOrganizer: View {
     @ViewBuilder
     private func organizedRows(_ groups: SessionGroups) -> some View {
         if let state = groups.state {
-            if !groups.pinned.isEmpty || !groups.pinnedProjects.isEmpty || (showProjectSection && groups.query.isEmpty) {
+            if !groups.pinned.isEmpty || !groups.pinnedProjects.isEmpty
+                || (mode.isSidebar && showProjectSection && groups.query.isEmpty) {
                 Section {
                     ForEach(groups.pinnedProjects) { projectGroup($0, state: state, groups: groups) }
                     if groups.pinned.isEmpty && groups.pinnedProjects.isEmpty {
@@ -158,7 +205,14 @@ public struct SessionOrganizer: View {
                     sessionRows(groups.pinned, groups: groups, group: "pin")
                 } header: { heading("Pinned") }
             }
-            if showProjectSection && (groups.query.isEmpty || !groups.projects.isEmpty) {
+            if showProjectSection && !mode.isSidebar && groups.projects.isEmpty {
+                Section {
+                    Button("New project", systemImage: "folder.badge.plus") {
+                        editProject(nil, version: state.version)
+                    }
+                    .disabled(model.busy)
+                }
+            } else if showProjectSection && (groups.query.isEmpty || !groups.projects.isEmpty) {
                 projectSection(state, groups: groups)
             }
         }
@@ -298,6 +352,8 @@ public struct SessionOrganizer: View {
             .accessibilityAddTraits(.isHeader)
             #else
             // Match the Add button’s hit area without changing Dynamic Type.
+            .font(mode.isSidebar ? nil : .headline)
+            .foregroundStyle(mode.isSidebar ? Color.secondary : Color.primary)
             .frame(minHeight: mode.isSidebar ? 44 : nil)
             #endif
     }
@@ -389,36 +445,16 @@ public struct SessionOrganizer: View {
             let assignment = groups.assignments[row.item.id]
             HStack {
                 Button { select(row.item) } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(row.item.title).font(.headline)
-                            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                        Text(groups.repositoryCounts[row.item.id].map { "\($0) repositories · \(row.item.repository)" }
-                             ?? (row.item.isChat ? "Chat · No repository" : "\(row.item.repository) · \(row.item.branch)"))
-                            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-                            .font(.subheadline).foregroundStyle(.secondary)
-                        if !group.hasPrefix("folder-"), let id = assignment?.projectId, let folder = groups.folders[id] {
-                            ViewThatFits(in: .horizontal) {
-                                HStack(spacing: 6) {
-                                    CodeState(item: row.item)
-                                    Text("·").foregroundStyle(.tertiary)
-                                    Text(folder.name).font(.caption).foregroundStyle(.secondary)
-                                }
-                                .fixedSize()
-                                VStack(alignment: .leading, spacing: 3) {
-                                    CodeState(item: row.item)
-                                    Label(folder.name, systemImage: "folder")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                        .lineLimit(2).truncationMode(.middle)
-                                }
-                            }
-                            .fixedSize(horizontal: false, vertical: true)
-                        } else {
-                            CodeState(item: row.item)
-                        }
+                    #if os(iOS)
+                    if !mode.isSidebar {
+                        CodeSessionSummary(item: row.item, project: group.hasPrefix("folder-") ? nil
+                            : assignment?.projectId.flatMap { groups.folders[$0]?.name })
+                    } else {
+                        sidebarLabel(row, group: group, groups: groups, assignment: assignment)
                     }
-                    .multilineTextAlignment(.leading)
-                    .labelStyle(.titleAndIcon)
-                    .padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    #else
+                    sidebarLabel(row, group: group, groups: groups, assignment: assignment)
+                    #endif
                 }.buttonStyle(.plain)
                     .accessibilityAddTraits(row.item.id == selectedID ? .isSelected : [])
                 if groups.state != nil || catalog?.renameSessions == true {
@@ -458,6 +494,40 @@ public struct SessionOrganizer: View {
             )
             #endif
         }
+    }
+
+    private func sidebarLabel(_ row: Row, group: String, groups: SessionGroups,
+                              assignment: CodeProjects.Assignment?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(row.item.title).font(.headline)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+            Text(groups.repositoryCounts[row.item.id].map { "\($0) repositories · \(row.item.repository)" }
+                 ?? (row.item.isChat ? "Chat · No repository" : "\(row.item.repository) · \(row.item.branch)"))
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                .font(.subheadline).foregroundStyle(.secondary)
+            if !group.hasPrefix("folder-"), let id = assignment?.projectId, let folder = groups.folders[id] {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        CodeState(item: row.item)
+                        Text("·").foregroundStyle(.tertiary)
+                        Text(folder.name).font(.caption).foregroundStyle(.secondary)
+                    }
+                    .fixedSize()
+                    VStack(alignment: .leading, spacing: 3) {
+                        CodeState(item: row.item)
+                        Label(folder.name, systemImage: "folder")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(2).truncationMode(.middle)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            } else {
+                CodeState(item: row.item)
+            }
+        }
+        .multilineTextAlignment(.leading)
+        .labelStyle(.titleAndIcon)
+        .padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
     }
 
     @ViewBuilder

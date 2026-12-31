@@ -38,6 +38,7 @@ struct TaskWorkspaceSettings: View {
     let catalog: CodeCapabilities
     let githubURL: URL?
     let paired: Bool
+    var singleRepository = false
     @Binding var name: String
     @Binding var choices: TaskWorkspaceSelection
     let onPresent: () -> Void
@@ -79,7 +80,7 @@ struct TaskWorkspaceSettings: View {
         } else if !name.isEmpty {
             Button("Clear unavailable task branch") { name = "" }
         }
-        if expanded, !alternatives.isEmpty {
+        if expanded, !singleRepository, !alternatives.isEmpty {
             additionalRepositories
         } else if let ids = choices.additional {
             LabeledContent("Additional repositories", value: ids.isEmpty ? "None" : "\(ids.count) selected")
@@ -96,9 +97,7 @@ struct TaskWorkspaceSettings: View {
             }
         }
         if expanded, let githubURL {
-            Link(destination: githubURL) {
-                Label("Manage GitHub connection", systemImage: "arrow.up.right.square")
-            }
+            CodeGitHubConnection(url: githubURL)
             .accessibilityHint("Opens GitHub settings in GAIA Assistant.")
             .accessibilityIdentifier("code.task.github")
         }

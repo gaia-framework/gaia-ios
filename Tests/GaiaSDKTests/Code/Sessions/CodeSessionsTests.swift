@@ -6,6 +6,39 @@ import XCTest
 @testable import GaiaSDK
 
 final class CodeSessionsTests: XCTestCase {
+    func testConversationTasksBindEveryPageAndOnlyStartOncePerDraft() async throws {
+        let api = client("chat-code").codeSessions
+        let draft = String(repeating: "a", count: 64)
+        let chat = try XCTUnwrap(CodeChatBinding(origin: "A & B", draftID: draft))
+        let scoped = try await api.list(origin: chat.origin)
+        XCTAssertEqual(scoped.map(\.id), ["calendar"])
+        XCTAssertEqual(scoped.first?.draftId, draft)
+        let catalog = try JSONDecoder().decode(CodeCapabilities.self, from: Data("""
+        {"enabled":true,"version":1,"canCreate":true,"canReview":true,"chatDelegation":true,
+         "targets":[{"id":"calendar","name":"Calendar","branch":"main","host":"QA"}],
+         "model":"synthetic","models":["synthetic","alternate"]}
+        """.utf8))
+        for _ in 0..<2 {
+            _ = try await api.create(targetId: "calendar", prompt: "Fix test", options: .init(model: "alternate"),
+                                     capabilities: catalog, requestId: UUID(), chat: chat)
+        }
+        let paired = CodeSessionsClient(api: client("chat-code"), isPaired: true)
+        await assertCodeFailure(.invalidResponse, "Paired devices cannot enumerate chat tasks") {
+            _ = try await paired.list(origin: chat.origin)
+        }
+        await assertCodeFailure(.invalidResponse, "Paired devices cannot start chat tasks") {
+            _ = try await paired.create(targetId: "calendar", prompt: "Fix test", capabilities: catalog,
+                                        requestId: UUID(), chat: chat)
+        }
+        await assertCodeFailure(.invalidResponse, "An unlisted model must not be sent") {
+            _ = try await api.create(targetId: "calendar", prompt: "Fix test", options: .init(model: "unknown"),
+                                     capabilities: catalog, requestId: UUID(), chat: chat)
+        }
+        XCTAssertNil(CodeChatBinding(origin: " "))
+        XCTAssertNil(CodeChatBinding(origin: "chat", draftID: draft.uppercased()))
+        XCTAssertNil(CodeChatBinding(origin: "chat", draftID: draft + "\n"))
+    }
+
     func testSessionPermissionsAreExplicitAndRevocationIsVersionBound() async throws {
         let catalog = try JSONDecoder().decode(CodeCapabilities.self, from: Data("""
         {"enabled":true,"version":1,"canCreate":true,"canReview":true,"sessionPermissions":true,
@@ -706,6 +739,16 @@ private final class CodeProtocol: URLProtocol {
                 if length > 0 { data = Data(bytes.prefix(length)) }
             }
             let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            if url.host == "chat-code.invalid" {
+                XCTAssertEqual(url.path, CodeTestServer.route("sessions"))
+                XCTAssertEqual(body?["requestId"] as? String, "draft-" + String(repeating: "a", count: 64))
+                XCTAssertEqual(body?["origin"] as? String, "A & B")
+                XCTAssertEqual(body?["additionalTargetIds"] as? [String], [])
+                XCTAssertEqual(body?["model"] as? String, "alternate")
+                XCTAssertEqual(body?["targetId"] as? String, "calendar")
+                XCTAssertNil(body?["draftId"])
+                return snapshot("running", 1)
+            }
             if url.host == "policy.invalid" {
                 let revoke = url.lastPathComponent == "permissions"
                 XCTAssertNil(body?["allowDebug"])
@@ -875,6 +918,16 @@ private final class CodeProtocol: URLProtocol {
             "targets":[{"id":"calendar","name":"Calendar","branch":"develop","host":"Local Docker","local":\(url.host == "local.invalid")}]}
             """
         case CodeTestServer.route("sessions"):
+            if url.host == "chat-code.invalid" {
+                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+                XCTAssertEqual(query?.first, URLQueryItem(name: "origin", value: "A & B"))
+                let other = snapshot("review", 8).replacingOccurrences(of: #""future":1"#, with: #""origin":"Other""#)
+                if query?.count == 1 { return #"{"sessions":[\#(other)],"next":"p2"}"# }
+                XCTAssertEqual(query?.last, URLQueryItem(name: "cursor", value: "p2"))
+                let row = snapshot("review", 4).replacingOccurrences(of: #""future":1"#,
+                    with: #""origin":"A & B","draftId":"\#(String(repeating: "a", count: 64))""#)
+                return #"{"sessions":[\#(snapshot("review", 9)),\#(row)]}"#
+            }
             if url.host == "question.invalid" { return #"{"sessions":[\#(question())]}"# }
             if url.host == "pages.invalid" {
                 if url.query == nil {

@@ -10,6 +10,16 @@ Open **Settings → AI Companion** to preview GAIA's optional character and choo
 
 When your server offers music generation, open **Media Library → Create music**. The app discovers music models through the authenticated `GET /api/v1/music/models` endpoint. You can start with a prompt, upload an instrumental, or edit a saved song. See [Creating music](docs/swift-sdk.md#creating-music) for the chat and Swift SDK workflows.
 
+## Coding tasks from personal chat
+
+Open **More → Code** to start a task, open a shared session or review recent work. The **Workspace** section groups available routines, GitHub repositories and device pairing. **Needs attention** filters loaded sessions to pending decisions, blocks and failures.
+
+In a saved personal chat, tap **Delegate a coding task** above the composer. Choose one repository, check the model and instructions, then tap **Start**. The card tracks progress while you chat. Tap it to see the diff and checks, answer questions, stop a running task or request changes. Reopening the conversation restores its tasks. Use the sliders beside the card or **Conversation options → Coding tasks** to switch tasks, open Code or manage the existing Assistant GitHub connection.
+
+In a new personal chat, tap **Use GAIA Code in this chat** before your first message. When the server offers them, two controls apply while this chat is open. **Suggest tasks for review** lets GAIA draft a request that you review before starting. **Manage tasks from chat** separately allows GAIA to list repositories, start work, check progress, retrieve results, continue or stop tasks on request. Both start off. The panel shows whether you have to confirm each change. A policy change turns management off until you enable it again. Projects and custom Assistants do not inherit these tools.
+
+For a simulator check, run `python3 scripts/continuity-fixture.py --chat-code` and pass its loopback port to the test runner as `GAIA_CHAT_CODE_UI_PORT`. Run `GaiaUITests.testChatCodeHandoff` once per fixture. The in-memory fixture accepts one reviewed request, simulates a completed diff and checks restoration after relaunch. `GaiaUITests.testCodeOverview` checks the full-screen list, action sizes and filters.
+
 ## Agent Teams
 
 On a server with Agent Teams enabled, open **Chat settings → Delegation → Agent Teams**. Let the lead choose specialists or use **Create team** to save roles with individual Assistants. Choose **Save and use** to select the new team. Assistant settings and compatible Live calls offer the same choice. The lead can answer simple requests directly.

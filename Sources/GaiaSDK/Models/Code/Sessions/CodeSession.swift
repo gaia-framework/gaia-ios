@@ -3,6 +3,9 @@ import Foundation
 /// Versions are per session. A fetch returns a complete snapshot, including after a reconnect.
 public struct CodeSession: Decodable, Identifiable, Sendable {
     public let id: String
+    /// Only available to the Assistant account, never a paired device credential.
+    public let origin: String?
+    public let draftId: String?
     public let title: String
     public let repository: String
     public let branch: String

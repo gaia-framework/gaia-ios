@@ -1,3 +1,22 @@
+import Foundation
+
+/// The Assistant supplies the conversation. Only a completed delegation tool
+/// result may supply a draft ID. Neither value selects a repository.
+public struct CodeChatBinding: Sendable, Hashable {
+    public let origin: String
+    public let draftID: String?
+
+    public init?(origin: String, draftID: String? = nil) {
+        guard !origin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, origin.utf16.count <= 100 else { return nil }
+        if let draftID {
+            guard draftID.utf8.count == 64, draftID.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+            else { return nil }
+        }
+        self.origin = origin
+        self.draftID = draftID
+    }
+}
+
 /// Model and permission choices for a single direct submission. A one-turn
 /// debug approval never becomes a session grant through these defaults.
 public struct CodeTurnOptions: Sendable {

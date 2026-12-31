@@ -449,6 +449,7 @@ struct GaiaTabShellView: View {
                 case .code(let authority):
                     if authority == OAuthCredentialState.shared.currentAuthority {
                         CodeSessionsView(client: services.codeAPI, authority: authority)
+                            .assistantGitHubSettings(services, authority: authority)
                             .id(authority)
                     }
                 case .projects:
@@ -951,7 +952,7 @@ private struct HubHeader: View {
     }
 }
 
-private struct HubRow: View {
+struct HubRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let title: String
     let subtitle: String
@@ -971,7 +972,7 @@ private struct HubRow: View {
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .fill(tint.opacity(0.13))
                         )
-
+                        .accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
@@ -989,6 +990,7 @@ private struct HubRow: View {
                     Image(systemName: "chevron.right")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

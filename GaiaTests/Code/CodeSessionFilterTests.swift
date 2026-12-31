@@ -2,6 +2,170 @@ import GaiaSDK
 import XCTest
 @testable import Gaia
 
+final class ChatCodeTests: XCTestCase {
+    private let sharedTools: Set<String> = ["list_code_targets", "list_code_tasks",
+                                            "get_code_task_status", "get_code_task_results"]
+    private let confirmTools: Set<String> = ["start_code_task", "continue_code_task", "stop_code_task"]
+    private let automaticTools: Set<String> = ["start_code_task_automatic", "continue_code_task_automatic",
+                                               "stop_code_task_automatic"]
+
+    func testOnlyCompletedAssistantDraftFromCurrentTurnCanBeReviewed() {
+        let id = String(repeating: "a", count: 64)
+        func message(tool: String = "gaiaCodeDelegation", status: String = "completed", text: String = "Fix filter") -> ChatMessage {
+            let item = MessageContentItem(type: "tool_invocation", text: nil, url: nil, toolId: tool,
+                functionName: "prepare_code_task", status: status, displayResult: .object(["value": .object([
+                    "id": .string(id), "status": .string("draft"), "task": .string(text),
+                    "targetId": .string("untrusted"), "model": .string("untrusted")
+                ])]))
+            return ChatMessage(message: "", isUser: false, content: [item])
+        }
+        let proposal = message()
+        let user = ChatMessage(message: "prepare_code_task", isUser: true)
+        let draft = ChatCodeTask.latest(in: [user, proposal], origin: "chat")
+        XCTAssertEqual(draft?.binding, CodeChatBinding(origin: "chat", draftID: id))
+        XCTAssertEqual(draft?.text, "Fix filter")
+        XCTAssertNil(ChatCodeTask.latest(in: [proposal, user], origin: "chat"))
+        XCTAssertNil(ChatCodeTask.latest(in: [proposal], origin: nil))
+        var wrongRole = proposal
+        wrongRole.isAssistantRole = false
+        for invalid in [wrongRole, message(tool: "foreign"), message(status: "running"),
+                        message(text: " "), message(text: String(repeating: "😀", count: 751))] {
+            XCTAssertNil(ChatCodeTask.latest(in: [invalid], origin: "chat"))
+        }
+    }
+
+    @MainActor
+    func testToolOptInsAreIndependentAndRevokedWithAccountOrPolicy() throws {
+        let authority = UUID()
+        var choice = ChatCodeTools()
+        choice.reconcile(try catalog(), authority: authority)
+        XCTAssertTrue(choice.enabled(for: authority).isEmpty)
+        choice.suggestions = true
+        XCTAssertEqual(choice.enabled(for: authority), ["prepare_code_task"])
+        choice.tasks = true
+        let common = sharedTools.union(["prepare_code_task"])
+        XCTAssertEqual(Set(choice.enabled(for: authority)), common.union(confirmTools))
+        XCTAssertTrue(choice.enabled(for: UUID()).isEmpty)
+        choice.reconcile(try catalog(policy: "automatic"), authority: authority)
+        XCTAssertFalse(choice.tasks)
+        XCTAssertEqual(choice.enabled(for: authority), ["prepare_code_task"])
+        choice.tasks = true
+        XCTAssertEqual(Set(choice.enabled(for: authority)), common.union(automaticTools))
+        choice.reconcile(try catalog(), authority: authority)
+        XCTAssertFalse(choice.tasks)
+        XCTAssertEqual(choice.enabled(for: authority), ["prepare_code_task"])
+        choice.reconcile(try catalog(tasks: false), authority: authority)
+        choice.tasks = true
+        XCTAssertEqual(choice.enabled(for: authority), ["prepare_code_task"])
+        choice.reconcile(nil, authority: authority)
+        XCTAssertTrue(choice.enabled(for: authority).isEmpty)
+    }
+
+    @MainActor
+    func testSendRechecksConversationAndDoesNotInheritOrdinaryToolPreferences() async throws {
+        let suite = "chat-code-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsManager(defaults: defaults)
+        let reserved = sharedTools.union(confirmTools).union(automaticTools).union(["prepare_code_task"])
+        XCTAssertEqual(ChatCodeTools.names, reserved)
+        let all = reserved.union(["gaiaCodeChat", "gaiaCodeDelegation"])
+        settings.enabledTools = Dictionary(uniqueKeysWithValues: all.map { ($0, true) })
+        XCTAssertTrue(settings.selectedToolNames.isEmpty)
+        let model = Model(id: "chat", name: "Chat", provider: "test", supportsTools: true)
+        let personal = Chat(id: "chat", title: "Personal", model: model.id)
+        let project = Chat(id: "chat", title: "Project", model: model.id, projectId: "project")
+        let fresh = Chat(id: "chat", title: "Fresh", model: model.id, fresh: true)
+        let custom = Chat(id: "chat", title: "Assistant", model: model.id, assistantId: "agent")
+        for (policy, actions) in [("confirm", confirmTools), ("automatic", automaticTools)] {
+            for summary in [personal, project, fresh, custom] {
+                let runs = ToolStatusRunStub()
+                let chat = ChatViewModel(runsService: runs, id: personal.id, chatModels: [model])
+                XCTAssertFalse(chat.allowsChatCode)
+                chat.observeConversationModel(.init(personal))
+                chat.codeTools.reconcile(try catalog(policy: policy), authority: OAuthCredentialState.shared.currentAuthority)
+                chat.codeTools.tasks = true
+                chat.sendMessage(draftText: "Check progress", instructions: nil, settings: settings)
+                chat.observeConversationModel(.init(summary))
+                for _ in 0..<100 where chat.isStartingRun { try await Task.sleep(for: .milliseconds(10)) }
+                XCTAssertEqual(runs.newRuns, 1)
+                XCTAssertEqual(Set(runs.lastTools), summary.projectId == nil && summary.assistantId == nil
+                    ? sharedTools.union(actions) : [])
+            }
+        }
+    }
+
+    private func firstChatAPI() throws -> GaiaClient {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [FirstCodeChat.self]
+        return GaiaClient(endpoint: try XCTUnwrap(URL(string: "https://chat.invalid/api/v1")),
+                          session: URLSession(configuration: config)) { _ in "fixture" }
+    }
+
+    @MainActor
+    func testPolicyChangeDuringFirstSendCannotTransferPermission() async throws {
+        let suite = "chat-code-transition-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsManager(defaults: defaults)
+        let api = try firstChatAPI()
+        let authority = OAuthCredentialState.shared.currentAuthority
+        for (before, after) in [("confirm", "automatic"), ("automatic", "confirm")] {
+            let runs = ToolStatusRunStub()
+            let chat = ChatViewModel(runsService: runs, id: nil, conversations: api.conversations)
+            chat.codeTools.reconcile(try catalog(policy: before), authority: authority)
+            chat.codeTools.tasks = true
+            chat.sendMessage(draftText: "Check progress", instructions: nil, settings: settings)
+            chat.codeTools.reconcile(try catalog(policy: after), authority: authority)
+            chat.codeTools.tasks = true
+            for _ in 0..<100 where chat.isStartingRun { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(runs.newRuns, 1)
+            XCTAssertEqual(Set(runs.lastTools), sharedTools)
+        }
+    }
+
+    @MainActor
+    func testFirstMessageCanOptInBeforeTheConversationExists() async throws {
+        let suite = "chat-code-first-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsManager(defaults: defaults)
+        let api = try firstChatAPI()
+        let runs = ToolStatusRunStub()
+        let chat = ChatViewModel(runsService: runs, id: nil, conversations: api.conversations)
+        XCTAssertTrue(chat.allowsChatCode)
+        chat.codeTools.reconcile(try catalog(), authority: OAuthCredentialState.shared.currentAuthority)
+        chat.codeTools.suggestions = true
+        chat.sendMessage(draftText: "Draft a calendar fix", instructions: nil, settings: settings)
+        for _ in 0..<100 where chat.isStartingRun { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(chat.currentChatId, "new-chat")
+        XCTAssertEqual(runs.lastTools, ["prepare_code_task"])
+    }
+
+    private func catalog(tasks: Bool = true, policy: String = "confirm") throws -> CodeCapabilities {
+        try JSONDecoder().decode(CodeCapabilities.self, from: Data("""
+        {"enabled":true,"version":1,"canCreate":true,"canReview":true,"targets":[],
+         "chatDelegation":true,"chatTasks":\(tasks),"chatTaskPolicy":"\(policy)"}
+        """.utf8))
+    }
+}
+
+private final class FirstCodeChat: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() { /* Synchronous fixture. */ }
+    override func startLoading() {
+        guard let url = request.url, url.path == "/api/v1/conversations", request.httpMethod == "POST",
+              let response = HTTPURLResponse(url: url, statusCode: 201, httpVersion: nil, headerFields: nil) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(#"{"id":"new-chat","model":"chat","title":"Calendar"}"#.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
 final class CodeSessionFilterTests: XCTestCase {
     private func session(_ state: String, pending: Bool = false) throws -> CodeSession {
         var fields: [String: Any] = [

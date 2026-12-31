@@ -30,23 +30,31 @@ extension CodeSessionsClient {
         }
     }
 
-    public func page(after cursor: String? = nil) async throws -> Page {
+    public func page(after cursor: String? = nil, origin: String? = nil) async throws -> Page {
         try verify()
-        let page: Page = try await api.requestJSON(CodeRoute.sessions.path,
-            queryItems: cursor.map { [.init(name: "cursor", value: $0)] } ?? [])
+        var query = [URLQueryItem]()
+        if let origin {
+            guard !isPaired, CodeChatBinding(origin: origin) != nil else { throw NetworkError.invalidResponse }
+            query.append(.init(name: "origin", value: origin))
+        }
+        if let cursor { query.append(.init(name: "cursor", value: cursor)) }
+        let page: Page = try await api.requestJSON(CodeRoute.sessions.path, queryItems: query)
         try verify()
         if let next = page.next, next.isEmpty || next == cursor { throw NetworkError.invalidResponse }
-        for item in page.sessions { _ = try checked(item) }
-        return page
+        let scoped = origin.map { id in
+            page.sessions.filter { $0.origin?.utf8.elementsEqual(id.utf8) == true }
+        } ?? page.sessions
+        for item in scoped { _ = try checked(item) }
+        return Page(sessions: scoped, next: page.next)
     }
 
-    public func list() async throws -> [CodeSession] {
+    public func list(origin: String? = nil) async throws -> [CodeSession] {
         var result = SessionIndex()
         var seen = Set<String>()
         var cursor: String?
         repeat {
             try Task.checkCancellation()
-            let value = try await page(after: cursor)
+            let value = try await page(after: cursor, origin: origin)
             result.merge(value.sessions)
             cursor = value.next
             if let cursor, !seen.insert(cursor).inserted { throw NetworkError.invalidResponse }

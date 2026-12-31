@@ -43,10 +43,31 @@ public struct CodeState: View {
     }
 
     public var body: some View {
+        #if os(iOS)
+        HStack(spacing: 5) {
+            Image(systemName: presentation.1).foregroundStyle(symbolColor).accessibilityHidden(true)
+            Text(presentation.0).foregroundStyle(Color.primary)
+        }
+        .font(.footnote.weight(.medium))
+        #else
         Label(presentation.0, systemImage: presentation.1)
             .font(.caption.weight(.medium))
             .foregroundStyle(item.isActive ? Color.accentColor : Color.secondary)
+        #endif
     }
+
+    #if os(iOS)
+    private var symbolColor: Color {
+        switch item.state {
+        case "stopped", "stopping": return .secondary
+        case "failed": return .red
+        case "blocked": return .orange
+        default:
+            if item.approval != nil || item.question != nil { return .orange }
+            return item.state == "review" ? .green : .accentColor
+        }
+    }
+    #endif
 }
 
 #if os(macOS)
@@ -721,6 +742,7 @@ public struct CodePrompt: View {
     let done: (CodeSession?) -> Void
     let voiceTask: ((CodeSpeech.NewTask) -> Void)?
     private var requiresAttachment = false
+    private let chat: CodeChatBinding?
 
     public init(attaching session: CodeSession, api: CodeSessionsClient, catalog: CodeCapabilities,
                 draft: String, done: @escaping (CodeSession?) -> Void) {
@@ -733,6 +755,7 @@ public struct CodePrompt: View {
     public init(
         api: CodeSessionsClient, targets: [CodeCapabilities.Target], item: CodeSession?, model: String? = nil,
         models: [String] = [], catalog: CodeCapabilities? = nil,
+        chat: CodeChatBinding? = nil, draftText: String = "",
         voiceTask: ((CodeSpeech.NewTask) -> Void)? = nil,
         isCurrent: @escaping () -> Bool = { true },
         onInteraction: @escaping () -> Void = { /* Only embedded editors need to notify a host. */ },
@@ -741,6 +764,8 @@ public struct CodePrompt: View {
         self.api = api
         self.targets = targets
         self.voiceTask = voiceTask
+        self.chat = chat
+        _text = State(initialValue: draftText)
         self.model = model
         self.catalog = catalog
         let choices = item == nil ? models : (catalog?.selectableTurnModels ?? [])
@@ -749,8 +774,9 @@ public struct CodePrompt: View {
             initialValue: model.flatMap { choices.contains($0) ? $0 : nil }
                 ?? (item == nil ? choices.first ?? "" : ""))
         let startInChat = catalog?.allowsChat == true && (item == nil || item?.isChat == true)
-        _selected = State(initialValue: startInChat ? "" : targets.first?.id ?? "")
-        _workspaceChoices = State(initialValue: TaskWorkspaceSelection(target: startInChat ? nil : targets.first))
+        let initial = startInChat || chat != nil ? nil : targets.first
+        _selected = State(initialValue: initial?.id ?? "")
+        _workspaceChoices = State(initialValue: TaskWorkspaceSelection(target: initial))
         self.item = item
         _permissions = State(initialValue: item?.permissions ?? .init())
         self.isCurrent = isCurrent
@@ -769,7 +795,7 @@ public struct CodePrompt: View {
     @State private var inspectionFailed = false
     @State private var retryInspection = UUID()
     private var chatAvailable: Bool {
-        catalog?.allowsChat == true && (item == nil || item?.isChat == true)
+        chat == nil && catalog?.allowsChat == true && (item == nil || item?.isChat == true)
     }
     private var chatSelected: Bool { chatAvailable && selected.isEmpty }
     private var attaching: Bool { item?.isChat == true && !selected.isEmpty }
@@ -781,6 +807,7 @@ public struct CodePrompt: View {
         destination.flatMap { $0.local == true ? $0 : nil }
     }
     private var validSelection: Bool {
+        if let chat, item != nil || api.isPaired || (chat.draftID != nil && catalog?.chatDelegation != true) { return false }
         if requiresAttachment && !attaching { return false }
         guard selectedModel.isEmpty || models.contains(selectedModel) else { return false }
         if item?.isChat == true && !chatAvailable { return false }
@@ -964,7 +991,7 @@ public struct CodePrompt: View {
                 #if os(iOS)
                 // Keep the destination visible when an iPad sheet opens. A docked
                 // keyboard can consume most of the sheet in landscape.
-                if item == nil && UIDevice.current.userInterfaceIdiom == .pad { return }
+                if chat != nil || (item == nil && UIDevice.current.userInterfaceIdiom == .pad) { return }
                 // The call catalog may still be loading. Focusing the draft
                 // here would bring up the keyboard over Start with voice.
                 focused = item != nil || !api.isPaired
@@ -1016,8 +1043,9 @@ public struct CodePrompt: View {
                 Button {
                     Task { await submit() }
                 } label: {
-                    if submitting { ProgressView() } else { Text("Send") }
+                    if submitting { ProgressView() } else { Text(chat == nil ? "Send" : "Start") }
                 }
+                .accessibilityIdentifier(chat == nil ? "code.prompt.send" : "chat.code.start")
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(
                     submitting || refreshRequired || !validSelection
@@ -1033,6 +1061,7 @@ public struct CodePrompt: View {
     }
 
     private var promptTitle: String {
+        if let chat { return chat.draftID == nil ? "New coding task" : "Review coding task" }
         if requiresAttachment { return "Choose repository" }
         guard let item else { return "New session" }
         return item.isChat ? "Continue chat" : "Request changes"
@@ -1040,6 +1069,10 @@ public struct CodePrompt: View {
 
     private var destinationSection: some View {
         Section("Destination") {
+            if chat != nil {
+                Text("Choose one repository. Code receives the task and any files you add. Your chat history stays in Assistant.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             if targets.isEmpty, catalog?.canManageRepositories == true {
                 LabeledContent("Repository", value: chatSelected && !requiresAttachment ? "None · Chat only" : "None connected")
             } else if targets.count > 6 {
@@ -1070,6 +1103,7 @@ public struct CodePrompt: View {
                 if let catalog, catalog.customBranches == true || target.accessModes != nil
                     || target.baseBranches != nil || target.relatedTargetIds != nil {
                     TaskWorkspaceSettings(api: api, target: target, catalog: catalog, githubURL: api.githubSettingsURL, paired: api.isPaired,
+                                          singleRepository: chat != nil,
                                           name: $branchName, choices: $workspaceChoices) {
                         focused = false
                     }
@@ -1284,7 +1318,7 @@ public struct CodePrompt: View {
             if item != nil {
                 model = selectedModel.isEmpty ? nil : selectedModel
             } else {
-                model = models.count > 1 || media.occupied ? effortModel : nil
+                model = chat != nil || models.count > 1 || media.occupied ? effortModel : nil
             }
             let options = CodeTurnOptions(
                 model: model, reasoningEffort: effort, allowDebug: canDebug && allowDebug,
@@ -1301,7 +1335,7 @@ public struct CodePrompt: View {
             } else {
                 result = try await api.create(
                     targetId: selected, prompt: prompt, options: options, workspace: taskWorkspace,
-                    capabilities: catalog, requestId: requestID, attachments: media.files)
+                    capabilities: catalog, requestId: requestID, attachments: media.files, chat: chat)
             }
             guard isCurrent(), !Task.isCancelled else { return }
             done(result)

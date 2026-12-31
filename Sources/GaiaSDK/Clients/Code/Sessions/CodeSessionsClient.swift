@@ -160,8 +160,16 @@ public struct CodeSessionsClient: Sendable {
     public func create(
         targetId: String, prompt: String, options: CodeTurnOptions = .init(),
         workspace: CodeTaskWorkspace = .init(), capabilities: CodeCapabilities? = nil,
-        requestId: UUID, attachments: [CodeAttachmentFile] = []
+        requestId: UUID, attachments: [CodeAttachmentFile] = [], chat: CodeChatBinding? = nil
     ) async throws -> CodeSession {
+        if let chat {
+            guard !isPaired, let capabilities, capabilities.permits(workspace, on: targetId),
+                  chat.draftID == nil || capabilities.chatDelegation == true,
+                  workspace.additionalTargetIds?.isEmpty != false,
+                  let model = options.model ?? capabilities.model,
+                  capabilities.selectableModels.contains(model) || (capabilities.selectableModels.isEmpty && model == capabilities.model)
+            else { throw NetworkError.invalidResponse }
+        }
         if workspace.branchName != nil || workspace.baseBranch != nil || workspace.accessMode != nil
             || workspace.additionalTargetIds != nil || capabilities?.target(id: targetId)?.accessModes != nil {
             guard capabilities?.permits(workspace, on: targetId) == true else { throw NetworkError.invalidResponse }
@@ -186,14 +194,23 @@ public struct CodeSessionsClient: Sendable {
             options.permissions, for: targetId, capabilities: capabilities, allowDebug: options.allowDebug)
         let ids = try await uploadAttachments(attachments, prompt: prompt, model: model, catalog: capabilities)
         let body = Command(
-            requestId: requestId, targetId: targetId, prompt: prompt, version: nil, model: options.model,
+            requestId: chat?.draftID.map { "draft-" + $0 } ?? requestId.uuidString,
+            targetId: targetId, prompt: prompt, version: nil, origin: chat?.origin,
+            model: chat == nil ? options.model : model,
             reasoningEffort: options.reasoningEffort, expectedBase: workspace.expectedBase,
             branchName: workspace.branchName, baseBranch: workspace.baseBranch, accessMode: workspace.accessMode,
-            additionalTargetIds: workspace.additionalTargetIds,
+            additionalTargetIds: chat == nil ? workspace.additionalTargetIds : [],
             allowDebug: options.allowDebug ? true : nil, permissions: scope, attachmentIds: ids,
             delegation: workspace.delegation, agentEdits: workspace.agentWorkspace == nil ? nil : true,
             agentWorkspace: workspace.agentWorkspace)
-        return try await send(CodeRoute.sessions.path, body: body)
+        let task = try await send(CodeRoute.sessions.path, body: body)
+        if let chat {
+            // Detail receipts can omit origin. A list refresh confirms the binding.
+            guard task.targetId?.utf8.elementsEqual(targetId.utf8) == true,
+                  task.origin?.utf8.elementsEqual(chat.origin.utf8) != false,
+                  task.draftId == nil || task.draftId == chat.draftID else { throw NetworkError.invalidResponse }
+        }
+        return task
     }
 
     /// Text-only sessions carry no repository, delegation or device grant.
@@ -205,7 +222,7 @@ public struct CodeSessionsClient: Sendable {
             throw NetworkError.invalidResponse
         }
         try check(options.reasoningEffort, model: options.model ?? capabilities.model, capabilities: capabilities)
-        let body = Command(requestId: requestId, targetId: nil, prompt: prompt, version: nil, chatOnly: true,
+        let body = Command(requestId: requestId.uuidString, targetId: nil, prompt: prompt, version: nil, chatOnly: true,
                            model: options.model, reasoningEffort: options.reasoningEffort)
         let result = try await send(CodeRoute.sessions.path, body: body)
         guard result.isChat else { throw NetworkError.invalidResponse }
@@ -224,7 +241,7 @@ public struct CodeSessionsClient: Sendable {
               !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw NetworkError.invalidResponse
         }
-        let body = Command(requestId: requestId, targetId: targetId, prompt: prompt, version: session.version,
+        let body = Command(requestId: requestId.uuidString, targetId: targetId, prompt: prompt, version: session.version,
                            expectedBase: workspace.expectedBase, branchName: workspace.branchName,
                            baseBranch: workspace.baseBranch, accessMode: workspace.accessMode,
                            additionalTargetIds: workspace.additionalTargetIds)
@@ -258,7 +275,7 @@ public struct CodeSessionsClient: Sendable {
             capabilities: capabilities, allowDebug: options.allowDebug)
         let ids = try await uploadAttachments(attachments, prompt: prompt, model: model, catalog: capabilities)
         let body = Command(
-            requestId: requestId, targetId: nil, prompt: prompt, version: session.version, model: options.model,
+            requestId: requestId.uuidString, targetId: nil, prompt: prompt, version: session.version, model: options.model,
             reasoningEffort: options.reasoningEffort, allowDebug: options.allowDebug ? true : nil,
             permissions: scope, attachmentIds: ids,
             githubHead: !session.isChat && isPaired && options.directComposer ? session.githubChatHead : nil)
@@ -368,7 +385,7 @@ public struct CodeSessionsClient: Sendable {
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard capabilities.allowsSteer(session), let attempt = session.attempt,
               !text.isEmpty, text.utf16.count <= 4000 else { throw NetworkError.invalidResponse }
-        let body = Command(requestId: requestId, targetId: nil, prompt: text, version: nil, attempt: attempt)
+        let body = Command(requestId: requestId.uuidString, targetId: nil, prompt: text, version: nil, attempt: attempt)
         let result = try await send("\(CodeRoute.sessions.path)/\(codeSessionSegment(session.id))/steer", body: body, session: session)
         guard result.supersedes(session), result.id.utf8.elementsEqual(session.id.utf8),
               result.targetId.map({ Data($0.utf8) }) == session.targetId.map({ Data($0.utf8) }),
@@ -395,7 +412,7 @@ public struct CodeSessionsClient: Sendable {
         try check(reasoningEffort, model: model ?? session.model, capabilities: capabilities)
         let ids = try await uploadAttachments(attachments, prompt: text, model: model ?? session.model,
                                               catalog: capabilities)
-        let body = Command(requestId: requestId, targetId: nil, prompt: text, version: session.version,
+        let body = Command(requestId: requestId.uuidString, targetId: nil, prompt: text, version: session.version,
                            model: model, reasoningEffort: reasoningEffort, attempt: attempt, attachmentIds: ids)
         let result = try await send("\(CodeRoute.sessions.path)/\(codeSessionSegment(session.id))/queue", body: body, session: session)
         guard result.supersedes(session),
@@ -415,7 +432,7 @@ public struct CodeSessionsClient: Sendable {
     public func stop(_ session: CodeSession, requestId: UUID) async throws -> CodeSession {
         guard session.canStop else { throw NetworkError.invalidResponse }
         return try await send("\(CodeRoute.sessions.path)/\(codeSessionSegment(session.id))/stop",
-                              body: Command(requestId: requestId, targetId: nil, prompt: nil,
+                              body: Command(requestId: requestId.uuidString, targetId: nil, prompt: nil,
                                             version: session.version, attempt: session.attempt),
                               session: session)
     }
@@ -510,10 +527,11 @@ public struct CodeSessionsClient: Sendable {
     }
 
     private struct Command: Encodable {
-        let requestId: UUID
+        let requestId: String
         let targetId: String?
         let prompt: String?
         let version: Int?
+        var origin: String? = nil
         var chatOnly: Bool? = nil
         var model: String? = nil
         var reasoningEffort: CodeReasoning? = nil

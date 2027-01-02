@@ -217,7 +217,7 @@ struct ChatCodeView: View {
                         preferences(catalog)
                         Section {
                             NavigationLink {
-                                CodeSessionsView(client: services.codeAPI, authority: authority)
+                                CodeSessionsView(client: services.codeAPI, authority: authority, services: services)
                             } label: {
                                 Label("Open Code", systemImage: "chevron.left.forwardslash.chevron.right")
                             }

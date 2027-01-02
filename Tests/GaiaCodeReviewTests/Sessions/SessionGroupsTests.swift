@@ -40,7 +40,10 @@ final class SessionGroupsTests: XCTestCase {
     func testProjectsKeepSessionOrderAndExcludeOnlyCurrentInactiveArchives() throws {
         let list = try [task("newer"), task("archived"), task("live", state: "running"),
                         task("other"), task("older"), task("unassigned")]
-        let groups = try SessionGroups(items: list, state: state(), archive: true, showProjects: true)
+        let organization = try state()
+        let groups = SessionGroups(items: list, state: organization, archive: true, showProjects: true)
+        XCTAssertEqual(organization.unarchivedSessions(in: list).map(\.id),
+                       ["newer", "live", "other", "older", "unassigned"])
         XCTAssertEqual(groups.archived.map(\.id), ["archived"])
         XCTAssertEqual(groups.pinned.map(\.id), ["newer", "older"])
         XCTAssertEqual(groups.recent.map(\.id), ["live", "other", "unassigned"])
@@ -63,6 +66,27 @@ final class SessionGroupsTests: XCTestCase {
         let groups = SessionGroups(items: rows, state: nil, archive: true, showProjects: false, mode: .sidebar(search: ""))
         XCTAssertEqual(groups.attention.map(\.id), ["failed", "review", "running"])
         XCTAssertEqual(groups.recent.map(\.id), ["parent", "failed", "review", "running"])
+    }
+
+    func testSidebarUsesNewestPageAndIgnoresOnlyTheAcknowledgedFailure() throws {
+        let organization = try JSONDecoder().decode(CodeProjects.self, from: Data("""
+        {"version":1,"projects":[],"items":[{"sessionId":"failed","pinned":true,
+         "acknowledgedFailureId":"one"}]}
+        """.utf8))
+        func groups(_ failure: String) throws -> SessionGroups {
+            let newest = try JSONDecoder().decode(CodeSession.self, from: Data("""
+            {"id":"failed","title":"Fix","repository":"Calendar","branch":"main","host":"QA","model":"fixture",
+             "state":"failed","version":3,"updatedAt":"now","attentionReason":"failure",
+             "failure":{"id":"\(failure)","phase":"execution","outcome":"failed","retryCheck":false}}
+            """.utf8))
+            return try SessionGroups(items: [task("failed", state: "blocked"), newest, task("failed")],
+                                     state: organization, archive: true, showProjects: true,
+                                     mode: .sidebar(search: ""))
+        }
+        let old = try groups("one")
+        XCTAssertEqual(old.pinned.map(\.version), [3])
+        XCTAssertTrue(old.attention.isEmpty)
+        XCTAssertEqual(try groups("two").attention.map(\.id), ["failed"])
     }
 
     func testSearchKeepsFolderLabelsAndHonorsPermissions() throws {

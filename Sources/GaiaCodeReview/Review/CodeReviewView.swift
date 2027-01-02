@@ -26,11 +26,20 @@ public struct CodeState: View {
     let item: CodeSession
     public init(item: CodeSession) { self.item = item }
 
+    private var awaitingApproval: Bool {
+        item.attentionReason == "approval" || (item.state == "running" && item.approval != nil)
+    }
+
+    private var awaitingAnswer: Bool {
+        item.attentionReason == "question" || (["running", "review"].contains(item.state) && item.question != nil)
+    }
+
     private var presentation: (String, String) {
         if item.state == "stopping" { return ("Stopping", "hourglass") }
         if item.state == "stopped" { return ("Stopped", "stop.circle") }
-        if item.approval != nil { return ("Approval requested", "shield.lefthalf.filled") }
-        if item.question != nil { return ("Question", "questionmark.bubble") }
+        if awaitingApproval { return ("Approval requested", "shield.lefthalf.filled") }
+        if awaitingAnswer { return ("Question", "questionmark.bubble") }
+        if item.hasFailedChecks { return ("Checks failed", "exclamationmark.triangle") }
         if item.compaction?.state == "compacting" { return ("Compacting context", "text.alignleft") }
         return switch item.state {
         case "queued": ("Queued", "clock")
@@ -63,7 +72,8 @@ public struct CodeState: View {
         case "failed": return .red
         case "blocked": return .orange
         default:
-            if item.approval != nil || item.question != nil { return .orange }
+            if awaitingApproval || awaitingAnswer { return .orange }
+            if item.hasFailedChecks { return .red }
             return item.state == "review" ? .green : .accentColor
         }
     }
@@ -117,6 +127,7 @@ public struct CodeReviewView: View {
     let showsTaskControls: Bool
     let submittedTurn: CodeSession?
     let requestChanges: (() -> Void)?
+    @StateObject private var organization: CodeOrganizationViewModel
     @State private var anchor: CommentAnchor?
     @Environment(\.scenePhase) private var phase
     @State private var item: CodeSession?
@@ -128,6 +139,7 @@ public struct CodeReviewView: View {
     @State private var followUp = CodeFollowUpDraft()
     @State private var reload = UUID()
     @State private var decision: CodeAction?
+    @Binding private var requestedRetry: CodeSession?
     private enum Verification: Equatable {
         case checking, current, changed, offline
     }
@@ -151,6 +163,7 @@ public struct CodeReviewView: View {
         refreshID: UUID? = nil, isInspector: Bool = false, reviewPresented: Bool = true, checksOnly: Bool = false,
         isCurrent: @escaping () -> Bool = { true },
         submittedTurn: CodeSession? = nil, requestChanges: (() -> Void)? = nil, showsTaskControls: Bool = true,
+        organization: CodeOrganizationViewModel? = nil, requestedRetry: Binding<CodeSession?> = .constant(nil),
         sessionChanged: @escaping (CodeSession?) -> Void = { _ in /* Standalone views have no parent list to update. */ }
     ) {
         self.api = api
@@ -166,6 +179,8 @@ public struct CodeReviewView: View {
         self.catalog = catalog
         self.isCurrent = isCurrent
         self.sessionChanged = sessionChanged
+        _requestedRetry = requestedRetry
+        _organization = StateObject(wrappedValue: organization ?? CodeOrganizationViewModel())
     }
 
     // A macOS List can retain the height of the loading row after an
@@ -190,6 +205,12 @@ public struct CodeReviewView: View {
     }
 
     private var reviewList: some View {
+        ScrollViewReader { reader in
+            reviewRows(reader)
+        }
+    }
+
+    private func reviewRows(_ reader: ScrollViewProxy) -> some View {
         reviewContainer {
             if let failure {
                 Text(failure)
@@ -203,6 +224,14 @@ public struct CodeReviewView: View {
                 let diffFirst = isInspector && catalog.canReview && item.state == "review"
                     && item.review?.hasVerifiedChanges == true && verification == .current && failure == nil
                 if !diffFirst { sessionInformation(item) }
+                if failure == nil, catalog.failureRecovery == true, item.currentFailure != nil {
+                    Section("Recovery") {
+                        CodeFailureRecovery(item, api: api, catalog: catalog, organization: organization,
+                            changes: { reader.scrollTo(item.version, anchor: .top) },
+                            followUp: verification == .current ? continueTask : nil,
+                            retry: availableActions?.contains(.rerun) == true ? { decision = .rerun } : nil)
+                    }
+                }
                 if api.isPaired, catalog.canReview, let captures = item.debugEvidence, !captures.isEmpty {
                     Section("Debugger captures") {
                         ForEach(rows(Array(captures.prefix(8)), group: "debug-evidence")) { row in
@@ -253,6 +282,12 @@ public struct CodeReviewView: View {
                 }
             }
         }
+    }
+
+    private func continueTask() {
+        if let requestChanges { requestChanges() }
+        else if item?.isChat == true { editing = true }
+        else { followUp.focusRequest = UUID() }
     }
 
     @ViewBuilder
@@ -313,7 +348,7 @@ public struct CodeReviewView: View {
                 }
                 .buttonStyle(.bordered)
                 .disabled(stopping)
-            } else if item.canContinue && verification == .current {
+            } else if item.canContinue && verification == .current && !(catalog.failureRecovery == true && item.currentFailure != nil) {
                 Button {
                     if let requestChanges { requestChanges() } else { editing = true }
                 } label: {
@@ -407,6 +442,24 @@ public struct CodeReviewView: View {
                 if verificationKey != nil, let item { await checkWorktree(item) }
             }
             .onChange(of: refreshID) { reload = UUID() }
+            .onChange(of: requestedRetry?.version) {
+                guard let request = requestedRetry else { return }
+                requestedRetry = nil
+                guard isCurrent(), let item, item.id.utf8.elementsEqual(request.id.utf8),
+                      item.version == request.version, let occurrence = request.currentFailure,
+                      item.currentFailure?.id.utf8.elementsEqual(occurrence.id.utf8) == true,
+                      availableActions?.contains(.rerun) == true, failure == nil else {
+                    reload = UUID()
+                    return
+                }
+                decision = .rerun
+            }
+            .onChange(of: organization.refreshNeeded) { reload = UUID() }
+            .task(id: phase == .active && catalog.failureRecovery == true && catalog.projects == true
+                    && item?.currentFailure != nil ? reload : nil) {
+                if phase == .active, catalog.failureRecovery == true, catalog.projects == true,
+                   item?.currentFailure != nil { await organization.load(api: api) }
+            }
     }
 
     private var activeReview: some View {
@@ -643,20 +696,21 @@ public struct CodeReviewView: View {
     }
 
     @ViewBuilder private func workspaceChecks(_ review: CodeSession.Review, canRun: Bool) -> some View {
-        if verification == .changed {
+        if item?.checkConfigured == false && review.checks.isEmpty {
+            Label("No check configured", systemImage: "minus.circle")
+        } else if verification == .changed {
             ReviewCheckResults(review, context: .changed)
         } else if verification == .current && failure == nil && item?.state == "review" {
             ReviewCheckResults(review, context: .current(canRerun: canRun))
         } else {
             ReviewCheckResults(review, context: .saved)
         }
-        if canRun {
+        if canRun && (checksOnly || item?.currentFailure == nil || catalog.failureRecovery != true) {
             Button {
                 decision = .rerun
             } label: {
-                Label(
-                    review.checkStatus == .noResults ? "Run checks" : "Rerun checks", systemImage: "arrow.clockwise"
-                )
+                let checkTitle = review.checkStatus == .noResults ? "Run checks" : "Rerun checks"
+                Label(item?.state == "failed" ? "Retry check" : checkTitle, systemImage: "arrow.clockwise")
             }
         }
     }
@@ -786,6 +840,7 @@ public struct CodePrompt: View {
     @State private var selected: String
     @State private var branchName = ""
     @State private var workspaceChoices = TaskWorkspaceSelection()
+    @State private var workspaceExpanded = false
     private struct InspectionKey: Equatable {
         let target: Data
         let branch: Data
@@ -793,6 +848,7 @@ public struct CodePrompt: View {
     }
     @State private var inspection: (key: InspectionKey, checkout: CodeSessionsClient.Checkout)?
     @State private var inspectionFailed = false
+    @State private var checkoutWarning: String?
     @State private var retryInspection = UUID()
     private var chatAvailable: Bool {
         chat == nil && catalog?.allowsChat == true && (item == nil || item?.isChat == true)
@@ -944,7 +1000,12 @@ public struct CodePrompt: View {
             .onChange(of: branchName) {
                 requestID = UUID()
                 failure = nil
+                checkoutWarning = nil
                 onInteraction()
+            }
+            .onChange(of: workspaceChoices.base) { checkoutWarning = nil }
+            .onChange(of: checkoutWarning) {
+                if checkoutWarning != nil { focused = false }
             }
             .onChange(of: text) {
                 requestID = UUID()
@@ -957,6 +1018,8 @@ public struct CodePrompt: View {
             .onChange(of: destination?.id) {
                 if destination == nil { selected = "" }
                 branchName = ""
+                workspaceExpanded = false
+                checkoutWarning = nil
                 workspaceChoices = TaskWorkspaceSelection(target: destination)
                 delegation = nil
                 agentWorkspace = nil
@@ -1104,13 +1167,17 @@ public struct CodePrompt: View {
                     || target.baseBranches != nil || target.relatedTargetIds != nil {
                     TaskWorkspaceSettings(api: api, target: target, catalog: catalog, githubURL: api.githubSettingsURL, paired: api.isPaired,
                                           singleRepository: chat != nil,
-                                          name: $branchName, choices: $workspaceChoices) {
+                                          name: $branchName, choices: $workspaceChoices, expanded: $workspaceExpanded) {
                         focused = false
                     }
                     .id(target.id)
                 } else {
                     LabeledContent("Base branch", value: target.branch)
-                    LabeledContent("Host", value: target.host)
+                    if target.local == true {
+                        TaskWorkspaceHost(target: target, expanded: $workspaceExpanded) { focused = false }
+                    } else {
+                        LabeledContent("Host", value: target.host)
+                    }
                     if !branchName.isEmpty {
                         Button("Clear unavailable task branch") { branchName = "" }
                     }
@@ -1241,30 +1308,36 @@ public struct CodePrompt: View {
     }
 
     @ViewBuilder private var checkoutDetails: some View {
+        if let checkoutWarning {
+            Label(checkoutWarning, systemImage: "exclamationmark.triangle").font(.callout)
+        }
         if let checkout {
             let startingCommit = String(checkout.base.prefix(10))
-            LabeledContent("Starting commit", value: startingCommit).monospacedDigit()
-                .accessibilityElement(children: .ignore)
-                #if os(macOS)
-                // AppKit exposes LabeledContent as an AXGroup with no separate AXValue.
-                .accessibilityLabel("Starting commit, \(startingCommit)")
-                #else
-                .accessibilityLabel("Starting commit")
-                .accessibilityValue(startingCommit)
-                #endif
-                .accessibilityIdentifier("code.task.checkout")
-            if checkout.changed == 0 {
-                Label("No local changes at last check", systemImage: "checkmark.circle").foregroundStyle(.secondary)
-            } else {
+            if workspaceExpanded {
+                LabeledContent("Starting commit", value: startingCommit).monospacedDigit()
+                    .accessibilityElement(children: .ignore)
+                    #if os(macOS)
+                    // AppKit exposes LabeledContent as an AXGroup with no separate AXValue.
+                    .accessibilityLabel("Starting commit, \(startingCommit)")
+                    #else
+                    .accessibilityLabel("Starting commit")
+                    .accessibilityValue(startingCommit)
+                    #endif
+                    .accessibilityIdentifier("code.task.checkout")
+                if checkout.changed == 0 {
+                    Label("No local changes at last check", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                }
+            }
+            if checkout.changed > 0 {
                 DisclosureGroup("Local changes (\(checkout.changed))") {
-                    Text("These edits stay in the original folder. The task starts from the commit above.")
+                    Text("These edits stay in the original folder. The task starts from commit \(startingCommit).")
                     ForEach(checkout.paths.indices, id: \.self) { index in
                         Text(verbatim: checkout.paths[index]).font(.caption.monospaced())
                     }
                     if checkout.paths.count < checkout.changed { Text("Some paths omitted.") }
                 }
             }
-            if workspaceChoices.mode == .workspace {
+            if workspaceChoices.mode == .workspace && (workspaceExpanded || !checkout.check) {
                 Label(
                     checkout.check
                         ? "Only approved checks run on this host. Direct shell access and restore are unavailable."
@@ -1277,7 +1350,7 @@ public struct CodePrompt: View {
         } else {
             ProgressView("Checking local repository…")
         }
-        if checkout != nil || inspectionFailed {
+        if (workspaceExpanded && checkout != nil) || inspectionFailed {
             Button("Refresh checkout", systemImage: "arrow.clockwise") {
                 inspection = nil
                 retryInspection = UUID()
@@ -1310,6 +1383,7 @@ public struct CodePrompt: View {
               validDraft else { return }
         submitting = true
         failure = nil
+        checkoutWarning = nil
         defer { submitting = false }
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
@@ -1346,19 +1420,17 @@ public struct CodePrompt: View {
                 ? "Check the task and repository settings before sending."
                 : "Check that the task branch is valid for this repository before sending."
         } catch NetworkError.httpError(409, _), NetworkError.apiError(409, _, _) {
-            if !branchName.isEmpty {
-                failure = "Check that the branch is available and the base revision is still current."
-                if localTarget != nil {
-                    inspection = nil
-                    retryInspection = UUID()
-                }
-                resetConsent()
-                return
-            }
+            let branchWarning = "Check that the branch is available and the base revision is still current."
             if localTarget != nil {
-                failure = "The checkout changed. Review the latest commit before sending."
+                checkoutWarning = branchName.isEmpty
+                    ? "The checkout changed. Review the latest commit before sending."
+                    : branchWarning
+                workspaceExpanded = true
                 inspection = nil
                 retryInspection = UUID()
+                resetConsent()
+            } else if !branchName.isEmpty {
+                failure = branchWarning
                 resetConsent()
             } else {
                 refreshRequired = true

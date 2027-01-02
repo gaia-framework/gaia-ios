@@ -12,7 +12,9 @@ When your server offers music generation, open **Media Library → Create music*
 
 ## Coding tasks from personal chat
 
-Open **More → Code** to start a task, open a shared session or review recent work. The **Workspace** section groups available routines, GitHub repositories and device pairing. **Needs attention** filters loaded sessions to pending decisions, blocks and failures.
+Open **More → Code** to start a task, open a shared session or review recent work. The **Workspace** section groups available routines, GitHub repositories and device pairing. **Paired devices** lets you compare a trusted sign-in request, verify a device again or remove its access. See [the SDK guide](docs/swift-sdk.md#optional-trusted-code-devices). **Needs attention** filters loaded sessions to pending decisions, blocks and failures.
+
+Open a failed session to inspect saved changes. **Retry check** runs only an eligible verification step after confirmation. **Continue** focuses the follow-up field for a new turn. **Acknowledge failure** clears just this alert and keeps the session in Recent. Use **Undo acknowledgment** to bring the alert back. **Archive** moves an inactive session out of Recent and the filter counts. Clear the filter and expand **Archived** to restore it. Counts cover loaded sessions matching your search. A new failure, question or approval can require attention again.
 
 In a saved personal chat, tap **New coding task** above the composer. Choose one repository, check the model and instructions, then tap **Start**. The card tracks progress while you chat. Tap it to see the diff and checks, answer questions, stop a running task or request changes. Reopening the conversation restores its tasks. Use the sliders beside the card or **Conversation options → Coding tasks** to switch tasks, open Code or manage the existing Assistant GitHub connection.
 

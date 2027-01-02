@@ -13,6 +13,12 @@ extension CodeSessionsClient {
         }
     }
 
+    public static func latestSessions(_ sessions: [CodeSession]) -> [CodeSession] {
+        var items = SessionIndex()
+        items.merge(sessions)
+        return items.entries
+    }
+
     /// Preserve first-seen order across pages. Only newer snapshots replace a row.
     private struct SessionIndex {
         private(set) var entries = [CodeSession]()

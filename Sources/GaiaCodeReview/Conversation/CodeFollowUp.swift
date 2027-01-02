@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor @Observable
 public final class CodeFollowUpDraft {
     public var text = ""
+    var focusRequest: UUID?
     fileprivate var selectedModel: String?
     fileprivate var reasoning = CodeReasoningPreferences()
     fileprivate let media = CodeAttachmentDraft()
@@ -320,6 +321,7 @@ struct CodeFollowUp: View {
                 Text("Stopping also cancels the queued follow-up.")
             }
         }
+        .onChange(of: model.focusRequest) { if acceptsInput && !locked { composing = true } }
         .onChange(of: session.version) {
             if let confirmingStop, !session.permitsStopConfirmed(for: confirmingStop) {
                 self.confirmingStop = nil

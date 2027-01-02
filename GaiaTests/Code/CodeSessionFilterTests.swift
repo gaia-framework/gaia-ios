@@ -185,10 +185,10 @@ private final class FirstCodeChat: URLProtocol {
 }
 
 final class CodeSessionFilterTests: XCTestCase {
-    private func session(_ state: String, pending: Bool = false) throws -> CodeSession {
+    private func session(_ state: String, pending: Bool = false, version: Int = 1) throws -> CodeSession {
         var fields: [String: Any] = [
             "id": state, "state": state, "title": "Fix the calendar", "repository": "Agenda",
-            "branch": "develop", "model": "Test", "host": "Desktop", "version": 1,
+            "branch": "develop", "model": "Test", "host": "Desktop", "version": version,
             "updatedAt": "2026-01-01T12:00:00Z"
         ]
         if pending {
@@ -202,18 +202,90 @@ final class CodeSessionFilterTests: XCTestCase {
 
     func testStatusAndSearchPreserveServerOrder() throws {
         let items = try ["queued", "review", "running", "stopped"].map { try session($0) }
-        XCTAssertEqual(CodeSessionFilter.all.apply(to: items, search: "  ").map(\.id), items.map(\.id))
+        let results = CodeSessionResults(sessions: items, search: "  ", archive: nil)
+        XCTAssertEqual(results.rows(for: .all).map(\.id), items.map(\.id))
         for term in ["calendar", "AGENDA ", " develop", "desktop", "test"] {
-            XCTAssertEqual(CodeSessionFilter.active.apply(to: items, search: term).map(\.id), ["queued", "running"])
+            let matches = CodeSessionResults(sessions: items, search: term, archive: nil)
+            XCTAssertEqual(matches.rows(for: .active).map(\.id), ["queued", "running"])
         }
-        XCTAssertTrue(CodeSessionFilter.active.apply(to: items, search: "missing").isEmpty)
-        XCTAssertEqual(CodeSessionFilter.review.apply(to: items, search: "").map(\.id), ["review"])
+        let missing = CodeSessionResults(sessions: items, search: "missing", archive: nil)
+        XCTAssertTrue(CodeSessionFilter.allCases.allSatisfy { missing.count($0) == 0 && missing.rows(for: $0).isEmpty })
+        XCTAssertEqual(results.rows(for: .review).map(\.id), ["review"])
     }
 
     func testAttentionIncludesWaitingDecisionsAndFailuresButNotStoppedTasks() throws {
         let items = try [session("running", pending: true), session("queued"), session("blocked"),
                          session("stopping", pending: true), session("failed"), session("stopped", pending: true)]
-        let matches = CodeSessionFilter.attention.apply(to: items, search: "")
-        XCTAssertEqual(matches.map(\.id), ["running", "blocked", "failed"])
+        let results = CodeSessionResults(sessions: items, search: "", archive: nil)
+        XCTAssertEqual(results.rows(for: .attention).map(\.id), ["running", "blocked", "failed"])
+        XCTAssertEqual(results.count(.attention), 3)
+        XCTAssertEqual(results.count(.active), 3)
+    }
+
+    func testNewestMatchingFailureHonorsProjectAcknowledgmentWithoutArchiveSupport() throws {
+        let state = try JSONDecoder().decode(CodeProjects.self, from: Data("""
+        {"version":7,"projects":[{"id":"project","name":"Schedule","pinned":true}],
+         "items":[{"sessionId":"failed","projectId":"project","pinned":true,"acknowledgedFailureId":"one"}]}
+        """.utf8))
+        let task = try JSONDecoder().decode(CodeSession.self, from: Data("""
+        {"id":"failed","state":"failed","version":2,"updatedAt":"now","model":"fixture","title":"Fix",
+         "branch":"main","host":"QA","repository":"Calendar","attentionReason":"failure",
+         "failure":{"id":"one","phase":"execution","outcome":"unknown","retryCheck":false}}
+        """.utf8))
+        let results = try CodeSessionResults(sessions: [session("failed"), task], search: "schedule",
+                                             archive: nil, organization: state)
+        XCTAssertEqual(results.rows(for: .all).map(\.version), [2])
+        XCTAssertEqual(results.count(.all), 1)
+        XCTAssertEqual(results.count(.attention), 0)
+        XCTAssertTrue(results.rows(for: .attention).isEmpty)
+    }
+
+    func testArchiveAffectsAllCountsButRemainsSearchableAndRestorable() throws {
+        let archive = try JSONDecoder().decode(CodeProjects.self, from: Data("""
+        {"version":2,"projects":[{"id":"p","name":"App","pinned":true}],"items":[
+          {"sessionId":"blocked","pinned":true,"projectId":"p","archivedVersion":1},
+          {"sessionId":"review","pinned":false,"archivedVersion":1},
+          {"sessionId":"running","pinned":true,"projectId":"p","archivedVersion":1}
+        ]}
+        """.utf8))
+        let items = try [session("blocked"), session("running"), session("review")]
+        let results = CodeSessionResults(sessions: items, search: "agenda", archive: archive)
+        XCTAssertEqual(results.rows(for: .all).map(\.id), items.map(\.id))
+        XCTAssertEqual(results.count(.all), 1)
+        XCTAssertEqual(results.count(.active), 1)
+        XCTAssertEqual(results.rows(for: .active).map(\.id), ["running"])
+        for filter in [CodeSessionFilter.attention, .review] {
+            XCTAssertEqual(results.count(filter), 0)
+            XCTAssertTrue(results.rows(for: filter).isEmpty)
+        }
+
+        let updated = try [session("blocked", version: 2), session("running"), session("review", version: 2)]
+        for restored in [CodeSessionResults(sessions: items, search: "", archive: nil),
+                         CodeSessionResults(sessions: updated, search: "", archive: archive)] {
+            XCTAssertEqual(restored.count(.all), 3)
+            for filter in [CodeSessionFilter.active, .attention, .review] {
+                XCTAssertEqual(restored.count(filter), 1)
+                XCTAssertEqual(restored.rows(for: filter).count, restored.count(filter))
+            }
+        }
+    }
+
+    func testSearchingOlderPagesCountsEachCurrentSessionOnce() throws {
+        let page = try JSONDecoder().decode(CodeSessionsClient.Page.self, from: Data("""
+        {"sessions":[
+          {"id":"blocked","state":"review","title":"Check midnight","repository":"Agenda",
+           "branch":"main","model":"Test","host":"Desktop","version":2,"updatedAt":"2026-01-02T12:00:00Z"},
+          {"id":"failed","state":"failed","title":"Test midnight","repository":"Agenda",
+           "branch":"main","model":"Test","host":"Desktop","version":1,"updatedAt":"2026-01-01T12:00:00Z"}
+        ]}
+        """.utf8))
+        let items = try page.appending(to: [session("blocked"), session("running")])
+        let results = CodeSessionResults(sessions: items, search: " MIDNIGHT ", archive: nil)
+        XCTAssertEqual(results.count(.all), 2)
+        XCTAssertEqual(results.count(.active), 0)
+        XCTAssertEqual(results.count(.attention), 1)
+        XCTAssertEqual(results.count(.review), 1)
+        XCTAssertEqual(results.rows(for: .attention).map(\.id), ["failed"])
+        XCTAssertEqual(results.rows(for: .review).map(\.id), ["blocked"])
     }
 }

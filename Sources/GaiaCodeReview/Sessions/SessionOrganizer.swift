@@ -4,14 +4,17 @@ import SwiftUI
 /// Separate from the personal assistant project catalog. All changes are conditional
 /// on the exact version of the Code organization state the user saw.
 @MainActor
-final class CodeOrganizationViewModel: ObservableObject {
-    @Published private(set) var state: CodeProjects?
+public final class CodeOrganizationViewModel: ObservableObject {
+    @Published public private(set) var state: CodeProjects?
+    @Published public private(set) var refreshNeeded: UUID?
     @Published private(set) var busy = false
     @Published var failure: String?
     @Published var renameFailure: String?
     private var latest = UUID()
 
-    func load(api: CodeSessionsClient) async {
+    public init() {}
+
+    public func load(api: CodeSessionsClient) async {
         let token = UUID()
         latest = token
         do {
@@ -60,7 +63,12 @@ final class CodeOrganizationViewModel: ObservableObject {
             failure = nil
         } catch {
             await load(api: api)
-            failure = "Project change unconfirmed. Check the refreshed list before trying again."
+            if case .acknowledgeFailure = change {
+                failure = "Couldn’t confirm the acknowledgment. Check the refreshed task."
+                refreshNeeded = UUID()
+            } else {
+                failure = "Project change unconfirmed. Check the refreshed list before trying again."
+            }
         }
     }
 }
@@ -127,7 +135,8 @@ public struct SessionOrganizer: View {
     #endif
     let refreshID: UUID
     let select: (CodeSession) -> Void
-    @StateObject private var model = CodeOrganizationViewModel()
+    private let loadsProjects: Bool
+    @StateObject private var model: CodeOrganizationViewModel
     @State private var expanded = Set<String>()
     @State private var collapsed = Set<String>()
     @State private var filter: SessionStatusFilter?
@@ -137,11 +146,16 @@ public struct SessionOrganizer: View {
     @State private var showArchived = false
     @Environment(\.scenePhase) private var phase
 
+    /// Embedded lists can supply their own stable organization model and load it
+    /// with the page, even when there are no organizer rows on screen.
     public init(api: CodeSessionsClient, items: [CodeSession], projects: Bool, archive: Bool, refreshID: UUID,
                 selectedID: String? = nil, showProjectSection: Bool = true,
                 mode: CodeSessionListMode = .embedded, catalog: CodeCapabilities? = nil,
+                organization: CodeOrganizationViewModel? = nil,
                 renamed: @escaping (CodeSession) -> Void = { _ in /* No parent title to update. */ },
                 select: @escaping (CodeSession) -> Void) {
+        loadsProjects = projects && (organization == nil || mode.isSidebar)
+        _model = StateObject(wrappedValue: organization ?? CodeOrganizationViewModel())
         self.api = api
         self.items = items
         self.projects = projects
@@ -168,8 +182,8 @@ public struct SessionOrganizer: View {
                 Text(problem).font(.caption)
                 Button("Reload projects") { Task { await model.load(api: api) } }
             }
-            if projects && model.state == nil && model.failure == nil {
-                ProgressView("Loading projects…")
+            if projects && model.state == nil {
+                if model.failure == nil { ProgressView("Loading projects…") }
             } else {
                 if mode.isSidebar { statusFilters(groups) }
                 if let filter {
@@ -179,8 +193,8 @@ public struct SessionOrganizer: View {
                 }
             }
         }
-        .task(id: projects && phase == .active ? refreshID : nil) {
-            if projects && phase == .active { await model.load(api: api) }
+        .task(id: loadsProjects && phase == .active ? refreshID : nil) {
+            if loadsProjects && phase == .active { await model.load(api: api) }
         }
         .onChange(of: mode.query) { collapsed.removeAll() }
         .modifier(CodeNameDialog(request: $localName))
@@ -538,8 +552,17 @@ public struct SessionOrganizer: View {
             }
         }
         if let state {
+            if catalog?.failureRecovery == true, let failure = item.currentFailure {
+                let acknowledged = item.acknowledged(in: assignment)
+                Button(acknowledged ? "Undo acknowledgment" : "Acknowledge failure",
+                       systemImage: acknowledged ? "bell" : "bell.slash") {
+                    apply(.acknowledgeFailure(session: item.id, failureId: failure.id,
+                                              acknowledged: !acknowledged), version: state.version)
+                }
+                .accessibilityHint("Changes only your failure alert. The task and its history stay available.")
+            }
             if archive && !item.isActive {
-                let archived = assignment?.archivedVersion == item.version
+                let archived = assignment?.archives(item) == true
                 Button(archived ? "Restore to Recent" : "Archive", systemImage: archived ? "tray.and.arrow.up" : "archivebox") {
                     apply(.archive(session: item.id, sessionVersion: item.version, archived: !archived), version: state.version)
                 }

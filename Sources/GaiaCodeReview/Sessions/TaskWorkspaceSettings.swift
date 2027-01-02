@@ -31,25 +31,12 @@ private extension CodeTaskAccess {
     }
 }
 
-/// Selection is scoped to a single task and its advertised host. It never changes a grant.
-struct TaskWorkspaceSettings: View {
-    let api: CodeSessionsClient
+/// Local hosts also offer checkout details when the server has no branch controls.
+struct TaskWorkspaceHost: View {
     let target: CodeCapabilities.Target
-    let catalog: CodeCapabilities
-    let githubURL: URL?
-    let paired: Bool
-    var singleRepository = false
-    @Binding var name: String
-    @Binding var choices: TaskWorkspaceSelection
+    var changed = false
+    @Binding var expanded: Bool
     let onPresent: () -> Void
-    @State private var expanded = false
-    @State private var confirmingFull = false
-    @State private var selectingRepositories = false
-
-    private var alternatives: [CodeCapabilities.Target] { catalog.relatedTargets(for: target) }
-    private var changed: Bool {
-        !name.isEmpty || choices.base != nil || choices.additional != nil || choices.mode != .workspace
-    }
 
     var body: some View {
         LabeledContent("Host") {
@@ -69,11 +56,38 @@ struct TaskWorkspaceSettings: View {
                 .buttonStyle(.borderless)
                 .accessibilityLabel("More settings")
                 .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-                .accessibilityHint("Task branch, additional repositories and GitHub settings.")
+                .accessibilityHint(target.local == true
+                    ? "Review the starting commit, refresh the checkout and change workspace settings."
+                    : "Task branch, additional repositories and GitHub settings.")
                 .accessibilityIdentifier("code.task.options")
                 .help("Workspace settings")
             }
         }
+    }
+}
+
+/// Selection is scoped to a single task and its advertised host. It never changes a grant.
+struct TaskWorkspaceSettings: View {
+    let api: CodeSessionsClient
+    let target: CodeCapabilities.Target
+    let catalog: CodeCapabilities
+    let githubURL: URL?
+    let paired: Bool
+    var singleRepository = false
+    @Binding var name: String
+    @Binding var choices: TaskWorkspaceSelection
+    @Binding var expanded: Bool
+    let onPresent: () -> Void
+    @State private var confirmingFull = false
+    @State private var selectingRepositories = false
+
+    private var alternatives: [CodeCapabilities.Target] { catalog.relatedTargets(for: target) }
+    private var changed: Bool {
+        !name.isEmpty || choices.base != nil || choices.additional != nil || choices.mode != .workspace
+    }
+
+    var body: some View {
+        TaskWorkspaceHost(target: target, changed: changed, expanded: $expanded, onPresent: onPresent)
         StartingBranchPicker(api: api, target: target, choices: $choices, onPresent: onPresent)
         if catalog.customBranches == true {
             TaskBranchField(name: $name, base: choices.base ?? target.branch, editing: expanded)

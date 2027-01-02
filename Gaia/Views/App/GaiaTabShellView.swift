@@ -448,7 +448,7 @@ struct GaiaTabShellView: View {
                 switch route {
                 case .code(let authority):
                     if authority == OAuthCredentialState.shared.currentAuthority {
-                        CodeSessionsView(client: services.codeAPI, authority: authority)
+                        CodeSessionsView(client: services.codeAPI, authority: authority, services: services)
                             .assistantGitHubSettings(services, authority: authority)
                             .id(authority)
                     }
@@ -908,6 +908,8 @@ private struct GaiaMoreView: View {
                 Button(role: .destructive, action: onLogout) {
                     Label("Logout", systemImage: "arrow.backward.circle")
                 }
+            } footer: {
+                Text("Signing out also ends access for GAIA Code devices authorized by this sign-in.")
             }
         }
         .listStyle(.insetGrouped)

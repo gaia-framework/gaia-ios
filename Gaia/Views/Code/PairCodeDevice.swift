@@ -103,7 +103,7 @@ struct PairCodeDevice: View {
                     } header: {
                         Text("2. One-time code")
                     } footer: {
-                        Text("Only pair a device you trust. It will have access to your coding sessions and permitted repository actions.")
+                        Text("Only pair a device you trust. It can access coding sessions and permitted repository actions. For Stay signed in, choose Done, then Paired devices and compare the six digits.")
                     }
                 } else {
                     Section {

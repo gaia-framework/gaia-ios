@@ -116,11 +116,68 @@ def code_list(server, task, origin):
     return {"sessions": sessions}
 
 
+def update_archive(handler):
+    server = handler.server
+    try:
+        body = json.loads(handler.rfile.read(int(handler.headers.get("Content-Length", "0"))))
+    except ValueError:
+        return 400
+    if not isinstance(body, dict) or body.get("sessionId") not in ("docs", "review"):
+        return 422
+    key = body["sessionId"]
+    expected = {
+        "action": "archive", "version": server.project_version, "sessionId": key,
+        "sessionVersion": server.filter_sessions[key]["version"], "archived": key not in server.archived,
+    }
+    if body != expected or any(type(body[k]) is not type(value) for k, value in expected.items()):
+        return 409
+    if body["archived"]:
+        server.archived.add(key)
+        if key == "docs":
+            server.fail_archive_read = True
+    else:
+        server.archived.remove(key)
+    server.project_version += 1
+    return None
+
+
+def filter_projects(handler):
+    """Archive only the displayed version of an inactive session, without changing its status."""
+    server = handler.server
+    if handler.command == "POST":
+        problem = update_archive(handler)
+        if problem:
+            return handler.send({}, problem)
+    elif handler.command != "GET":
+        return handler.send({}, 405)
+    elif server.fail_archive_read:
+        # The first cold launch after archiving must wait for a successful retry.
+        server.fail_archive_read = False
+        return handler.send({}, 503)
+    return handler.send({
+        "version": server.project_version, "projects": [],
+        "items": [{"sessionId": key, "archivedVersion": server.filter_sessions[key]["version"], "pinned": False}
+                  for key in sorted(server.archived)],
+    })
+
+
+def filter_routes(handler, path, query):
+    server = handler.server
+    if path == ["projects"]:
+        return filter_projects(handler)
+    if handler.command == "GET" and path == ["sessions"]:
+        return handler.send({"sessions": [] if query.get("origin") else list(server.filter_sessions.values())})
+    if handler.command == "GET" and len(path) == 2 and path[0] == "sessions" and path[1] in server.filter_sessions:
+        return handler.send(server.filter_sessions[path[1]])
+    return handler.send({}, 404)
+
+
 def code_fixture(handler, path, query):
     server = handler.server
     if path == ["capabilities"]:
         return handler.send({
             "enabled": True, "version": 1, "canCreate": True, "canReview": True,
+            **({"projects": True, "archive": True} if server.code_filters else {}),
             "chatDelegation": True, "chatTasks": True, "chatTaskPolicy": "confirm", "repositoryOptional": True,
             "routines": True, "managedRepositories": True, "canPair": True,
             "model": "Code", "models": ["Code", code_pro], "turnModels": True,
@@ -131,6 +188,8 @@ def code_fixture(handler, path, query):
                 {"id": "docs", "branch": "main", "host": code_host, "name": "Atlas Docs"},
             ],
         })
+    if server.code_filters:
+        return filter_routes(handler, path, query)
     if path == ["sessions"] and handler.command == "POST":
         body = json.loads(handler.rfile.read(int(handler.headers["Content-Length"])))
         expected = {
@@ -316,14 +375,25 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--chat-code", action="store_true", help="One isolated chat-to-Code journey")
+    parser.add_argument("--code-filters", action="store_true", help="Three Code sessions with archive and restore")
     parser.add_argument("--follow-up", action="store_true", help="Open the reviewed task for a follow-up")
     parser.add_argument("--revoke-after-open", action="store_true")
     parser.add_argument("--team-inspection", type=Path, help="Directory with synthetic team inspection responses")
     args = parser.parse_args()
+    if args.code_filters and args.follow_up:
+        parser.error("--code-filters and --follow-up require separate fixtures")
     with HTTPServer(("127.0.0.1", args.port), Handler) as server:
-        server.chat_code = args.chat_code or args.follow_up
+        server.chat_code = args.chat_code or args.follow_up or args.code_filters
+        server.code_filters = args.code_filters
         server.started = time.monotonic() - 10 if args.follow_up else None
         server.follow_up = 2
+        if server.code_filters:
+            task = code_task(server, ready=True)
+            server.filter_sessions = {row["id"]: row for row in code_list(server, task, None)["sessions"]}
+            server.filter_sessions["review"] = {**task, "id": "review"}
+            server.project_version = 1
+            server.archived = set()
+            server.fail_archive_read = False
         if server.chat_code:
             chats.clear()
             chats["calendar"] = chat("calendar", "Calendar filters", 4, 1)

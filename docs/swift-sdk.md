@@ -242,6 +242,13 @@ Local Agent, include the inspected `expectedBase` in that workspace. Omit
 `CodeTaskBranch.accepts(_:base:)` first. The server also checks the grant
 and branch availability.
 
+`GaiaCodeReview.CodePrompt` inspects local repositories automatically when
+the target or starting branch changes. **More settings** beside **Host**
+shows the starting commit, clean status and **Refresh checkout**. Local
+changes, disabled checks and inspection failures remain visible when
+settings are closed. A local base conflict opens settings and triggers a
+fresh inspection before the person can retry.
+
 Pass the selected target’s `CodeCapabilities` to `create` and validate
 the workspace with `catalog.permits(_:on:)`. Use `target.startingBranches`
 for the approved base choices, `target.permittedAccess` for permission
@@ -405,17 +412,73 @@ snapshot into pages. The original `files(id:)` call remains unpaged.
 
 When `catalog.canPair == true`, **More → Code → Workspace → Pair GAIA Code** shows
 the API address. Choose **Create pairing code** to issue a one-time code.
-On the web, use **Code → Devices → Pair GAIA Code**. Review linked clients
-under **Code → Devices → Paired sessions**.
+On the web, use **Code → Devices → Pair GAIA Code**. Open **More → Code →
+Paired devices** in Assistant to see current connections, pending requests and
+trusted installations. Compare the server, account, device name and six digits
+before approving. Choose **Stay signed in until removed** only on a protected
+device when the server offers it. The ordinary policy expires idle devices.
+To refresh a sensitive action, use **Sign in again** for the same account,
+reopen the list and choose **Verify again**. Review the action again on the
+Code client. **Remove** ends this installation’s access, including child tokens.
+Signing out of Assistant can also end the access authorized by that sign-in.
 The Assistant hides the code when it becomes inactive. Copying the code
 keeps it on this device and sets the clipboard item to expire with the code.
 Never give an Assistant token to the dedicated app. The standalone app
 accepts the issuing HTTPS API endpoint ending in `/api/v1` and the one-time code.
 HTTP is permitted only for loopback development. The exchange uses a fresh anonymous transport.
 Renewable access is checked before a write. An inactive client also checks
-the lease on return. Expired credentials stop authorizing new requests. Use a fresh pairing
-code and re-open the session after signing in again. Copy unsaved edits
-before closing an expired file editor. No pending request is replayed.
+the lease on return. A temporary connection needs a fresh pairing code after
+expiry. Copy unsaved edits before closing an expired file editor.
+
+### Recovering a failed Code session
+
+Deploy the updated Code host before enabling recovery in clients. Older hosts omit
+`failureRecovery` and continue to support their existing review and follow-up actions.
+Use `CodeSessionsClient.latestSessions(_:)` to merge loaded snapshots before searching.
+Match the project assignment to each session, exclude current inactive archives
+from counts and pass the assignment to `needsAttention(in:)`. A pending decision
+or a new failure can still demand attention. `needsAttention` alone reports the
+underlying status without an owner's acknowledgment.
+
+With `projects` and `failureRecovery`, use `updateProjects(_:version:)` with
+`.acknowledgeFailure(session:failureId:acknowledged:)`, the current failure ID
+and the organization version. Send `false` to undo it. Refresh both the session
+and the organization on conflict. Keep archive and pin state independent.
+A failed session can offer `.rerun` only with matching verification evidence,
+permission and a current revision. Check local worktree freshness, then confirm
+before calling `act`. Never resend the task prompt on a retry. A follow-up is
+a separate turn using new instructions and requires `canContinue`.
+
+### Optional trusted Code devices
+
+Use this flow only when the issuing deployment enables device trust in
+`CodeWorkspaceClient.devicePolicy(endpoint:)` and the user opts in.
+Existing deployments continue to support temporary pairing.
+
+1. Call `enrollDevice(publicKey:platform:label:)` on the temporary workspace
+   with a new device-only P-256 signing key. Store the exact server endpoint,
+   returned ID and protected key reference together. Display the returned
+   verification code while waiting for the Assistant’s separate approval.
+2. Build a `CodeDevice` with the registered endpoint and ID. Its signing closure
+   accepts the validated challenge bytes and returns a raw P-256 SHA-256
+   signature. Use `CodeWorkspaceClient.resume(device:onEvent:)` to prove the key.
+   The SDK keeps the short-lived bearer in memory. Coalesce foreground restores
+   per device. Call `noteForegroundInteraction()` only on actual foreground
+   input or scene activation. A trusted proof can refresh near expiry only
+   after input within that renewal window. Running tasks and status polls
+   cannot extend it. Recheck capabilities and task grants before revealing drafts.
+3. Handle `CodeDeviceError.pending`, `.unavailable` and `.revoked` separately.
+   An offline server or locked Keychain warrants a retry. A rejected bearer
+   warrants one fresh proof. No mutation is automatically replayed. A
+   `.verificationRequired` event calls for recent Assistant authentication.
+4. For local sign-out, use `invalidateLocally()` on the client and replace the
+   stored key with the output of `CodeDevice.removal()`. This proof can only
+   remove the matching registration. Retry `deliver()` on the same endpoint
+   until confirmed. Keep other deployments and editor-draft keys independent.
+
+Assistant callers use `pairedDevices()`, `approveDevice(_:untilRemoved:)` and
+`removeDevice(_:)`. A trusted entry omits both the comparison code and duration
+when verifying again. A Code-only workspace cannot manage the list.
 
 Blocked tasks can support two distinct recovery decisions in the paired
 client. When `catalog.allows(.snapshot, for: task)`, inspect retained

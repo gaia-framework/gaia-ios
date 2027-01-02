@@ -22,6 +22,26 @@ enum SessionStatusFilter {
     case active, attention
 }
 
+extension CodeProjects.Assignment {
+    func archives(_ session: CodeSession) -> Bool {
+        !session.isActive && archivedVersion == session.version
+    }
+}
+
+extension CodeProjects {
+    // The SDK validates unique assignment IDs when loading.
+    fileprivate var assignmentsBySession: [String: Assignment] {
+        Dictionary(uniqueKeysWithValues: items.map { ($0.sessionId, $0) })
+    }
+
+    /// Keep embedded filters in sync with the organizer, including when new work
+    /// supersedes the version that was archived.
+    public func unarchivedSessions(in sessions: [CodeSession]) -> [CodeSession] {
+        let assignments = assignmentsBySession
+        return sessions.filter { assignments[$0.id]?.archives($0) != true }
+    }
+}
+
 /// Scope every section to the same page and query. The full assignment list
 /// still supplies move destinations when a folder is hidden by the search.
 struct SessionGroups {
@@ -47,14 +67,13 @@ struct SessionGroups {
          mode: CodeSessionListMode = .embedded) {
         self.state = state
         query = mode.query
-        // The SDK validates unique assignment and project IDs when loading.
-        assignments = Dictionary(uniqueKeysWithValues: (state?.items ?? []).map { ($0.sessionId, $0) })
+        assignments = state?.assignmentsBySession ?? [:]
         folders = Dictionary(uniqueKeysWithValues: (state?.projects ?? []).map { ($0.id, $0) })
-        for item in items {
+        for item in CodeSessionsClient.latestSessions(items) {
             let assignment = assignments[item.id]
             let project = assignment?.projectId.flatMap { folders[$0] }
             guard matches(item, project: project?.name) else { continue }
-            if archive && !item.isActive && assignment?.archivedVersion == item.version {
+            if archive && assignment?.archives(item) == true {
                 archived.append(item)
                 continue
             }
@@ -87,7 +106,7 @@ struct SessionGroups {
 
     private mutating func classify(_ item: CodeSession) {
         if item.isActive { active.append(item) }
-        if item.needsAttention { attention.append(item) }
+        if item.needsAttention(in: assignments[item.id]) { attention.append(item) }
     }
 
     private mutating func organizeFolders(sidebar: Bool) {

@@ -103,9 +103,9 @@ public struct CodeFailureRecovery: View {
             }
             .accessibilityIdentifier("code.acknowledgeFailure")
             .disabled(organization.busy)
-            Text(acknowledged ? "Alert cleared. The failure stays in history."
-                 : archived ? "Clear this alert without restoring the task."
-                 : "Clear this alert and keep the task in Recent. The failure stays in history.")
+            let summary = archived ? "Clear this alert without restoring the task."
+                : "Clear this alert and keep the task in Recent. The failure stays in history."
+            Text(acknowledged ? "Alert cleared. The failure stays in history." : summary)
                 .font(.footnote).foregroundStyle(.secondary)
             if catalog.archive == true {
                 Button(archived ? "Restore to Recent" : "Archive",

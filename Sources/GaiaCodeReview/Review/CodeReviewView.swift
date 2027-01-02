@@ -699,9 +699,8 @@ public struct CodeReviewView: View {
             Button {
                 decision = .rerun
             } label: {
-                Label(
-                    item?.state == "failed" ? "Retry check" : review.checkStatus == .noResults ? "Run checks" : "Rerun checks", systemImage: "arrow.clockwise"
-                )
+                let checkTitle = review.checkStatus == .noResults ? "Run checks" : "Rerun checks"
+                Label(item?.state == "failed" ? "Retry check" : checkTitle, systemImage: "arrow.clockwise")
             }
         }
     }

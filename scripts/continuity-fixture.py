@@ -116,30 +116,38 @@ def code_list(server, task, origin):
     return {"sessions": sessions}
 
 
+def update_archive(handler):
+    server = handler.server
+    try:
+        body = json.loads(handler.rfile.read(int(handler.headers.get("Content-Length", "0"))))
+    except ValueError:
+        return 400
+    if not isinstance(body, dict) or body.get("sessionId") not in ("docs", "review"):
+        return 422
+    key = body["sessionId"]
+    expected = {
+        "action": "archive", "version": server.project_version, "sessionId": key,
+        "sessionVersion": server.filter_sessions[key]["version"], "archived": key not in server.archived,
+    }
+    if body != expected or any(type(body[k]) is not type(value) for k, value in expected.items()):
+        return 409
+    if body["archived"]:
+        server.archived.add(key)
+        if key == "docs":
+            server.fail_archive_read = True
+    else:
+        server.archived.remove(key)
+    server.project_version += 1
+    return None
+
+
 def filter_projects(handler):
     """Archive only the displayed version of an inactive session, without changing its status."""
     server = handler.server
     if handler.command == "POST":
-        try:
-            body = json.loads(handler.rfile.read(int(handler.headers.get("Content-Length", "0"))))
-        except ValueError:
-            return handler.send({}, 400)
-        if not isinstance(body, dict) or body.get("sessionId") not in ("docs", "review"):
-            return handler.send({}, 422)
-        key = body["sessionId"]
-        expected = {
-            "action": "archive", "version": server.project_version, "sessionId": key,
-            "sessionVersion": server.filter_sessions[key]["version"], "archived": key not in server.archived,
-        }
-        if body != expected or any(type(body[k]) is not type(value) for k, value in expected.items()):
-            return handler.send({}, 409)
-        if body["archived"]:
-            server.archived.add(key)
-            if key == "docs":
-                server.fail_archive_read = True
-        else:
-            server.archived.remove(key)
-        server.project_version += 1
+        problem = update_archive(handler)
+        if problem:
+            return handler.send({}, problem)
     elif handler.command != "GET":
         return handler.send({}, 405)
     elif server.fail_archive_read:
@@ -151,6 +159,17 @@ def filter_projects(handler):
         "items": [{"sessionId": key, "archivedVersion": server.filter_sessions[key]["version"], "pinned": False}
                   for key in sorted(server.archived)],
     })
+
+
+def filter_routes(handler, path, query):
+    server = handler.server
+    if path == ["projects"]:
+        return filter_projects(handler)
+    if handler.command == "GET" and path == ["sessions"]:
+        return handler.send({"sessions": [] if query.get("origin") else list(server.filter_sessions.values())})
+    if handler.command == "GET" and len(path) == 2 and path[0] == "sessions" and path[1] in server.filter_sessions:
+        return handler.send(server.filter_sessions[path[1]])
+    return handler.send({}, 404)
 
 
 def code_fixture(handler, path, query):
@@ -170,13 +189,7 @@ def code_fixture(handler, path, query):
             ],
         })
     if server.code_filters:
-        if path == ["projects"]:
-            return filter_projects(handler)
-        if handler.command == "GET" and path == ["sessions"]:
-            return handler.send({"sessions": [] if query.get("origin") else list(server.filter_sessions.values())})
-        if handler.command == "GET" and len(path) == 2 and path[0] == "sessions" and path[1] in server.filter_sessions:
-            return handler.send(server.filter_sessions[path[1]])
-        return handler.send({}, 404)
+        return filter_routes(handler, path, query)
     if path == ["sessions"] and handler.command == "POST":
         body = json.loads(handler.rfile.read(int(handler.headers["Content-Length"])))
         expected = {

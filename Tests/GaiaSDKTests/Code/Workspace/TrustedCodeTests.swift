@@ -10,7 +10,13 @@ final class TrustedCodeTests: XCTestCase {
     }()
     private let id = DeviceFixture.id
 
-    private func endpoint(_ name: String) -> URL { URL(string: "https://\(name).invalid/api/v1")! }
+    private func endpoint(_ name: String, scheme: String = "https") -> URL {
+        var address = URLComponents()
+        address.scheme = scheme
+        address.host = name + ".invalid"
+        address.path = CodeRoute.apiRoot
+        return address.url!
+    }
     private func identity(_ name: String) throws -> CodeDevice {
         try CodeDevice(endpoint: endpoint(name), id: id, session: session) { challenge in
             try DeviceFixture.key.signature(for: challenge).rawRepresentation
@@ -31,10 +37,10 @@ final class TrustedCodeTests: XCTestCase {
         do {
             _ = try await client.approveDevice(trusted, untilRemoved: true)
             XCTFail("An existing approval cannot change duration")
-        } catch NetworkError.invalidResponse {}
+        } catch { guard case NetworkError.invalidResponse = error else { throw error } }
         let paired = try CodeWorkspaceClient(endpoint: endpoint("assistant"), codeToken: "device")
         do { _ = try await paired.sessions.pairedDevices(); XCTFail("Code cannot manage devices") }
-        catch NetworkError.invalidResponse {}
+        catch { guard case NetworkError.invalidResponse = error else { throw error } }
         let remaining = try await client.removeDevice(trusted)
         XCTAssertTrue(remaining.isEmpty)
     }
@@ -46,10 +52,10 @@ final class TrustedCodeTests: XCTestCase {
                 return Data()
             }
             do { _ = try await device.obtainAccess(); XCTFail("Accepted a malformed challenge") }
-            catch NetworkError.invalidResponse {}
+            catch { guard case NetworkError.invalidResponse = error else { throw error } }
         }
         XCTAssertThrowsError(try CodeDevice(endpoint: endpoint("fixture"), id: String(repeating: "A", count: 64)) { _ in Data() })
-        XCTAssertThrowsError(try CodeDevice(endpoint: URL(string: "http://fixture.invalid/api/v1")!, id: id) { _ in Data() })
+        XCTAssertThrowsError(try CodeDevice(endpoint: endpoint("fixture", scheme: "http"), id: id) { _ in Data() })
     }
 
     func testProofIsBoundToIdentityAndDoesNotRenewTheTemporaryLease() async throws {
@@ -58,7 +64,7 @@ final class TrustedCodeTests: XCTestCase {
         let enrollment = try await temporary.enrollDevice(publicKey: DeviceFixture.key.publicKey.x963Representation,
                                                           platform: "macos", label: "QA Mac")
         XCTAssertEqual(enrollment.id, id)
-        let client = try await CodeWorkspaceClient.resume(device: identity("trusted"), session: session, onEvent: { _ in })
+        let client = try await CodeWorkspaceClient.resume(device: identity("trusted"), session: session, onEvent: { _ in XCTFail("Unexpected trusted device event") })
         XCTAssertTrue(client.isTrusted)
         XCTAssertFalse(temporary.sharesLease(with: client))
         XCTAssertNotNil(client.renewalDate)
@@ -67,7 +73,7 @@ final class TrustedCodeTests: XCTestCase {
         XCTAssertEqual(page.sessions.count, 0)
         client.invalidateLocally()
         do { _ = try await sessions.page(); XCTFail("Previous handles cannot outlive local logout") }
-        catch NetworkError.missingBearerToken {}
+        catch { guard case NetworkError.missingBearerToken = error else { throw error } }
     }
 
     func testPendingPolicyAndRevocationAreDistinct() async throws {
@@ -84,9 +90,9 @@ final class TrustedCodeTests: XCTestCase {
             if case .bearerRejected = event { rejected.fulfill() } else { XCTFail("Wrong event") }
         }
         do {
-            try await client.api.requestVoid("/code/sessions", method: .POST, payload: ["prompt": "one"])
+            try await client.api.requestVoid(CodeRoute.sessions.path, method: .POST, payload: ["prompt": "one"])
             XCTFail("Should reject the write")
-        } catch NetworkError.httpError(401, _) {}
+        } catch { guard case NetworkError.httpError(401, _) = error else { throw error } }
         await fulfillment(of: [rejected], timeout: 1)
         XCTAssertEqual(DeviceFixture.writes, 1)
         XCTAssertTrue(TrustedCodeClient.requiresVerification(Data(#"{"reason":"recent_login"}"#.utf8)))
@@ -113,10 +119,10 @@ final class TrustedCodeTests: XCTestCase {
             XCTFail("An unattended poll attempted to sign")
             throw NetworkError.invalidResponse
         }
-        let api = TrustedCodeClient(device: device, lease: lease, session: session, onEvent: { _ in })
+        let api = TrustedCodeClient(device: device, lease: lease, session: session, onEvent: { _ in XCTFail("Unexpected trusted device event") })
         try await api.refreshIfDue()
-        _ = try await api.request("/code/sessions")
-        try await api.requestVoid("/code/fixture-status", method: .POST, payload: ["op": "read"])
+        _ = try await api.request(CodeRoute.sessions.path)
+        try await api.requestVoid(CodeRoute.prefix + "fixture-status", method: .POST, payload: ["op": "read"])
         XCTAssertEqual(lease.current.expiresAt, access.expiresAt)
         XCTAssertFalse(lease.hasRenewalInput)
     }
@@ -170,9 +176,9 @@ private final class DeviceFixture: URLProtocol {
         return try XCTUnwrap(Data(base64Encoded: text + String(repeating: "=", count: (4 - text.count % 4) % 4)))
     }
 
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host?.hasSuffix(".invalid") == true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() { /* The fixture finishes synchronously in startLoading. */ }
 
     override func startLoading() {
         do {
@@ -199,7 +205,7 @@ private final class DeviceFixture: URLProtocol {
         let challenge = "GAIA-Code-v1.\(id).aZ-1_2"
         let auth = request.value(forHTTPHeaderField: "Authorization")
         switch url.path {
-        case "/api/v1/code/devices":
+        case CodeRoute.apiRoot + CodeRoute.devices.path:
             XCTAssertEqual(auth, "Bearer assistant")
             if request.httpMethod == "POST" {
                 XCTAssertEqual(body["id"] as? String, id)
@@ -207,7 +213,7 @@ private final class DeviceFixture: URLProtocol {
             }
             return (200, ["devices": [["id": id, "expiresAt": expiry, "state": "pending",
                                        "platform": "macos", "verificationCode": "000123", "canStayUntilRemoved": true]]])
-        case "/api/v1/code/devices/approve":
+        case CodeRoute.apiRoot + CodeRoute.approveDevice.path:
             XCTAssertEqual(auth, "Bearer assistant")
             XCTAssertEqual(body["id"] as? String, id)
             if body["verificationCode"] != nil {
@@ -215,11 +221,11 @@ private final class DeviceFixture: URLProtocol {
                 XCTAssertEqual(body["untilRemoved"] as? Bool, true)
             } else { XCTAssertEqual(body.count, 1) }
             return (200, ["devices": [["id": id, "expiresAt": expiry, "state": "trusted", "untilRemoved": true]]])
-        case "/api/v1/code/devices/enroll":
+        case CodeRoute.apiRoot + CodeRoute.enrollDevice.path:
             XCTAssertEqual(auth, "Bearer temporary")
             XCTAssertEqual(try Self.decode(XCTUnwrap(body["publicKey"] as? String)), Self.key.publicKey.x963Representation)
             return (200, ["id": id, "verificationCode": "000123", "expiresAt": expiry])
-        case "/api/v1/code/devices/challenge":
+        case CodeRoute.apiRoot + CodeRoute.deviceChallenge.path:
             XCTAssertNil(auth)
             XCTAssertEqual(body["id"] as? String, id)
             switch url.host {
@@ -233,7 +239,7 @@ private final class DeviceFixture: URLProtocol {
             case "empty.invalid": return (200, ["challenge": "GAIA-Code-v1.\(id)."])
             default: return (200, ["challenge": challenge])
             }
-        case "/api/v1/code/devices/resume":
+        case CodeRoute.apiRoot + CodeRoute.resumeDevice.path:
             XCTAssertNil(auth)
             XCTAssertEqual(body["id"] as? String, id)
             XCTAssertEqual(body["challenge"] as? String, challenge)
@@ -242,10 +248,10 @@ private final class DeviceFixture: URLProtocol {
             let signature = try P256.Signing.ECDSASignature(rawRepresentation: raw)
             XCTAssertTrue(Self.key.publicKey.isValidSignature(signature, for: Data(challenge.utf8)))
             return (200, ["token": "trusted", "expiresAt": expiry, "renewable": false])
-        case "/api/v1/code/fixture-status":
+        case CodeRoute.pairedPrefix + "fixture-status":
             XCTAssertEqual(auth, "Bearer trusted")
             return (200, [:])
-        case "/api/v1/code/sessions":
+        case CodeRoute.apiRoot + CodeRoute.sessions.path:
             XCTAssertEqual(auth, "Bearer trusted")
             if request.httpMethod == "POST" {
                 Self.lock.withLock { Self.mutations += 1 }

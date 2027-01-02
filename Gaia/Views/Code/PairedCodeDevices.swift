@@ -137,7 +137,8 @@ struct PairedCodeDevices: View {
             }
             Button("Remove \(displayName(device))", role: .destructive) { confirming = device }
         } header: {
-            Text(device.pending ? "Awaiting approval" : device.trusted ? "Trusted" : "Temporary")
+            let approvedLabel = device.trusted ? "Trusted" : "Temporary"
+            Text(device.pending ? "Awaiting approval" : approvedLabel)
         }
     }
 

@@ -20,7 +20,7 @@ public struct CodeWorkspaceClient: Sendable {
     public var isTrusted: Bool { api is TrustedCodeClient }
 
     public static func resume(
-        device: CodeDevice, onEvent: @escaping @Sendable (CodeDeviceEvent) -> Void = { _ in }
+        device: CodeDevice, onEvent: @escaping @Sendable (CodeDeviceEvent) -> Void = { _ in /* Optional UI notifications for trusted device state changes. */ }
     ) async throws -> Self {
         try await resume(device: device, session: nil, onEvent: onEvent)
     }

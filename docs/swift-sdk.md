@@ -444,7 +444,10 @@ Existing deployments continue to support temporary pairing.
    accepts the validated challenge bytes and returns a raw P-256 SHA-256
    signature. Use `CodeWorkspaceClient.resume(device:onEvent:)` to prove the key.
    The SDK keeps the short-lived bearer in memory. Coalesce foreground restores
-   per device. Recheck capabilities and task grants before revealing drafts.
+   per device. Call `noteForegroundInteraction()` only on actual foreground
+   input or scene activation. A trusted proof can refresh near expiry only
+   after input within that renewal window. Running tasks and status polls
+   cannot extend it. Recheck capabilities and task grants before revealing drafts.
 3. Handle `CodeDeviceError.pending`, `.unavailable` and `.revoked` separately.
    An offline server or locked Keychain warrants a retry. A rejected bearer
    warrants one fresh proof. No mutation is automatically replayed. A

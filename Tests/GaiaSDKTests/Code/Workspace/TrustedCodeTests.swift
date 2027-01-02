@@ -104,6 +104,44 @@ final class TrustedCodeTests: XCTestCase {
         XCTAssertFalse(DeviceFixture.key.publicKey.isValidSignature(signature, for: Data("GAIA-Code-v1.\(id).offline".utf8)))
     }
 
+    func testIdlePollingCannotSignANewChallengeEvenForPOSTRequests() async throws {
+        let endpoint = endpoint("trusted")
+        let access = CodeDevice.Access(token: "trusted", expiresAt: Date().addingTimeInterval(120).ISO8601Format(), renewable: false)
+        let lease = try CodeAccessLease(expiresAt: access.expiresAt, renewable: true)
+        try lease.replace(with: access, now: Date().addingTimeInterval(-3480))
+        let device = try CodeDevice(endpoint: endpoint, id: id, session: session) { _ in
+            XCTFail("An unattended poll attempted to sign")
+            throw NetworkError.invalidResponse
+        }
+        let api = TrustedCodeClient(device: device, lease: lease, session: session, onEvent: { _ in })
+        try await api.refreshIfDue()
+        _ = try await api.request("/code/sessions")
+        try await api.requestVoid("/code/fixture-status", method: .POST, payload: ["op": "read"])
+        XCTAssertEqual(lease.current.expiresAt, access.expiresAt)
+        XCTAssertFalse(lease.hasRenewalInput)
+    }
+
+    func testTrustedProofNeedsNewInputAtTheRenewalBoundary() throws {
+        let now = Date(timeIntervalSince1970: 1_900_000_000)
+        let access = CodeDevice.Access(token: "trusted", expiresAt: now.addingTimeInterval(3600).ISO8601Format(), renewable: false)
+        let lease = try CodeAccessLease(expiresAt: access.expiresAt, renewable: true, now: now)
+        try lease.replace(with: access, now: now)
+        let due = try XCTUnwrap(lease.current.renewal)
+        lease.noteForegroundInteraction(now: now)
+        XCTAssertNil(lease.beginRenewal(now: due))
+        lease.noteForegroundInteraction(now: due.addingTimeInterval(-1))
+        XCTAssertNil(lease.beginRenewal(now: due))
+        lease.noteForegroundInteraction(now: due)
+        XCTAssertNil(lease.beginRenewal(now: due.addingTimeInterval(31)))
+        let active = due.addingTimeInterval(32)
+        lease.noteForegroundInteraction(now: active)
+        let expiry = try XCTUnwrap(lease.beginRenewal(now: active))
+        lease.retry(previous: expiry, now: active)
+        XCTAssertNil(lease.beginRenewal(now: active.addingTimeInterval(15)))
+        lease.noteForegroundInteraction(now: active.addingTimeInterval(16))
+        XCTAssertNotNil(lease.beginRenewal(now: active.addingTimeInterval(16)))
+    }
+
     func testNewProofCanReplaceExpiredBearerButNotInvalidatedLease() throws {
         let now = Date(timeIntervalSince1970: 1_900_000_000)
         let lease = try CodeAccessLease(expiresAt: now.addingTimeInterval(-1).ISO8601Format(), renewable: true, now: now)
@@ -204,6 +242,9 @@ private final class DeviceFixture: URLProtocol {
             let signature = try P256.Signing.ECDSASignature(rawRepresentation: raw)
             XCTAssertTrue(Self.key.publicKey.isValidSignature(signature, for: Data(challenge.utf8)))
             return (200, ["token": "trusted", "expiresAt": expiry, "renewable": false])
+        case "/api/v1/code/fixture-status":
+            XCTAssertEqual(auth, "Bearer trusted")
+            return (200, [:])
         case "/api/v1/code/sessions":
             XCTAssertEqual(auth, "Bearer trusted")
             if request.httpMethod == "POST" {

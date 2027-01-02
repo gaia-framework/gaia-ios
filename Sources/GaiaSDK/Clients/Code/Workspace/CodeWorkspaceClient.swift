@@ -96,7 +96,12 @@ public struct CodeWorkspaceClient: Sendable {
             bearerToken: { _ in lease.current.expiration.map { $0 <= Date() } == true ? nil : codeToken })
     }
 
-    /// Call only for active foreground use. A lost reply never extends local access or replays the request.
+    /// Call from scene activation or direct input. Never call from polling or task progress.
+    public func noteForegroundInteraction() { lease.noteForegroundInteraction() }
+    public var hasRenewalInput: Bool { lease.hasRenewalInput }
+
+    /// For a trusted device, only fresh foreground input permits another proof.
+    /// A lost reply never extends local access or replays the request.
     public func renewIfDue() async throws {
         try Task.checkCancellation()
         if let trusted = api as? TrustedCodeClient {

@@ -44,6 +44,20 @@ final class CodeFailureTests: XCTestCase {
         }
     }
 
+    func testSummaryFailedChecksStayVisibleAfterAcknowledgment() throws {
+        let summary = try JSONDecoder().decode(CodeSession.self, from: Data("""
+        {"id":"task-1","version":4,"state":"review","title":"Calendar","repository":"Calendar",
+         "branch":"main","host":"QA","model":"fixture","updatedAt":"now","attentionReason":"failure",
+         "failure":{"id":"failure-a","phase":"verification","outcome":"failed","retryCheck":false}}
+        """.utf8))
+        let mark = try JSONDecoder().decode(CodeProjects.Assignment.self, from: Data("""
+        {"sessionId":"task-1","pinned":true,"acknowledgedFailureId":"failure-a"}
+        """.utf8))
+        XCTAssertFalse(summary.needsAttention(in: mark))
+        XCTAssertTrue(summary.hasFailedChecks)
+        XCTAssertFalse(try task().hasFailedChecks)
+    }
+
     func testRetryRequiresPermissionEvidenceAndExactRevision() throws {
         let session = try task()
         let permissions = try catalog(true)

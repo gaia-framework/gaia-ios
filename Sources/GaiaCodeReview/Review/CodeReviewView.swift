@@ -26,11 +26,20 @@ public struct CodeState: View {
     let item: CodeSession
     public init(item: CodeSession) { self.item = item }
 
+    private var awaitingApproval: Bool {
+        item.attentionReason == "approval" || (item.state == "running" && item.approval != nil)
+    }
+
+    private var awaitingAnswer: Bool {
+        item.attentionReason == "question" || (["running", "review"].contains(item.state) && item.question != nil)
+    }
+
     private var presentation: (String, String) {
         if item.state == "stopping" { return ("Stopping", "hourglass") }
         if item.state == "stopped" { return ("Stopped", "stop.circle") }
-        if item.approval != nil { return ("Approval requested", "shield.lefthalf.filled") }
-        if item.question != nil { return ("Question", "questionmark.bubble") }
+        if awaitingApproval { return ("Approval requested", "shield.lefthalf.filled") }
+        if awaitingAnswer { return ("Question", "questionmark.bubble") }
+        if item.hasFailedChecks { return ("Checks failed", "exclamationmark.triangle") }
         if item.compaction?.state == "compacting" { return ("Compacting context", "text.alignleft") }
         return switch item.state {
         case "queued": ("Queued", "clock")
@@ -63,7 +72,8 @@ public struct CodeState: View {
         case "failed": return .red
         case "blocked": return .orange
         default:
-            if item.approval != nil || item.question != nil { return .orange }
+            if awaitingApproval || awaitingAnswer { return .orange }
+            if item.hasFailedChecks { return .red }
             return item.state == "review" ? .green : .accentColor
         }
     }

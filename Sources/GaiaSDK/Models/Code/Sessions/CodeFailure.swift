@@ -21,6 +21,13 @@ public extension CodeSession {
         return stored.utf8.elementsEqual(currentFailure.id.utf8)
     }
 
+    /// Summary rows can carry the failure signal without the full review checks.
+    var hasFailedChecks: Bool {
+        guard state == "review" else { return false }
+        return attentionReason == "failure" || review?.checkStatus == .failed
+            || (currentFailure?.phase == "verification" && currentFailure?.outcome == "failed")
+    }
+
     func needsAttention(in assignment: CodeProjects.Assignment?) -> Bool {
         guard !["stopped", "stopping", "cancelled", "canceled"].contains(state) else { return false }
         if state == "blocked" || ["question", "approval", "blocked"].contains(attentionReason ?? "") { return true }
@@ -28,7 +35,7 @@ public extension CodeSession {
         if state == "review", question != nil { return true }
         if attentionReason == "none" { return false }
         let alert = attentionReason == "failure" || state == "failed" || currentFailure != nil
-            || (state == "review" && review?.checkStatus == .failed)
+            || hasFailedChecks
         return alert && !acknowledged(in: assignment)
     }
 

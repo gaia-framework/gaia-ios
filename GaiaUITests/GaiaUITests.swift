@@ -70,6 +70,84 @@ final class GaiaUITests: XCTestCase {
     }
 
     @MainActor
+    func testCodeArchiveFilters() throws {
+        guard let port = ProcessInfo.processInfo.environment["GAIA_CODE_FILTER_UI_PORT"],
+              let number = UInt16(port), number > 0 else {
+            throw XCTSkip("Start scripts/continuity-fixture.py --code-filters on loopback.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--continuity-acceptance", "--code-overview"]
+        app.launchEnvironment["GAIA_CONTINUITY_UI_PORT"] = port
+        app.launch()
+        defer { app.terminate() }
+
+        let filter = app.buttons["code.filter"]
+        let attention = app.buttons["code.attention"]
+        let clear = app.buttons["code.clearFilter"]
+        let archive = app.buttons["Archived (1)"]
+        func choose(_ option: String, all: Int, waiting: Int, review: Int) {
+            filter.tap()
+            XCTAssertTrue(app.buttons[option].waitForExistence(timeout: 5))
+            for label in ["All sessions (\(all))", "Needs attention (\(waiting))",
+                          "In progress (1)", "Ready for review (\(review))"] {
+                XCTAssertTrue(app.buttons[label].exists, label)
+            }
+            app.buttons[option].tap()
+        }
+        func change(_ title: String, action: String) {
+            let manage = app.buttons["Manage \(title)"]
+            XCTAssertTrue(manage.waitForExistence(timeout: 5))
+            if !manage.isHittable { app.swipeUp() }
+            manage.tap()
+            app.buttons[action].tap()
+        }
+        func restore(_ title: String) {
+            app.swipeUp()
+            XCTAssertTrue(archive.waitForExistence(timeout: 5))
+            if !app.buttons["Manage \(title)"].exists {
+                archive.tap()
+                app.swipeUp()
+            }
+            change(title, action: "Restore to Recent")
+            XCTAssertTrue(archive.waitForNonExistence(timeout: 5))
+            app.swipeDown()
+        }
+
+        XCTAssertTrue(attention.waitForExistence(timeout: 12))
+        choose("Needs attention (1)", all: 3, waiting: 1, review: 1)
+        change("Refresh setup guide", action: "Archive")
+        XCTAssertTrue(app.staticTexts["No matching sessions"].waitForExistence(timeout: 5))
+        XCTAssertEqual(clear.value as? String, "0 matching sessions")
+        clear.tap()
+        XCTAssertTrue(app.buttons["code.create"].waitForExistence(timeout: 5))
+        XCTAssertFalse(attention.exists)
+        app.terminate()
+        app.launch()
+        let retry = app.buttons["Reload projects"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 12))
+        XCTAssertFalse(filter.exists)
+        XCTAssertFalse(attention.exists)
+        XCTAssertFalse(app.buttons["Manage Refresh setup guide"].exists)
+        retry.tap()
+        XCTAssertTrue(filter.waitForExistence(timeout: 12))
+        XCTAssertFalse(attention.exists)
+        choose("Ready for review (1)", all: 2, waiting: 0, review: 1)
+        XCTAssertTrue(app.buttons["Manage Fix midnight events"].waitForExistence(timeout: 5))
+        clear.tap()
+        restore("Refresh setup guide")
+        XCTAssertTrue(attention.waitForExistence(timeout: 5))
+        choose("Ready for review (1)", all: 3, waiting: 1, review: 1)
+        change("Fix midnight events", action: "Archive")
+        XCTAssertTrue(app.staticTexts["No matching sessions"].waitForExistence(timeout: 5))
+        choose("In progress (1)", all: 2, waiting: 1, review: 0)
+        XCTAssertTrue(app.buttons["Manage Update calendar previews"].waitForExistence(timeout: 5))
+        clear.tap()
+        restore("Fix midnight events")
+        choose("Needs attention (1)", all: 3, waiting: 1, review: 1)
+        XCTAssertTrue(app.buttons["Manage Refresh setup guide"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testChatCodeHandoff() throws {
         let port = try codeFixturePort()
         let app = XCUIApplication()

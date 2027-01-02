@@ -5,6 +5,16 @@ import XCTest
 final class AssistantPairingStateTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
+    func testDevicePlatformNamesPreserveUnknownValues() {
+        for (platform, name) in [
+            "ios": "iOS", "ipados": "iPadOS", "macos": "macOS",
+            "windows": "Windows", "android": "Android", "web": "Web",
+            "Other OS": "Other OS"
+        ] {
+            XCTAssertEqual(PairedCodeDevices.platformName(platform), name)
+        }
+    }
+
     private func sample(lifetime: TimeInterval = 90, code: String = "DEMO-ONLY") throws -> CodePairing {
         let data = try JSONEncoder().encode(["code": code, "expiresAt": now.addingTimeInterval(lifetime).ISO8601Format()])
         return try JSONDecoder().decode(CodePairing.self, from: data)

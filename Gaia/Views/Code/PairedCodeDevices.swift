@@ -93,11 +93,23 @@ struct PairedCodeDevices: View {
         return "temporary connection"
     }
 
+    nonisolated static func platformName(_ platform: String) -> String {
+        switch platform {
+        case "ios": "iOS"
+        case "ipados": "iPadOS"
+        case "macos": "macOS"
+        case "android": "Android"
+        case "windows": "Windows"
+        case "web": "Web"
+        default: platform
+        }
+    }
+
     @ViewBuilder private func deviceRow(_ device: PairedCodeDevice) -> some View {
         Section {
             Label(device.label ?? "Temporary connection", systemImage: device.trusted ? "checkmark.shield" : "desktopcomputer")
                 .font(.headline)
-            if let platform = device.platform { LabeledContent("Platform", value: platform) }
+            if let platform = device.platform { LabeledContent("Platform", value: Self.platformName(platform)) }
             if let last = device.lastUse { LabeledContent("Last used", value: last.formatted()) }
             if let expiry = device.expiration {
                 LabeledContent(device.pending ? "Approve by" : "Expires", value: expiry.formatted())

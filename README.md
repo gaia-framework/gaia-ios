@@ -12,7 +12,7 @@ When your server offers music generation, open **Media Library → Create music*
 
 ## Coding tasks from personal chat
 
-Open **More → Code** to start a task, open a shared session or review recent work. The **Workspace** section groups available routines, GitHub repositories and device pairing. **Needs attention** filters loaded sessions to pending decisions, blocks and failures.
+Open **More → Code** to start a task, open a shared session or review recent work. The **Workspace** section groups available routines, GitHub repositories and device pairing. **Paired devices** lets you compare a trusted sign-in request, verify a device again or remove its access. See [the SDK guide](docs/swift-sdk.md#optional-trusted-code-devices). **Needs attention** filters loaded sessions to pending decisions, blocks and failures.
 
 In a saved personal chat, tap **New coding task** above the composer. Choose one repository, check the model and instructions, then tap **Start**. The card tracks progress while you chat. Tap it to see the diff and checks, answer questions, stop a running task or request changes. Reopening the conversation restores its tasks. Use the sliders beside the card or **Conversation options → Coding tasks** to switch tasks, open Code or manage the existing Assistant GitHub connection.
 

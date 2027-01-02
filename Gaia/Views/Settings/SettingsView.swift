@@ -353,7 +353,7 @@ private struct AuthorizationSessionsView: View {
                         showRevokeAllConfirmation = true
                     }
                 } footer: {
-                    Text("Signing out everywhere requires an elevated sign-in and also signs out this device.")
+                    Text("Signing out ends access for linked GAIA Code devices. Signing out everywhere requires an elevated sign-in and includes this device.")
                 }
             }
         }
@@ -377,7 +377,7 @@ private struct AuthorizationSessionsView: View {
             }
             Button(dismissing: "Cancel", role: .cancel)
         } message: {
-            Text("Every active GAIA session will be revoked, including this device.")
+            Text("Every active GAIA session and paired GAIA Code device will be signed out, including this device.")
         }
     }
 

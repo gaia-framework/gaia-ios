@@ -26,6 +26,21 @@ final class CodeAccessLease: @unchecked Sendable {
 
     private let lock = NSLock()
     private var deadline: Deadline
+    private var trustedToken: String?
+
+    var bearer: String? {
+        lock.withLock { (deadline.expiration ?? .distantPast) > Date() ? trustedToken : nil }
+    }
+
+    func replace(with access: CodeDevice.Access, now: Date = Date()) throws {
+        let next = try Deadline(expiresAt: access.expiresAt, renewable: true, now: now)
+        try lock.withLock {
+            guard deadline.expiration != .distantPast, let expiry = next.expiration, expiry > now
+            else { throw NetworkError.missingBearerToken }
+            trustedToken = access.token
+            deadline = next
+        }
+    }
     var current: Deadline { lock.withLock { deadline } }
 
     init(expiresAt: String?, renewable: Bool, now: Date = Date()) throws {
@@ -54,7 +69,10 @@ final class CodeAccessLease: @unchecked Sendable {
     }
 
     func invalidate() {
-        lock.withLock { deadline = Deadline() }
+        lock.withLock {
+            trustedToken = nil
+            deadline = Deadline()
+        }
     }
 
     /// A lost reply leaves the current deadline intact. Back off before asking again.

@@ -16,6 +16,33 @@ public struct CodeWorkspaceClient: Sendable {
     }
     private let lease: CodeAccessLease
     private let renewal = CodeRenewalGate()
+    public func sharesLease(with other: Self) -> Bool { lease === other.lease }
+    public var isTrusted: Bool { api is TrustedCodeClient }
+
+    public static func resume(
+        device: CodeDevice, onEvent: @escaping @Sendable (CodeDeviceEvent) -> Void = { _ in /* Optional UI notifications for trusted device state changes. */ }
+    ) async throws -> Self {
+        try await resume(device: device, session: nil, onEvent: onEvent)
+    }
+
+    static func resume(device: CodeDevice, session: URLSession?,
+                       onEvent: @escaping @Sendable (CodeDeviceEvent) -> Void) async throws -> Self {
+        let access = try await device.obtainAccess()
+        try Task.checkCancellation()
+        let lease = try CodeAccessLease(expiresAt: access.expiresAt, renewable: true)
+        try lease.replace(with: access)
+        let api = TrustedCodeClient(device: device, lease: lease, session: session, onEvent: onEvent)
+        return Self(lease: lease, api: api)
+    }
+
+    private init(lease: CodeAccessLease, api: TrustedCodeClient) {
+        self.lease = lease
+        self.api = api
+    }
+
+    /// End use through every copy of this client. The app separately delivers the signed removal.
+    public func invalidateLocally() { lease.invalidate() }
+
     public var expiresAt: String? { lease.current.expiresAt }
     public var expiration: Date? { lease.current.expiration }
     public var renewalDate: Date? { lease.current.renewal }
@@ -69,10 +96,19 @@ public struct CodeWorkspaceClient: Sendable {
             bearerToken: { _ in lease.current.expiration.map { $0 <= Date() } == true ? nil : codeToken })
     }
 
-    /// Call only for active foreground use. A lost reply never extends local access or replays the request.
+    /// Call from scene activation or direct input. Never call from polling or task progress.
+    public func noteForegroundInteraction() { lease.noteForegroundInteraction() }
+    public var hasRenewalInput: Bool { lease.hasRenewalInput }
+
+    /// For a trusted device, only fresh foreground input permits another proof.
+    /// A lost reply never extends local access or replays the request.
     public func renewIfDue() async throws {
         try Task.checkCancellation()
-        try await renewal.perform { try await renewAccess() }
+        if let trusted = api as? TrustedCodeClient {
+            try await trusted.refreshIfDue()
+        } else {
+            try await renewal.perform { try await renewAccess() }
+        }
         try Task.checkCancellation()
     }
 

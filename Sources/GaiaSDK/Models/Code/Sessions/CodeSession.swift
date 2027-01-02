@@ -30,6 +30,26 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
         public var active: Bool { debug || autoApprove }
     }
     public let state: String
+    public let checkConfigured: Bool?
+    private let continuationAllowed: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, origin, draftId, title, repository, branch
+        case host, model, reasoningEffort, permissions, delegation, agentEdits
+        case agentWorkspace, browserActivity, state, attentionReason, failure, version
+        case updatedAt, message, review, comments, targetId, chatOnly
+        case suggestedTargetId, accessMode, parentTaskId, baseBranch, destination, commitSha
+        case commitRevision, pullRequest, pushed, github, githubActions, pullRequestReady
+        case mergedSha, relatedTasks, routine, history, historyStart, historyTotal
+        case checkpoints, interruptedBase, attempt, queuedPrompt, queuedAttachments, steerable
+        case steering, queuedModel, queuedReasoningEffort, debugEvidence, question, approval
+        case compaction
+        case checkConfigured
+        case continuationAllowed = "canContinue"
+    }
+
+    public let attentionReason: String?
+    public let failure: Failure?
     public let version: Int
     public let updatedAt: String
     public let message: String?
@@ -374,13 +394,11 @@ public struct CodeSession: Decodable, Identifiable, Sendable {
 
     public var canStop: Bool { version > 0 && (state == "running" || state == "queued") }
     public var isActive: Bool { canStop || state == "stopping" }
-    /// Stopped runs may still carry their last question or approval in a summary.
-    public var needsAttention: Bool {
-        guard state != "stopped", state != "stopping" else { return false }
-        return state == "failed" || state == "blocked" || approval != nil || question != nil
-            || (state == "review" && review?.checkStatus == .failed)
+    /// A personal acknowledgment never changes this operational signal.
+    public var needsAttention: Bool { needsAttention(in: nil) }
+    public var canContinue: Bool {
+        continuationAllowed != false && version > 0 && ["review", "failed", "stopped"].contains(state)
     }
-    public var canContinue: Bool { version > 0 && ["review", "failed", "stopped"].contains(state) }
 
     /// A new activity event can advance the version while the confirmation
     /// is open. Keep the decision only for the same run and queued work.

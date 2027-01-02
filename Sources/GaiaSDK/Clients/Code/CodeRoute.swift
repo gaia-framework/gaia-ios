@@ -11,6 +11,13 @@ enum CodeRoute: String {
     case routines
     case schedules
     case workflow
+    case devices
+    case devicePolicy = "devices/policy"
+    case enrollDevice = "devices/enroll"
+    case approveDevice = "devices/approve"
+    case deviceChallenge = "devices/challenge"
+    case resumeDevice = "devices/resume"
+    case forgetDevice = "devices/forget"
     case pairings
     case exchange
     case renew

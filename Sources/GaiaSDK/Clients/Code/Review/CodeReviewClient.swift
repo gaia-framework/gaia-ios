@@ -15,6 +15,7 @@ public struct CodeProjects: Decodable, Sendable {
         public let projectId: String?
         public let pinned: Bool
         public let archivedVersion: Int?
+        public let acknowledgedFailureId: String?
     }
     public struct LinkedCheck: Decodable, Sendable, Equatable {
         public let sessionId: String
@@ -35,7 +36,7 @@ public struct CodeProjects: Decodable, Sendable {
         public let revision: String
 
         public init?(_ task: CodeSession, capabilities: CodeCapabilities) {
-            guard capabilities.checkBatches == true, capabilities.allows(.rerun, for: task),
+            guard task.state == "review", capabilities.checkBatches == true, capabilities.allows(.rerun, for: task),
                 !task.id.isEmpty, task.queuedPrompt?.isEmpty != false, let review = task.review,
                 capabilities.target(id: task.targetId) != nil
             else { return nil }
@@ -60,6 +61,7 @@ public struct CodeProjects: Decodable, Sendable {
         case assign(session: String, to: String?)
         case pin(session: String, value: Bool)
         case archive(session: String, sessionVersion: Int, archived: Bool)
+        case acknowledgeFailure(session: String, failureId: String, acknowledged: Bool)
         case pinProject(id: String, value: Bool)
         case rename(id: String, name: String)
         case remove(id: String)
@@ -68,7 +70,7 @@ public struct CodeProjects: Decodable, Sendable {
     struct Request: Encodable {
         let change: Change
         let version: Int
-        enum Key: CodingKey { case version, action, reviews, projectId, sessionId, sessionIds, name, pinned, archived, sessionVersion }
+        enum Key: CodingKey { case version, action, reviews, projectId, sessionId, sessionIds, name, pinned, archived, sessionVersion, failureId, acknowledged }
         func encode(to encoder: Encoder) throws {
             var json = encoder.container(keyedBy: Key.self)
             try json.encode(version, forKey: .version)
@@ -88,6 +90,13 @@ public struct CodeProjects: Decodable, Sendable {
                 try json.encode([first, second], forKey: .sessionIds)
             case .unlinkChecks:
                 try json.encode("unlinkChecks", forKey: .action)
+            case .acknowledgeFailure(let id, let failure, let acknowledged):
+                guard !failure.isEmpty else { throw NetworkError.invalidResponse }
+                _ = try codeSessionSegment(id)
+                try json.encode("acknowledgeFailure", forKey: .action)
+                try json.encode(id, forKey: .sessionId)
+                try json.encode(failure, forKey: .failureId)
+                try json.encode(acknowledged, forKey: .acknowledged)
             case .archive(let id, let version, let archived):
                 try json.encode("archive", forKey: .action)
                 try json.encode(id, forKey: .sessionId)
@@ -180,6 +189,11 @@ public extension CodeSessionsClient {
                         && receipt.revision == review.revision
                 })
             else { throw NetworkError.invalidResponse }
+        case .acknowledgeFailure(let session, let failure, let acknowledged):
+            let saved = result.items.first { $0.sessionId.utf8.elementsEqual(session.utf8) }?.acknowledgedFailureId
+            guard acknowledged ? saved?.utf8.elementsEqual(failure.utf8) == true : saved == nil else {
+                throw NetworkError.invalidResponse
+            }
         case .forgetCheckBatch:
             guard result.version > version, result.checkBatch == nil else { throw NetworkError.invalidResponse }
         default: break

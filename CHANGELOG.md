@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Approve, verify or remove trusted GAIA Code devices from Assistant.
+- Review saved changes after an interrupted check, retry eligible verification without replaying the task, or continue with new instructions.
+- Keep acknowledged failures in Recent. Archive and search now use the same loaded sessions as the filter counts.
+
 ## GAIA Apple 1.17.0
 
 App 1.16 (build 17) and GaiaSDK 0.23.0

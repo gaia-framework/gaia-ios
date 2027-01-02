@@ -222,6 +222,24 @@ final class CodeSessionFilterTests: XCTestCase {
         XCTAssertEqual(results.count(.active), 3)
     }
 
+    func testNewestMatchingFailureHonorsProjectAcknowledgmentWithoutArchiveSupport() throws {
+        let state = try JSONDecoder().decode(CodeProjects.self, from: Data("""
+        {"version":7,"projects":[{"id":"project","name":"Schedule","pinned":true}],
+         "items":[{"sessionId":"failed","projectId":"project","pinned":true,"acknowledgedFailureId":"one"}]}
+        """.utf8))
+        let task = try JSONDecoder().decode(CodeSession.self, from: Data("""
+        {"id":"failed","state":"failed","version":2,"updatedAt":"now","model":"fixture","title":"Fix",
+         "branch":"main","host":"QA","repository":"Calendar","attentionReason":"failure",
+         "failure":{"id":"one","phase":"execution","outcome":"unknown","retryCheck":false}}
+        """.utf8))
+        let results = try CodeSessionResults(sessions: [session("failed"), task], search: "schedule",
+                                             archive: nil, organization: state)
+        XCTAssertEqual(results.rows(for: .all).map(\.version), [2])
+        XCTAssertEqual(results.count(.all), 1)
+        XCTAssertEqual(results.count(.attention), 0)
+        XCTAssertTrue(results.rows(for: .attention).isEmpty)
+    }
+
     func testArchiveAffectsAllCountsButRemainsSearchableAndRestorable() throws {
         let archive = try JSONDecoder().decode(CodeProjects.self, from: Data("""
         {"version":2,"projects":[{"id":"p","name":"App","pinned":true}],"items":[

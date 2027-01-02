@@ -312,6 +312,7 @@
 		30233C5646E049A08FC81CE6 /* SubagentRows.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD0F0F58A61E4448BE4292B9 /* SubagentRows.swift */; };
 		14AA09B518834436971B6ED2 /* SubagentFollowUpSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58FA251B2D3A42BF815D35C3 /* SubagentFollowUpSheet.swift */; };
 		C0DE01230104000000000003 /* PairCodeDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE01230104000000000004 /* PairCodeDevice.swift */; };
+		C0DE01870104000000000003 /* PairedCodeDevices.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE01870104000000000004 /* PairedCodeDevices.swift */; };
 		C0DE01230104000000000006 /* AssistantPairingStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE01230104000000000007 /* AssistantPairingStateTests.swift */; };
 		C0DE012301040000F1170006 /* CodeSessionFilterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE012301040000F1170007 /* CodeSessionFilterTests.swift */; };
 /* End PBXBuildFile section */
@@ -677,6 +678,7 @@
 		CD0F0F58A61E4448BE4292B9 /* SubagentRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubagentRows.swift; sourceTree = "<group>"; };
 		58FA251B2D3A42BF815D35C3 /* SubagentFollowUpSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubagentFollowUpSheet.swift; sourceTree = "<group>"; };
 		C0DE01230104000000000004 /* PairCodeDevice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairCodeDevice.swift; sourceTree = "<group>"; };
+		C0DE01870104000000000004 /* PairedCodeDevices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairedCodeDevices.swift; sourceTree = "<group>"; };
 		C0DE01230104000000000007 /* AssistantPairingStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantPairingStateTests.swift; sourceTree = "<group>"; };
 		C0DE012301040000F1170007 /* CodeSessionFilterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeSessionFilterTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -1484,6 +1486,7 @@
 				C0DE012301040000C0DA0004 /* ChatCodeView.swift */,
 				C0DE012301040000C0DA0002 /* ChatCodeTask.swift */,
 				C0DE01230104000000000004 /* PairCodeDevice.swift */,
+				C0DE01870104000000000004 /* PairedCodeDevices.swift */,
 			);
 			path = Code;
 			sourceTree = "<group>";
@@ -1824,6 +1827,7 @@
 				C0DE012301040000C0DA0003 /* ChatCodeView.swift in Sources */,
 				C0DE012301040000C0DA0001 /* ChatCodeTask.swift in Sources */,
 				C0DE01230104000000000003 /* PairCodeDevice.swift in Sources */,
+				C0DE01870104000000000003 /* PairedCodeDevices.swift in Sources */,
 				ADEC12061213000000000001 /* InsightsViewModel.swift in Sources */,
 				ADEC12061213000000000003 /* InsightPreferencesModel.swift in Sources */,
 				ADEC12061213000000000005 /* InsightDetailModel.swift in Sources */,

@@ -8,7 +8,10 @@ struct CodeSessionsView: View {
     private let authority: UUID
     private let pairingAddress: String?
 
-    init(client: GaiaClient, authority: UUID) {
+    private let services: ServiceBundle?
+
+    init(client: GaiaClient, authority: UUID, services: ServiceBundle? = nil) {
+        self.services = services
         self.api = client.codeSessions
         self.authority = authority
         self.pairingAddress = URL(string: client.apiRoot)
@@ -23,6 +26,7 @@ struct CodeSessionsView: View {
     @State private var selected: String?
     @State private var creating = false
     @State private var pairing = false
+    @State private var managingDevices = false
     @State private var failure: String?
     @State private var search = ""
     @State private var filter = CodeSessionFilter.all
@@ -39,9 +43,10 @@ struct CodeSessionsView: View {
 
     var body: some View {
         let usesArchive = catalog?.projects == true && catalog?.archive == true
-        let archiveReady = !usesArchive || organization.state != nil
+        let needsOrganization = usesArchive || (catalog?.projects == true && catalog?.failureRecovery == true)
+        let archiveReady = !needsOrganization || organization.state != nil
         let results = CodeSessionResults(sessions: sessions, search: search,
-                                         archive: usesArchive ? organization.state : nil)
+                                         archive: usesArchive ? organization.state : nil, organization: organization.state)
         List {
             if let failure {
                 Section {
@@ -102,6 +107,9 @@ struct CodeSessionsView: View {
                 filterMenu(results)
             }
         }
+        .sheet(isPresented: $managingDevices) {
+            PairedCodeDevices(api: api, address: pairingAddress, services: services, authority: authority)
+        }
         .sheet(isPresented: $pairing) {
             PairCodeDevice(api: api, address: pairingAddress, authority: authority)
         }
@@ -109,6 +117,7 @@ struct CodeSessionsView: View {
         .onChange(of: canStart) { if !canStart { creating = false } }
         .searchable(text: $search, placement: .gaiaLibrary(horizontalSizeClass: width), prompt: "Search sessions")
         .refreshable { await refresh() }
+        .onChange(of: organization.refreshNeeded) { Task { await refresh() } }
         .task(id: phase) { if phase == .active { await refresh() } }
         .sheet(isPresented: $creating) {
             if let catalog {
@@ -128,6 +137,7 @@ struct CodeSessionsView: View {
                 CodeReviewView(
                     api: api, id: id, catalog: catalog,
                     isCurrent: { authority == OAuthCredentialState.shared.currentAuthority },
+                    organization: organization,
                     sessionChanged: { update in
                         guard let update, authority == OAuthCredentialState.shared.currentAuthority else { return }
                         if let index = sessions.firstIndex(where: { $0.id == update.id }) {
@@ -165,10 +175,12 @@ struct CodeSessionsView: View {
             .buttonStyle(CodeActionButton())
         }
         .listRowInsets(EdgeInsets(top: 5, leading: 20, bottom: 5, trailing: 20))
-        if catalog.supportsRoutines || catalog.canManageRepositories || catalog.canPair == true {
+        if catalog.available {
             Section {
                 CodeRoutinesButton(api: api, catalog: catalog, onRun: showNewSession)
                 CodeRepositoryButton(api: api, catalog: catalog)
+                Button("Paired devices", systemImage: "checkmark.shield") { managingDevices = true }
+                    .accessibilityIdentifier("code.pairedDevices")
                 if catalog.canPair == true {
                     Button("Pair GAIA Code", systemImage: "desktopcomputer") { pairing = true }
                         .accessibilityHint("Shows the API address and lets you create a one-time code")

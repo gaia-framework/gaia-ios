@@ -26,6 +26,44 @@ final class CodeAccessLease: @unchecked Sendable {
 
     private let lock = NSLock()
     private var deadline: Deadline
+    private var trustedToken: String?
+    private var inputAt: Date?
+
+    /// Only a foreground interaction at or after the renewal boundary can authorize proof.
+    /// A status read may be a POST. No request, task update or timer itself counts as input.
+    func noteForegroundInteraction(now: Date = Date()) {
+        lock.withLock {
+            guard trustedToken != nil else { return }
+            inputAt = now
+        }
+    }
+
+    private func hasInput(since due: Date, now: Date) -> Bool {
+        guard let inputAt, inputAt >= due else { return false }
+        return (0...30).contains(now.timeIntervalSince(inputAt))
+    }
+
+    var hasRenewalInput: Bool {
+        lock.withLock {
+            guard let due = deadline.renewal else { return false }
+            return deadline.renewing || hasInput(since: due, now: Date())
+        }
+    }
+
+    var bearer: String? {
+        lock.withLock { (deadline.expiration ?? .distantPast) > Date() ? trustedToken : nil }
+    }
+
+    func replace(with access: CodeDevice.Access, now: Date = Date()) throws {
+        let next = try Deadline(expiresAt: access.expiresAt, renewable: true, now: now)
+        try lock.withLock {
+            guard deadline.expiration != .distantPast, let expiry = next.expiration, expiry > now
+            else { throw NetworkError.missingBearerToken }
+            inputAt = nil
+            trustedToken = access.token
+            deadline = next
+        }
+    }
     var current: Deadline { lock.withLock { deadline } }
 
     init(expiresAt: String?, renewable: Bool, now: Date = Date()) throws {
@@ -36,6 +74,10 @@ final class CodeAccessLease: @unchecked Sendable {
         lock.withLock {
             guard !deadline.renewing, let due = deadline.renewal, due <= now,
                   let expiration = deadline.expiration, now < expiration else { return nil }
+            if trustedToken != nil {
+                guard hasInput(since: due, now: now) else { return nil }
+                inputAt = nil
+            }
             // Keep the due date visible so a foreground watcher joins the
             // in-flight gate and observes denial or a revised retry deadline.
             deadline.renewing = true
@@ -54,7 +96,11 @@ final class CodeAccessLease: @unchecked Sendable {
     }
 
     func invalidate() {
-        lock.withLock { deadline = Deadline() }
+        lock.withLock {
+            inputAt = nil
+            trustedToken = nil
+            deadline = Deadline()
+        }
     }
 
     /// A lost reply leaves the current deadline intact. Back off before asking again.

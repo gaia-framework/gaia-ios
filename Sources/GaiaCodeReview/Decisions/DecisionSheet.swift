@@ -48,7 +48,8 @@ struct DecisionSheet: View {
     @State private var requestID = UUID()
 
     private var actionTitle: String {
-        action == .rerun && item.review?.checkStatus == .noResults ? "Run checks" : action.title
+        if action == .rerun, item.state == "failed" { return "Retry check" }
+        return action == .rerun && item.review?.checkStatus == .noResults ? "Run checks" : action.title
     }
 
     // Keep the full approval text on the action. A short navigation title
@@ -238,7 +239,9 @@ struct DecisionSheet: View {
         busy = true
         defer { busy = false }
         do {
-            if catalog.verifiesWorktree(item), action != .rerun {
+            let retryLocal = action == .rerun && item.state == "failed" && catalog.worktreeStatus == true
+                && catalog.target(id: item.targetId)?.local == true
+            if retryLocal || (catalog.verifiesWorktree(item) && action != .rerun) {
                 guard try await api.freshness(of: item) == .current, isCurrent() else {
                     failure = "Files changed. Refresh and review the worktree before approving."
                     return

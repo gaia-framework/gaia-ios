@@ -463,6 +463,7 @@ public struct CodeSessionsClient: Sendable {
             let version: Int
             let revision: String
             let action: CodeAction
+            let failureId: String?
             let body: String?
             let path: String?
             let line: Int?
@@ -472,6 +473,7 @@ public struct CodeSessionsClient: Sendable {
               (path == nil && line == nil) || (action == .comment && path?.isEmpty == false && (line ?? 1) > 0)
         else { throw NetworkError.invalidResponse }
         let choice = Decision(requestId: requestId, version: session.version, revision: revision, action: action,
+                              failureId: session.state == "failed" && action == .rerun ? session.currentFailure?.id : nil,
                               body: body, path: path, line: line)
         return try await send("\(CodeRoute.sessions.path)/\(codeSessionSegment(session.id))/actions", body: choice, session: session)
     }
@@ -496,7 +498,7 @@ public struct CodeSessionsClient: Sendable {
     private func submitCheck(
         _ check: CodeProjects.LinkedCheck, on session: CodeSession, capabilities: CodeCapabilities
     ) async throws -> CodeSession {
-        guard isPaired, capabilities.allows(.rerun, for: session),
+        guard isPaired, session.state == "review", capabilities.allows(.rerun, for: session),
               capabilities.target(id: session.targetId) != nil,
               check.matches(session), UUID(uuidString: check.requestId) != nil, session.queuedPrompt?.isEmpty != false
         else { throw NetworkError.invalidResponse }

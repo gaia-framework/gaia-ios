@@ -1,7 +1,7 @@
 import Foundation
+import GaiaCodeReview
 import GaiaSDK
 
-/// Filter only the loaded pages. Project membership and archiving remain with SessionOrganizer.
 enum CodeSessionFilter: String, CaseIterable {
     case all = "All sessions"
     case attention = "Needs attention"
@@ -20,15 +20,29 @@ enum CodeSessionFilter: String, CaseIterable {
             item.state == "review"
         }
     }
+}
 
-    func apply(to sessions: [CodeSession], search: String) -> [CodeSession] {
+/// Search the loaded pages once. Only the unfiltered organizer receives the
+/// archived matches, so they remain searchable and restorable in Archived.
+struct CodeSessionResults {
+    private let found: [CodeSession]
+    private let visible: [CodeSession]
+
+    init(sessions: [CodeSession], search: String, archive: CodeProjects?) {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard self != .all || !term.isEmpty else { return sessions }
-        return sessions.filter { item in
-            guard matches(item) else { return false }
-            return term.isEmpty || [item.title, item.repository, item.branch, item.host, item.model].contains {
+        found = term.isEmpty ? sessions : sessions.filter { item in
+            [item.title, item.repository, item.branch, item.host, item.model].contains {
                 $0.localizedStandardContains(term)
             }
         }
+        visible = archive?.unarchivedSessions(in: found) ?? found
+    }
+
+    func rows(for filter: CodeSessionFilter) -> [CodeSession] {
+        filter == .all ? found : visible.filter(filter.matches)
+    }
+
+    func count(_ filter: CodeSessionFilter) -> Int {
+        filter == .all ? visible.count : visible.count(where: filter.matches)
     }
 }

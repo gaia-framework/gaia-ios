@@ -40,7 +40,10 @@ final class SessionGroupsTests: XCTestCase {
     func testProjectsKeepSessionOrderAndExcludeOnlyCurrentInactiveArchives() throws {
         let list = try [task("newer"), task("archived"), task("live", state: "running"),
                         task("other"), task("older"), task("unassigned")]
-        let groups = try SessionGroups(items: list, state: state(), archive: true, showProjects: true)
+        let organization = try state()
+        let groups = SessionGroups(items: list, state: organization, archive: true, showProjects: true)
+        XCTAssertEqual(organization.unarchivedSessions(in: list).map(\.id),
+                       ["newer", "live", "other", "older", "unassigned"])
         XCTAssertEqual(groups.archived.map(\.id), ["archived"])
         XCTAssertEqual(groups.pinned.map(\.id), ["newer", "older"])
         XCTAssertEqual(groups.recent.map(\.id), ["live", "other", "unassigned"])

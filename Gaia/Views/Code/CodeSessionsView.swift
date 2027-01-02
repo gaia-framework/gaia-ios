@@ -30,6 +30,7 @@ struct CodeSessionsView: View {
     @State private var failure: String?
     @State private var search = ""
     @State private var filter = CodeSessionFilter.all
+    @StateObject private var organization = CodeOrganizationViewModel()
     @State private var generation = UUID()
 
     private var searching: Bool {
@@ -41,6 +42,10 @@ struct CodeSessionsView: View {
     }
 
     var body: some View {
+        let usesArchive = catalog?.projects == true && catalog?.archive == true
+        let archiveReady = !usesArchive || organization.state != nil
+        let results = CodeSessionResults(sessions: sessions, search: search,
+                                         archive: usesArchive ? organization.state : nil)
         List {
             if let failure {
                 Section {
@@ -49,18 +54,20 @@ struct CodeSessionsView: View {
                 }
             }
             if let catalog {
-                let matches = filter.apply(to: sessions, search: search)
+                let matches = archiveReady ? results.rows(for: filter) : []
                 let showProjects = !searching && filter == .all
                 if showProjects {
-                    actions(catalog)
+                    actions(catalog, waiting: archiveReady ? results.count(.attention) : 0)
                 } else if filter != .all {
-                    activeFilter(count: matches.count)
+                    activeFilter(count: archiveReady ? matches.count : nil)
                 }
-                if !matches.isEmpty || (catalog.projects == true && showProjects) {
+                // The organizer also owns the project loading and retry rows.
+                if !matches.isEmpty || catalog.projects == true {
                     SessionOrganizer(
                         api: api, items: matches, projects: catalog.projects == true,
                         archive: catalog.archive == true, refreshID: generation,
-                        showProjectSection: showProjects, catalog: catalog, renamed: { update in
+                        showProjectSection: showProjects, catalog: catalog, organization: organization,
+                        renamed: { update in
                             guard authority == OAuthCredentialState.shared.currentAuthority,
                                   let index = sessions.firstIndex(where: { $0.id == update.id }),
                                   update.supersedes(sessions[index]) else { return }
@@ -68,7 +75,7 @@ struct CodeSessionsView: View {
                         }
                     ) { selected = $0.id }
                 }
-                if matches.isEmpty {
+                if archiveReady && matches.isEmpty {
                     Section {
                         if showProjects {
                             GaiaListEmptyState(title: "No sessions yet", icon: "chevron.left.forwardslash.chevron.right",
@@ -95,8 +102,8 @@ struct CodeSessionsView: View {
         .navigationTitle("Code")
         .gaiaLibraryTitleDisplayMode()
         .toolbar {
-            if catalog != nil, !sessions.isEmpty || filter != .all {
-                filterMenu
+            if catalog != nil, archiveReady, !sessions.isEmpty || filter != .all {
+                filterMenu(results)
             }
         }
         .sheet(isPresented: $managingDevices) {
@@ -146,7 +153,7 @@ struct CodeSessionsView: View {
     }
 
     @ViewBuilder
-    private func actions(_ catalog: CodeCapabilities) -> some View {
+    private func actions(_ catalog: CodeCapabilities, waiting: Int) -> some View {
         Section {
             if canStart {
                 HubRow(title: "New task",
@@ -183,11 +190,10 @@ struct CodeSessionsView: View {
             .buttonStyle(CodeActionButton())
             .listSectionSpacing(.compact)
         }
-        let waiting = CodeSessionFilter.attention.apply(to: sessions, search: "")
-        if !waiting.isEmpty {
+        if waiting > 0 {
             Section {
                 GaiaDisclosureButton("Needs attention", icon: "exclamationmark.circle",
-                                     count: waiting.count) { filter = .attention }
+                                     count: waiting) { filter = .attention }
                     .tint(Color.gaiaAccentAmber)
                     .accessibilityHint("Filters the loaded sessions to show requests and problems")
                     .accessibilityIdentifier("code.attention")
@@ -204,11 +210,11 @@ struct CodeSessionsView: View {
         selected = result.id
     }
 
-    private var filterMenu: some View {
+    private func filterMenu(_ results: CodeSessionResults) -> some View {
         Menu {
             Picker("Filter sessions", selection: $filter) {
                 ForEach(CodeSessionFilter.allCases, id: \.self) { option in
-                    let count = option.apply(to: sessions, search: search).count
+                    let count = results.count(option)
                     Text("\(option.rawValue) (\(count))").tag(option)
                 }
             }
@@ -221,11 +227,11 @@ struct CodeSessionsView: View {
         .accessibilityIdentifier("code.filter")
     }
 
-    private func activeFilter(count: Int) -> some View {
+    private func activeFilter(count: Int?) -> some View {
         Section {
             Button { filter = .all } label: {
                 HStack {
-                    Text("\(filter.rawValue) (\(count))")
+                    Text(count.map { "\(filter.rawValue) (\($0))" } ?? filter.rawValue)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(Color.primary)
                     Spacer()
@@ -235,7 +241,7 @@ struct CodeSessionsView: View {
                 .contentShape(Rectangle())
             }
             .accessibilityLabel("Remove filter, \(filter.rawValue)")
-            .accessibilityValue("\(count) matching sessions")
+            .accessibilityValue(count.map { "\($0) matching sessions" } ?? "")
             .accessibilityIdentifier("code.clearFilter")
         }
         .listSectionSpacing(.compact)
@@ -277,6 +283,8 @@ struct CodeSessionsView: View {
                 failure = catalog == nil ? "Couldn’t load sessions. Check your connection." : "Couldn’t refresh. Showing the previous list."
             }
         }
+        // Refresh the archive for cached pages and empty filters as well.
+        if catalog?.projects == true { await organization.load(api: api) }
     }
 }
 

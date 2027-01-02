@@ -69,7 +69,7 @@ struct SessionGroups {
         query = mode.query
         assignments = state?.assignmentsBySession ?? [:]
         folders = Dictionary(uniqueKeysWithValues: (state?.projects ?? []).map { ($0.id, $0) })
-        for item in items {
+        for item in CodeSessionsClient.latestSessions(items) {
             let assignment = assignments[item.id]
             let project = assignment?.projectId.flatMap { folders[$0] }
             guard matches(item, project: project?.name) else { continue }
@@ -106,7 +106,7 @@ struct SessionGroups {
 
     private mutating func classify(_ item: CodeSession) {
         if item.isActive { active.append(item) }
-        if item.needsAttention { attention.append(item) }
+        if item.needsAttention(in: assignments[item.id]) { attention.append(item) }
     }
 
     private mutating func organizeFolders(sidebar: Bool) {

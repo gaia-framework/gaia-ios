@@ -43,9 +43,10 @@ struct CodeSessionsView: View {
 
     var body: some View {
         let usesArchive = catalog?.projects == true && catalog?.archive == true
-        let archiveReady = !usesArchive || organization.state != nil
+        let needsOrganization = usesArchive || (catalog?.projects == true && catalog?.failureRecovery == true)
+        let archiveReady = !needsOrganization || organization.state != nil
         let results = CodeSessionResults(sessions: sessions, search: search,
-                                         archive: usesArchive ? organization.state : nil)
+                                         archive: usesArchive ? organization.state : nil, organization: organization.state)
         List {
             if let failure {
                 Section {
@@ -116,6 +117,7 @@ struct CodeSessionsView: View {
         .onChange(of: canStart) { if !canStart { creating = false } }
         .searchable(text: $search, placement: .gaiaLibrary(horizontalSizeClass: width), prompt: "Search sessions")
         .refreshable { await refresh() }
+        .onChange(of: organization.refreshNeeded) { Task { await refresh() } }
         .task(id: phase) { if phase == .active { await refresh() } }
         .sheet(isPresented: $creating) {
             if let catalog {
@@ -135,6 +137,7 @@ struct CodeSessionsView: View {
                 CodeReviewView(
                     api: api, id: id, catalog: catalog,
                     isCurrent: { authority == OAuthCredentialState.shared.currentAuthority },
+                    organization: organization,
                     sessionChanged: { update in
                         guard let update, authority == OAuthCredentialState.shared.currentAuthority else { return }
                         if let index = sessions.firstIndex(where: { $0.id == update.id }) {

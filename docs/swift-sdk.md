@@ -430,6 +430,25 @@ Renewable access is checked before a write. An inactive client also checks
 the lease on return. A temporary connection needs a fresh pairing code after
 expiry. Copy unsaved edits before closing an expired file editor.
 
+### Recovering a failed Code session
+
+Deploy the updated Code host before enabling recovery in clients. Older hosts omit
+`failureRecovery` and continue to support their existing review and follow-up actions.
+Use `CodeSessionsClient.latestSessions(_:)` to merge loaded snapshots before searching.
+Match the project assignment to each session, exclude current inactive archives
+from counts and pass the assignment to `needsAttention(in:)`. A pending decision
+or a new failure can still demand attention. `needsAttention` alone reports the
+underlying status without an owner's acknowledgment.
+
+With `projects` and `failureRecovery`, use `updateProjects(_:version:)` with
+`.acknowledgeFailure(session:failureId:acknowledged:)`, the current failure ID
+and the organization version. Send `false` to undo it. Refresh both the session
+and the organization on conflict. Keep archive and pin state independent.
+A failed session can offer `.rerun` only with matching verification evidence,
+permission and a current revision. Check local worktree freshness, then confirm
+before calling `act`. Never resend the task prompt on a retry. A follow-up is
+a separate turn using new instructions and requires `canContinue`.
+
 ### Optional trusted Code devices
 
 Use this flow only when the issuing deployment enables device trust in

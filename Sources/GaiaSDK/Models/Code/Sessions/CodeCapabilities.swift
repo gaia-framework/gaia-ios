@@ -45,6 +45,7 @@ public struct CodeCapabilities: Decodable, Sendable {
     public let customBranches: Bool?
     public let reviewScopes: Bool?
     public let projects: Bool?
+    public let failureRecovery: Bool?
     public let renameSessions: Bool?
     public let questions: Bool?
     public let groupedQuestions: Bool?
@@ -123,6 +124,10 @@ public struct CodeCapabilities: Decodable, Sendable {
             guard interactive == true, session.state == "blocked" else { return false }
             if action == .snapshot { return session.review == nil && session.interruptedBase?.isEmpty == false }
             return session.review?.revision.isEmpty == false
+        }
+        if action == .rerun, session.checkConfigured == false { return false }
+        if action == .rerun, session.state == "failed" {
+            return failureRecovery == true && session.hasRetryEvidence && target(id: session.targetId) != nil
         }
         guard session.state == "review", session.review?.revision.isEmpty == false else { return false }
         switch action {

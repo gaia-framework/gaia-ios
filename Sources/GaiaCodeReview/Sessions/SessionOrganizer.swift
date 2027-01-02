@@ -6,6 +6,7 @@ import SwiftUI
 @MainActor
 public final class CodeOrganizationViewModel: ObservableObject {
     @Published public private(set) var state: CodeProjects?
+    @Published public private(set) var refreshNeeded: UUID?
     @Published private(set) var busy = false
     @Published var failure: String?
     @Published var renameFailure: String?
@@ -62,7 +63,12 @@ public final class CodeOrganizationViewModel: ObservableObject {
             failure = nil
         } catch {
             await load(api: api)
-            failure = "Project change unconfirmed. Check the refreshed list before trying again."
+            if case .acknowledgeFailure = change {
+                failure = "Couldn’t confirm the acknowledgment. Check the refreshed task."
+                refreshNeeded = UUID()
+            } else {
+                failure = "Project change unconfirmed. Check the refreshed list before trying again."
+            }
         }
     }
 }
@@ -148,7 +154,7 @@ public struct SessionOrganizer: View {
                 organization: CodeOrganizationViewModel? = nil,
                 renamed: @escaping (CodeSession) -> Void = { _ in /* No parent title to update. */ },
                 select: @escaping (CodeSession) -> Void) {
-        loadsProjects = projects && organization == nil
+        loadsProjects = projects && (organization == nil || mode.isSidebar)
         _model = StateObject(wrappedValue: organization ?? CodeOrganizationViewModel())
         self.api = api
         self.items = items
@@ -176,8 +182,8 @@ public struct SessionOrganizer: View {
                 Text(problem).font(.caption)
                 Button("Reload projects") { Task { await model.load(api: api) } }
             }
-            if projects && model.state == nil && model.failure == nil {
-                ProgressView("Loading projects…")
+            if projects && model.state == nil {
+                if model.failure == nil { ProgressView("Loading projects…") }
             } else {
                 if mode.isSidebar { statusFilters(groups) }
                 if let filter {
@@ -546,6 +552,15 @@ public struct SessionOrganizer: View {
             }
         }
         if let state {
+            if catalog?.failureRecovery == true, let failure = item.currentFailure {
+                let acknowledged = item.acknowledged(in: assignment)
+                Button(acknowledged ? "Undo acknowledgment" : "Acknowledge failure",
+                       systemImage: acknowledged ? "bell" : "bell.slash") {
+                    apply(.acknowledgeFailure(session: item.id, failureId: failure.id,
+                                              acknowledged: !acknowledged), version: state.version)
+                }
+                .accessibilityHint("Changes only your failure alert. The task and its history stay available.")
+            }
             if archive && !item.isActive {
                 let archived = assignment?.archives(item) == true
                 Button(archived ? "Restore to Recent" : "Archive", systemImage: archived ? "tray.and.arrow.up" : "archivebox") {

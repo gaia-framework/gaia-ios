@@ -117,6 +117,7 @@ public struct CodeReviewView: View {
     let showsTaskControls: Bool
     let submittedTurn: CodeSession?
     let requestChanges: (() -> Void)?
+    @StateObject private var organization: CodeOrganizationViewModel
     @State private var anchor: CommentAnchor?
     @Environment(\.scenePhase) private var phase
     @State private var item: CodeSession?
@@ -128,6 +129,7 @@ public struct CodeReviewView: View {
     @State private var followUp = CodeFollowUpDraft()
     @State private var reload = UUID()
     @State private var decision: CodeAction?
+    @Binding private var requestedRetry: CodeSession?
     private enum Verification: Equatable {
         case checking, current, changed, offline
     }
@@ -151,6 +153,7 @@ public struct CodeReviewView: View {
         refreshID: UUID? = nil, isInspector: Bool = false, reviewPresented: Bool = true, checksOnly: Bool = false,
         isCurrent: @escaping () -> Bool = { true },
         submittedTurn: CodeSession? = nil, requestChanges: (() -> Void)? = nil, showsTaskControls: Bool = true,
+        organization: CodeOrganizationViewModel? = nil, requestedRetry: Binding<CodeSession?> = .constant(nil),
         sessionChanged: @escaping (CodeSession?) -> Void = { _ in /* Standalone views have no parent list to update. */ }
     ) {
         self.api = api
@@ -166,6 +169,8 @@ public struct CodeReviewView: View {
         self.catalog = catalog
         self.isCurrent = isCurrent
         self.sessionChanged = sessionChanged
+        _requestedRetry = requestedRetry
+        _organization = StateObject(wrappedValue: organization ?? CodeOrganizationViewModel())
     }
 
     // A macOS List can retain the height of the loading row after an
@@ -190,6 +195,12 @@ public struct CodeReviewView: View {
     }
 
     private var reviewList: some View {
+        ScrollViewReader { reader in
+            reviewRows(reader)
+        }
+    }
+
+    private func reviewRows(_ reader: ScrollViewProxy) -> some View {
         reviewContainer {
             if let failure {
                 Text(failure)
@@ -203,6 +214,14 @@ public struct CodeReviewView: View {
                 let diffFirst = isInspector && catalog.canReview && item.state == "review"
                     && item.review?.hasVerifiedChanges == true && verification == .current && failure == nil
                 if !diffFirst { sessionInformation(item) }
+                if failure == nil, catalog.failureRecovery == true, item.currentFailure != nil {
+                    Section("Recovery") {
+                        CodeFailureRecovery(item, api: api, catalog: catalog, organization: organization,
+                            changes: { reader.scrollTo(item.version, anchor: .top) },
+                            followUp: verification == .current ? continueTask : nil,
+                            retry: availableActions?.contains(.rerun) == true ? { decision = .rerun } : nil)
+                    }
+                }
                 if api.isPaired, catalog.canReview, let captures = item.debugEvidence, !captures.isEmpty {
                     Section("Debugger captures") {
                         ForEach(rows(Array(captures.prefix(8)), group: "debug-evidence")) { row in
@@ -253,6 +272,12 @@ public struct CodeReviewView: View {
                 }
             }
         }
+    }
+
+    private func continueTask() {
+        if let requestChanges { requestChanges() }
+        else if item?.isChat == true { editing = true }
+        else { followUp.focusRequest = UUID() }
     }
 
     @ViewBuilder
@@ -313,7 +338,7 @@ public struct CodeReviewView: View {
                 }
                 .buttonStyle(.bordered)
                 .disabled(stopping)
-            } else if item.canContinue && verification == .current {
+            } else if item.canContinue && verification == .current && !(catalog.failureRecovery == true && item.currentFailure != nil) {
                 Button {
                     if let requestChanges { requestChanges() } else { editing = true }
                 } label: {
@@ -407,6 +432,24 @@ public struct CodeReviewView: View {
                 if verificationKey != nil, let item { await checkWorktree(item) }
             }
             .onChange(of: refreshID) { reload = UUID() }
+            .onChange(of: requestedRetry?.version) {
+                guard let request = requestedRetry else { return }
+                requestedRetry = nil
+                guard isCurrent(), let item, item.id.utf8.elementsEqual(request.id.utf8),
+                      item.version == request.version, let occurrence = request.currentFailure,
+                      item.currentFailure?.id.utf8.elementsEqual(occurrence.id.utf8) == true,
+                      availableActions?.contains(.rerun) == true, failure == nil else {
+                    reload = UUID()
+                    return
+                }
+                decision = .rerun
+            }
+            .onChange(of: organization.refreshNeeded) { reload = UUID() }
+            .task(id: phase == .active && catalog.failureRecovery == true && catalog.projects == true
+                    && item?.currentFailure != nil ? reload : nil) {
+                if phase == .active, catalog.failureRecovery == true, catalog.projects == true,
+                   item?.currentFailure != nil { await organization.load(api: api) }
+            }
     }
 
     private var activeReview: some View {
@@ -643,19 +686,21 @@ public struct CodeReviewView: View {
     }
 
     @ViewBuilder private func workspaceChecks(_ review: CodeSession.Review, canRun: Bool) -> some View {
-        if verification == .changed {
+        if item?.checkConfigured == false && review.checks.isEmpty {
+            Label("No check configured", systemImage: "minus.circle")
+        } else if verification == .changed {
             ReviewCheckResults(review, context: .changed)
         } else if verification == .current && failure == nil && item?.state == "review" {
             ReviewCheckResults(review, context: .current(canRerun: canRun))
         } else {
             ReviewCheckResults(review, context: .saved)
         }
-        if canRun {
+        if canRun && (checksOnly || item?.currentFailure == nil || catalog.failureRecovery != true) {
             Button {
                 decision = .rerun
             } label: {
                 Label(
-                    review.checkStatus == .noResults ? "Run checks" : "Rerun checks", systemImage: "arrow.clockwise"
+                    item?.state == "failed" ? "Retry check" : review.checkStatus == .noResults ? "Run checks" : "Rerun checks", systemImage: "arrow.clockwise"
                 )
             }
         }
